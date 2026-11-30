@@ -1147,13 +1147,19 @@ public class CloudAiTtsEngine implements h {
         }
         byte[] pcm = wavOrPcm;
         int sampleRate = 24000;
+        int wavChannels = 1;
 
-        if (wavOrPcm.length >= 44
+        boolean isWav = wavOrPcm.length >= 44
                 && wavOrPcm[0] == 'R' && wavOrPcm[1] == 'I'
                 && wavOrPcm[2] == 'F' && wavOrPcm[3] == 'F'
                 && wavOrPcm[8] == 'W' && wavOrPcm[9] == 'A'
-                && wavOrPcm[10] == 'V' && wavOrPcm[11] == 'E') {
+                && wavOrPcm[10] == 'V' && wavOrPcm[11] == 'E';
+        if (isWav) {
             ByteBuffer bb = ByteBuffer.wrap(wavOrPcm).order(ByteOrder.LITTLE_ENDIAN);
+            int parsedCh = bb.getShort(22) & 0xFFFF;
+            if (parsedCh == 1 || parsedCh == 2) {
+                wavChannels = parsedCh;
+            }
             int parsedRate = bb.getInt(24);
             if (parsedRate >= 8000 && parsedRate <= 96000) {
                 sampleRate = parsedRate;
@@ -1175,14 +1181,10 @@ public class CloudAiTtsEngine implements h {
                 }
                 pos += 8 + chunkSize + (chunkSize & 1);
             }
-        }
-
-        boolean isWav = wavOrPcm.length >= 44
-                && wavOrPcm[0] == 'R' && wavOrPcm[1] == 'I'
-                && wavOrPcm[2] == 'F' && wavOrPcm[3] == 'F'
-                && wavOrPcm[8] == 'W' && wavOrPcm[9] == 'A'
-                && wavOrPcm[10] == 'V' && wavOrPcm[11] == 'E';
-        if (!isWav && context != null) {
+            if (wavChannels == 2 && pcm.length >= 4) {
+                pcm = stereoToMonoPcm16(pcm);
+            }
+        } else if (context != null) {
             int[] decodedRate = new int[] { sampleRate };
             byte[] decodedPcm = decodeCompressedAudioToPcm(context, wavOrPcm, decodedRate);
             if (decodedPcm != null && decodedPcm.length > 0) {
@@ -1191,8 +1193,9 @@ public class CloudAiTtsEngine implements h {
             }
         }
 
-        if (speaker != null && speaker.sampleRate != sampleRate) {
-            speaker.sampleRate = sampleRate;
+        int targetRate = resolveTargetSampleRate(callback);
+        if (sampleRate != targetRate && pcm != null && pcm.length >= 4) {
+            pcm = resamplePcm16Mono(pcm, sampleRate, targetRate);
         }
 
         try {
@@ -1205,6 +1208,68 @@ public class CloudAiTtsEngine implements h {
         } catch (Throwable t) {
             invokeCallbackError(callback, "Audio delivery failed: " + t.getMessage());
         }
+    }
+
+
+    private int resolveTargetSampleRate(g callback) {
+        if (callback != null) {
+            try {
+                java.lang.reflect.Field fb = callback.getClass().getField("b");
+                Object rp = fb.get(callback);
+                if (rp != null) {
+                    java.lang.reflect.Field fe = rp.getClass().getField("e");
+                    Object ri = fe.get(rp);
+                    if (ri != null) {
+                        java.lang.reflect.Field ff = ri.getClass().getField("f");
+                        int rate = ff.getInt(ri);
+                        if (rate >= 8000 && rate <= 96000) {
+                            return rate;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (speaker != null && speaker.sampleRate >= 8000 && speaker.sampleRate <= 96000) {
+            return speaker.sampleRate;
+        }
+        return 24000;
+    }
+
+    private static byte[] stereoToMonoPcm16(byte[] stereo) {
+        int frames = stereo.length / 4;
+        byte[] mono = new byte[frames * 2];
+        ByteBuffer in = ByteBuffer.wrap(stereo).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer out = ByteBuffer.wrap(mono).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < frames; i++) {
+            int l = in.getShort(i * 4);
+            int r = in.getShort(i * 4 + 2);
+            out.putShort((short) ((l + r) >> 1));
+        }
+        return mono;
+    }
+
+    private static byte[] resamplePcm16Mono(byte[] src, int srcRate, int dstRate) {
+        if (src == null || src.length < 4 || srcRate <= 0 || dstRate <= 0 || srcRate == dstRate) {
+            return src;
+        }
+        int srcSamples = src.length / 2;
+        int dstSamples = (int) Math.max(1L, ((long) srcSamples * dstRate) / srcRate);
+        byte[] dst = new byte[dstSamples * 2];
+        ByteBuffer in = ByteBuffer.wrap(src).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer out = ByteBuffer.wrap(dst).order(ByteOrder.LITTLE_ENDIAN);
+        double ratio = dstSamples > 1 ? (double) (srcSamples - 1) / (dstSamples - 1) : 0.0;
+        for (int i = 0; i < dstSamples; i++) {
+            double pos = i * ratio;
+            int idx = (int) pos;
+            double frac = pos - idx;
+            int s0 = in.getShort(idx * 2);
+            int s1 = (idx + 1 < srcSamples) ? in.getShort((idx + 1) * 2) : s0;
+            int interp = (int) Math.round(s0 + (s1 - s0) * frac);
+            if (interp > Short.MAX_VALUE) interp = Short.MAX_VALUE;
+            if (interp < Short.MIN_VALUE) interp = Short.MIN_VALUE;
+            out.putShort((short) interp);
+        }
+        return dst;
     }
 
     private static final Object DECODER_LOCK = new Object();

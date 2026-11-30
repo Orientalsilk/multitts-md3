@@ -834,7 +834,8 @@ public class AddCloudEngineBottomSheet {
             sp.note = "";
             sp.extendUI = "";
             sp.avatar = "";
-            sp.sampleRate = 24000;
+            sp.sampleRate = (config.providerType == CloudTtsProviderType.POLLY) ? 16000
+                    : (config.providerType == CloudTtsProviderType.FISHAUDIO ? 44100 : 24000);
             sp.type = 1;
             sp.gender = 0;
             sp.speed = 1.0f;
