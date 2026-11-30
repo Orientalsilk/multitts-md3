@@ -271,10 +271,17 @@ public class CloudEngineActivity extends Activity {
 
     private void showBackupMenu(View anchor) {
         PopupMenu pm = new PopupMenu(this, anchor);
-        pm.getMenu().add(0, 0, 0, "复制云端配置备份到剪贴板");
-        pm.getMenu().add(0, 1, 1, "从剪贴板恢复云端配置");
+        pm.getMenu().add(0, 0, 0, "运行统计与缓存清理");
+        pm.getMenu().add(0, 1, 1, "设置自定义试听文本");
+        pm.getMenu().add(0, 2, 2, "复制云端配置备份到剪贴板");
+        pm.getMenu().add(0, 3, 3, "从剪贴板恢复云端配置");
         pm.setOnMenuItemClickListener(item -> {
-            if (item.getItemId() == 0) {
+            int id = item.getItemId();
+            if (id == 0) {
+                showStatsAndCacheDialog();
+            } else if (id == 1) {
+                showCustomAuditionDialog();
+            } else if (id == 2) {
                 exportCloudBackupToClipboard();
             } else {
                 importCloudBackupFromClipboard();
@@ -282,6 +289,71 @@ public class CloudEngineActivity extends Activity {
             return true;
         });
         pm.show();
+    }
+
+    private void showStatsAndCacheDialog() {
+        String summary = CloudAiTtsEngine.getStatsSummary(this);
+        new AlertDialog.Builder(this)
+                .setTitle("运行监控与缓存")
+                .setMessage(summary)
+                .setPositiveButton("清空音频缓存", (d, w) -> {
+                    int n = CloudAiTtsEngine.clearAudioCache(this);
+                    Toast.makeText(this, "已清理 " + n + " 条缓存音频", Toast.LENGTH_SHORT).show();
+                })
+                .setNeutralButton("清理孤立克隆文件", (d, w) -> cleanOrphanedCloneFilesAsync())
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void cleanOrphanedCloneFilesAsync() {
+        new Thread(() -> {
+            int deleted = 0;
+            try {
+                java.util.HashSet<String> activeFiles = new java.util.HashSet<>();
+                for (Engine e : loadEnginesViaReflection()) {
+                    CloudTtsConfig cfg = CloudTtsConfig.fromEngine(e);
+                    if (cfg.referenceAudioBase64 != null && cfg.referenceAudioBase64.startsWith("cloud_file:")) {
+                        activeFiles.add(cfg.referenceAudioBase64.substring("cloud_file:".length()));
+                    }
+                    for (Speaker sp : loadSpeakersForGroupViaReflection(e.code)) {
+                        if (sp.param != null && sp.param.startsWith("cloud_file:")) {
+                            activeFiles.add(sp.param.substring("cloud_file:".length()));
+                        }
+                    }
+                }
+                java.io.File dir = new java.io.File(getFilesDir(), "cloud_clone_audio");
+                java.io.File[] files = dir.listFiles();
+                if (files != null) {
+                    for (java.io.File f : files) {
+                        if (!activeFiles.contains(f.getName()) && f.delete()) {
+                            deleted++;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+            final int dCount = deleted;
+            runOnUiThread(() -> Toast.makeText(this, "已清理 " + dCount + " 个孤立克隆音频文件", Toast.LENGTH_SHORT).show());
+        }).start();
+    }
+
+    private void showCustomAuditionDialog() {
+        final android.widget.EditText et = new android.widget.EditText(this);
+        String cur = getSharedPreferences("cloud_tts_ui", MODE_PRIVATE)
+                .getString("audition_text", "你好，这是云端音色试听测试。");
+        et.setText(cur);
+        et.setPadding(dp(16), dp(12), dp(16), dp(12));
+        new AlertDialog.Builder(this)
+                .setTitle("自定义试听文本（支持长段落并发测试）")
+                .setView(et)
+                .setPositiveButton("保存", (d, w) -> {
+                    String val = et.getText().toString().trim();
+                    if (TextUtils.isEmpty(val)) val = "你好，这是云端音色试听测试。";
+                    getSharedPreferences("cloud_tts_ui", MODE_PRIVATE).edit()
+                            .putString("audition_text", val).apply();
+                    Toast.makeText(this, "已更新试听文本", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void exportCloudBackupToClipboard() {
@@ -587,7 +659,9 @@ public class CloudEngineActivity extends Activity {
                 CloudAiTtsEngine tts = new CloudAiTtsEngine(this, engine, sp);
                 Method m = CloudAiTtsEngine.class.getDeclaredMethod("synthesizeInternal", float.class, float.class, String.class);
                 m.setAccessible(true);
-                byte[] wav = (byte[]) m.invoke(tts, 1.0f, 1.0f, "你好，这是云端音色试听测试。");
+                String customTxt = getSharedPreferences("cloud_tts_ui", MODE_PRIVATE)
+                        .getString("audition_text", "你好，这是云端音色试听测试。");
+                byte[] wav = (byte[]) m.invoke(tts, 1.0f, 1.0f, customTxt);
                 playWavBytes(wav);
                 runOnUiThread(() -> {
                     btn.setEnabled(true);
@@ -618,6 +692,7 @@ public class CloudEngineActivity extends Activity {
         int channelMask = (channels == 2) ? AudioFormat.CHANNEL_OUT_STEREO : AudioFormat.CHANNEL_OUT_MONO;
         byte[] pcm = Arrays.copyOfRange(wav, 44, wav.length);
         int minBuf = AudioTrack.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT);
+        int bufSize = Math.max(minBuf * 2, 16384);
         AudioTrack track = new AudioTrack.Builder()
                 .setAudioAttributes(new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -628,12 +703,18 @@ public class CloudEngineActivity extends Activity {
                         .setSampleRate(sampleRate)
                         .setChannelMask(channelMask)
                         .build())
-                .setBufferSizeInBytes(Math.max(minBuf, pcm.length))
-                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(bufSize)
+                .setTransferMode(AudioTrack.MODE_STREAM)
                 .build();
         activeTrack = track;
-        track.write(pcm, 0, pcm.length);
         track.play();
+        int off = 0;
+        while (off < pcm.length && activeTrack == track) {
+            int len = Math.min(16384, pcm.length - off);
+            int written = track.write(pcm, off, len);
+            if (written <= 0) break;
+            off += written;
+        }
     }
 
     private static boolean isHttpEngine(Engine e) {

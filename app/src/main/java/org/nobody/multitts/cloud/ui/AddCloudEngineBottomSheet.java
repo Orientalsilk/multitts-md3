@@ -436,6 +436,12 @@ public class AddCloudEngineBottomSheet {
         EditText instructionsEdit = addInput(activity, root, "音色描述 / 情感指令（可选，MiMo 音色设计必填）", config.instructions, false);
         View instructionsWrap = (View) instructionsEdit.getParent();
 
+        EditText styleEdit = addInput(activity, root, "情感 / 风格 Style（可选，MiMo/Azure/火山支持）", config.style, false);
+        View styleWrap = (View) styleEdit.getParent();
+        Button quickStyleBtn = makePillButton(activity, "快捷选择情感风格",
+                night ? "#1E211B" : "#EAECE4", night ? "#DCE6CF" : "#2A3B17");
+        ((LinearLayout) styleWrap).addView(quickStyleBtn, lpMarginTop(activity, 8));
+
         LinearLayout perfRow = new LinearLayout(activity);
         perfRow.setOrientation(LinearLayout.HORIZONTAL);
         EditText concEdit = addInput(activity, perfRow, "并发数 (1~8)", String.valueOf(Math.max(1, Math.min(8, config.maxConcurrency))), false);
@@ -525,6 +531,7 @@ public class AddCloudEngineBottomSheet {
             voiceWrap.setVisibility((isClone || isDesign) ? View.GONE : View.VISIBLE);
             quickVoiceBtn.setVisibility((!isClone && !isDesign && presetVoicesFor(pt).length > 0) ? View.VISIBLE : View.GONE);
             instructionsWrap.setVisibility((pt.usesInstruction || isMimo) ? View.VISIBLE : View.GONE);
+            styleWrap.setVisibility((isMimo || isAzure || isVolc) ? View.VISIBLE : View.GONE);
             pickAudioBtn.setVisibility(isClone ? View.VISIBLE : View.GONE);
             clearAudioBtn.setVisibility(isClone && !TextUtils.isEmpty(config.referenceAudioBase64) ? View.VISIBLE : View.GONE);
             mimoCloneHint.setVisibility(isClone ? View.VISIBLE : View.GONE);
@@ -539,6 +546,7 @@ public class AddCloudEngineBottomSheet {
             }
             menu.setOnMenuItemClickListener(item -> {
                 CloudTtsProviderType selected = values[item.getItemId()];
+                customModelMode[0] = false;
                 config.providerType = selected;
                 config.voice = selected.defaultVoice;
                 config.model = selected.defaultModel;
@@ -572,6 +580,28 @@ public class AddCloudEngineBottomSheet {
                 return true;
             });
             menu.show();
+        });
+
+        quickStyleBtn.setOnClickListener(v -> {
+            String[] styles;
+            if (config.providerType == CloudTtsProviderType.MIMO) {
+                styles = new String[] { "开心", "悲伤", "生气", "温柔", "耳语", "紧张", "撒娇" };
+            } else if (config.providerType == CloudTtsProviderType.AZURE) {
+                styles = new String[] { "cheerful", "sad", "angry", "gentle", "whispering", "newscast", "narration-professional" };
+            } else {
+                styles = new String[] { "happy", "sad", "angry", "gentle", "fear", "surprise" };
+            }
+            PopupMenu pm = new PopupMenu(activity, quickStyleBtn);
+            for (int i = 0; i < styles.length; i++) {
+                pm.getMenu().add(0, i, i, styles[i]);
+            }
+            pm.setOnMenuItemClickListener(item -> {
+                String chosen = styles[item.getItemId()];
+                config.style = chosen;
+                styleEdit.setText(chosen);
+                return true;
+            });
+            pm.show();
         });
 
         quickVoiceBtn.setOnClickListener(v -> {
@@ -612,6 +642,7 @@ public class AddCloudEngineBottomSheet {
 
         testBtn.setOnClickListener(v -> {
             sync(config, nameEdit, urlEdit, keyEdit, secretKeyEdit, appIdEdit, regionEdit, modelEdit, voiceEdit, instructionsEdit);
+            config.style = styleEdit.getText().toString().trim();
             try {
                 config.maxConcurrency = Math.max(1, Math.min(8, Integer.parseInt(concEdit.getText().toString().trim())));
             } catch (Throwable ignored) {}
@@ -636,6 +667,7 @@ public class AddCloudEngineBottomSheet {
 
         saveBtn.setOnClickListener(v -> {
             sync(config, nameEdit, urlEdit, keyEdit, secretKeyEdit, appIdEdit, regionEdit, modelEdit, voiceEdit, instructionsEdit);
+            config.style = styleEdit.getText().toString().trim();
             try {
                 config.maxConcurrency = Math.max(1, Math.min(8, Integer.parseInt(concEdit.getText().toString().trim())));
             } catch (Throwable ignored) {}

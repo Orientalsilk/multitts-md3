@@ -45,6 +45,12 @@ import org.nobody.multitts.tts.speaker.Speaker;
  */
 public class CloudAiTtsEngine implements h {
 
+    private static final java.util.concurrent.atomic.AtomicLong STAT_REQUESTS = new java.util.concurrent.atomic.AtomicLong(0);
+    private static final java.util.concurrent.atomic.AtomicLong STAT_CACHE_HITS = new java.util.concurrent.atomic.AtomicLong(0);
+    private static final java.util.concurrent.atomic.AtomicLong STAT_ERRORS = new java.util.concurrent.atomic.AtomicLong(0);
+    private static final java.util.concurrent.atomic.AtomicLong STAT_TOTAL_MS = new java.util.concurrent.atomic.AtomicLong(0);
+    private static volatile String LAST_ERROR = "";
+
     private final Context context;
     private final Engine engine;
     private final Speaker speaker;
@@ -105,12 +111,19 @@ public class CloudAiTtsEngine implements h {
         cancel();
     }
 
+    private String resolveLimiterKey() {
+        if (!TextUtils.isEmpty(config.apiKey)) {
+            return config.providerType.engineType + ":key:" + Integer.toHexString(config.apiKey.trim().hashCode());
+        }
+        return engine != null && !TextUtils.isEmpty(engine.code)
+                ? engine.code
+                : config.providerType.engineType;
+    }
+
     @Override
     public void d(float speed, float pitch, String text, g callback) {
         cancelled = false;
-        String engineKey = engine != null && !TextUtils.isEmpty(engine.code)
-                ? engine.code
-                : config.providerType.engineType;
+        String engineKey = resolveLimiterKey();
         java.util.List<String> chunks = splitLongTextForConcurrency(text, 90);
         if (chunks.size() > 1) {
             java.util.List<java.util.concurrent.Future<byte[]>> futures = new java.util.ArrayList<>(chunks.size());
@@ -268,6 +281,35 @@ public class CloudAiTtsEngine implements h {
     }
 
     private byte[] synthesizeInternal(float speed, float pitch, String text) throws Exception {
+        long t0 = System.currentTimeMillis();
+        STAT_REQUESTS.incrementAndGet();
+        String cacheKey = null;
+        if (context != null && !TextUtils.isEmpty(text) && text.length() <= 240) {
+            cacheKey = buildCacheKey(speed, pitch, text);
+            byte[] cached = readCacheAudio(context, cacheKey);
+            if (cached != null && cached.length > 0) {
+                STAT_CACHE_HITS.incrementAndGet();
+                return cached;
+            }
+        }
+        try {
+            byte[] out = synthesizeDirect(speed, pitch, text);
+            STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
+            if (cacheKey != null && out != null && out.length > 0 && out.length <= 2_000_000) {
+                writeCacheAudio(context, cacheKey, out);
+            }
+            return out;
+        } catch (Exception ex) {
+            STAT_ERRORS.incrementAndGet();
+            LAST_ERROR = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+            throw ex;
+        }
+    }
+
+    private byte[] synthesizeDirect(float speed, float pitch, String text) throws Exception {
+        if (TextUtils.isEmpty(config.apiKey) && TextUtils.isEmpty(config.baseUrl)) {
+            throw new IOException("请先填写 " + config.providerType.displayName + " 的 API Key");
+        }
         switch (config.providerType) {
             case OPENAI:
                 return callOpenAi(speed, text);
@@ -288,6 +330,89 @@ public class CloudAiTtsEngine implements h {
             default:
                 return callOpenAi(speed, text);
         }
+    }
+
+    private String buildCacheKey(float speed, float pitch, String text) {
+        try {
+            String raw = config.providerType.engineType + "|" + config.model + "|"
+                    + config.voice + "|" + config.style + "|" + config.instructions + "|"
+                    + config.referenceAudioBase64 + "|" + Math.round(speed * 100) + "|"
+                    + Math.round(pitch * 100) + "|" + text;
+            return sha256Hex(raw.getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static byte[] readCacheAudio(Context ctx, String key) {
+        if (ctx == null || TextUtils.isEmpty(key)) return null;
+        try {
+            File f = new File(new File(ctx.getCacheDir(), "cloud_tts_cache"), key + ".bin");
+            if (!f.isFile() || f.length() == 0) return null;
+            f.setLastModified(System.currentTimeMillis());
+            try (FileInputStream fis = new FileInputStream(f)) {
+                return readAllBytes(fis);
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void writeCacheAudio(Context ctx, String key, byte[] data) {
+        if (ctx == null || TextUtils.isEmpty(key) || data == null) return;
+        try {
+            File dir = new File(ctx.getCacheDir(), "cloud_tts_cache");
+            if (!dir.exists()) dir.mkdirs();
+            File f = new File(dir, key + ".bin");
+            try (FileOutputStream fos = new FileOutputStream(f)) {
+                fos.write(data);
+            }
+            File[] files = dir.listFiles();
+            if (files != null && files.length > 120) {
+                Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+                for (int i = 0; i < files.length - 100; i++) {
+                    files[i].delete();
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static String getStatsSummary(Context ctx) {
+        long req = STAT_REQUESTS.get();
+        long hit = STAT_CACHE_HITS.get();
+        long err = STAT_ERRORS.get();
+        long net = Math.max(0, req - hit);
+        long avgMs = net > 0 ? (STAT_TOTAL_MS.get() / net) : 0;
+        int cacheCount = 0;
+        long cacheBytes = 0;
+        if (ctx != null) {
+            File dir = new File(ctx.getCacheDir(), "cloud_tts_cache");
+            File[] files = dir.listFiles();
+            if (files != null) {
+                cacheCount = files.length;
+                for (File f : files) cacheBytes += f.length();
+            }
+        }
+        String errText = TextUtils.isEmpty(LAST_ERROR) ? "无" : LAST_ERROR;
+        return "总请求：" + req + " 次\n"
+                + "缓存命中：" + hit + " 次\n"
+                + "失败次数：" + err + " 次\n"
+                + "平均网络耗时：" + avgMs + " ms\n"
+                + "磁盘缓存：" + cacheCount + " 条（" + (cacheBytes / 1024) + " KB）\n"
+                + "最近错误：" + errText;
+    }
+
+    public static int clearAudioCache(Context ctx) {
+        if (ctx == null) return 0;
+        File dir = new File(ctx.getCacheDir(), "cloud_tts_cache");
+        File[] files = dir.listFiles();
+        int deleted = 0;
+        if (files != null) {
+            for (File f : files) {
+                if (f.delete()) deleted++;
+            }
+        }
+        return deleted;
     }
 
     private static String cleanBaseUrl(String raw) {
@@ -847,11 +972,27 @@ public class CloudAiTtsEngine implements h {
                         return readAllBytes(is);
                     }
                 }
+                long retryAfterMs = 0L;
+                if (code == 429) {
+                    try {
+                        String ra = conn.getHeaderField("Retry-After");
+                        if (!TextUtils.isEmpty(ra)) {
+                            retryAfterMs = Math.min(5000L, Long.parseLong(ra.trim()) * 1000L);
+                        }
+                    } catch (Throwable ignored) {}
+                }
                 String errBody = readError(conn);
                 lastErr = new IOException("HTTP " + code + ": " + errBody);
                 boolean retryable = (code == 429 || code == 502 || code == 503 || code == 504);
                 if (!retryable || attempt == maxAttempts - 1) {
                     throw lastErr;
+                }
+                if (retryAfterMs > 0L) {
+                    try { Thread.sleep(retryAfterMs); } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException("Interrupted", ie);
+                    }
+                    continue;
                 }
             } catch (java.net.SocketTimeoutException ste) {
                 lastErr = ste;
@@ -1026,7 +1167,15 @@ public class CloudAiTtsEngine implements h {
         }
     }
 
+    private static final Object DECODER_LOCK = new Object();
+
     private static byte[] decodeCompressedAudioToPcm(Context ctx, byte[] encoded, int[] outSampleRate) {
+        synchronized (DECODER_LOCK) {
+            return decodeCompressedAudioToPcmLocked(ctx, encoded, outSampleRate);
+        }
+    }
+
+    private static byte[] decodeCompressedAudioToPcmLocked(Context ctx, byte[] encoded, int[] outSampleRate) {
         File tmp = null;
         MediaExtractor extractor = new MediaExtractor();
         MediaCodec codec = null;

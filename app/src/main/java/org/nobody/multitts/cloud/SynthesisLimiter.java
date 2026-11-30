@@ -9,15 +9,15 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * 并发与限流调度器：
- * 1. 参考 legado-with-MD3 的 HttpTtsSynthesisLimiter，按引擎 ID 限制 1..8 路并发。
- * 2. 提供固定线程池用于段间并发预合成，消除云端 AI TTS 句间网络等待。
+ * 并发与限流调度器（v15 升级版）：
+ * 1. 按引擎 ID 与 API Key 双层限流（1..8 路），同一 Key 下多个音色/引擎共享配额防止 429。
+ * 2. 6 线程守护预合成池，支持多引擎混用与长段落并发流式合成。
  */
 public final class SynthesisLimiter {
 
     private static final ConcurrentHashMap<String, PermitPool> ENGINE_POOLS = new ConcurrentHashMap<>();
     private static final AtomicInteger THREAD_ID = new AtomicInteger(1);
-    private static final ExecutorService PRE_SYNTHESIS_EXECUTOR = Executors.newFixedThreadPool(4, r -> {
+    private static final ExecutorService PRE_SYNTHESIS_EXECUTOR = Executors.newFixedThreadPool(6, r -> {
         Thread t = new Thread(r, "CloudTts-Worker-" + THREAD_ID.getAndIncrement());
         t.setDaemon(true);
         return t;
@@ -39,11 +39,8 @@ public final class SynthesisLimiter {
     public static void acquire(String engineKey, int maxConcurrency) throws InterruptedException {
         int clamped = Math.max(1, Math.min(8, maxConcurrency));
         String key = engineKey != null ? engineKey : "default";
-        PermitPool pool = ENGINE_POOLS.get(key);
-        if (pool == null || pool.maxPermits != clamped) {
-            pool = new PermitPool(clamped);
-            ENGINE_POOLS.put(key, pool);
-        }
+        PermitPool pool = ENGINE_POOLS.compute(key, (k, existing) ->
+                (existing == null || existing.maxPermits != clamped) ? new PermitPool(clamped) : existing);
         pool.semaphore.acquire();
     }
 
