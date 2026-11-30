@@ -692,9 +692,13 @@ public class CloudAiTtsEngine implements h {
             throw new IOException("无法读取本地参考音频文件（缺少上下文）");
         }
         java.io.File dir = new java.io.File(ctx.getFilesDir(), "cloud_clone_audio");
-        java.io.File f = new java.io.File(dir, fileName);
+        String safeName = new java.io.File(fileName).getName();
+        java.io.File f = new java.io.File(dir, safeName);
+        if (!f.getCanonicalPath().startsWith(dir.getCanonicalPath() + java.io.File.separator)) {
+            throw new IOException("非法参考音频路径");
+        }
         if (!f.isFile()) {
-            throw new IOException("参考音频文件不存在，请重新选择：" + fileName);
+            throw new IOException("参考音频文件不存在，请重新选择：" + safeName);
         }
         try (java.io.InputStream is = new java.io.FileInputStream(f);
              ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
@@ -1270,6 +1274,27 @@ public class CloudAiTtsEngine implements h {
             out.putShort((short) interp);
         }
         return dst;
+    }
+
+
+    public static byte[] ensureWavForPreview(Context ctx, byte[] wavOrCompressed) {
+        if (wavOrCompressed == null || wavOrCompressed.length == 0) {
+            return wavOrCompressed;
+        }
+        boolean isWav = wavOrCompressed.length >= 44
+                && wavOrCompressed[0] == 'R' && wavOrCompressed[1] == 'I'
+                && wavOrCompressed[2] == 'F' && wavOrCompressed[3] == 'F'
+                && wavOrCompressed[8] == 'W' && wavOrCompressed[9] == 'A'
+                && wavOrCompressed[10] == 'V' && wavOrCompressed[11] == 'E';
+        if (isWav || ctx == null) {
+            return wavOrCompressed;
+        }
+        int[] rate = new int[] { 24000 };
+        byte[] pcm = decodeCompressedAudioToPcm(ctx, wavOrCompressed, rate);
+        if (pcm != null && pcm.length > 0) {
+            return pcm16MonoToWav(pcm, rate[0]);
+        }
+        return wavOrCompressed;
     }
 
     private static final Object DECODER_LOCK = new Object();

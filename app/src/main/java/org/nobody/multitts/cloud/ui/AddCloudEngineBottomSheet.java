@@ -75,6 +75,7 @@ public class AddCloudEngineBottomSheet {
                     byte[] bytes;
                     try (InputStream is = activity.getContentResolver().openInputStream(aliUri);
                          ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                        if (is == null) throw new IllegalStateException("无法读取音频流");
                         byte[] buf = new byte[8192];
                         int n;
                         while ((n = is.read(buf)) != -1) {
@@ -99,7 +100,7 @@ public class AddCloudEngineBottomSheet {
                                 Toast.makeText(activity, "阿里云复刻成功！Voice ID 已自动填入", Toast.LENGTH_LONG).show();
                             });
                         } catch (Throwable t) {
-                            activity.runOnUiThread(() -> Toast.makeText(activity, "阿里云复刻失败：" + t.getMessage(), Toast.LENGTH_LONG).show());
+                            activity.runOnUiThread(() -> { if (!activity.isFinishing() && !activity.isDestroyed()) Toast.makeText(activity, "阿里云复刻失败：" + t.getMessage(), Toast.LENGTH_LONG).show(); });
                         }
                     }).start();
                 } catch (Throwable t) {
@@ -757,6 +758,7 @@ public class AddCloudEngineBottomSheet {
             Method saveMethod = helper.getMethod("l", Engine.class);
             saveMethod.invoke(null, target);
             if (engineExistsInDb(target.code)) {
+                CloudTtsConfig.invalidateRuntimeEngineCache();
                 return true;
             }
         } catch (Throwable t) {
@@ -1272,6 +1274,7 @@ public class AddCloudEngineBottomSheet {
                 } catch (Throwable ignored) {}
                 Object verified = qc.getMethod("z", String.class).invoke(null, engine.code);
                 int realCount = (verified instanceof List<?>) ? ((List<?>) verified).size() : list.size();
+                CloudTtsConfig.invalidateRuntimeEngineCache();
                 Toast.makeText(activity, "已保存音色：" + vName + "（数据库共 " + realCount + " 个）", Toast.LENGTH_SHORT).show();
                 if (onSaved != null) {
                     onSaved.run();

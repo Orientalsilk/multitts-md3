@@ -661,15 +661,18 @@ public class CloudEngineActivity extends Activity {
                 m.setAccessible(true);
                 String customTxt = getSharedPreferences("cloud_tts_ui", MODE_PRIVATE)
                         .getString("audition_text", "你好，这是云端音色试听测试。");
-                byte[] wav = (byte[]) m.invoke(tts, 1.0f, 1.0f, customTxt);
+                byte[] raw = (byte[]) m.invoke(tts, 1.0f, 1.0f, customTxt);
+                byte[] wav = CloudAiTtsEngine.ensureWavForPreview(this, raw);
                 playWavBytes(wav);
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     btn.setEnabled(true);
                     btn.setText("试听");
                 });
             } catch (Throwable t) {
                 Throwable cause = t.getCause() != null ? t.getCause() : t;
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     btn.setEnabled(true);
                     btn.setText("试听");
                     Toast.makeText(this, "试听失败：" + cause.getMessage(), Toast.LENGTH_LONG).show();
@@ -850,6 +853,7 @@ public class CloudEngineActivity extends Activity {
                         .setNeutralButton("关闭", null)
                         .setNegativeButton("删除此版本", (d, w) -> {
                             deleteEngineViaReflection(chosen);
+                            CloudTtsConfig.invalidateRuntimeEngineCache();
                             reloadContent();
                         })
                         .show();
@@ -1009,6 +1013,7 @@ public class CloudEngineActivity extends Activity {
                     "确定要删除「" + (!TextUtils.isEmpty(e.name) ? e.name : e.code) + "」及其关联音色吗？",
                     () -> {
                         deleteEngineViaReflection(e);
+                        CloudTtsConfig.invalidateRuntimeEngineCache();
                         reloadContent();
                     }));
             LinearLayout.LayoutParams delLp = new LinearLayout.LayoutParams(

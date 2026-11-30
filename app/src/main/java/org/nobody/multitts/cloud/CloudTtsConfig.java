@@ -139,4 +139,15 @@ public class CloudTtsConfig {
             return "{}";
         }
     }
+
+    public static void invalidateRuntimeEngineCache() {
+        try {
+            Class<?> qClass = Class.forName("R6.q");
+            java.lang.reflect.Field f = qClass.getField("d");
+            Object cache = f.get(null);
+            if (cache != null) {
+                cache.getClass().getMethod("invalidateAll").invoke(cache);
+            }
+        } catch (Throwable ignored) {}
+    }
 }
