@@ -50,6 +50,10 @@ public class AddCloudEngineBottomSheet {
     private static WeakReference<Button> activePickAudioBtnRef = new WeakReference<>(null);
     private static WeakReference<Button> activeClearAudioBtnRef = new WeakReference<>(null);
     private static WeakReference<TextView> activeStatusTvRef = new WeakReference<>(null);
+    private static WeakReference<EditText> activeAliVoiceEditRef = new WeakReference<>(null);
+    private static WeakReference<EditText> activeAliNameEditRef = new WeakReference<>(null);
+    private static WeakReference<CloudTtsConfig> activeAliCfgRef = new WeakReference<>(null);
+    public static final int REQ_PICK_ALI_CLONE_AUDIO = 9528;
 
     public interface OnSavedListener {
         void onSaved(Engine engine);
@@ -59,6 +63,51 @@ public class AddCloudEngineBottomSheet {
     }
 
     public static void handleActivityResult(Activity activity, int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_PICK_ALI_CLONE_AUDIO && resultCode == Activity.RESULT_OK && data != null) {
+            Uri aliUri = data.getData();
+            CloudTtsConfig aliCfg = activeAliCfgRef.get();
+            EditText aliVoiceEdit = activeAliVoiceEditRef.get();
+            EditText aliNameEdit = activeAliNameEditRef.get();
+            if (aliUri != null && aliCfg != null && aliVoiceEdit != null) {
+                try {
+                    String fName = queryDisplayName(activity, aliUri);
+                    String mime = resolveAudioMime(activity, aliUri, fName);
+                    byte[] bytes;
+                    try (InputStream is = activity.getContentResolver().openInputStream(aliUri);
+                         ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = is.read(buf)) != -1) {
+                            bos.write(buf, 0, n);
+                            if (bos.size() > 1_200_000) {
+                                throw new IllegalStateException("音频过大，请选择 3~15 秒清晰人声");
+                            }
+                        }
+                        bytes = bos.toByteArray();
+                    }
+                    String dataUrl = "data:" + mime + ";base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
+                    String baseName = fName.contains(".") ? fName.substring(0, fName.lastIndexOf('.')) : fName;
+                    Toast.makeText(activity, "正在上传音频到阿里云百炼复刻音色...", Toast.LENGTH_SHORT).show();
+                    new Thread(() -> {
+                        try {
+                            String enrolledId = CloudAiTtsEngine.enrollAlibabaVoice(aliCfg, dataUrl, baseName);
+                            activity.runOnUiThread(() -> {
+                                aliVoiceEdit.setText(enrolledId);
+                                if (aliNameEdit != null && TextUtils.isEmpty(aliNameEdit.getText().toString().trim())) {
+                                    aliNameEdit.setText(baseName);
+                                }
+                                Toast.makeText(activity, "阿里云复刻成功！Voice ID 已自动填入", Toast.LENGTH_LONG).show();
+                            });
+                        } catch (Throwable t) {
+                            activity.runOnUiThread(() -> Toast.makeText(activity, "阿里云复刻失败：" + t.getMessage(), Toast.LENGTH_LONG).show());
+                        }
+                    }).start();
+                } catch (Throwable t) {
+                    Toast.makeText(activity, "读取音频失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+                }
+            }
+            return;
+        }
         if (requestCode != REQ_PICK_MIMO_AUDIO || resultCode != Activity.RESULT_OK || data == null) {
             return;
         }
@@ -246,7 +295,7 @@ public class AddCloudEngineBottomSheet {
             case AZURE:
                 return new String[] { "neural", "hd", "multilingual" };
             case ALIBABA:
-                return new String[] { "qwen3-tts-flash", "qwen3-tts-instruct-flash", "qwen-audio-3.1-tts-flash", "qwen-audio-3.1-tts-plus" };
+                return new String[] { "qwen3-tts-flash", "qwen3-tts-instruct-flash", "qwen3-tts-vc-flash", "qwen3-tts-vd-flash", "qwen-audio-3.1-tts-flash", "qwen-audio-3.1-tts-plus" };
             case POLLY:
                 return new String[] { "neural", "generative", "long-form", "standard" };
             case VOLCENGINE:
@@ -386,6 +435,23 @@ public class AddCloudEngineBottomSheet {
 
         EditText instructionsEdit = addInput(activity, root, "音色描述 / 情感指令（可选，MiMo 音色设计必填）", config.instructions, false);
         View instructionsWrap = (View) instructionsEdit.getParent();
+
+        LinearLayout perfRow = new LinearLayout(activity);
+        perfRow.setOrientation(LinearLayout.HORIZONTAL);
+        EditText concEdit = addInput(activity, perfRow, "并发数 (1~8)", String.valueOf(Math.max(1, Math.min(8, config.maxConcurrency))), false);
+        concEdit.setInputType(InputType.TYPE_CLASS_NUMBER);
+        View concWrap = (View) concEdit.getParent();
+        EditText timeoutEdit = addInput(activity, perfRow, "超时 (秒, 10~180)", String.valueOf(Math.max(10, Math.min(180, config.timeoutSeconds))), false);
+        timeoutEdit.setInputType(InputType.TYPE_CLASS_NUMBER);
+        View timeoutWrap = (View) timeoutEdit.getParent();
+        perfRow.removeView(concWrap);
+        perfRow.removeView(timeoutWrap);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cLp.rightMargin = dp(activity, 8);
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        perfRow.addView(concWrap, cLp);
+        perfRow.addView(timeoutWrap, tLp);
+        root.addView(perfRow, lpMarginTop(activity, 4));
 
         Button pickAudioBtn = makePillButton(activity,
                 !TextUtils.isEmpty(config.referenceAudioBase64)
@@ -546,6 +612,12 @@ public class AddCloudEngineBottomSheet {
 
         testBtn.setOnClickListener(v -> {
             sync(config, nameEdit, urlEdit, keyEdit, secretKeyEdit, appIdEdit, regionEdit, modelEdit, voiceEdit, instructionsEdit);
+            try {
+                config.maxConcurrency = Math.max(1, Math.min(8, Integer.parseInt(concEdit.getText().toString().trim())));
+            } catch (Throwable ignored) {}
+            try {
+                config.timeoutSeconds = Math.max(10, Math.min(180, Integer.parseInt(timeoutEdit.getText().toString().trim())));
+            } catch (Throwable ignored) {}
             statusTv.setVisibility(View.VISIBLE);
             statusTv.setTextColor(Color.parseColor("#5C6057"));
             statusTv.setText("正在测试连接...");
@@ -564,6 +636,12 @@ public class AddCloudEngineBottomSheet {
 
         saveBtn.setOnClickListener(v -> {
             sync(config, nameEdit, urlEdit, keyEdit, secretKeyEdit, appIdEdit, regionEdit, modelEdit, voiceEdit, instructionsEdit);
+            try {
+                config.maxConcurrency = Math.max(1, Math.min(8, Integer.parseInt(concEdit.getText().toString().trim())));
+            } catch (Throwable ignored) {}
+            try {
+                config.timeoutSeconds = Math.max(10, Math.min(180, Integer.parseInt(timeoutEdit.getText().toString().trim())));
+            } catch (Throwable ignored) {}
             boolean isEdit = existing != null && !TextUtils.isEmpty(existing.code);
             Engine target = isEdit ? existing : new Engine();
             if (TextUtils.isEmpty(target.code)) {
@@ -1018,6 +1096,20 @@ public class AddCloudEngineBottomSheet {
                 cloneStatusTv.setText("已清除参考音频，请重新选择");
             });
         } else {
+            if (cfg.providerType == CloudTtsProviderType.ALIBABA) {
+                Button aliEnrollBtn = makePillButton(activity, "上传音频一键复刻阿里云音色 (qwen3-tts-vc)", "#DCE6CF", "#2A3B17");
+                root.addView(aliEnrollBtn, lpMarginTop(activity, 8));
+                aliEnrollBtn.setOnClickListener(v -> {
+                    activeAliCfgRef = new WeakReference<>(cfg);
+                    activeAliVoiceEditRef = new WeakReference<>(spVoiceEdit);
+                    activeAliNameEditRef = new WeakReference<>(spNameEdit);
+                    Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.setType("audio/*");
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/mpeg", "audio/wav", "audio/x-wav", "audio/mp3"});
+                    activity.startActivityForResult(intent, REQ_PICK_ALI_CLONE_AUDIO);
+                });
+            }
             String[] presets = isDesign ? new String[0] : presetVoicesFor(cfg.providerType);
             if (presets.length > 0) {
                 Button quickBtn = makePillButton(activity, "快捷选择预设音色", "#EAECE4", "#2A3B17");

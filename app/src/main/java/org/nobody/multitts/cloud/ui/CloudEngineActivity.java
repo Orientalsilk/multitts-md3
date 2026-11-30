@@ -100,7 +100,20 @@ public class CloudEngineActivity extends Activity {
         title.setTextSize(20);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(cTextPrimary());
-        topBar.addView(title);
+        topBar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView moreBtn = new TextView(this);
+        moreBtn.setText("⋮");
+        moreBtn.setTextSize(20);
+        moreBtn.setGravity(Gravity.CENTER);
+        moreBtn.setTextColor(cTextPrimary());
+        GradientDrawable moreBg = new GradientDrawable();
+        moreBg.setShape(GradientDrawable.OVAL);
+        moreBg.setColor(cCard());
+        moreBtn.setBackground(moreBg);
+        moreBtn.setOnClickListener(v -> showBackupMenu(moreBtn));
+        topBar.addView(moreBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
+
         main.addView(topBar);
 
         // Segmented Pill Tab Bar
@@ -253,6 +266,132 @@ public class CloudEngineActivity extends Activity {
                     runOnUiThread(this::reloadContent);
                 }
             } catch (Throwable ignored) {}
+        }).start();
+    }
+
+    private void showBackupMenu(View anchor) {
+        PopupMenu pm = new PopupMenu(this, anchor);
+        pm.getMenu().add(0, 0, 0, "复制云端配置备份到剪贴板");
+        pm.getMenu().add(0, 1, 1, "从剪贴板恢复云端配置");
+        pm.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == 0) {
+                exportCloudBackupToClipboard();
+            } else {
+                importCloudBackupFromClipboard();
+            }
+            return true;
+        });
+        pm.show();
+    }
+
+    private void exportCloudBackupToClipboard() {
+        new Thread(() -> {
+            try {
+                org.json.JSONArray arr = new org.json.JSONArray();
+                List<Engine> all = loadEnginesViaReflection();
+                for (Engine e : all) {
+                    if (!CloudTtsProviderType.isCloudType(e.type)) continue;
+                    org.json.JSONObject eo = new org.json.JSONObject();
+                    eo.put("code", e.code);
+                    eo.put("name", e.name);
+                    eo.put("type", e.type);
+                    eo.put("url", e.url);
+                    eo.put("param", e.param);
+                    org.json.JSONArray sps = new org.json.JSONArray();
+                    for (Speaker sp : loadSpeakersForGroupViaReflection(e.code)) {
+                        org.json.JSONObject so = new org.json.JSONObject();
+                        so.put("id", sp.id);
+                        so.put("code", sp.code);
+                        so.put("name", sp.name);
+                        so.put("param", sp.param);
+                        so.put("locale", sp.locale);
+                        sps.put(so);
+                    }
+                    eo.put("speakers", sps);
+                    arr.put(eo);
+                }
+                final String out = arr.toString(2);
+                runOnUiThread(() -> {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("MultiTTS_Cloud_Backup", out));
+                    }
+                    Toast.makeText(this, "已复制 " + arr.length() + " 个云引擎配置到剪贴板", Toast.LENGTH_LONG).show();
+                });
+            } catch (Throwable t) {
+                runOnUiThread(() -> Toast.makeText(this, "导出失败：" + t.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        }).start();
+    }
+
+    private void importCloudBackupFromClipboard() {
+        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm == null || !cm.hasPrimaryClip() || cm.getPrimaryClip().getItemCount() == 0) {
+            Toast.makeText(this, "剪贴板为空", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+        final String raw = cs != null ? cs.toString().trim() : "";
+        if (!raw.startsWith("[")) {
+            Toast.makeText(this, "剪贴板内容不是有效的云配置 JSON", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new Thread(() -> {
+            try {
+                org.json.JSONArray arr = new org.json.JSONArray(raw);
+                Class<?> helper = Class.forName("K6.d");
+                Class<?> qc = Class.forName("Q6.c");
+                int imported = 0;
+                for (int i = 0; i < arr.length(); i++) {
+                    org.json.JSONObject eo = arr.getJSONObject(i);
+                    Engine e = new Engine();
+                    e.code = eo.optString("code");
+                    e.name = eo.optString("name");
+                    e.type = eo.optString("type");
+                    e.url = eo.optString("url");
+                    e.param = eo.optString("param");
+                    e.header = "";
+                    e.note = "";
+                    if (TextUtils.isEmpty(e.code) || !CloudTtsProviderType.isCloudType(e.type)) continue;
+                    helper.getMethod("l", Engine.class).invoke(null, e);
+                    org.json.JSONArray sps = eo.optJSONArray("speakers");
+                    if (sps != null && sps.length() > 0) {
+                        List<Speaker> spList = new ArrayList<>();
+                        for (int j = 0; j < sps.length(); j++) {
+                            org.json.JSONObject so = sps.getJSONObject(j);
+                            Speaker sp = new Speaker();
+                            sp.group = e.code;
+                            sp.id = so.optString("id");
+                            sp.code = so.optString("code");
+                            sp.name = so.optString("name");
+                            sp.param = so.optString("param");
+                            sp.locale = so.optString("locale", "zh-CN");
+                            sp.desc = "";
+                            sp.note = "";
+                            sp.extendUI = "";
+                            sp.avatar = "";
+                            sp.sampleRate = 24000;
+                            sp.type = 1;
+                            sp.speed = 1.0f;
+                            sp.pitch = 1.0f;
+                            sp.volume = 1.0f;
+                            spList.add(sp);
+                        }
+                        qc.getMethod("a0", String.class, List.class).invoke(null, e.code, spList);
+                    }
+                    imported++;
+                }
+                qc.getMethod("Z").invoke(null);
+                try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
+                try { Class.forName("R6.i").getMethod("e").invoke(null); } catch (Throwable ignored) {}
+                final int count = imported;
+                runOnUiThread(() -> {
+                    Toast.makeText(this, "已恢复 " + count + " 个云引擎配置", Toast.LENGTH_LONG).show();
+                    reloadContent();
+                });
+            } catch (Throwable t) {
+                runOnUiThread(() -> Toast.makeText(this, "恢复失败：" + t.getMessage(), Toast.LENGTH_LONG).show());
+            }
         }).start();
     }
 

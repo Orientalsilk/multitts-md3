@@ -111,6 +111,40 @@ public class CloudAiTtsEngine implements h {
         String engineKey = engine != null && !TextUtils.isEmpty(engine.code)
                 ? engine.code
                 : config.providerType.engineType;
+        java.util.List<String> chunks = splitLongTextForConcurrency(text, 90);
+        if (chunks.size() > 1) {
+            java.util.List<java.util.concurrent.Future<byte[]>> futures = new java.util.ArrayList<>(chunks.size());
+            try {
+                invokeCallbackStart(callback);
+                for (final String chunk : chunks) {
+                    futures.add(SynthesisLimiter.submitPreSynthesis(engineKey, config.maxConcurrency, () -> {
+                        if (cancelled) return new byte[0];
+                        return synthesizeInternal(speed, pitch, chunk);
+                    }));
+                }
+                for (int i = 0; i < futures.size(); i++) {
+                    if (cancelled) {
+                        for (int j = i; j < futures.size(); j++) futures.get(j).cancel(true);
+                        return;
+                    }
+                    byte[] audioBytes = futures.get(i).get();
+                    if (cancelled) return;
+                    if (audioBytes != null && audioBytes.length > 0) {
+                        deliverAudioChunk(callback, audioBytes, i == futures.size() - 1);
+                    } else if (i == futures.size() - 1) {
+                        finishAudioCallback(callback);
+                    }
+                }
+            } catch (Exception e) {
+                for (java.util.concurrent.Future<byte[]> fut : futures) fut.cancel(true);
+                if (!cancelled) {
+                    Throwable cause = e.getCause() != null ? e.getCause() : e;
+                    invokeCallbackError(callback, cause.getMessage() != null ? cause.getMessage() : "Cloud TTS Error");
+                }
+            }
+            return;
+        }
+
         boolean acquired = false;
         try {
             SynthesisLimiter.acquire(engineKey, config.maxConcurrency);
@@ -137,6 +171,77 @@ public class CloudAiTtsEngine implements h {
                 SynthesisLimiter.release(engineKey);
             }
         }
+    }
+
+    private static java.util.List<String> splitLongTextForConcurrency(String text, int maxChunkLen) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (TextUtils.isEmpty(text)) return out;
+        String trimmed = text.trim();
+        if (trimmed.length() <= maxChunkLen + 25) {
+            out.add(trimmed);
+            return out;
+        }
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < trimmed.length(); i++) {
+            char ch = trimmed.charAt(i);
+            cur.append(ch);
+            boolean isHardBreak = (ch == '。' || ch == '！' || ch == '？' || ch == '\n' || ch == '；' || ch == '!' || ch == '?');
+            boolean isSoftBreak = (ch == '，' || ch == ',' || ch == '、');
+            if ((isHardBreak && cur.length() >= 30) || (isSoftBreak && cur.length() >= maxChunkLen) || cur.length() >= maxChunkLen + 40) {
+                String seg = cur.toString().trim();
+                if (!seg.isEmpty()) out.add(seg);
+                cur.setLength(0);
+            }
+        }
+        if (cur.length() > 0) {
+            String tail = cur.toString().trim();
+            if (!tail.isEmpty()) {
+                if (!out.isEmpty() && tail.length() < 12) {
+                    int last = out.size() - 1;
+                    out.set(last, out.get(last) + tail);
+                } else {
+                    out.add(tail);
+                }
+            }
+        }
+        if (out.isEmpty()) out.add(trimmed);
+        return out;
+    }
+
+    public static String enrollAlibabaVoice(CloudTtsConfig cfg, String dataUrl, String preferredName) throws Exception {
+        String base = cleanBaseUrl(cfg.effectiveBaseUrl());
+        String url = base.endsWith("/customization") ? base : base + "/services/audio/tts/customization";
+        String targetModel = !TextUtils.isEmpty(cfg.model) && cfg.model.contains("vc")
+                ? cfg.model.trim() : "qwen3-tts-vc-flash";
+        String safeName = !TextUtils.isEmpty(preferredName)
+                ? preferredName.replaceAll("[^a-zA-Z0-9_]", "")
+                : "";
+        if (TextUtils.isEmpty(safeName)) {
+            safeName = "mtts_" + UUID.randomUUID().toString().substring(0, 6);
+        }
+        JSONObject input = new JSONObject()
+                .put("action", "create")
+                .put("target_model", targetModel)
+                .put("preferred_name", safeName)
+                .put("audio", new JSONObject().put("data", dataUrl));
+        JSONObject body = new JSONObject()
+                .put("model", "qwen-voice-enrollment")
+                .put("input", input);
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Authorization", "Bearer " + cfg.apiKey);
+        headers.put("Content-Type", "application/json; charset=utf-8");
+
+        CloudAiTtsEngine helper = new CloudAiTtsEngine(null, new Engine(), null);
+        String respStr = new String(
+                helper.executeBytes("POST", url, headers, body.toString().getBytes(StandardCharsets.UTF_8)),
+                StandardCharsets.UTF_8);
+        JSONObject resp = new JSONObject(respStr);
+        JSONObject output = resp.optJSONObject("output");
+        String voiceId = output != null ? output.optString("voice", "") : "";
+        if (TextUtils.isEmpty(voiceId)) {
+            throw new IOException("阿里云音色复刻未返回 voice ID：" + respStr);
+        }
+        return voiceId;
     }
 
     public static String testConnection(CloudTtsConfig testConfig) {
@@ -709,8 +814,9 @@ public class CloudAiTtsEngine implements h {
     private HttpURLConnection openConnection(String method, String urlStr) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod(method);
-        conn.setConnectTimeout(20000);
-        conn.setReadTimeout(120000);
+        int readMs = Math.max(10, Math.min(180, config != null ? config.timeoutSeconds : 60)) * 1000;
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(readMs);
         if ("POST".equals(method)) {
             conn.setDoOutput(true);
         }
@@ -718,28 +824,52 @@ public class CloudAiTtsEngine implements h {
     }
 
     private byte[] executeBytes(String method, String urlStr, Map<String, String> headers, byte[] body) throws IOException {
-        HttpURLConnection conn = openConnection(method, urlStr);
-        for (Map.Entry<String, String> e : headers.entrySet()) {
-            conn.setRequestProperty(e.getKey(), e.getValue());
-        }
-        activeConn.set(conn);
-        try {
-            if (body != null) {
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(body);
+        IOException lastErr = null;
+        int maxAttempts = 3;
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
+            if (cancelled) {
+                throw new IOException("Cancelled");
+            }
+            HttpURLConnection conn = openConnection(method, urlStr);
+            for (Map.Entry<String, String> e : headers.entrySet()) {
+                conn.setRequestProperty(e.getKey(), e.getValue());
+            }
+            activeConn.set(conn);
+            try {
+                if (body != null) {
+                    try (OutputStream os = conn.getOutputStream()) {
+                        os.write(body);
+                    }
                 }
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    try (InputStream is = conn.getInputStream()) {
+                        return readAllBytes(is);
+                    }
+                }
+                String errBody = readError(conn);
+                lastErr = new IOException("HTTP " + code + ": " + errBody);
+                boolean retryable = (code == 429 || code == 502 || code == 503 || code == 504);
+                if (!retryable || attempt == maxAttempts - 1) {
+                    throw lastErr;
+                }
+            } catch (java.net.SocketTimeoutException ste) {
+                lastErr = ste;
+                if (attempt == maxAttempts - 1) {
+                    throw ste;
+                }
+            } finally {
+                activeConn.compareAndSet(conn, null);
+                conn.disconnect();
             }
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) {
-                throw new IOException("HTTP " + code + ": " + readError(conn));
+            try {
+                Thread.sleep(attempt == 0 ? 450L : 1100L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted", ie);
             }
-            try (InputStream is = conn.getInputStream()) {
-                return readAllBytes(is);
-            }
-        } finally {
-            activeConn.compareAndSet(conn, null);
-            conn.disconnect();
         }
+        throw lastErr != null ? lastErr : new IOException("Request failed");
     }
 
     private static byte[] readAllBytes(InputStream is) throws IOException {
@@ -818,7 +948,20 @@ public class CloudAiTtsEngine implements h {
     }
 
     private void deliverAudio(g callback, byte[] wavOrPcm) {
+        deliverAudioChunk(callback, wavOrPcm, true);
+    }
+
+    private void finishAudioCallback(g callback) {
+        if (callback == null) return;
+        try {
+            Method finishMethod = callback.getClass().getMethod("t");
+            finishMethod.invoke(callback);
+        } catch (Throwable ignored) {}
+    }
+
+    private void deliverAudioChunk(g callback, byte[] wavOrPcm, boolean finishStream) {
         if (callback == null || wavOrPcm == null || wavOrPcm.length == 0) {
+            if (finishStream) finishAudioCallback(callback);
             return;
         }
         byte[] pcm = wavOrPcm;
@@ -874,8 +1017,10 @@ public class CloudAiTtsEngine implements h {
         try {
             Method writeMethod = callback.getClass().getMethod("w", int.class, byte[].class);
             writeMethod.invoke(callback, pcm.length, pcm);
-            Method finishMethod = callback.getClass().getMethod("t");
-            finishMethod.invoke(callback);
+            if (finishStream) {
+                Method finishMethod = callback.getClass().getMethod("t");
+                finishMethod.invoke(callback);
+            }
         } catch (Throwable t) {
             invokeCallbackError(callback, "Audio delivery failed: " + t.getMessage());
         }
