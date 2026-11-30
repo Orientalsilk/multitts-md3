@@ -621,61 +621,66 @@ public class CloudAiTtsEngine implements h {
                 .put("audio", new JSONObject().put("format", "pcm16").put("voice", resolveVoice(CloudTtsProviderType.MIMO)))
                 .put("stream", true);
 
-        HttpURLConnection conn = openConnection("POST", url);
-        conn.setRequestProperty("api-key", config.apiKey);
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-        activeConns.add(conn);
-
         ByteArrayOutputStream pcmOut = new ByteArrayOutputStream();
-        try {
-            byte[] payloadBytes = body.toString().getBytes(StandardCharsets.UTF_8);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payloadBytes);
-            }
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) {
-                throw new IOException("HTTP " + code + ": " + readError(conn));
-            }
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null && !cancelled) {
-                    if (!line.startsWith("data:")) {
-                        continue;
-                    }
-                    String payload = line.substring(5).trim();
-                    if (payload.isEmpty() || "[DONE]".equals(payload)) {
-                        if ("[DONE]".equals(payload)) {
-                            break;
+        byte[] payloadBytes = body.toString().getBytes(StandardCharsets.UTF_8);
+        IOException lastSseErr = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (cancelled) throw new IOException("Cancelled");
+            pcmOut.reset();
+            HttpURLConnection conn = openConnection("POST", url);
+            conn.setRequestProperty("api-key", config.apiKey);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            activeConns.add(conn);
+            try {
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(payloadBytes);
+                }
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    long retryAfterMs = parseRetryAfterMs(conn, code);
+                    IOException err = new IOException("HTTP " + code + ": " + readError(conn));
+                    boolean retryable = (code == 429 || code == 502 || code == 503 || code == 504);
+                    if (!retryable || attempt == 2) throw err;
+                    lastSseErr = err;
+                    sleepQuietly(retryAfterMs > 0 ? retryAfterMs : (attempt == 0 ? 450L : 1100L));
+                    continue;
+                }
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null && !cancelled) {
+                        if (!line.startsWith("data:")) continue;
+                        String payload = line.substring(5).trim();
+                        if (payload.isEmpty() || "[DONE]".equals(payload)) {
+                            if ("[DONE]".equals(payload)) break;
+                            continue;
                         }
-                        continue;
-                    }
-                    JSONObject chunk = new JSONObject(payload);
-                    JSONArray choices = chunk.optJSONArray("choices");
-                    if (choices == null || choices.length() == 0) {
-                        continue;
-                    }
-                    JSONObject first = choices.getJSONObject(0);
-                    JSONObject delta = first.optJSONObject("delta");
-                    if (delta == null) {
-                        delta = first.optJSONObject("message");
-                    }
-                    if (delta == null) {
-                        continue;
-                    }
-                    JSONObject audioObj = delta.optJSONObject("audio");
-                    if (audioObj != null && audioObj.has("data") && !audioObj.isNull("data")) {
-                        String b64 = audioObj.optString("data", "");
-                        if (!b64.isEmpty()) {
-                            pcmOut.write(Base64.decode(b64, Base64.DEFAULT));
+                        JSONObject chunk = new JSONObject(payload);
+                        JSONArray choices = chunk.optJSONArray("choices");
+                        if (choices == null || choices.length() == 0) continue;
+                        JSONObject first = choices.getJSONObject(0);
+                        JSONObject delta = first.optJSONObject("delta");
+                        if (delta == null) delta = first.optJSONObject("message");
+                        if (delta == null) continue;
+                        JSONObject audioObj = delta.optJSONObject("audio");
+                        if (audioObj != null && audioObj.has("data") && !audioObj.isNull("data")) {
+                            String b64 = audioObj.optString("data", "");
+                            if (!b64.isEmpty()) pcmOut.write(Base64.decode(b64, Base64.DEFAULT));
                         }
                     }
                 }
+                lastSseErr = null;
+                break;
+            } catch (java.net.SocketTimeoutException ste) {
+                lastSseErr = ste;
+                if (attempt == 2) throw ste;
+                sleepQuietly(attempt == 0 ? 450L : 1100L);
+            } finally {
+                activeConns.remove(conn);
+                conn.disconnect();
             }
-        } finally {
-            activeConns.remove(conn);
-            conn.disconnect();
         }
+        if (lastSseErr != null && pcmOut.size() == 0) throw lastSseErr;
         if (pcmOut.size() == 0) {
             throw new IOException("MiMo TTS 没有返回音频数据");
         }
@@ -961,6 +966,26 @@ public class CloudAiTtsEngine implements h {
             conn.setDoOutput(true);
         }
         return conn;
+    }
+
+    private static long parseRetryAfterMs(HttpURLConnection conn, int code) {
+        if (code != 429 || conn == null) return 0L;
+        try {
+            String ra = conn.getHeaderField("Retry-After");
+            if (!TextUtils.isEmpty(ra)) {
+                return Math.min(5000L, Long.parseLong(ra.trim()) * 1000L);
+            }
+        } catch (Throwable ignored) {}
+        return 0L;
+    }
+
+    private static void sleepQuietly(long ms) throws IOException {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted", ie);
+        }
     }
 
     private byte[] executeBytes(String method, String urlStr, Map<String, String> headers, byte[] body) throws IOException {
