@@ -365,8 +365,13 @@ public class CloudAiTtsEngine implements h {
             File dir = new File(ctx.getCacheDir(), "cloud_tts_cache");
             if (!dir.exists()) dir.mkdirs();
             File f = new File(dir, key + ".bin");
-            try (FileOutputStream fos = new FileOutputStream(f)) {
+            File tmp = new File(dir, key + ".tmp." + Thread.currentThread().getId());
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
                 fos.write(data);
+                fos.getFD().sync();
+            }
+            if (!tmp.renameTo(f)) {
+                tmp.delete();
             }
             File[] files = dir.listFiles();
             if (files != null && files.length > 120) {
