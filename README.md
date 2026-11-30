@@ -4,7 +4,7 @@
 
 ### 1. 界面与版本升级（Material Design 3）
 - **版本升级**：版本号升级至 `v1.8.4 (85)`。
-- **MD3 主题重构**：重写引擎管理页（`CloudEngineActivity`）与配置弹窗（`AddCloudEngineBottomSheet`），采用 Sage 鼠尾草绿 MD3 配色，完整适配日间 / 深色模式与状态栏/导航栏沉浸着色。
+- **MD3 主题重构**：重写引擎管理页（`CloudEngineActivity`）与配置弹窗（`AddCloudEngineBottomSheet`），采用 Sage 鼠尾草绿 MD3 配色。
 - **三分组与便捷工具**：引擎页划分为「云端 AI TTS / HTTP 协议 TTS（按版本分组）/ 内置离线引擎（只读）」；菜单支持**自定义试听文本、运行统计与磁盘缓存清理、孤立克隆音频清理、剪贴板 JSON 备份恢复**。
 
 ### 2. 离线引擎与原生库（`.so`）增强
