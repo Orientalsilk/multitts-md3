@@ -160,10 +160,6 @@ public class CloudTtsConfig {
 
             for (Engine e : saved) {
                 if (e == null || TextUtils.isEmpty(e.code)) continue;
-                try {
-                    lMethod.invoke(null, e);
-                } catch (Throwable ignored) {}
-                // Check if actually in DB; if K6.d.l (update mode) updated 0 rows after wipe, insert via B6.f mode 1
                 boolean exists = false;
                 try {
                     Object db = helper.getMethod("a").invoke(null);
@@ -179,10 +175,16 @@ public class CloudTtsConfig {
                         try { db.getClass().getMethod("close").invoke(db); } catch (Throwable ignored) {}
                     }
                 } catch (Throwable ignored) {}
+                if (exists) {
+                    try {
+                        lMethod.invoke(null, e);
+                    } catch (Throwable ignored) {}
+                }
             }
             try {
                 helper.getMethod("k").invoke(null);
             } catch (Throwable ignored) {}
+            invalidateRuntimeEngineCache();
         } catch (Throwable ignored) {}
     }
 

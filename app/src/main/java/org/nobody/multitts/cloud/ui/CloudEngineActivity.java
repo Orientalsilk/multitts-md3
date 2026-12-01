@@ -441,7 +441,7 @@ public class CloudEngineActivity extends Activity {
                     e.header = eo.optString("header", "");
                     e.note = eo.optString("note", "");
                     if (TextUtils.isEmpty(e.code) || (!CloudTtsProviderType.isCloudType(e.type) && !isHttpEngine(e))) continue;
-                    helper.getMethod("l", Engine.class).invoke(null, e);
+                    CloudTtsConfig.restoreEngines(java.util.Collections.singletonList(e));
                     org.json.JSONArray sps = eo.optJSONArray("speakers");
                     if (sps != null && sps.length() > 0) {
                         List<Speaker> spList = new ArrayList<>();
@@ -812,19 +812,16 @@ public class CloudEngineActivity extends Activity {
             CloudTtsConfig cfg = CloudTtsConfig.fromEngine(engine);
             raw = cfg.effectiveBaseUrl();
         }
-        int commaIdx = raw.indexOf(",={");
-        if (commaIdx > 0) raw = raw.substring(0, commaIdx).trim();
-        try {
-            java.net.URI uri = new java.net.URI(raw);
-            if (!TextUtils.isEmpty(uri.getScheme()) && !TextUtils.isEmpty(uri.getAuthority())) {
-                String origin = uri.getScheme() + "://" + uri.getAuthority();
-                String path = uri.getPath() != null ? uri.getPath() : "";
-                if (path.contains("/v1/")) {
-                    return origin + "/v1/voices";
-                }
-                return origin + "/api/voices";
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(https?://[^/\\s\"'`,]+)")
+                .matcher(raw);
+        if (m.find()) {
+            String origin = m.group(1);
+            if (raw.contains("/v1/")) {
+                return origin + "/v1/voices";
             }
-        } catch (Throwable ignored) {}
+            return origin + "/api/voices";
+        }
         return raw;
     }
 
@@ -877,6 +874,9 @@ public class CloudEngineActivity extends Activity {
                     conn.disconnect();
                 }
 
+                if (!jsonStr.startsWith("{") && !jsonStr.startsWith("[")) {
+                    throw new IllegalStateException("接口返回的不是 JSON，请确认音色列表地址（如 /api/voices）");
+                }
                 final List<String> codes = new ArrayList<>();
                 final List<String> names = new ArrayList<>();
                 final List<Integer> genders = new ArrayList<>();
@@ -1012,6 +1012,7 @@ public class CloudEngineActivity extends Activity {
                             list.add(sp);
                             added++;
                         }
+                        CloudTtsConfig.restoreEngines(java.util.Collections.singletonList(engine));
                         qc.getMethod("a0", String.class, List.class).invoke(null, engine.code, list);
                         try { qc.getMethod("Z").invoke(null); } catch (Throwable ignored) {}
                         try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
