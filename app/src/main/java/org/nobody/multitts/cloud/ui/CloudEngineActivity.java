@@ -1070,6 +1070,12 @@ public class CloudEngineActivity extends Activity {
                             list.add(sp);
                             added++;
                         }
+                        if (isHttpEngine(engine) && !TextUtils.isEmpty(engine.url)
+                                && !engine.url.contains("<js>")
+                                && !engine.url.contains("{{voice}}")
+                                && !engine.url.contains("voice=")) {
+                            engine.url = engine.url.trim() + (engine.url.contains("?") ? "&" : "?") + "voice={{voice}}";
+                        }
                         CloudTtsConfig.restoreEngines(java.util.Collections.singletonList(engine));
                         qc.getMethod("a0", String.class, List.class).invoke(null, engine.code, list);
                         try { qc.getMethod("Z").invoke(null); } catch (Throwable ignored) {}
