@@ -148,6 +148,44 @@ public class CloudTtsConfig {
         return val;
     }
 
+    public static void restoreEngines(java.util.List<Engine> saved) {
+        if (saved == null || saved.isEmpty()) return;
+        try {
+            Class<?> helper = Class.forName("K6.d");
+            java.lang.reflect.Method lMethod = helper.getMethod("l", Engine.class);
+            Class<?> bfClass = Class.forName("B6.f");
+            Class<?> rqClass = Class.forName("r2.q");
+            Class<?> roomC = Class.forName("androidx.room.C");
+            Class<?> fnIf = Class.forName("A5.l");
+
+            for (Engine e : saved) {
+                if (e == null || TextUtils.isEmpty(e.code)) continue;
+                try {
+                    lMethod.invoke(null, e);
+                } catch (Throwable ignored) {}
+                // Check if actually in DB; if K6.d.l (update mode) updated 0 rows after wipe, insert via B6.f mode 1
+                boolean exists = false;
+                try {
+                    Object db = helper.getMethod("a").invoke(null);
+                    try {
+                        Object dao = db.getClass().getMethod("engineDao").invoke(db);
+                        Object found = dao.getClass().getMethod("e", String.class).invoke(dao, e.code);
+                        exists = (found != null);
+                        if (!exists) {
+                            Object fn = bfClass.getConstructor(dao.getClass(), Engine.class, int.class).newInstance(dao, e, 1);
+                            rqClass.getMethod("C", roomC, boolean.class, boolean.class, fnIf).invoke(null, db, false, true, fn);
+                        }
+                    } finally {
+                        try { db.getClass().getMethod("close").invoke(db); } catch (Throwable ignored) {}
+                    }
+                } catch (Throwable ignored) {}
+            }
+            try {
+                helper.getMethod("k").invoke(null);
+            } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+    }
+
     public static void invalidateRuntimeEngineCache() {
         NEEDS_MAIN_RELOAD = true;
         try {

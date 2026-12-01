@@ -406,6 +406,7 @@ public class CloudAiTtsEngine implements h {
         }
         switch (config.providerType) {
             case OPENAI:
+            case OPENAI_COMPAT:
                 return callOpenAi(speed, text);
             case GEMINI:
                 return callGemini(text);
@@ -552,15 +553,23 @@ public class CloudAiTtsEngine implements h {
         return v;
     }
 
-    // 1. OpenAiCloudTtsProvider
+    // 1. OpenAiCloudTtsProvider (supports both official OpenAI and OpenAI-compatible 3rd-party endpoints)
     private byte[] callOpenAi(float speed, String text) throws Exception {
+        boolean isCompat = (config.providerType == CloudTtsProviderType.OPENAI_COMPAT);
         String base = cleanBaseUrl(config.effectiveBaseUrl());
+        if (isCompat && TextUtils.isEmpty(base)) {
+            throw new IOException("请先填写 OpenAI 兼容协议的 Base URL（例如 http://192.168.1.9:8080/v1）");
+        }
         String url = base.endsWith("/audio/speech") ? base : base + "/audio/speech";
         float clampedSpeed = Math.max(0.25f, Math.min(4.0f, speed));
-        String voice = resolveVoice(CloudTtsProviderType.OPENAI);
+        String voice = resolveVoice(config.providerType);
+        String model = config.model != null ? config.model.trim() : "";
+        if (TextUtils.isEmpty(model) && !isCompat) {
+            model = CloudTtsProviderType.OPENAI.defaultModel;
+        }
 
         JSONObject body = new JSONObject();
-        body.put("model", config.model);
+        body.put("model", !TextUtils.isEmpty(model) ? model : "default");
         body.put("input", text);
         if (voice.startsWith("voice_")) {
             body.put("voice", new JSONObject().put("id", voice));
@@ -569,12 +578,14 @@ public class CloudAiTtsEngine implements h {
         }
         body.put("response_format", "wav");
         body.put("speed", clampedSpeed);
-        if (!config.model.startsWith("tts-1") && !TextUtils.isEmpty(config.instructions)) {
+        if (!model.startsWith("tts-1") && !TextUtils.isEmpty(config.instructions)) {
             body.put("instructions", config.instructions);
         }
 
         Map<String, String> headers = new HashMap<>();
-        headers.put("Authorization", "Bearer " + config.apiKey);
+        if (!TextUtils.isEmpty(config.apiKey)) {
+            headers.put("Authorization", "Bearer " + config.apiKey);
+        }
         headers.put("Content-Type", "application/json; charset=utf-8");
         return executeBytes("POST", url, headers, body.toString().getBytes(StandardCharsets.UTF_8));
     }

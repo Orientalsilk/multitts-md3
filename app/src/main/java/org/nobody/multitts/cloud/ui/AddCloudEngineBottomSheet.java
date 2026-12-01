@@ -217,7 +217,9 @@ public class AddCloudEngineBottomSheet {
         if (pt == null) return "";
         switch (pt) {
             case OPENAI:
-                return "官方接口 /v1/audio/speech；gpt-4o-mini-tts 支持「音色指令」，Base URL 留空即用官方地址。";
+                return "官方及中转站接口 /v1/audio/speech；gpt-4o-mini-tts 支持「音色指令」，Base URL 留空即用官方地址。";
+            case OPENAI_COMPAT:
+                return "对接 VoxCPM、CloneTTS、Kokoro、GPT-SoVITS 等 OpenAI 兼容服务端（/v1/audio/speech）；不掺入 OpenAI 预设音色，API Key 无鉴权可留空。";
             case GEMINI:
                 return "填 Google AI Studio API Key；内置 30 个官方预设音色，支持「导演指令」控制语气。";
             case MIMO:
@@ -517,7 +519,7 @@ public class AddCloudEngineBottomSheet {
         Runnable refreshDynamicViews = () -> {
             CloudTtsProviderType pt = config.providerType;
             guideTv.setText(providerGuideFor(pt));
-            urlEdit.setHint(pt.defaultBaseUrl);
+            urlEdit.setHint(pt == CloudTtsProviderType.OPENAI_COMPAT ? "必填，如 http://192.168.1.9:8080/v1" : pt.defaultBaseUrl);
             boolean isMimo = pt == CloudTtsProviderType.MIMO;
             boolean isAlibaba = pt == CloudTtsProviderType.ALIBABA;
             boolean isPolly = pt == CloudTtsProviderType.POLLY;
@@ -533,6 +535,14 @@ public class AddCloudEngineBottomSheet {
             modelSelectBtn.setVisibility(hasPresets ? View.VISIBLE : View.GONE);
             modelContainer.setVisibility((!hasPresets || customModelMode[0]) ? View.VISIBLE : View.GONE);
 
+            boolean isOaiCompat = (pt == CloudTtsProviderType.OPENAI_COMPAT);
+            if (isOaiCompat) {
+                modelEdit.setHint("如 voxcpm / kokoro（可留空）");
+                voiceEdit.setHint("填服务端音色名 / alias（可留空由服务端兜底）");
+            } else {
+                modelEdit.setHint("");
+                voiceEdit.setHint("");
+            }
             String curModel = TextUtils.isEmpty(config.model) ? pt.defaultModel : config.model.trim();
             config.model = curModel;
             if (!customModelMode[0]) {
@@ -788,7 +798,9 @@ public class AddCloudEngineBottomSheet {
         config.region = regionEdit.getText().toString().trim();
         config.instructions = instructionsEdit.getText().toString().trim();
         String m = modelEdit.getText().toString().trim();
-        if (!TextUtils.isEmpty(m)) {
+        if (config.providerType == CloudTtsProviderType.OPENAI_COMPAT) {
+            config.model = m;
+        } else if (!TextUtils.isEmpty(m)) {
             config.model = m;
         } else if (TextUtils.isEmpty(config.model)) {
             config.model = config.providerType.defaultModel;
@@ -848,6 +860,7 @@ public class AddCloudEngineBottomSheet {
                     try { db.getClass().getMethod("close").invoke(db); } catch (Throwable ignored) {}
                 }
                 if (engineExistsInDb(target.code)) {
+                    try { helper.getMethod("k").invoke(null); } catch (Throwable ignored) {}
                     CloudTtsConfig.invalidateRuntimeEngineCache();
                     return true;
                 }
@@ -1141,10 +1154,12 @@ public class AddCloudEngineBottomSheet {
         EditText spNameEdit = addInput(activity, root, "音色显示名称（如：旁白男声 / 御姐音）", initName, false);
         boolean isHttp = "http".equalsIgnoreCase(engine.type)
                 || (engine.code != null && engine.code.startsWith("http_") && !CloudTtsProviderType.isCloudType(engine.type));
+        boolean isOaiCompatSp = (cfg.providerType == CloudTtsProviderType.OPENAI_COMPAT);
         EditText spVoiceEdit = addInput(activity, root,
                 isDesign ? "音色设计描述词（如：温柔知性的年轻女声）"
                         : (isHttp ? "音色代号（如：aobing，可在 URL 中用 {{voice}} 引用）"
-                                  : "Voice ID / Fish Audio reference_id"),
+                                  : (isOaiCompatSp ? "服务端音色名 / alias（例如 aobing，留空由服务端兜底）"
+                                                   : "Voice ID / Fish Audio reference_id")),
                 initVoice, false);
         View spVoiceWrap = (View) spVoiceEdit.getParent();
         spVoiceWrap.setVisibility(isClone ? View.GONE : View.VISIBLE);

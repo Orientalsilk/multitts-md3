@@ -596,20 +596,26 @@ public class CloudEngineActivity extends Activity {
         nameTv.setEllipsize(TextUtils.TruncateAt.END);
 
         TextView subTv = new TextView(this);
-        CloudTtsConfig cfg = CloudTtsConfig.fromEngine(engine);
-        boolean isCloneCard = cfg.providerType == CloudTtsProviderType.MIMO
-                && "mimo-v2.5-tts-voiceclone".equalsIgnoreCase(cfg.model != null ? cfg.model.trim() : "");
-        String voiceInfo;
-        if (isCloneCard) {
-            String cloneLabel = !TextUtils.isEmpty(cfg.referenceAudioName)
-                    ? cfg.referenceAudioName
-                    : ((!TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code)) ? sp.code : "已配置参考音频");
-            voiceInfo = "克隆 · " + cloneLabel;
-        } else {
+        if (isHttpEngine(engine)) {
+            String httpLabel = (!TextUtils.isEmpty(engine.url) && engine.url.contains("<js>")) ? "HTTP JS" : "HTTP";
             String rawCode = !TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code) ? sp.code : sp.param;
-            voiceInfo = !TextUtils.isEmpty(rawCode) ? rawCode : cfg.model;
+            subTv.setText(httpLabel + " · " + (!TextUtils.isEmpty(rawCode) ? rawCode : sp.id));
+        } else {
+            CloudTtsConfig cfg = CloudTtsConfig.fromEngine(engine);
+            boolean isCloneCard = cfg.providerType == CloudTtsProviderType.MIMO
+                    && "mimo-v2.5-tts-voiceclone".equalsIgnoreCase(cfg.model != null ? cfg.model.trim() : "");
+            String voiceInfo;
+            if (isCloneCard) {
+                String cloneLabel = !TextUtils.isEmpty(cfg.referenceAudioName)
+                        ? cfg.referenceAudioName
+                        : ((!TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code)) ? sp.code : "已配置参考音频");
+                voiceInfo = "克隆 · " + cloneLabel;
+            } else {
+                String rawCode = !TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code) ? sp.code : sp.param;
+                voiceInfo = !TextUtils.isEmpty(rawCode) ? rawCode : cfg.model;
+            }
+            subTv.setText(cfg.model + " · " + voiceInfo);
         }
-        subTv.setText(cfg.model + " · " + voiceInfo);
         subTv.setTextSize(12);
         subTv.setTextColor(cTextSecondary());
         subTv.setSingleLine(true);
@@ -770,7 +776,8 @@ public class CloudEngineActivity extends Activity {
             for (Engine e : cloudList) {
                 CloudTtsProviderType pt = CloudTtsProviderType.fromEngineType(e.type);
                 CloudTtsConfig cfg = CloudTtsConfig.fromEngine(e);
-                String sub = (pt != null ? pt.displayName : e.type) + " · " + cfg.model;
+                String tail = !TextUtils.isEmpty(cfg.model) ? cfg.model : (!TextUtils.isEmpty(cfg.baseUrl) ? cfg.baseUrl : "OpenAI 兼容");
+                String sub = (pt != null ? pt.displayName : e.type) + " · " + tail;
                 addEngineCard(e, sub, true, true);
             }
         }
