@@ -1,27 +1,27 @@
 package org.nobody.multitts.cloud;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
+
 import R6.g;
 import R6.h;
 import android.content.Context;
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
 import android.text.TextUtils;
 import android.util.Base64;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import android.media.MediaCodec;
-import android.media.MediaExtractor;
-import android.media.MediaFormat;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -32,9 +32,9 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -69,6 +69,7 @@ public class CloudAiTtsEngine implements h {
     private boolean isCancelled(long epoch) {
         return cancelled || (epoch >= 0 && runEpoch.get() != epoch);
     }
+
     private static final ExecutorService CACHE_WRITER = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "CloudTts-CacheIO");
         t.setDaemon(true);
@@ -450,7 +451,7 @@ public class CloudAiTtsEngine implements h {
                 if (t > 0) readTimeoutMs = (int) Math.max(15000L, Math.min(120000L, t));
             } catch (Throwable ignored) {}
         }
-        String encodedText = URLEncoder.encode(text, "UTF-8").replace("+", "%20");
+        String encodedText = URLEncoder.encode(text, StandardCharsets.UTF_8.name()).replace("+", "%20");
         String voiceCode = "";
         if (speaker != null) {
             if (!TextUtils.isEmpty(speaker.code) && !speaker.code.equals(engine.code) && !speaker.code.endsWith("_default")) {
@@ -459,9 +460,7 @@ public class CloudAiTtsEngine implements h {
                 voiceCode = speaker.param;
             }
         }
-        String encodedText = URLEncoder.encode(text, StandardCharsets.UTF_8.name()).replace("+", "%20");
         String encodedVoice = URLEncoder.encode(voiceCode, StandardCharsets.UTF_8.name());
-        String encodedVoice = URLEncoder.encode(voiceCode, "UTF-8");
         float normSpeed = normalizeHttpSpeed(speed);
         String speedStr = String.format(Locale.US, "%.2f", normSpeed);
         String finalUrl = rawTpl
@@ -641,6 +640,9 @@ public class CloudAiTtsEngine implements h {
         }
         String s = raw.trim();
         int commaIdx = s.indexOf(",={");
+        if (commaIdx < 0) {
+            commaIdx = s.indexOf(",{");
+        }
         if (commaIdx > 0) {
             s = s.substring(0, commaIdx).trim();
         }
@@ -1510,7 +1512,6 @@ public class CloudAiTtsEngine implements h {
         }
     }
 
-
     private int resolveTargetSampleRate(g callback) {
         if (callback != null) {
             try {
@@ -1571,7 +1572,6 @@ public class CloudAiTtsEngine implements h {
         }
         return dst;
     }
-
 
     public static byte[] ensureWavForPreview(Context ctx, byte[] wavOrCompressed) {
         if (wavOrCompressed == null || wavOrCompressed.length == 0) {
@@ -1718,3 +1718,4 @@ public class CloudAiTtsEngine implements h {
         }
     }
 }
+```[cite: 1]
