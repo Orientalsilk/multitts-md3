@@ -288,25 +288,29 @@ public class CloudAiTtsEngine implements h {
     public static String enrollAlibabaVoice(CloudTtsConfig cfg, String dataUrl, String preferredName) throws Exception {
         String base = cleanBaseUrl(cfg.effectiveBaseUrl());
         String url = base.endsWith("/customization") ? base : base + "/services/audio/tts/customization";
-        String targetModel = !TextUtils.isEmpty(cfg.model) && cfg.model.contains("vc")
-                ? cfg.model.trim() : "qwen3-tts-vc-flash";
+        String rawModel = !TextUtils.isEmpty(cfg.model) ? cfg.model.trim() : "qwen-audio-3.1-tts-flash";
+        boolean isLegacyQwen3 = rawModel.startsWith("qwen3-tts");
+        String targetModel = isLegacyQwen3 ? "qwen-audio-3.1-tts-flash" : rawModel;
         String safeName = !TextUtils.isEmpty(preferredName)
-                ? preferredName.replaceAll("[^a-zA-Z0-9_]", "")
+                ? preferredName.replaceAll("[^a-zA-Z0-9]", "").toLowerCase(Locale.US)
                 : "";
         if (TextUtils.isEmpty(safeName)) {
-            safeName = "mtts_" + UUID.randomUUID().toString().substring(0, 6);
+            safeName = "mtts" + UUID.randomUUID().toString().substring(0, 6);
         }
-        JSONObject input = new JSONObject()
-                .put("action", "create")
-                .put("target_model", targetModel)
-                .put("preferred_name", safeName)
-                .put("audio", new JSONObject().put("data", dataUrl));
-        JSONObject body = new JSONObject()
-                .put("model", "qwen-voice-enrollment")
-                .put("input", input);
+        if (safeName.length() > 10) safeName = safeName.substring(0, 10);
+
         Map<String, String> headers = new HashMap<>();
         headers.put("Authorization", "Bearer " + cfg.apiKey);
         headers.put("Content-Type", "application/json; charset=utf-8");
+
+        JSONObject input = new JSONObject()
+                .put("action", "create_voice")
+                .put("target_model", targetModel)
+                .put("prefix", safeName)
+                .put("audio", dataUrl);
+        JSONObject body = new JSONObject()
+                .put("model", "voice-enrollment")
+                .put("input", input);
 
         CloudAiTtsEngine helper = new CloudAiTtsEngine(null, new Engine(), null);
         String respStr = new String(
@@ -314,9 +318,30 @@ public class CloudAiTtsEngine implements h {
                 StandardCharsets.UTF_8);
         JSONObject resp = new JSONObject(respStr);
         JSONObject output = resp.optJSONObject("output");
-        String voiceId = output != null ? output.optString("voice", "") : "";
+        String voiceId = output != null ? output.optString("voice_id", "") : "";
+        if (TextUtils.isEmpty(voiceId) && output != null) {
+            voiceId = output.optString("voice", "");
+        }
         if (TextUtils.isEmpty(voiceId)) {
-            throw new IOException("阿里云音色复刻未返回 voice ID：" + respStr);
+            throw new IOException("阿里云音色复刻未返回 voice_id：" + respStr);
+        }
+
+        for (int i = 0; i < 20; i++) {
+            JSONObject qBody = new JSONObject()
+                    .put("model", "voice-enrollment")
+                    .put("input", new JSONObject().put("action", "query_voice").put("voice_id", voiceId));
+            String qStr = new String(
+                    helper.executeBytes("POST", url, headers, qBody.toString().getBytes(StandardCharsets.UTF_8)),
+                    StandardCharsets.UTF_8);
+            JSONObject qOut = new JSONObject(qStr).optJSONObject("output");
+            String status = qOut != null ? qOut.optString("status", "") : "";
+            if ("OK".equalsIgnoreCase(status)) {
+                return voiceId;
+            }
+            if (!TextUtils.isEmpty(status) && !"DEPLOYING".equalsIgnoreCase(status)) {
+                throw new IOException("阿里云音色部署失败，状态：" + status);
+            }
+            sleepQuietly(1000L);
         }
         return voiceId;
     }
@@ -842,12 +867,44 @@ public class CloudAiTtsEngine implements h {
         return executeBytes("POST", url, headers, ssml.getBytes(StandardCharsets.UTF_8));
     }
 
-    // 6. AlibabaCloudTtsProvider (SSE streaming + URL fallback)
+    // 6. AlibabaCloudTtsProvider (Qwen-Audio SpeechSynthesizer + Qwen3 SSE fallback)
     private byte[] callAlibabaDashScope(String text, long epoch) throws Exception {
         String base = cleanBaseUrl(config.effectiveBaseUrl());
-        String url = base.endsWith("/generation") ? base : base + "/services/aigc/multimodal-generation/generation";
         String model = TextUtils.isEmpty(config.model) ? CloudTtsProviderType.ALIBABA.defaultModel : config.model.trim();
         String voice = resolveVoice(CloudTtsProviderType.ALIBABA);
+        if (model.startsWith("qwen-audio-") || model.startsWith("cosyvoice-")) {
+            String synthUrl = base.endsWith("/SpeechSynthesizer") ? base : base + "/services/audio/tts/SpeechSynthesizer";
+            String qwenAudioVoice = ("Cherry".equalsIgnoreCase(voice) && model.startsWith("qwen-audio-"))
+                    ? "longanhuan_v3.1"
+                    : voice;
+            JSONObject input = new JSONObject()
+                    .put("text", text)
+                    .put("voice", qwenAudioVoice)
+                    .put("format", "wav")
+                    .put("sample_rate", 24000);
+            if (!TextUtils.isEmpty(config.instructions)) {
+                input.put("instruction", config.instructions.trim());
+            }
+            JSONObject body = new JSONObject().put("model", model).put("input", input);
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Authorization", "Bearer " + config.apiKey);
+            headers.put("Content-Type", "application/json; charset=utf-8");
+            String respStr = new String(
+                    executeBytes("POST", synthUrl, headers, body.toString().getBytes(StandardCharsets.UTF_8)),
+                    StandardCharsets.UTF_8);
+            JSONObject output = new JSONObject(respStr).optJSONObject("output");
+            JSONObject audio = output != null ? output.optJSONObject("audio") : null;
+            String audioUrl = audio != null ? audio.optString("url", "") : "";
+            if (!TextUtils.isEmpty(audioUrl)) {
+                return executeBytes("GET", audioUrl, new HashMap<>(), null);
+            }
+            String b64 = audio != null ? audio.optString("data", "") : "";
+            if (!TextUtils.isEmpty(b64)) {
+                return Base64.decode(b64, Base64.DEFAULT);
+            }
+            throw new IOException("阿里云百炼未返回音频：" + respStr);
+        }
+        String url = base.endsWith("/generation") ? base : base + "/services/aigc/multimodal-generation/generation";
 
         JSONObject input = new JSONObject()
                 .put("text", text)

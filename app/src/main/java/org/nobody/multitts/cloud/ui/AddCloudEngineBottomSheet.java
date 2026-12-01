@@ -292,11 +292,11 @@ public class AddCloudEngineBottomSheet {
             case MIMO:
                 return MIMO_MODELS;
             case FISHAUDIO:
-                return new String[] { "s2.1-pro-free", "s2.1", "s1", "speech-1.6", "speech-1.5" };
+                return new String[] { "s2.1-pro-free", "s2.1-pro", "s2-pro", "s1" };
             case AZURE:
                 return new String[] { "neural", "hd", "multilingual" };
             case ALIBABA:
-                return new String[] { "qwen3-tts-flash", "qwen3-tts-instruct-flash", "qwen3-tts-vc-flash", "qwen3-tts-vd-flash", "qwen-audio-3.1-tts-flash", "qwen-audio-3.1-tts-plus" };
+                return new String[] { "qwen-audio-3.1-tts-flash", "qwen-audio-3.1-tts-plus", "qwen-audio-3.0-tts-flash", "qwen-audio-3.0-tts-plus", "qwen3-tts-flash", "qwen3-tts-instruct-flash" };
             case POLLY:
                 return new String[] { "neural", "generative", "long-form", "standard" };
             case VOLCENGINE:
@@ -1151,7 +1151,7 @@ public class AddCloudEngineBottomSheet {
             });
         } else {
             if (cfg.providerType == CloudTtsProviderType.ALIBABA) {
-                Button aliEnrollBtn = makePillButton(activity, "上传音频一键复刻阿里云音色 (qwen3-tts-vc)", "#DCE6CF", "#2A3B17");
+                Button aliEnrollBtn = makePillButton(activity, "上传音频一键复刻阿里云音色 (Qwen-Audio-TTS)", "#DCE6CF", "#2A3B17");
                 root.addView(aliEnrollBtn, lpMarginTop(activity, 8));
                 aliEnrollBtn.setOnClickListener(v -> {
                     activeAliCfgRef = new WeakReference<>(cfg);
