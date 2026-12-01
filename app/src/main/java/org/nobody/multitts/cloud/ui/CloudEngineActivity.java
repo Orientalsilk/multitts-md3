@@ -97,7 +97,7 @@ public class CloudEngineActivity extends Activity {
 
         TextView title = new TextView(this);
         title.setText("朗读引擎与音色");
-        title.setTextSize(20);
+        title.setTextSize(18);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(cTextPrimary());
         topBar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -166,7 +166,7 @@ public class CloudEngineActivity extends Activity {
 
         fab = new TextView(this);
         fab.setText("+ 添加引擎");
-        fab.setTextSize(14);
+        fab.setTextSize(13);
         fab.setTypeface(Typeface.DEFAULT_BOLD);
         fab.setTextColor(cOnPrimaryContainer());
         fab.setGravity(Gravity.CENTER);
@@ -369,13 +369,15 @@ public class CloudEngineActivity extends Activity {
                 org.json.JSONArray arr = new org.json.JSONArray();
                 List<Engine> all = loadEnginesViaReflection();
                 for (Engine e : all) {
-                    if (!CloudTtsProviderType.isCloudType(e.type)) continue;
+                    if (!CloudTtsProviderType.isCloudType(e.type) && !isHttpEngine(e)) continue;
                     org.json.JSONObject eo = new org.json.JSONObject();
                     eo.put("code", e.code);
                     eo.put("name", e.name);
                     eo.put("type", e.type);
                     eo.put("url", e.url);
-                    eo.put("param", e.param);
+                    eo.put("header", e.header != null ? e.header : "");
+                    eo.put("param", e.param != null ? e.param : "");
+                    eo.put("note", e.note != null ? e.note : "");
                     org.json.JSONArray sps = new org.json.JSONArray();
                     for (Speaker sp : loadSpeakersForGroupViaReflection(e.code)) {
                         org.json.JSONObject so = new org.json.JSONObject();
@@ -384,6 +386,13 @@ public class CloudEngineActivity extends Activity {
                         so.put("name", sp.name);
                         so.put("param", sp.param);
                         so.put("locale", sp.locale);
+                        so.put("desc", sp.desc != null ? sp.desc : "");
+                        so.put("sampleRate", sp.sampleRate);
+                        so.put("type", sp.type);
+                        so.put("gender", sp.gender);
+                        so.put("speed", sp.speed);
+                        so.put("pitch", sp.pitch);
+                        so.put("volume", sp.volume);
                         sps.put(so);
                     }
                     eo.put("speakers", sps);
@@ -429,9 +438,9 @@ public class CloudEngineActivity extends Activity {
                     e.type = eo.optString("type");
                     e.url = eo.optString("url");
                     e.param = eo.optString("param");
-                    e.header = "";
-                    e.note = "";
-                    if (TextUtils.isEmpty(e.code) || !CloudTtsProviderType.isCloudType(e.type)) continue;
+                    e.header = eo.optString("header", "");
+                    e.note = eo.optString("note", "");
+                    if (TextUtils.isEmpty(e.code) || (!CloudTtsProviderType.isCloudType(e.type) && !isHttpEngine(e))) continue;
                     helper.getMethod("l", Engine.class).invoke(null, e);
                     org.json.JSONArray sps = eo.optJSONArray("speakers");
                     if (sps != null && sps.length() > 0) {
@@ -445,15 +454,16 @@ public class CloudEngineActivity extends Activity {
                             sp.name = so.optString("name");
                             sp.param = so.optString("param");
                             sp.locale = so.optString("locale", "zh-CN");
-                            sp.desc = "";
+                            sp.desc = so.optString("desc", "");
                             sp.note = "";
                             sp.extendUI = "";
                             sp.avatar = "";
-                            sp.sampleRate = 24000;
-                            sp.type = 1;
-                            sp.speed = 1.0f;
-                            sp.pitch = 1.0f;
-                            sp.volume = 1.0f;
+                            sp.sampleRate = so.optInt("sampleRate", 24000);
+                            sp.type = so.optInt("type", 1);
+                            sp.gender = so.optInt("gender", 0);
+                            sp.speed = (float) so.optDouble("speed", 1.0);
+                            sp.pitch = (float) so.optDouble("pitch", 1.0);
+                            sp.volume = (float) so.optDouble("volume", 1.0);
                             spList.add(sp);
                         }
                         qc.getMethod("a0", String.class, List.class).invoke(null, e.code, spList);
@@ -589,7 +599,7 @@ public class CloudEngineActivity extends Activity {
         textCol.setOrientation(LinearLayout.VERTICAL);
         TextView nameTv = new TextView(this);
         nameTv.setText(!TextUtils.isEmpty(sp.name) ? sp.name : sp.id);
-        nameTv.setTextSize(15);
+        nameTv.setTextSize(14);
         nameTv.setTypeface(Typeface.DEFAULT_BOLD);
         nameTv.setTextColor(cTextPrimary());
         nameTv.setSingleLine(true);
@@ -606,9 +616,9 @@ public class CloudEngineActivity extends Activity {
                     && "mimo-v2.5-tts-voiceclone".equalsIgnoreCase(cfg.model != null ? cfg.model.trim() : "");
             String voiceInfo;
             if (isCloneCard) {
-                String cloneLabel = !TextUtils.isEmpty(cfg.referenceAudioName)
-                        ? cfg.referenceAudioName
-                        : ((!TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code)) ? sp.code : "已配置参考音频");
+                String cloneLabel = (!TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code))
+                        ? sp.code
+                        : (!TextUtils.isEmpty(cfg.referenceAudioName) ? cfg.referenceAudioName : "已配置参考音频");
                 voiceInfo = "克隆 · " + cloneLabel;
             } else {
                 String rawCode = !TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code) ? sp.code : sp.param;
@@ -616,7 +626,7 @@ public class CloudEngineActivity extends Activity {
             }
             subTv.setText(cfg.model + " · " + voiceInfo);
         }
-        subTv.setTextSize(12);
+        subTv.setTextSize(11.5f);
         subTv.setTextColor(cTextSecondary());
         subTv.setSingleLine(true);
         subTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
@@ -667,20 +677,21 @@ public class CloudEngineActivity extends Activity {
     }
 
     private void auditionSpeaker(Engine engine, Speaker sp, TextView btn) {
-        if (!CloudTtsProviderType.isCloudType(engine.type)) {
-            Toast.makeText(this, "HTTP 协议音色请回到主界面点击试听", Toast.LENGTH_SHORT).show();
-            return;
-        }
         btn.setEnabled(false);
         btn.setText("合成中...");
         new Thread(() -> {
             try {
-                CloudAiTtsEngine tts = new CloudAiTtsEngine(this, engine, sp);
-                Method m = CloudAiTtsEngine.class.getDeclaredMethod("synthesizeInternal", float.class, float.class, String.class);
-                m.setAccessible(true);
                 String customTxt = getSharedPreferences("cloud_tts_ui", MODE_PRIVATE)
                         .getString("audition_text", "你好，这是云端音色试听测试。");
-                byte[] raw = (byte[]) m.invoke(tts, 1.0f, 1.0f, customTxt);
+                byte[] raw;
+                if (CloudTtsProviderType.isCloudType(engine.type)) {
+                    CloudAiTtsEngine tts = new CloudAiTtsEngine(this, engine, sp);
+                    Method m = CloudAiTtsEngine.class.getDeclaredMethod("synthesizeInternal", float.class, float.class, String.class);
+                    m.setAccessible(true);
+                    raw = (byte[]) m.invoke(tts, 1.0f, 1.0f, customTxt);
+                } else {
+                    raw = auditionHttpUrl(engine, sp, customTxt);
+                }
                 byte[] wav = CloudAiTtsEngine.ensureWavForPreview(this, raw);
                 playWavBytes(wav);
                 runOnUiThread(() -> {
@@ -745,6 +756,274 @@ public class CloudEngineActivity extends Activity {
             try { track.stop(); } catch (Throwable ignored) {}
             try { track.release(); } catch (Throwable ignored) {}
         }
+    }
+
+
+    private byte[] auditionHttpUrl(Engine engine, Speaker sp, String text) throws Exception {
+        String tpl = engine.url != null ? engine.url.trim() : "";
+        if (TextUtils.isEmpty(tpl) || tpl.contains("<js>")) {
+            throw new IllegalStateException("JS 脚本规则请在主界面点击试听");
+        }
+        String encoded = java.net.URLEncoder.encode(text, "UTF-8").replace("+", "%20");
+        String voiceCode = (!TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code) && !sp.code.endsWith("_default"))
+                ? sp.code
+                : (!TextUtils.isEmpty(sp.param) ? sp.param : "");
+        String finalUrl = tpl
+                .replace("{{java.encodeURI(speakText)}}", encoded)
+                .replace("{{speakText}}", encoded)
+                .replace("{{speakSpeed}}", String.valueOf(sp.speed > 0 ? sp.speed : 1.0f))
+                .replace("{{voice}}", java.net.URLEncoder.encode(voiceCode, "UTF-8"));
+        if (!finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
+            finalUrl += (finalUrl.contains("?") ? "&" : "?") + "voice=" + java.net.URLEncoder.encode(voiceCode, "UTF-8");
+        }
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(finalUrl).openConnection();
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(25000);
+        if (!TextUtils.isEmpty(engine.header)) {
+            try {
+                org.json.JSONObject hObj = new org.json.JSONObject(engine.header);
+                java.util.Iterator<String> keys = hObj.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    conn.setRequestProperty(k, hObj.optString(k));
+                }
+            } catch (Throwable ignored) {}
+        }
+        try {
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                throw new IllegalStateException("HTTP " + code);
+            }
+            try (java.io.InputStream is = conn.getInputStream();
+                 java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = is.read(buf)) != -1) bos.write(buf, 0, n);
+                return bos.toByteArray();
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private String guessVoicesEndpoint(Engine engine) {
+        String raw = engine.url != null ? engine.url.trim() : "";
+        if (TextUtils.isEmpty(raw)) {
+            CloudTtsConfig cfg = CloudTtsConfig.fromEngine(engine);
+            raw = cfg.effectiveBaseUrl();
+        }
+        int commaIdx = raw.indexOf(",={");
+        if (commaIdx > 0) raw = raw.substring(0, commaIdx).trim();
+        try {
+            java.net.URI uri = new java.net.URI(raw);
+            if (!TextUtils.isEmpty(uri.getScheme()) && !TextUtils.isEmpty(uri.getAuthority())) {
+                String origin = uri.getScheme() + "://" + uri.getAuthority();
+                String path = uri.getPath() != null ? uri.getPath() : "";
+                if (path.contains("/v1/")) {
+                    return origin + "/v1/voices";
+                }
+                return origin + "/api/voices";
+            }
+        } catch (Throwable ignored) {}
+        return raw;
+    }
+
+    private void showFetchVoicesDialog(final Engine engine) {
+        final android.widget.EditText urlEt = new android.widget.EditText(this);
+        urlEt.setText(guessVoicesEndpoint(engine));
+        urlEt.setSingleLine(false);
+        urlEt.setMaxLines(3);
+        urlEt.setPadding(dp(16), dp(12), dp(16), dp(12));
+        new AlertDialog.Builder(this)
+                .setTitle("从服务端批量拉取音色")
+                .setMessage("输入音色列表 JSON 接口地址（兼容 /api/voices 或 /v1/voices）：")
+                .setView(urlEt)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("拉取", (d, w) -> {
+                    final String ep = urlEt.getText().toString().trim();
+                    if (TextUtils.isEmpty(ep)) return;
+                    Toast.makeText(this, "正在拉取服务端音色...", Toast.LENGTH_SHORT).show();
+                    fetchVoicesAsync(engine, ep);
+                })
+                .show();
+    }
+
+    private void fetchVoicesAsync(final Engine engine, final String endpointUrl) {
+        new Thread(() -> {
+            try {
+                java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(endpointUrl).openConnection();
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(15000);
+                if (CloudTtsProviderType.isCloudType(engine.type)) {
+                    CloudTtsConfig cfg = CloudTtsConfig.fromEngine(engine);
+                    if (!TextUtils.isEmpty(cfg.apiKey)) {
+                        conn.setRequestProperty("Authorization", "Bearer " + cfg.apiKey);
+                    }
+                }
+                String jsonStr;
+                try {
+                    int code = conn.getResponseCode();
+                    if (code < 200 || code >= 300) {
+                        throw new IllegalStateException("HTTP " + code);
+                    }
+                    try (java.io.InputStream is = conn.getInputStream();
+                         java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = is.read(buf)) != -1) bos.write(buf, 0, n);
+                        jsonStr = new String(bos.toByteArray(), "UTF-8").trim();
+                    }
+                } finally {
+                    conn.disconnect();
+                }
+
+                final List<String> codes = new ArrayList<>();
+                final List<String> names = new ArrayList<>();
+                final List<Integer> genders = new ArrayList<>();
+                org.json.JSONArray arr = null;
+                if (jsonStr.startsWith("[")) {
+                    arr = new org.json.JSONArray(jsonStr);
+                } else {
+                    org.json.JSONObject rootObj = new org.json.JSONObject(jsonStr);
+                    for (String k : new String[] { "voices", "data", "items", "speakers", "list" }) {
+                        if (rootObj.has(k) && rootObj.optJSONArray(k) != null) {
+                            arr = rootObj.optJSONArray(k);
+                            break;
+                        }
+                    }
+                    if (arr == null && rootObj.has("voices") && rootObj.optJSONObject("voices") != null) {
+                        org.json.JSONObject vo = rootObj.optJSONObject("voices");
+                        java.util.Iterator<String> it = vo.keys();
+                        while (it.hasNext()) {
+                            String k = it.next();
+                            codes.add(k);
+                            names.add(vo.optString(k, k));
+                            genders.add(0);
+                        }
+                    }
+                }
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        Object item = arr.get(i);
+                        if (item instanceof String) {
+                            String s = ((String) item).trim();
+                            if (!s.isEmpty()) {
+                                codes.add(s);
+                                names.add(s);
+                                genders.add(0);
+                            }
+                        } else if (item instanceof org.json.JSONObject) {
+                            org.json.JSONObject obj = (org.json.JSONObject) item;
+                            String c = firstNonEmpty(obj, "alias", "voice", "id", "code", "voice_id", "speaker", "name");
+                            String n = firstNonEmpty(obj, "name", "display_name", "title", "label", "alias", "id");
+                            if (!TextUtils.isEmpty(c)) {
+                                codes.add(c);
+                                names.add(!TextUtils.isEmpty(n) ? n : c);
+                                String gStr = obj.optString("gender", "").toLowerCase(java.util.Locale.US);
+                                int g = (gStr.contains("male") && !gStr.contains("female")) || "1".equals(gStr) || "男".equals(gStr) ? 1 : 0;
+                                genders.add(g);
+                            }
+                        }
+                    }
+                }
+                if (codes.isEmpty()) {
+                    throw new IllegalStateException("未从接口解析到任何音色");
+                }
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    showBatchImportDialog(engine, codes, names, genders);
+                });
+            } catch (Throwable t) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Toast.makeText(this, "拉取音色失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+                });
+            }
+        }).start();
+    }
+
+    private static String firstNonEmpty(org.json.JSONObject obj, String... keys) {
+        for (String k : keys) {
+            String v = obj.optString(k, "").trim();
+            if (!v.isEmpty() && !"null".equalsIgnoreCase(v)) return v;
+        }
+        return "";
+    }
+
+    private void showBatchImportDialog(final Engine engine, final List<String> codes, final List<String> names, final List<Integer> genders) {
+        final String[] labels = new String[codes.size()];
+        final boolean[] checked = new boolean[codes.size()];
+        for (int i = 0; i < codes.size(); i++) {
+            labels[i] = names.get(i).equals(codes.get(i)) ? codes.get(i) : (names.get(i) + " (" + codes.get(i) + ")");
+            checked[i] = true;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("发现 " + codes.size() + " 个服务端音色")
+                .setMultiChoiceItems(labels, checked, (d, which, isChecked) -> checked[which] = isChecked)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("一键导入", (d, w) -> {
+                    try {
+                        Class<?> qc = Class.forName("Q6.c");
+                        List<Speaker> list = new ArrayList<>();
+                        Object existing = qc.getMethod("z", String.class).invoke(null, engine.code);
+                        if (existing instanceof List<?>) {
+                            for (Object o : (List<?>) existing) {
+                                if (o instanceof Speaker) {
+                                    Speaker s = (Speaker) o;
+                                    if (s.code != null && s.code.endsWith("_default")) continue;
+                                    list.add(s);
+                                }
+                            }
+                        }
+                        int added = 0;
+                        for (int i = 0; i < codes.size(); i++) {
+                            if (!checked[i]) continue;
+                            String rawCode = codes.get(i);
+                            String safeCode = AddCloudEngineBottomSheet.sanitizeSpeakerCode(rawCode, engine.code + "_sp");
+                            boolean exists = false;
+                            for (Speaker s : list) {
+                                if (safeCode.equals(s.code) || rawCode.equals(s.param)) {
+                                    exists = true;
+                                    break;
+                                }
+                            }
+                            if (exists) continue;
+                            Speaker sp = new Speaker();
+                            sp.group = engine.code;
+                            sp.code = safeCode;
+                            sp.name = names.get(i);
+                            sp.param = rawCode;
+                            sp.locale = "zh-CN";
+                            sp.desc = "";
+                            sp.note = "";
+                            sp.extendUI = "";
+                            sp.avatar = "";
+                            sp.sampleRate = 24000;
+                            sp.type = 1;
+                            sp.gender = genders.get(i);
+                            sp.speed = 1.0f;
+                            sp.pitch = 1.0f;
+                            sp.volume = 1.0f;
+                            try {
+                                Object cid = qc.getMethod("B", Speaker.class).invoke(null, sp);
+                                if (cid instanceof String && !TextUtils.isEmpty((String) cid)) sp.id = (String) cid;
+                            } catch (Throwable ignored) {}
+                            if (TextUtils.isEmpty(sp.id)) sp.id = engine.code + "_" + safeCode;
+                            list.add(sp);
+                            added++;
+                        }
+                        qc.getMethod("a0", String.class, List.class).invoke(null, engine.code, list);
+                        try { qc.getMethod("Z").invoke(null); } catch (Throwable ignored) {}
+                        try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
+                        try { Class.forName("R6.i").getMethod("e").invoke(null); } catch (Throwable ignored) {}
+                        CloudTtsConfig.invalidateRuntimeEngineCache();
+                        Toast.makeText(this, "已导入 " + added + " 个音色（共 " + list.size() + " 个）", Toast.LENGTH_SHORT).show();
+                        reloadVoices();
+                    } catch (Throwable t) {
+                        Toast.makeText(this, "导入失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+                    }
+                })
+                .show();
     }
 
     private static boolean isHttpEngine(Engine e) {
@@ -841,7 +1120,7 @@ public class CloudEngineActivity extends Activity {
         textCol.setOrientation(LinearLayout.VERTICAL);
         TextView nameTv = new TextView(this);
         nameTv.setText(familyTitle);
-        nameTv.setTextSize(15);
+        nameTv.setTextSize(14);
         nameTv.setTypeface(Typeface.DEFAULT_BOLD);
         nameTv.setTextColor(cTextPrimary());
         nameTv.setSingleLine(true);
@@ -855,7 +1134,7 @@ public class CloudEngineActivity extends Activity {
         }
         TextView subTv = new TextView(this);
         subTv.setText(sb.toString());
-        subTv.setTextSize(12);
+        subTv.setTextSize(11.5f);
         subTv.setTextColor(cTextSecondary());
         subTv.setSingleLine(true);
         subTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -908,18 +1187,28 @@ public class CloudEngineActivity extends Activity {
 
         TextView tv = new TextView(this);
         tv.setText(titleText);
-        tv.setTextSize(13);
+        tv.setTextSize(12);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setTextColor(cTextSecondary());
         tv.setSingleLine(true);
         tv.setEllipsize(TextUtils.TruncateAt.END);
         row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        CloudTtsProviderType pt = CloudTtsProviderType.fromEngineType(engine.type);
+        if (isHttpEngine(engine) || pt == CloudTtsProviderType.OPENAI_COMPAT) {
+            TextView fetchBtn = makeChip("拉取音色", cCardHigh(), cTextPrimary());
+            fetchBtn.setOnClickListener(v -> showFetchVoicesDialog(engine));
+            LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            fLp.leftMargin = dp(6);
+            row.addView(fetchBtn, fLp);
+        }
+
         TextView addBtn = makeChip("+ 添加音色", cPrimaryContainer(), cOnPrimaryContainer());
         addBtn.setOnClickListener(v -> AddCloudEngineBottomSheet.showSpeakerDialog(this, engine, null, this::reloadVoices));
         LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        addLp.leftMargin = dp(8);
+        addLp.leftMargin = dp(6);
         row.addView(addBtn, addLp);
 
         listContainer.addView(row);
@@ -954,7 +1243,7 @@ public class CloudEngineActivity extends Activity {
     private void addHeader(String text) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextSize(13);
+        tv.setTextSize(12);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setTextColor(cTextSecondary());
         tv.setPadding(dp(2), dp(14), dp(2), dp(8));
@@ -981,7 +1270,7 @@ public class CloudEngineActivity extends Activity {
     private void addHint(String text) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextSize(13);
+        tv.setTextSize(12);
         tv.setTextColor(cTextSecondary());
         tv.setPadding(dp(4), dp(6), dp(4), dp(8));
         listContainer.addView(tv);
@@ -1001,7 +1290,7 @@ public class CloudEngineActivity extends Activity {
         textCol.setOrientation(LinearLayout.VERTICAL);
         TextView nameTv = new TextView(this);
         nameTv.setText(!TextUtils.isEmpty(e.name) ? e.name : e.code);
-        nameTv.setTextSize(15);
+        nameTv.setTextSize(14);
         nameTv.setTypeface(Typeface.DEFAULT_BOLD);
         nameTv.setTextColor(cTextPrimary());
         nameTv.setSingleLine(true);
@@ -1009,7 +1298,7 @@ public class CloudEngineActivity extends Activity {
 
         TextView subTv = new TextView(this);
         subTv.setText(subtitle);
-        subTv.setTextSize(12);
+        subTv.setTextSize(11.5f);
         subTv.setTextColor(cTextSecondary());
         subTv.setSingleLine(true);
         subTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -1096,7 +1385,7 @@ public class CloudEngineActivity extends Activity {
     private TextView makeTab(String text, boolean active) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextSize(14);
+        tv.setTextSize(12);
         tv.setGravity(Gravity.CENTER);
         tv.setPadding(0, dp(9), 0, dp(9));
         applyTabStyle(tv, active);
@@ -1178,15 +1467,15 @@ public class CloudEngineActivity extends Activity {
         }
     }
 
-    private int cSurface() { return Color.parseColor(isNight ? "#131511" : "#F6F7F2"); }
-    private int cCard() { return Color.parseColor(isNight ? "#1E211B" : "#EAECE4"); }
-    private int cCardHigh() { return Color.parseColor(isNight ? "#2A2E25" : "#DDE1D5"); }
-    private int cPrimaryContainer() { return Color.parseColor(isNight ? "#344B1E" : "#DCE6CF"); }
-    private int cOnPrimaryContainer() { return Color.parseColor(isNight ? "#DCE6CF" : "#2A3B17"); }
+    private int cSurface() { return Color.parseColor(isNight ? "#121212" : "#FAFAFA"); }
+    private int cCard() { return Color.parseColor(isNight ? "#1E1E1E" : "#F2F3F5"); }
+    private int cCardHigh() { return Color.parseColor(isNight ? "#2B2B2B" : "#E5E7EB"); }
+    private int cPrimaryContainer() { return Color.parseColor(isNight ? "#1A324D" : "#E3F2FD"); }
+    private int cOnPrimaryContainer() { return Color.parseColor(isNight ? "#90CAF9" : "#1565C0"); }
     private int cErrorContainer() { return Color.parseColor(isNight ? "#4D2422" : "#F4DFDD"); }
     private int cOnErrorContainer() { return Color.parseColor(isNight ? "#F5B8B3" : "#8C1D18"); }
-    private int cTextPrimary() { return Color.parseColor(isNight ? "#E4E6DE" : "#1B1C18"); }
-    private int cTextSecondary() { return Color.parseColor(isNight ? "#A3A89C" : "#5C6057"); }
+    private int cTextPrimary() { return Color.parseColor(isNight ? "#E8E8E8" : "#212121"); }
+    private int cTextSecondary() { return Color.parseColor(isNight ? "#A0A0A0" : "#757575"); }
     private int cDivider() { return Color.parseColor(isNight ? "#2C3027" : "#E0E4D8"); }
 
     private int dp(int v) {

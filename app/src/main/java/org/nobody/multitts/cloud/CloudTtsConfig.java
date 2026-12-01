@@ -14,8 +14,8 @@ public class CloudTtsConfig {
     public String secretKey = "";
     public String region = "";
     public String appId = "";
-    public String model = CloudTtsProviderType.OPENAI.defaultModel;
-    public String voice = CloudTtsProviderType.OPENAI.defaultVoice;
+    public String model = "";
+    public String voice = "";
     public String style = "";
     public String instructions = "";
     public String referenceAudioBase64 = "";
@@ -67,7 +67,7 @@ public class CloudTtsConfig {
             return cfg;
         }
         CloudTtsProviderType matched = CloudTtsProviderType.fromEngineType(engine.type);
-        if (matched == null) {
+        if (matched == null && !"http".equalsIgnoreCase(engine.type)) {
             matched = inferFromUrlOrName(engine.url, engine.name);
         }
         if (matched != null) {
@@ -102,9 +102,9 @@ public class CloudTtsConfig {
                 cfg.region = json.optString("region", "");
                 cfg.appId = json.optString("appId", "");
                 String m = json.optString("model", "");
-                cfg.model = !TextUtils.isEmpty(m) ? m : cfg.providerType.defaultModel;
+                cfg.model = !TextUtils.isEmpty(m) ? m : (matched != null ? cfg.providerType.defaultModel : "");
                 String v = json.optString("voice", "");
-                cfg.voice = !TextUtils.isEmpty(v) ? v : cfg.providerType.defaultVoice;
+                cfg.voice = !TextUtils.isEmpty(v) ? v : (matched != null ? cfg.providerType.defaultVoice : "");
                 cfg.style = json.optString("style", "");
                 cfg.instructions = json.optString("instructions", "");
                 cfg.referenceAudioBase64 = json.optString("referenceAudioBase64", "");
