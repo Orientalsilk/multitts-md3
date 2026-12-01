@@ -1,5 +1,6 @@
 package org.nobody.multitts.cloud;
-
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import R6.g;
 import R6.h;
 import android.content.Context;
@@ -458,6 +459,8 @@ public class CloudAiTtsEngine implements h {
                 voiceCode = speaker.param;
             }
         }
+        String encodedText = URLEncoder.encode(text, StandardCharsets.UTF_8.name()).replace("+", "%20");
+        String encodedVoice = URLEncoder.encode(voiceCode, StandardCharsets.UTF_8.name());
         String encodedVoice = URLEncoder.encode(voiceCode, "UTF-8");
         float normSpeed = normalizeHttpSpeed(speed);
         String speedStr = String.format(Locale.US, "%.2f", normSpeed);
