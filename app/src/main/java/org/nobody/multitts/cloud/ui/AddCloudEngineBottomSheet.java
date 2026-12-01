@@ -227,7 +227,7 @@ public class AddCloudEngineBottomSheet {
             case AZURE:
                 return "填 Azure 语音订阅密钥与区域 Region（如 eastasia），Base URL 留空自动拼接。";
             case ALIBABA:
-                return "填阿里云百炼 DashScope API Key；HTTP 接口支持 Qwen-TTS 系列，instruct 模型支持指令。";
+                return "填阿里云百炼 DashScope API Key；qwen-audio-3.x 系列支持预设音色与上传 WAV/MP3 一键复刻，qwen3-tts-flash 仅支持预设音色。";
             case POLLY:
                 return "填 AWS Access Key、Secret Key 与 Region（如 us-east-1），支持 neural / generative。";
             case VOLCENGINE:
@@ -304,6 +304,16 @@ public class AddCloudEngineBottomSheet {
             default:
                 return new String[0];
         }
+    }
+
+    private static String[] presetVoicesFor(CloudTtsProviderType type, String model) {
+        if (type == CloudTtsProviderType.ALIBABA && model != null && model.trim().startsWith("qwen-audio-")) {
+            return new String[] {
+                    "longanhuan_v3.1", "yeqinghe_v3.1", "yunhuanhuan_v3.1",
+                    "xuxiaoqiao_v3.1", "xiaoxingzhi_v3.1", "guyunshu_v3.1", "huozhuoshi_v3.1"
+            };
+        }
+        return presetVoicesFor(type);
     }
 
     private static String[] presetVoicesFor(CloudTtsProviderType type) {
@@ -434,6 +444,9 @@ public class AddCloudEngineBottomSheet {
         Button quickVoiceBtn = makePillButton(activity, "快捷选择预设音色", "#EAECE4", "#2A3B17");
         root.addView(quickVoiceBtn, lpMarginTop(activity, 8));
 
+        Button aliEnrollBtn = makePillButton(activity, "上传 WAV / MP3 一键复刻阿里云音色", "#DCE6CF", "#2A3B17");
+        root.addView(aliEnrollBtn, lpMarginTop(activity, 8));
+
         EditText instructionsEdit = addInput(activity, root, "音色描述 / 情感指令（可选，MiMo 音色设计必填）", config.instructions, false);
         View instructionsWrap = (View) instructionsEdit.getParent();
 
@@ -506,6 +519,7 @@ public class AddCloudEngineBottomSheet {
             guideTv.setText(providerGuideFor(pt));
             urlEdit.setHint(pt.defaultBaseUrl);
             boolean isMimo = pt == CloudTtsProviderType.MIMO;
+            boolean isAlibaba = pt == CloudTtsProviderType.ALIBABA;
             boolean isPolly = pt == CloudTtsProviderType.POLLY;
             boolean isAzure = pt == CloudTtsProviderType.AZURE;
             boolean isVolc = pt == CloudTtsProviderType.VOLCENGINE;
@@ -529,9 +543,22 @@ public class AddCloudEngineBottomSheet {
             boolean isClone = isMimo && "mimo-v2.5-tts-voiceclone".equalsIgnoreCase(curModel);
             boolean isDesign = isMimo && "mimo-v2.5-tts-voicedesign".equalsIgnoreCase(curModel);
 
+            boolean isAliCloneModel = isAlibaba && curModel.startsWith("qwen-audio-");
+            boolean isAliInstruct = isAlibaba && (curModel.startsWith("qwen-audio-") || curModel.toLowerCase(java.util.Locale.US).contains("instruct"));
+            if (isAlibaba) {
+                String curV = voiceEdit.getText().toString().trim();
+                if (isAliCloneModel && (TextUtils.isEmpty(curV) || "Cherry".equalsIgnoreCase(curV))) {
+                    voiceEdit.setText("longanhuan_v3.1");
+                    config.voice = "longanhuan_v3.1";
+                } else if (!isAliCloneModel && (TextUtils.isEmpty(curV) || "longanhuan_v3.1".equalsIgnoreCase(curV))) {
+                    voiceEdit.setText("Cherry");
+                    config.voice = "Cherry";
+                }
+            }
             voiceWrap.setVisibility((isClone || isDesign) ? View.GONE : View.VISIBLE);
-            quickVoiceBtn.setVisibility((!isClone && !isDesign && presetVoicesFor(pt).length > 0) ? View.VISIBLE : View.GONE);
-            instructionsWrap.setVisibility((pt.usesInstruction || isMimo) ? View.VISIBLE : View.GONE);
+            quickVoiceBtn.setVisibility((!isClone && !isDesign && presetVoicesFor(pt, curModel).length > 0) ? View.VISIBLE : View.GONE);
+            aliEnrollBtn.setVisibility(isAliCloneModel ? View.VISIBLE : View.GONE);
+            instructionsWrap.setVisibility((isAlibaba ? isAliInstruct : (pt.usesInstruction || isMimo)) ? View.VISIBLE : View.GONE);
             styleWrap.setVisibility((isMimo || isAzure || isVolc) ? View.VISIBLE : View.GONE);
             pickAudioBtn.setVisibility(isClone ? View.VISIBLE : View.GONE);
             clearAudioBtn.setVisibility(isClone && !TextUtils.isEmpty(config.referenceAudioBase64) ? View.VISIBLE : View.GONE);
@@ -605,8 +632,26 @@ public class AddCloudEngineBottomSheet {
             pm.show();
         });
 
+        aliEnrollBtn.setOnClickListener(v -> {
+            sync(config, nameEdit, urlEdit, keyEdit, secretKeyEdit, appIdEdit, regionEdit, modelEdit, voiceEdit, instructionsEdit);
+            if (TextUtils.isEmpty(config.apiKey)) {
+                Toast.makeText(activity, "请先填写阿里云百炼 API Key", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            activeAliCfgRef = new WeakReference<>(config);
+            activeAliVoiceEditRef = new WeakReference<>(voiceEdit);
+            activeAliNameEditRef = new WeakReference<>(nameEdit);
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("audio/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {
+                    "audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/wave"
+            });
+            activity.startActivityForResult(intent, REQ_PICK_ALI_CLONE_AUDIO);
+        });
+
         quickVoiceBtn.setOnClickListener(v -> {
-            String[] presets = presetVoicesFor(config.providerType);
+            String[] presets = presetVoicesFor(config.providerType, config.model);
             if (presets.length == 0) {
                 return;
             }
@@ -1150,7 +1195,7 @@ public class AddCloudEngineBottomSheet {
                 cloneStatusTv.setText("已清除参考音频，请重新选择");
             });
         } else {
-            if (cfg.providerType == CloudTtsProviderType.ALIBABA) {
+            if (cfg.providerType == CloudTtsProviderType.ALIBABA && cfg.model != null && cfg.model.trim().startsWith("qwen-audio-")) {
                 Button aliEnrollBtn = makePillButton(activity, "上传音频一键复刻阿里云音色 (Qwen-Audio-TTS)", "#DCE6CF", "#2A3B17");
                 root.addView(aliEnrollBtn, lpMarginTop(activity, 8));
                 aliEnrollBtn.setOnClickListener(v -> {
@@ -1164,7 +1209,7 @@ public class AddCloudEngineBottomSheet {
                     activity.startActivityForResult(intent, REQ_PICK_ALI_CLONE_AUDIO);
                 });
             }
-            String[] presets = isDesign ? new String[0] : presetVoicesFor(cfg.providerType);
+            String[] presets = isDesign ? new String[0] : presetVoicesFor(cfg.providerType, cfg.model);
             if (presets.length > 0) {
                 Button quickBtn = makePillButton(activity, "快捷选择预设音色", "#EAECE4", "#2A3B17");
                 root.addView(quickBtn, lpMarginTop(activity, 8));
