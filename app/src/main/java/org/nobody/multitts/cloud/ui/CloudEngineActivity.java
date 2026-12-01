@@ -459,8 +459,8 @@ public class CloudEngineActivity extends Activity {
                             sp.extendUI = "";
                             sp.avatar = "";
                             sp.sampleRate = so.optInt("sampleRate", 24000);
-                            sp.type = so.optInt("type", 1);
-                            sp.gender = so.optInt("gender", 0);
+                            sp.type = (short) so.optInt("type", 1);
+                            sp.gender = (short) so.optInt("gender", 0);
                             sp.speed = (float) so.optDouble("speed", 1.0);
                             sp.pitch = (float) so.optDouble("pitch", 1.0);
                             sp.volume = (float) so.optDouble("volume", 1.0);
@@ -1000,7 +1000,7 @@ public class CloudEngineActivity extends Activity {
                             sp.avatar = "";
                             sp.sampleRate = 24000;
                             sp.type = 1;
-                            sp.gender = genders.get(i);
+                            sp.gender = genders.get(i).shortValue();
                             sp.speed = 1.0f;
                             sp.pitch = 1.0f;
                             sp.volume = 1.0f;
