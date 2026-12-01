@@ -140,7 +140,16 @@ public class CloudTtsConfig {
         }
     }
 
+    public static volatile boolean NEEDS_MAIN_RELOAD = false;
+
+    public static boolean consumeMainReloadFlag() {
+        boolean val = NEEDS_MAIN_RELOAD;
+        NEEDS_MAIN_RELOAD = false;
+        return val;
+    }
+
     public static void invalidateRuntimeEngineCache() {
+        NEEDS_MAIN_RELOAD = true;
         try {
             Class<?> qClass = Class.forName("R6.q");
             java.lang.reflect.Field f = qClass.getField("d");

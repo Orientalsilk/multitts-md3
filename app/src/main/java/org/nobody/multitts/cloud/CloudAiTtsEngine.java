@@ -35,6 +35,9 @@ import java.util.TimeZone;
 import java.util.UUID;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.json.JSONArray;
@@ -59,6 +62,12 @@ public class CloudAiTtsEngine implements h {
     private final CloudTtsConfig config;
     private final Set<HttpURLConnection> activeConns = ConcurrentHashMap.newKeySet();
     private volatile boolean cancelled = false;
+    private final AtomicInteger activeJobs = new AtomicInteger(0);
+    private static final ExecutorService CACHE_WRITER = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "CloudTts-CacheIO");
+        t.setDaemon(true);
+        return t;
+    });
 
     public CloudAiTtsEngine(Context context, Engine engine, Speaker speaker) {
         this.context = context != null ? context.getApplicationContext() : null;
@@ -110,7 +119,9 @@ public class CloudAiTtsEngine implements h {
 
     @Override
     public void release() {
-        cancel();
+        if (activeJobs.get() <= 0) {
+            cancel();
+        }
     }
 
     private String resolveLimiterKey() {
@@ -122,77 +133,106 @@ public class CloudAiTtsEngine implements h {
                 : config.providerType.engineType;
     }
 
+    private static String sanitizeSpeakable(String s) {
+        if (s == null) return "";
+        String cleaned = s.replaceAll("[\\u200B-\\u200D\\uFEFF\\u00AD]", "").trim();
+        for (int i = 0; i < cleaned.length(); i++) {
+            if (Character.isLetterOrDigit(cleaned.charAt(i))) {
+                return cleaned;
+            }
+        }
+        return "";
+    }
+
     @Override
     public void d(float speed, float pitch, String text, g callback) {
         cancelled = false;
-        String engineKey = resolveLimiterKey();
-        java.util.List<String> chunks = splitLongTextForConcurrency(text, 90);
-        if (chunks.size() > 1) {
-            java.util.List<java.util.concurrent.Future<byte[]>> futures = new java.util.ArrayList<>(chunks.size());
-            try {
-                for (final String chunk : chunks) {
-                    futures.add(SynthesisLimiter.submitPreSynthesis(engineKey, config.maxConcurrency, () -> {
-                        if (cancelled) return new byte[0];
-                        return synthesizeInternal(speed, pitch, chunk);
-                    }));
-                }
-                boolean started = false;
-                for (int i = 0; i < futures.size(); i++) {
-                    if (cancelled) {
-                        for (int j = i; j < futures.size(); j++) futures.get(j).cancel(true);
-                        return;
-                    }
-                    byte[] audioBytes = futures.get(i).get();
-                    if (cancelled) return;
-                    if (audioBytes != null && audioBytes.length > 0) {
-                        if (!started) {
-                            invokeCallbackStart(callback);
-                            started = true;
-                        }
-                        deliverAudioChunk(callback, audioBytes, i == futures.size() - 1);
-                    } else if (i == futures.size() - 1) {
-                        if (started) {
-                            finishAudioCallback(callback);
-                        } else {
-                            invokeCallbackError(callback, "Cloud TTS returned empty audio");
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                for (java.util.concurrent.Future<byte[]> fut : futures) fut.cancel(true);
-                if (!cancelled) {
-                    Throwable cause = e.getCause() != null ? e.getCause() : e;
-                    invokeCallbackError(callback, cause.getMessage() != null ? cause.getMessage() : "Cloud TTS Error");
-                }
-            }
+        String speakable = sanitizeSpeakable(text);
+        if (speakable.isEmpty()) {
+            invokeCallbackStart(callback);
+            finishAudioCallback(callback);
             return;
         }
-
-        boolean acquired = false;
+        activeJobs.incrementAndGet();
         try {
-            SynthesisLimiter.acquire(engineKey, config.maxConcurrency);
-            acquired = true;
-            if (cancelled) {
+            String engineKey = resolveLimiterKey();
+            java.util.List<String> chunks = splitLongTextForConcurrency(speakable, 90);
+            if (chunks.size() > 1) {
+                int winSize = Math.max(2, Math.min(4, config.maxConcurrency + 1));
+                java.util.List<java.util.concurrent.Future<byte[]>> futures = new java.util.ArrayList<>(chunks.size());
+                int nextSubmit = 0;
+                try {
+                    while (nextSubmit < chunks.size() && nextSubmit < winSize) {
+                        final String chunk = chunks.get(nextSubmit++);
+                        futures.add(SynthesisLimiter.submitPreSynthesis(engineKey, config.maxConcurrency, () -> {
+                            if (cancelled) return new byte[0];
+                            return synthesizeInternal(speed, pitch, chunk);
+                        }));
+                    }
+                    boolean started = false;
+                    for (int i = 0; i < chunks.size(); i++) {
+                        if (cancelled) {
+                            for (int j = i; j < futures.size(); j++) futures.get(j).cancel(true);
+                            return;
+                        }
+                        byte[] audioBytes = futures.get(i).get();
+                        if (nextSubmit < chunks.size() && !cancelled) {
+                            final String chunk = chunks.get(nextSubmit++);
+                            futures.add(SynthesisLimiter.submitPreSynthesis(engineKey, config.maxConcurrency, () -> {
+                                if (cancelled) return new byte[0];
+                                return synthesizeInternal(speed, pitch, chunk);
+                            }));
+                        }
+                        if (cancelled) return;
+                        if (audioBytes != null && audioBytes.length > 0) {
+                            if (!started) {
+                                invokeCallbackStart(callback);
+                                started = true;
+                            }
+                            deliverAudioChunk(callback, audioBytes, i == chunks.size() - 1);
+                        } else if (i == chunks.size() - 1) {
+                            if (started) {
+                                finishAudioCallback(callback);
+                            } else {
+                                invokeCallbackError(callback, "Cloud TTS returned empty audio");
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    for (java.util.concurrent.Future<byte[]> fut : futures) fut.cancel(true);
+                    if (!cancelled) {
+                        Throwable cause = e.getCause() != null ? e.getCause() : e;
+                        invokeCallbackError(callback, cause.getMessage() != null ? cause.getMessage() : "Cloud TTS Error");
+                    }
+                }
                 return;
             }
-            invokeCallbackStart(callback);
-            byte[] audioBytes = synthesizeInternal(speed, pitch, text);
-            if (cancelled) {
-                return;
-            }
-            if (audioBytes == null || audioBytes.length == 0) {
-                invokeCallbackError(callback, "Cloud TTS returned empty audio");
-                return;
-            }
-            deliverAudio(callback, audioBytes);
-        } catch (Exception e) {
-            if (!cancelled) {
-                invokeCallbackError(callback, e.getMessage() != null ? e.getMessage() : "Cloud TTS Error");
+
+            SynthesisLimiter.PermitPool pool = null;
+            try {
+                pool = SynthesisLimiter.acquirePool(engineKey, config.maxConcurrency);
+                if (cancelled) {
+                    return;
+                }
+                invokeCallbackStart(callback);
+                byte[] audioBytes = synthesizeInternal(speed, pitch, speakable);
+                if (cancelled) {
+                    return;
+                }
+                if (audioBytes == null || audioBytes.length == 0) {
+                    invokeCallbackError(callback, "Cloud TTS returned empty audio");
+                    return;
+                }
+                deliverAudio(callback, audioBytes);
+            } catch (Exception e) {
+                if (!cancelled) {
+                    invokeCallbackError(callback, e.getMessage() != null ? e.getMessage() : "Cloud TTS Error");
+                }
+            } finally {
+                SynthesisLimiter.releasePool(pool);
             }
         } finally {
-            if (acquired) {
-                SynthesisLimiter.release(engineKey);
-            }
+            activeJobs.decrementAndGet();
         }
     }
 
@@ -370,26 +410,38 @@ public class CloudAiTtsEngine implements h {
 
     private static void writeCacheAudio(Context ctx, String key, byte[] data) {
         if (ctx == null || TextUtils.isEmpty(key) || data == null) return;
-        try {
-            File dir = new File(ctx.getCacheDir(), "cloud_tts_cache");
-            if (!dir.exists()) dir.mkdirs();
-            File f = new File(dir, key + ".bin");
-            File tmp = new File(dir, key + ".tmp." + Thread.currentThread().getId());
-            try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                fos.write(data);
-                fos.getFD().sync();
-            }
-            if (!tmp.renameTo(f)) {
-                tmp.delete();
-            }
-            File[] files = dir.listFiles();
-            if (files != null && files.length > 120) {
-                Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
-                for (int i = 0; i < files.length - 100; i++) {
-                    files[i].delete();
+        final Context appCtx = ctx.getApplicationContext();
+        CACHE_WRITER.execute(() -> {
+            try {
+                File dir = new File(appCtx.getCacheDir(), "cloud_tts_cache");
+                if (!dir.exists()) dir.mkdirs();
+                File f = new File(dir, key + ".bin");
+                File tmp = new File(dir, key + ".tmp." + Thread.currentThread().getId());
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    fos.write(data);
                 }
-            }
-        } catch (Throwable ignored) {}
+                if (!tmp.renameTo(f)) {
+                    tmp.delete();
+                }
+                File[] files = dir.listFiles();
+                if (files != null && files.length > 0) {
+                    long totalBytes = 0L;
+                    for (File item : files) totalBytes += item.length();
+                    if (files.length > 120 || totalBytes > 32L * 1024L * 1024L) {
+                        Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+                        int remain = files.length;
+                        for (File item : files) {
+                            if (remain <= 90 && totalBytes <= 24L * 1024L * 1024L) break;
+                            long len = item.length();
+                            if (item.delete()) {
+                                remain--;
+                                totalBytes -= len;
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        });
     }
 
     public static String getStatsSummary(Context ctx) {
@@ -607,12 +659,13 @@ public class CloudAiTtsEngine implements h {
                     executeBytes("POST", url, headers, body.toString().getBytes(StandardCharsets.UTF_8)),
                     StandardCharsets.UTF_8);
             JSONObject resp = new JSONObject(jsonStr);
-            String b64 = resp.getJSONArray("choices")
-                    .getJSONObject(0)
-                    .getJSONObject("message")
-                    .getJSONObject("audio")
-                    .getString("data");
-            return Base64.decode(b64, Base64.DEFAULT);
+            JSONObject msg = resp.getJSONArray("choices").getJSONObject(0).getJSONObject("message");
+            JSONObject audioRes = msg.optJSONObject("audio");
+            if (audioRes == null || TextUtils.isEmpty(audioRes.optString("data"))) {
+                String refusal = msg.optString("content", "");
+                throw new IOException("MiMo 未返回音频（可能触发内容风控）" + (!TextUtils.isEmpty(refusal) ? "：" + refusal : ""));
+            }
+            return Base64.decode(audioRes.getString("data"), Base64.DEFAULT);
         }
 
         JSONObject body = new JSONObject()
@@ -780,55 +833,65 @@ public class CloudAiTtsEngine implements h {
         }
         JSONObject body = new JSONObject().put("model", model).put("input", input);
 
-        HttpURLConnection conn = openConnection("POST", url);
-        conn.setRequestProperty("Authorization", "Bearer " + config.apiKey);
-        conn.setRequestProperty("X-DashScope-SSE", "enable");
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-        activeConns.add(conn);
-
         ByteArrayOutputStream pcmOut = new ByteArrayOutputStream();
         String fallbackUrl = "";
-        try {
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
-            }
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) {
-                throw new IOException("HTTP " + code + ": " + readError(conn));
-            }
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null && !cancelled) {
-                    if (!line.startsWith("data:")) {
-                        continue;
-                    }
-                    String payload = line.substring(5).trim();
-                    if (payload.isEmpty() || "[DONE]".equals(payload)) {
-                        continue;
-                    }
-                    try {
-                        JSONObject json = new JSONObject(payload);
-                        JSONObject output = json.optJSONObject("output");
-                        JSONObject audio = output != null ? output.optJSONObject("audio") : null;
-                        if (audio != null) {
-                            String b64 = audio.optString("data", "");
-                            if (!b64.isEmpty()) {
-                                pcmOut.write(Base64.decode(b64, Base64.DEFAULT));
+        byte[] payloadBytes = body.toString().getBytes(StandardCharsets.UTF_8);
+        IOException lastAliErr = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (cancelled) throw new IOException("Cancelled");
+            pcmOut.reset();
+            fallbackUrl = "";
+            HttpURLConnection conn = openConnection("POST", url);
+            conn.setRequestProperty("Authorization", "Bearer " + config.apiKey);
+            conn.setRequestProperty("X-DashScope-SSE", "enable");
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            activeConns.add(conn);
+            try {
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(payloadBytes);
+                }
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    long retryAfterMs = parseRetryAfterMs(conn, code);
+                    IOException err = new IOException("HTTP " + code + ": " + readError(conn));
+                    boolean retryable = (code == 429 || code == 502 || code == 503 || code == 504);
+                    if (!retryable || attempt == 2) throw err;
+                    lastAliErr = err;
+                    sleepQuietly(retryAfterMs > 0 ? retryAfterMs : (attempt == 0 ? 450L : 1100L));
+                    continue;
+                }
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null && !cancelled) {
+                        if (!line.startsWith("data:")) continue;
+                        String payload = line.substring(5).trim();
+                        if (payload.isEmpty() || "[DONE]".equals(payload)) continue;
+                        try {
+                            JSONObject json = new JSONObject(payload);
+                            JSONObject output = json.optJSONObject("output");
+                            JSONObject audio = output != null ? output.optJSONObject("audio") : null;
+                            if (audio != null) {
+                                String b64 = audio.optString("data", "");
+                                if (!b64.isEmpty()) pcmOut.write(Base64.decode(b64, Base64.DEFAULT));
+                                String u = audio.optString("url", "");
+                                if (!u.isEmpty()) fallbackUrl = u;
                             }
-                            String u = audio.optString("url", "");
-                            if (!u.isEmpty()) {
-                                fallbackUrl = u;
-                            }
-                        }
-                    } catch (Throwable ignored) {
+                        } catch (Throwable ignored) {}
                     }
                 }
+                lastAliErr = null;
+                break;
+            } catch (java.net.SocketTimeoutException ste) {
+                lastAliErr = ste;
+                if (attempt == 2) throw ste;
+                sleepQuietly(attempt == 0 ? 450L : 1100L);
+            } finally {
+                activeConns.remove(conn);
+                conn.disconnect();
             }
-        } finally {
-            activeConns.remove(conn);
-            conn.disconnect();
         }
+        if (lastAliErr != null && pcmOut.size() == 0 && TextUtils.isEmpty(fallbackUrl)) throw lastAliErr;
         if (pcmOut.size() > 0) {
             return pcm16MonoToWav(pcmOut.toByteArray(), 24000);
         }
@@ -1204,8 +1267,22 @@ public class CloudAiTtsEngine implements h {
 
         try {
             Method writeMethod = callback.getClass().getMethod("w", int.class, byte[].class);
-            writeMethod.invoke(callback, pcm.length, pcm);
-            if (finishStream) {
+            final int sliceSize = 8192;
+            if (pcm.length <= sliceSize) {
+                writeMethod.invoke(callback, pcm.length, pcm);
+            } else {
+                byte[] sliceBuf = new byte[sliceSize];
+                for (int off = 0; off < pcm.length && !cancelled; off += sliceSize) {
+                    int n = Math.min(sliceSize, pcm.length - off);
+                    if (n == sliceSize) {
+                        System.arraycopy(pcm, off, sliceBuf, 0, n);
+                        writeMethod.invoke(callback, n, sliceBuf);
+                    } else {
+                        writeMethod.invoke(callback, n, Arrays.copyOfRange(pcm, off, off + n));
+                    }
+                }
+            }
+            if (finishStream && !cancelled) {
                 Method finishMethod = callback.getClass().getMethod("t");
                 finishMethod.invoke(callback);
             }

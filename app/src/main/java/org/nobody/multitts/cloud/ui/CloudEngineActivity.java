@@ -710,13 +710,21 @@ public class CloudEngineActivity extends Activity {
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build();
         activeTrack = track;
-        track.play();
-        int off = 0;
-        while (off < pcm.length && activeTrack == track) {
-            int len = Math.min(16384, pcm.length - off);
-            int written = track.write(pcm, off, len);
-            if (written <= 0) break;
-            off += written;
+        try {
+            track.play();
+            int off = 0;
+            while (off < pcm.length && activeTrack == track) {
+                int len = Math.min(16384, pcm.length - off);
+                int written = track.write(pcm, off, len);
+                if (written <= 0) break;
+                off += written;
+            }
+        } finally {
+            if (activeTrack == track) {
+                activeTrack = null;
+            }
+            try { track.stop(); } catch (Throwable ignored) {}
+            try { track.release(); } catch (Throwable ignored) {}
         }
     }
 
