@@ -453,6 +453,7 @@ public class CloudEngineActivity extends Activity {
                     }
                     imported++;
                 }
+                CloudTtsConfig.invalidateRuntimeEngineCache();
                 qc.getMethod("Z").invoke(null);
                 try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
                 try { Class.forName("R6.i").getMethod("e").invoke(null); } catch (Throwable ignored) {}

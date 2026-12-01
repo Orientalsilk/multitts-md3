@@ -20,21 +20,26 @@ public final class SynthesisLimiter {
 
     private static final ConcurrentHashMap<String, PermitPool> ENGINE_POOLS = new ConcurrentHashMap<>();
     private static final AtomicInteger THREAD_ID = new AtomicInteger(1);
-    private static final ExecutorService PRE_SYNTHESIS_EXECUTOR = new ThreadPoolExecutor(
-            4, 16, 45L, TimeUnit.SECONDS,
-            new LinkedBlockingQueue<>(64),
-            r -> {
-                Thread t = new Thread(() -> {
-                    try {
-                        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
-                    } catch (Throwable ignored) {
-                    }
-                    r.run();
-                }, "CloudTts-Worker-" + THREAD_ID.getAndIncrement());
-                t.setDaemon(true);
-                return t;
-            },
-            new ThreadPoolExecutor.CallerRunsPolicy());
+    private static final ThreadPoolExecutor PRE_SYNTHESIS_EXECUTOR;
+    static {
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(
+                8, 16, 45L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(64),
+                r -> {
+                    Thread t = new Thread(() -> {
+                        try {
+                            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+                        } catch (Throwable ignored) {
+                        }
+                        r.run();
+                    }, "CloudTts-Worker-" + THREAD_ID.getAndIncrement());
+                    t.setDaemon(true);
+                    return t;
+                },
+                new ThreadPoolExecutor.CallerRunsPolicy());
+        exec.allowCoreThreadTimeOut(true);
+        PRE_SYNTHESIS_EXECUTOR = exec;
+    }
 
     private SynthesisLimiter() {
     }

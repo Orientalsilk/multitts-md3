@@ -657,6 +657,7 @@ public class AddCloudEngineBottomSheet {
             new Thread(() -> {
                 String res = CloudAiTtsEngine.testConnection(activity, config);
                 activity.runOnUiThread(() -> {
+                    if (activity.isFinishing() || activity.isDestroyed() || !dialog.isShowing()) return;
                     testBtn.setEnabled(true);
                     statusTv.setTextColor(res.startsWith("连接成功")
                             ? Color.parseColor("#4B662C")
@@ -785,6 +786,7 @@ public class AddCloudEngineBottomSheet {
                     try { db.getClass().getMethod("close").invoke(db); } catch (Throwable ignored) {}
                 }
                 if (engineExistsInDb(target.code)) {
+                    CloudTtsConfig.invalidateRuntimeEngineCache();
                     return true;
                 }
             }
