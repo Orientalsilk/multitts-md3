@@ -144,6 +144,44 @@ public class CloudAiTtsEngine implements h {
         return "";
     }
 
+    private interface PcmStreamSink {
+        void onPcmChunk(byte[] pcm, int sampleRate, boolean isLast) throws Exception;
+    }
+
+    private void deliverRawPcmSlice(g callback, byte[] pcm, int srcSampleRate, boolean finishStream) {
+        if (callback == null || pcm == null || pcm.length == 0) {
+            if (finishStream && !cancelled) finishAudioCallback(callback);
+            return;
+        }
+        int targetRate = resolveTargetSampleRate(callback);
+        byte[] outPcm = (srcSampleRate != targetRate && pcm.length >= 4)
+                ? resamplePcm16Mono(pcm, srcSampleRate, targetRate)
+                : pcm;
+        try {
+            Method writeMethod = callback.getClass().getMethod("w", int.class, byte[].class);
+            final int sliceSize = 8192;
+            if (outPcm.length <= sliceSize) {
+                writeMethod.invoke(callback, outPcm.length, outPcm);
+            } else {
+                byte[] sliceBuf = new byte[sliceSize];
+                for (int off = 0; off < outPcm.length && !cancelled; off += sliceSize) {
+                    int n = Math.min(sliceSize, outPcm.length - off);
+                    if (n == sliceSize) {
+                        System.arraycopy(outPcm, off, sliceBuf, 0, n);
+                        writeMethod.invoke(callback, n, sliceBuf);
+                    } else {
+                        writeMethod.invoke(callback, n, Arrays.copyOfRange(outPcm, off, off + n));
+                    }
+                }
+            }
+            if (finishStream && !cancelled) {
+                finishAudioCallback(callback);
+            }
+        } catch (Throwable t) {
+            invokeCallbackError(callback, "Audio delivery failed: " + t.getMessage());
+        }
+    }
+
     @Override
     public void d(float speed, float pitch, String text, g callback) {
         cancelled = false;
@@ -214,15 +252,32 @@ public class CloudAiTtsEngine implements h {
                 if (cancelled) {
                     return;
                 }
-                invokeCallbackStart(callback);
-                byte[] audioBytes = synthesizeInternal(speed, pitch, speakable);
+                final boolean[] streamUsed = new boolean[] { false };
+                final boolean[] streamStarted = new boolean[] { false };
+                PcmStreamSink sink = (pcmSlice, sr, isLast) -> {
+                    if (cancelled) return;
+                    if (!streamStarted[0]) {
+                        invokeCallbackStart(callback);
+                        streamStarted[0] = true;
+                    }
+                    streamUsed[0] = true;
+                    deliverRawPcmSlice(callback, pcmSlice, sr, isLast);
+                };
+                byte[] audioBytes = synthesizeInternalWithStream(speed, pitch, speakable, sink);
                 if (cancelled) {
+                    return;
+                }
+                if (streamUsed[0]) {
+                    if (streamStarted[0]) {
+                        finishAudioCallback(callback);
+                    }
                     return;
                 }
                 if (audioBytes == null || audioBytes.length == 0) {
                     invokeCallbackError(callback, "Cloud TTS returned empty audio");
                     return;
                 }
+                invokeCallbackStart(callback);
                 deliverAudio(callback, audioBytes);
             } catch (Exception e) {
                 if (!cancelled) {
@@ -240,7 +295,7 @@ public class CloudAiTtsEngine implements h {
         java.util.List<String> out = new java.util.ArrayList<>();
         if (TextUtils.isEmpty(text)) return out;
         String trimmed = text.trim();
-        if (trimmed.length() <= maxChunkLen + 25) {
+        if (trimmed.length() <= 36) {
             out.add(trimmed);
             return out;
         }
@@ -248,9 +303,13 @@ public class CloudAiTtsEngine implements h {
         for (int i = 0; i < trimmed.length(); i++) {
             char ch = trimmed.charAt(i);
             cur.append(ch);
+            boolean isFirst = out.isEmpty();
             boolean isHardBreak = (ch == '。' || ch == '！' || ch == '？' || ch == '\n' || ch == '；' || ch == '!' || ch == '?');
             boolean isSoftBreak = (ch == '，' || ch == ',' || ch == '、');
-            if ((isHardBreak && cur.length() >= 30) || (isSoftBreak && cur.length() >= maxChunkLen) || cur.length() >= maxChunkLen + 40) {
+            boolean shouldCut = isFirst
+                    ? ((isHardBreak && cur.length() >= 12) || (isSoftBreak && cur.length() >= 18) || cur.length() >= 34)
+                    : ((isHardBreak && cur.length() >= 30) || (isSoftBreak && cur.length() >= maxChunkLen) || cur.length() >= maxChunkLen + 40);
+            if (shouldCut) {
                 String seg = cur.toString().trim();
                 if (!seg.isEmpty()) out.add(seg);
                 cur.setLength(0);
@@ -331,6 +390,10 @@ public class CloudAiTtsEngine implements h {
     }
 
     private byte[] synthesizeInternal(float speed, float pitch, String text) throws Exception {
+        return synthesizeInternalWithStream(speed, pitch, text, null);
+    }
+
+    private byte[] synthesizeInternalWithStream(float speed, float pitch, String text, PcmStreamSink sink) throws Exception {
         long t0 = System.currentTimeMillis();
         STAT_REQUESTS.incrementAndGet();
         String cacheKey = null;
@@ -343,7 +406,7 @@ public class CloudAiTtsEngine implements h {
             }
         }
         try {
-            byte[] out = synthesizeDirect(speed, pitch, text);
+            byte[] out = synthesizeDirect(speed, pitch, text, sink);
             STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
             if (cacheKey != null && out != null && out.length > 0 && out.length <= 2_000_000) {
                 writeCacheAudio(context, cacheKey, out);
@@ -356,7 +419,7 @@ public class CloudAiTtsEngine implements h {
         }
     }
 
-    private byte[] synthesizeDirect(float speed, float pitch, String text) throws Exception {
+    private byte[] synthesizeDirect(float speed, float pitch, String text, PcmStreamSink sink) throws Exception {
         if (TextUtils.isEmpty(config.apiKey) && TextUtils.isEmpty(config.baseUrl)) {
             throw new IOException("请先填写 " + config.providerType.displayName + " 的 API Key");
         }
@@ -366,7 +429,7 @@ public class CloudAiTtsEngine implements h {
             case GEMINI:
                 return callGemini(text);
             case MIMO:
-                return callMimo(text);
+                return callMimo(text, sink);
             case FISHAUDIO:
                 return callFishAudio(speed, text);
             case VOLCENGINE:
@@ -374,7 +437,7 @@ public class CloudAiTtsEngine implements h {
             case AZURE:
                 return callAzure(speed, pitch, text);
             case ALIBABA:
-                return callAlibabaDashScope(text);
+                return callAlibabaDashScope(text, sink);
             case POLLY:
                 return callAwsPolly(text);
             default:
@@ -606,7 +669,7 @@ public class CloudAiTtsEngine implements h {
     }
 
     // 3. MimoCloudTtsProvider
-    private byte[] callMimo(String text) throws Exception {
+    private byte[] callMimo(String text, PcmStreamSink sink) throws Exception {
         String base = cleanBaseUrl(config.effectiveBaseUrl());
         String url = base.endsWith("/chat/completions") ? base : base + "/chat/completions";
         String model = TextUtils.isEmpty(config.model) ? CloudTtsProviderType.MIMO.defaultModel : config.model.trim();
@@ -675,6 +738,8 @@ public class CloudAiTtsEngine implements h {
                 .put("stream", true);
 
         ByteArrayOutputStream pcmOut = new ByteArrayOutputStream();
+        ByteArrayOutputStream streamBuf = new ByteArrayOutputStream();
+        final boolean[] firstEmitted = new boolean[] { false };
         byte[] payloadBytes = body.toString().getBytes(StandardCharsets.UTF_8);
         IOException lastSseErr = null;
         for (int attempt = 0; attempt < 3; attempt++) {
@@ -718,9 +783,30 @@ public class CloudAiTtsEngine implements h {
                         JSONObject audioObj = delta.optJSONObject("audio");
                         if (audioObj != null && audioObj.has("data") && !audioObj.isNull("data")) {
                             String b64 = audioObj.optString("data", "");
-                            if (!b64.isEmpty()) pcmOut.write(Base64.decode(b64, Base64.DEFAULT));
+                            if (!b64.isEmpty()) {
+                                byte[] decoded = Base64.decode(b64, Base64.DEFAULT);
+                                pcmOut.write(decoded);
+                                if (sink != null && attempt == 0) {
+                                    streamBuf.write(decoded);
+                                    if (streamBuf.size() >= (firstEmitted[0] ? 4096 : 2048)) {
+                                        byte[] raw = streamBuf.toByteArray();
+                                        int evenLen = raw.length & ~1;
+                                        if (evenLen > 0) {
+                                            sink.onPcmChunk(Arrays.copyOf(raw, evenLen), 24000, false);
+                                            firstEmitted[0] = true;
+                                            streamBuf.reset();
+                                            if (raw.length > evenLen) streamBuf.write(raw[evenLen]);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
+                }
+                if (sink != null && attempt == 0 && streamBuf.size() >= 2) {
+                    byte[] rem = streamBuf.toByteArray();
+                    int evenLen = rem.length & ~1;
+                    if (evenLen > 0) sink.onPcmChunk(Arrays.copyOf(rem, evenLen), 24000, false);
                 }
                 lastSseErr = null;
                 break;
@@ -818,7 +904,7 @@ public class CloudAiTtsEngine implements h {
     }
 
     // 6. AlibabaCloudTtsProvider (SSE streaming + URL fallback)
-    private byte[] callAlibabaDashScope(String text) throws Exception {
+    private byte[] callAlibabaDashScope(String text, PcmStreamSink sink) throws Exception {
         String base = cleanBaseUrl(config.effectiveBaseUrl());
         String url = base.endsWith("/generation") ? base : base + "/services/aigc/multimodal-generation/generation";
         String model = TextUtils.isEmpty(config.model) ? CloudTtsProviderType.ALIBABA.defaultModel : config.model.trim();
@@ -834,6 +920,8 @@ public class CloudAiTtsEngine implements h {
         JSONObject body = new JSONObject().put("model", model).put("input", input);
 
         ByteArrayOutputStream pcmOut = new ByteArrayOutputStream();
+        ByteArrayOutputStream streamBuf = new ByteArrayOutputStream();
+        final boolean[] firstEmitted = new boolean[] { false };
         String fallbackUrl = "";
         byte[] payloadBytes = body.toString().getBytes(StandardCharsets.UTF_8);
         IOException lastAliErr = null;
@@ -873,12 +961,33 @@ public class CloudAiTtsEngine implements h {
                             JSONObject audio = output != null ? output.optJSONObject("audio") : null;
                             if (audio != null) {
                                 String b64 = audio.optString("data", "");
-                                if (!b64.isEmpty()) pcmOut.write(Base64.decode(b64, Base64.DEFAULT));
+                                if (!b64.isEmpty()) {
+                                    byte[] decoded = Base64.decode(b64, Base64.DEFAULT);
+                                    pcmOut.write(decoded);
+                                    if (sink != null && attempt == 0) {
+                                        streamBuf.write(decoded);
+                                        if (streamBuf.size() >= (firstEmitted[0] ? 4096 : 2048)) {
+                                            byte[] raw = streamBuf.toByteArray();
+                                            int evenLen = raw.length & ~1;
+                                            if (evenLen > 0) {
+                                                sink.onPcmChunk(Arrays.copyOf(raw, evenLen), 24000, false);
+                                                firstEmitted[0] = true;
+                                                streamBuf.reset();
+                                                if (raw.length > evenLen) streamBuf.write(raw[evenLen]);
+                                            }
+                                        }
+                                    }
+                                }
                                 String u = audio.optString("url", "");
                                 if (!u.isEmpty()) fallbackUrl = u;
                             }
                         } catch (Throwable ignored) {}
                     }
+                }
+                if (sink != null && attempt == 0 && streamBuf.size() >= 2) {
+                    byte[] rem = streamBuf.toByteArray();
+                    int evenLen = rem.length & ~1;
+                    if (evenLen > 0) sink.onPcmChunk(Arrays.copyOf(rem, evenLen), 24000, false);
                 }
                 lastAliErr = null;
                 break;
@@ -1102,13 +1211,16 @@ public class CloudAiTtsEngine implements h {
                     continue;
                 }
             } catch (java.net.SocketTimeoutException ste) {
+                try { conn.disconnect(); } catch (Throwable ignored) {}
                 lastErr = ste;
                 if (attempt == maxAttempts - 1) {
                     throw ste;
                 }
+            } catch (IOException ioe) {
+                try { conn.disconnect(); } catch (Throwable ignored) {}
+                throw ioe;
             } finally {
                 activeConns.remove(conn);
-                conn.disconnect();
             }
             try {
                 Thread.sleep(attempt == 0 ? 450L : 1100L);
