@@ -95,12 +95,12 @@ public class CloudAiTtsEngine implements h {
                 if (!TextUtils.isEmpty(speaker.param)) {
                     this.config.instructions = speaker.param;
                 }
+            } else if (!TextUtils.isEmpty(speaker.param)) {
+                this.config.voice = speaker.param;
             } else if (!TextUtils.isEmpty(speaker.code)
                     && !speaker.code.equals(engine.code)
                     && !speaker.code.startsWith(engine.code + "_")) {
                 this.config.voice = speaker.code;
-            } else if (!TextUtils.isEmpty(speaker.param)) {
-                this.config.voice = speaker.param;
             }
         }
     }

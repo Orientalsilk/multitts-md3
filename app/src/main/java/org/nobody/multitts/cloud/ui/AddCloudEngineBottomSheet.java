@@ -752,6 +752,23 @@ public class AddCloudEngineBottomSheet {
         config.voice = TextUtils.isEmpty(v) ? config.providerType.defaultVoice : v;
     }
 
+    public static String sanitizeSpeakerCode(String raw, String fallbackPrefix) {
+        String prefix = !TextUtils.isEmpty(fallbackPrefix)
+                ? fallbackPrefix.replaceAll("[^a-zA-Z0-9_]", "_")
+                : "sp";
+        if (TextUtils.isEmpty(prefix)) prefix = "sp";
+        if (!TextUtils.isEmpty(raw)) {
+            int dot = raw.lastIndexOf('.');
+            String stem = (dot > 0 && raw.length() - dot <= 5) ? raw.substring(0, dot) : raw;
+            String cleaned = stem.replaceAll("[^a-zA-Z0-9_]", "_").replaceAll("_+", "_");
+            cleaned = cleaned.replaceAll("^_+|_+$", "");
+            if (!TextUtils.isEmpty(cleaned) && cleaned.matches(".*[a-zA-Z0-9].*")) {
+                return cleaned.length() > 48 ? cleaned.substring(0, 48) : cleaned;
+            }
+        }
+        return prefix + "_" + UUID.randomUUID().toString().substring(0, 6);
+    }
+
     private static boolean saveEngineViaReflection(Activity activity, Engine target) {
         Throwable firstErr = null;
         try {
@@ -824,12 +841,12 @@ public class AddCloudEngineBottomSheet {
                     && ("mimo-v2.5-tts-voiceclone".equalsIgnoreCase(config.model)
                         || "mimo-v2.5-tts-voicedesign".equalsIgnoreCase(config.model));
             Speaker sp = new Speaker();
-            if (isCloneOrDesign && !TextUtils.isEmpty(config.referenceAudioName)) {
-                sp.code = config.referenceAudioName;
+            if (isCloneOrDesign) {
+                sp.code = sanitizeSpeakerCode(config.referenceAudioName, target.code + "_sp");
             } else if (!TextUtils.isEmpty(config.voice)) {
-                sp.code = config.voice;
+                sp.code = sanitizeSpeakerCode(config.voice, target.code + "_sp");
             } else {
-                sp.code = target.code + "_default";
+                sp.code = sanitizeSpeakerCode(target.code + "_default", target.code);
             }
             sp.group = target.code;
             sp.name = target.name;
@@ -1203,15 +1220,13 @@ public class AddCloudEngineBottomSheet {
                 Speaker sp = existingSp != null ? existingSp : new Speaker();
                 sp.group = engine.code;
                 if (isClone) {
-                    sp.code = !TextUtils.isEmpty(cloneHolder.referenceAudioName)
-                            ? cloneHolder.referenceAudioName
-                            : (engine.code + "_" + UUID.randomUUID().toString().substring(0, 6));
+                    sp.code = sanitizeSpeakerCode(cloneHolder.referenceAudioName, engine.code + "_clone");
                 } else if (isDesign) {
-                    sp.code = vName;
+                    sp.code = sanitizeSpeakerCode(vName, engine.code + "_design");
                 } else if (!TextUtils.isEmpty(vId)) {
-                    sp.code = vId;
-                } else if (TextUtils.isEmpty(sp.code)) {
-                    sp.code = engine.code + "_" + UUID.randomUUID().toString().substring(0, 6);
+                    sp.code = sanitizeSpeakerCode(vId, engine.code + "_sp");
+                } else {
+                    sp.code = sanitizeSpeakerCode(sp.code, engine.code + "_sp");
                 }
                 sp.name = vName;
                 sp.param = vId;

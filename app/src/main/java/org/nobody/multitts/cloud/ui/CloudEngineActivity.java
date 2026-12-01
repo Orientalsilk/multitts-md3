@@ -249,6 +249,13 @@ public class CloudEngineActivity extends Activity {
                             sp.param = "cloud_file:" + fname;
                             spChanged = true;
                         }
+                        if (TextUtils.isEmpty(sp.code) || !sp.code.matches("^[a-zA-Z0-9_]+$")) {
+                            if (TextUtils.isEmpty(sp.param) && !TextUtils.isEmpty(sp.code)) {
+                                sp.param = sp.code;
+                            }
+                            sp.code = AddCloudEngineBottomSheet.sanitizeSpeakerCode(sp.code, e.code + "_sp");
+                            spChanged = true;
+                        }
                         updatedList.add(sp);
                     }
                     if (spChanged) {
@@ -593,9 +600,9 @@ public class CloudEngineActivity extends Activity {
                 && "mimo-v2.5-tts-voiceclone".equalsIgnoreCase(cfg.model != null ? cfg.model.trim() : "");
         String voiceInfo;
         if (isCloneCard) {
-            String cloneLabel = (!TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code))
-                    ? sp.code
-                    : (!TextUtils.isEmpty(cfg.referenceAudioName) ? cfg.referenceAudioName : "已配置参考音频");
+            String cloneLabel = !TextUtils.isEmpty(cfg.referenceAudioName)
+                    ? cfg.referenceAudioName
+                    : ((!TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code)) ? sp.code : "已配置参考音频");
             voiceInfo = "克隆 · " + cloneLabel;
         } else {
             String rawCode = !TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code) ? sp.code : sp.param;
