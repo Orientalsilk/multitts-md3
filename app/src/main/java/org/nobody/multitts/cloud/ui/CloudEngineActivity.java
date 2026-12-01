@@ -1433,25 +1433,51 @@ public class CloudEngineActivity extends Activity {
         return Collections.emptyList();
     }
 
+    @SuppressWarnings("unchecked")
     private void deleteEngineViaReflection(Engine e) {
         try {
             Class<?> helper = Class.forName("K6.d");
             Object db = helper.getMethod("a").invoke(null);
-            Object dao = db.getClass().getMethod("engineDao").invoke(db);
-            Class<?> bfClass = Class.forName("B6.f");
-            Object fn = bfClass.getConstructor(dao.getClass(), Engine.class, int.class)
-                    .newInstance(dao, e, 0);
-            Class<?> rqClass = Class.forName("r2.q");
-            rqClass.getMethod("C",
-                    Class.forName("androidx.room.C"),
-                    boolean.class,
-                    boolean.class,
-                    Class.forName("A5.l"))
-                    .invoke(null, db, false, true, fn);
+            boolean stillInDb = false;
             try {
-                db.getClass().getMethod("close").invoke(db);
-            } catch (Throwable ignored) {
+                Object dao = db.getClass().getMethod("engineDao").invoke(db);
+                try {
+                    Class<?> bfClass = Class.forName("B6.f");
+                    Object fn = bfClass.getConstructor(dao.getClass(), Engine.class, int.class)
+                            .newInstance(dao, e, 0);
+                    Class<?> rqClass = Class.forName("r2.q");
+                    rqClass.getMethod("C",
+                            Class.forName("androidx.room.C"),
+                            boolean.class,
+                            boolean.class,
+                            Class.forName("A5.l"))
+                            .invoke(null, db, false, true, fn);
+                } catch (Throwable ignored) {}
+                try {
+                    Object found = dao.getClass().getMethod("e", String.class).invoke(dao, e.code);
+                    stillInDb = (found != null);
+                } catch (Throwable ignored) {}
+            } finally {
+                try { db.getClass().getMethod("close").invoke(db); } catch (Throwable ignored) {}
             }
+            if (stillInDb) {
+                List<Engine> remaining = new ArrayList<>();
+                for (Engine item : loadEnginesViaReflection()) {
+                    if (item != null && !e.code.equals(item.code)) {
+                        remaining.add(item);
+                    }
+                }
+                helper.getMethod("m", List.class).invoke(null, remaining);
+            }
+            try {
+                Object mapObj = helper.getField("a").get(null);
+                if (mapObj instanceof java.util.Map<?, ?>) {
+                    ((java.util.Map<?, ?>) mapObj).remove(e.code);
+                }
+            } catch (Throwable ignored) {}
+            try {
+                helper.getMethod("k").invoke(null);
+            } catch (Throwable ignored) {}
             try {
                 Class.forName("Q6.c").getMethod("a0", String.class, List.class).invoke(null, e.code, Collections.emptyList());
                 Class.forName("Q6.c").getMethod("Z").invoke(null);
@@ -1462,6 +1488,7 @@ public class CloudEngineActivity extends Activity {
             try {
                 Class.forName("R6.i").getMethod("e").invoke(null);
             } catch (Throwable ignored) {}
+            CloudTtsConfig.invalidateRuntimeEngineCache();
             Toast.makeText(this, "已删除：" + e.name, Toast.LENGTH_SHORT).show();
         } catch (Throwable t) {
             Toast.makeText(this, "删除失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
