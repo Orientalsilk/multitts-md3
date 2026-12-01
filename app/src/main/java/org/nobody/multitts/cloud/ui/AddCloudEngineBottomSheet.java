@@ -1161,7 +1161,7 @@ public class AddCloudEngineBottomSheet {
         boolean isOaiCompatSp = (!isHttp && cfg.providerType == CloudTtsProviderType.OPENAI_COMPAT);
         EditText spVoiceEdit = addInput(activity, root,
                 isDesign ? "音色设计描述词（如：温柔知性的年轻女声）"
-                        : (isHttp ? "音色代号（如：aobing，可在 URL 中用 {{voice}} 引用）"
+                        : (isHttp ? "音色代号（如：aobing，可在 URL 中用 {{voiceCode}} 引用）"
                                   : (isOaiCompatSp ? "服务端音色名 / alias（例如 aobing，留空由服务端兜底）"
                                                    : "Voice ID / Fish Audio reference_id")),
                 initVoice, false);
@@ -1352,12 +1352,14 @@ public class AddCloudEngineBottomSheet {
                     }
                 }
 
-                if (isHttp && !TextUtils.isEmpty(engine.url)
-                        && !engine.url.contains("<js>")
-                        && !engine.url.contains("{{voice}}")
-                        && !engine.url.contains("voice=")) {
-                    engine.url = engine.url.trim() + (engine.url.contains("?") ? "&" : "?") + "voice={{voice}}";
-                    CloudTtsConfig.restoreEngines(java.util.Collections.singletonList(engine));
+                if (isHttp && !TextUtils.isEmpty(engine.url) && !engine.url.contains("<js>")) {
+                    if (engine.url.contains("{{voice}}")) {
+                        engine.url = engine.url.replace("{{voice}}", "{{voiceCode}}");
+                        CloudTtsConfig.restoreEngines(java.util.Collections.singletonList(engine));
+                    } else if (!engine.url.contains("{{voiceCode}}") && !engine.url.contains("voice=")) {
+                        engine.url = engine.url.trim() + (engine.url.contains("?") ? "&" : "?") + "voice={{voiceCode}}";
+                        CloudTtsConfig.restoreEngines(java.util.Collections.singletonList(engine));
+                    }
                 }
                 qc.getMethod("a0", String.class, List.class).invoke(null, engine.code, list);
                 try {

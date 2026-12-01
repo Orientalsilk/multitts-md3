@@ -684,7 +684,7 @@ public class CloudEngineActivity extends Activity {
                 String customTxt = getSharedPreferences("cloud_tts_ui", MODE_PRIVATE)
                         .getString("audition_text", "你好，这是云端音色试听测试。");
                 byte[] raw;
-                if (CloudTtsProviderType.isCloudType(engine.type)) {
+                if (CloudAiTtsEngine.shouldUseCloudEngine(engine)) {
                     CloudAiTtsEngine tts = new CloudAiTtsEngine(this, engine, sp);
                     Method m = CloudAiTtsEngine.class.getDeclaredMethod("synthesizeInternal", float.class, float.class, String.class);
                     m.setAccessible(true);
@@ -826,13 +826,15 @@ public class CloudEngineActivity extends Activity {
         String voiceCode = (!TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code) && !sp.code.endsWith("_default"))
                 ? sp.code
                 : (!TextUtils.isEmpty(sp.param) ? sp.param : "");
+        String encodedVoice = java.net.URLEncoder.encode(voiceCode, "UTF-8");
         String finalUrl = tpl
                 .replace("{{java.encodeURI(speakText)}}", encoded)
                 .replace("{{speakText}}", encoded)
                 .replace("{{speakSpeed}}", String.valueOf(sp.speed > 0 ? sp.speed : 1.0f))
-                .replace("{{voice}}", java.net.URLEncoder.encode(voiceCode, "UTF-8"));
+                .replace("{{voiceCode}}", encodedVoice)
+                .replace("{{voice}}", encodedVoice);
         if (!finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
-            finalUrl += (finalUrl.contains("?") ? "&" : "?") + "voice=" + java.net.URLEncoder.encode(voiceCode, "UTF-8");
+            finalUrl += (finalUrl.contains("?") ? "&" : "?") + "voice=" + encodedVoice;
         }
         java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(finalUrl).openConnection();
         conn.setConnectTimeout(10000);
@@ -1070,11 +1072,12 @@ public class CloudEngineActivity extends Activity {
                             list.add(sp);
                             added++;
                         }
-                        if (isHttpEngine(engine) && !TextUtils.isEmpty(engine.url)
-                                && !engine.url.contains("<js>")
-                                && !engine.url.contains("{{voice}}")
-                                && !engine.url.contains("voice=")) {
-                            engine.url = engine.url.trim() + (engine.url.contains("?") ? "&" : "?") + "voice={{voice}}";
+                        if (isHttpEngine(engine) && !TextUtils.isEmpty(engine.url) && !engine.url.contains("<js>")) {
+                            if (engine.url.contains("{{voice}}")) {
+                                engine.url = engine.url.replace("{{voice}}", "{{voiceCode}}");
+                            } else if (!engine.url.contains("{{voiceCode}}") && !engine.url.contains("voice=")) {
+                                engine.url = engine.url.trim() + (engine.url.contains("?") ? "&" : "?") + "voice={{voiceCode}}";
+                            }
                         }
                         CloudTtsConfig.restoreEngines(java.util.Collections.singletonList(engine));
                         qc.getMethod("a0", String.class, List.class).invoke(null, engine.code, list);

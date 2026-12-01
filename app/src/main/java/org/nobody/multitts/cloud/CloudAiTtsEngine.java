@@ -163,6 +163,9 @@ public class CloudAiTtsEngine implements h {
         activeJobs.incrementAndGet();
         try {
             String engineKey = resolveLimiterKey();
+            int effConcurrency = (isPlainHttpEngine(engine) && engine != null && engine.url != null
+                    && (engine.url.contains("127.0.0.1") || engine.url.contains("localhost")))
+                    ? 1 : config.maxConcurrency;
             java.util.List<String> chunks = splitLongTextForConcurrency(speakable, 90);
             if (chunks.size() > 1) {
                 int winSize = Math.max(2, Math.min(4, config.maxConcurrency + 1));
@@ -171,7 +174,7 @@ public class CloudAiTtsEngine implements h {
                 try {
                     while (nextSubmit < chunks.size() && nextSubmit < winSize) {
                         final String chunk = chunks.get(nextSubmit++);
-                        futures.add(SynthesisLimiter.submitPreSynthesis(engineKey, config.maxConcurrency, () -> {
+                        futures.add(SynthesisLimiter.submitPreSynthesis(engineKey, effConcurrency, () -> {
                             if (isCancelled(myEpoch)) return new byte[0];
                             return synthesizeInternal(speed, pitch, chunk, myEpoch);
                         }));
@@ -185,7 +188,7 @@ public class CloudAiTtsEngine implements h {
                         byte[] audioBytes = futures.get(i).get();
                         if (nextSubmit < chunks.size() && !isCancelled(myEpoch)) {
                             final String chunk = chunks.get(nextSubmit++);
-                            futures.add(SynthesisLimiter.submitPreSynthesis(engineKey, config.maxConcurrency, () -> {
+                            futures.add(SynthesisLimiter.submitPreSynthesis(engineKey, effConcurrency, () -> {
                                 if (isCancelled(myEpoch)) return new byte[0];
                                 return synthesizeInternal(speed, pitch, chunk, myEpoch);
                             }));
@@ -220,7 +223,7 @@ public class CloudAiTtsEngine implements h {
 
             SynthesisLimiter.PermitPool pool = null;
             try {
-                pool = SynthesisLimiter.acquirePool(engineKey, config.maxConcurrency);
+                pool = SynthesisLimiter.acquirePool(engineKey, effConcurrency);
                 if (isCancelled(myEpoch)) {
                     return;
                 }
@@ -400,7 +403,108 @@ public class CloudAiTtsEngine implements h {
         }
     }
 
+    public static boolean shouldUseCloudEngine(Engine engine) {
+        if (engine == null) return false;
+        if (CloudTtsProviderType.isCloudType(engine.type)) return true;
+        return isPlainHttpEngine(engine);
+    }
+
+    public static boolean isPlainHttpEngine(Engine engine) {
+        if (engine == null || TextUtils.isEmpty(engine.url)) return false;
+        if (CloudTtsProviderType.isCloudType(engine.type)) return false;
+        String u = engine.url.trim();
+        if (!(u.startsWith("http://") || u.startsWith("https://"))) return false;
+        if (u.contains("<js>") || u.contains("@js:")) return false;
+        int optIdx = u.indexOf(",{");
+        if (optIdx > 0) {
+            String optJson = u.substring(optIdx + 1).trim();
+            try {
+                JSONObject obj = new JSONObject(optJson);
+                String method = obj.optString("method", "GET").trim();
+                if (!"GET".equalsIgnoreCase(method) && !method.isEmpty()) return false;
+                if (obj.has("body") && !obj.isNull("body")) return false;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static float normalizeHttpSpeed(float speed) {
+        if (speed <= 0f) return 1.0f;
+        float ratio = speed > 5.0f ? (speed / 50.0f) : speed;
+        return Math.max(0.25f, Math.min(4.0f, ratio));
+    }
+
+    private byte[] callPlainHttp(float speed, String text) throws Exception {
+        String rawTpl = engine != null && engine.url != null ? engine.url.trim() : "";
+        int readTimeoutMs = 30000;
+        int optIdx = rawTpl.indexOf(",{");
+        if (optIdx > 0) {
+            String optJson = rawTpl.substring(optIdx + 1).trim();
+            rawTpl = rawTpl.substring(0, optIdx).trim();
+            try {
+                JSONObject obj = new JSONObject(optJson);
+                long t = obj.optLong("timeout", 30000L);
+                if (t > 0) readTimeoutMs = (int) Math.max(15000L, Math.min(120000L, t));
+            } catch (Throwable ignored) {}
+        }
+        String encodedText = URLEncoder.encode(text, "UTF-8").replace("+", "%20");
+        String voiceCode = "";
+        if (speaker != null) {
+            if (!TextUtils.isEmpty(speaker.code) && !speaker.code.equals(engine.code) && !speaker.code.endsWith("_default")) {
+                voiceCode = speaker.code;
+            } else if (!TextUtils.isEmpty(speaker.param)) {
+                voiceCode = speaker.param;
+            }
+        }
+        String encodedVoice = URLEncoder.encode(voiceCode, "UTF-8");
+        float normSpeed = normalizeHttpSpeed(speed);
+        String speedStr = String.format(Locale.US, "%.2f", normSpeed);
+        String finalUrl = rawTpl
+                .replace("{{java.encodeURI(speakText)}}", encodedText)
+                .replace("{{speakText}}", encodedText)
+                .replace("{{(speakSpeed/50).toFixed(2)}}", speedStr)
+                .replace("{{speakSpeed}}", speedStr)
+                .replace("{{voiceCode}}", encodedVoice)
+                .replace("{{voice}}", encodedVoice);
+        if (!finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
+            finalUrl += (finalUrl.contains("?") ? "&" : "?") + "voice=" + encodedVoice;
+        }
+        HttpURLConnection conn = (HttpURLConnection) new URL(finalUrl).openConnection();
+        activeConns.add(conn);
+        try {
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(readTimeoutMs);
+            if (engine != null && !TextUtils.isEmpty(engine.header)) {
+                try {
+                    JSONObject hdrs = new JSONObject(engine.header.trim());
+                    java.util.Iterator<String> keys = hdrs.keys();
+                    while (keys.hasNext()) {
+                        String k = keys.next();
+                        conn.setRequestProperty(k, hdrs.optString(k, ""));
+                    }
+                } catch (Throwable ignored) {}
+            }
+            int code = conn.getResponseCode();
+            InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+            byte[] resp = is != null ? readAllBytes(is) : new byte[0];
+            if (code < 200 || code >= 300) {
+                String msg = resp.length > 0 ? new String(resp, StandardCharsets.UTF_8) : ("HTTP " + code);
+                throw new IOException("HTTP " + code + ": " + msg);
+            }
+            return resp;
+        } finally {
+            activeConns.remove(conn);
+            conn.disconnect();
+        }
+    }
+
     private byte[] synthesizeDirect(float speed, float pitch, String text, long epoch) throws Exception {
+        if (isPlainHttpEngine(engine)) {
+            return callPlainHttp(speed, text);
+        }
         if (TextUtils.isEmpty(config.apiKey) && TextUtils.isEmpty(config.baseUrl)) {
             throw new IOException("请先填写 " + config.providerType.displayName + " 的 API Key");
         }
@@ -429,9 +533,10 @@ public class CloudAiTtsEngine implements h {
 
     private String buildCacheKey(float speed, float pitch, String text) {
         try {
-            String raw = config.providerType.engineType + "|" + config.model + "|"
+            String httpUrlKey = isPlainHttpEngine(engine) && engine != null && engine.url != null ? engine.url : "";
+            String raw = config.providerType.engineType + "|" + httpUrlKey + "|" + config.model + "|"
                     + config.voice + "|" + config.style + "|" + config.instructions + "|"
-                    + config.referenceAudioBase64 + "|" + Math.round(speed * 100) + "|"
+                    + config.referenceAudioBase64 + "|" + Math.round(normalizeHttpSpeed(speed) * 100) + "|"
                     + Math.round(pitch * 100) + "|" + text;
             return sha256Hex(raw.getBytes(StandardCharsets.UTF_8));
         } catch (Throwable t) {
