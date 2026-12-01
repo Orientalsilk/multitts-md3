@@ -1139,8 +1139,12 @@ public class AddCloudEngineBottomSheet {
         }
 
         EditText spNameEdit = addInput(activity, root, "音色显示名称（如：旁白男声 / 御姐音）", initName, false);
+        boolean isHttp = "http".equalsIgnoreCase(engine.type)
+                || (engine.code != null && engine.code.startsWith("http_") && !CloudTtsProviderType.isCloudType(engine.type));
         EditText spVoiceEdit = addInput(activity, root,
-                isDesign ? "音色设计描述词（如：温柔知性的年轻女声）" : "Voice ID / Fish Audio reference_id",
+                isDesign ? "音色设计描述词（如：温柔知性的年轻女声）"
+                        : (isHttp ? "音色代号（如：aobing，可在 URL 中用 {{voice}} 引用）"
+                                  : "Voice ID / Fish Audio reference_id"),
                 initVoice, false);
         View spVoiceWrap = (View) spVoiceEdit.getParent();
         spVoiceWrap.setVisibility(isClone ? View.GONE : View.VISIBLE);
@@ -1280,11 +1284,16 @@ public class AddCloudEngineBottomSheet {
                 if (sp.note == null) sp.note = "";
                 if (sp.extendUI == null) sp.extendUI = "";
                 if (sp.avatar == null) sp.avatar = "";
-                sp.sampleRate = 24000;
-                sp.type = 1;
-                sp.speed = 1.0f;
-                sp.pitch = 1.0f;
-                sp.volume = 1.0f;
+                if (existingSp == null || sp.sampleRate <= 0) {
+                    sp.sampleRate = (cfg.providerType == CloudTtsProviderType.POLLY) ? 16000
+                            : (cfg.providerType == CloudTtsProviderType.FISHAUDIO ? 44100 : 24000);
+                }
+                if (existingSp == null) {
+                    sp.type = 1;
+                    sp.speed = 1.0f;
+                    sp.pitch = 1.0f;
+                    sp.volume = 1.0f;
+                }
                 if (TextUtils.isEmpty(sp.id)) {
                     try {
                         Object computedId = qc.getMethod("B", Speaker.class).invoke(null, sp);

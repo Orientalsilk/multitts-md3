@@ -536,7 +536,7 @@ public class CloudEngineActivity extends Activity {
             final List<Engine> cloudEngines = new ArrayList<>();
             final List<List<Speaker>> groups = new ArrayList<>();
             for (Engine e : all) {
-                if (!CloudTtsProviderType.isCloudType(e.type)) {
+                if (!CloudTtsProviderType.isCloudType(e.type) && !isHttpEngine(e)) {
                     continue;
                 }
                 cloudEngines.add(e);
@@ -551,8 +551,9 @@ public class CloudEngineActivity extends Activity {
                     Engine e = cloudEngines.get(i);
                     List<Speaker> speakers = groups.get(i);
                     CloudTtsProviderType pt = CloudTtsProviderType.fromEngineType(e.type);
+                    String typeLabel = pt != null ? pt.displayName : (isHttpEngine(e) ? "HTTP TTS" : e.type);
                     String title = (!TextUtils.isEmpty(e.name) ? e.name : e.code)
-                            + " · " + (pt != null ? pt.displayName : e.type)
+                            + " · " + typeLabel
                             + " (" + speakers.size() + ")";
                     addVoiceGroupHeader(e, title);
                     if (speakers.isEmpty()) {
@@ -660,6 +661,10 @@ public class CloudEngineActivity extends Activity {
     }
 
     private void auditionSpeaker(Engine engine, Speaker sp, TextView btn) {
+        if (!CloudTtsProviderType.isCloudType(engine.type)) {
+            Toast.makeText(this, "HTTP 协议音色请回到主界面点击试听", Toast.LENGTH_SHORT).show();
+            return;
+        }
         btn.setEnabled(false);
         btn.setText("合成中...");
         new Thread(() -> {
@@ -929,6 +934,7 @@ public class CloudEngineActivity extends Activity {
                 }
             }
             qc.getMethod("a0", String.class, List.class).invoke(null, engine.code, list);
+            CloudTtsConfig.invalidateRuntimeEngineCache();
             try { qc.getMethod("Z").invoke(null); } catch (Throwable ignored) {}
             try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
             try { Class.forName("R6.i").getMethod("e").invoke(null); } catch (Throwable ignored) {}
