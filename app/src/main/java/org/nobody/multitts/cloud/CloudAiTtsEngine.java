@@ -438,6 +438,12 @@ public class CloudAiTtsEngine implements h {
         return Math.max(0.25f, Math.min(4.0f, ratio));
     }
 
+    private static float normalizePitchRatio(float pitch) {
+        if (pitch <= 0f) return 1.0f;
+        float ratio = pitch > 5.0f ? (pitch / 25.0f) : pitch;
+        return Math.max(0.25f, Math.min(2.0f, ratio));
+    }
+
     private byte[] callPlainHttp(float speed, String text) throws Exception {
         String rawTpl = engine != null && engine.url != null ? engine.url.trim() : "";
         int readTimeoutMs = 30000;
@@ -539,7 +545,7 @@ public class CloudAiTtsEngine implements h {
             String raw = config.providerType.engineType + "|" + httpUrlKey + "|" + config.model + "|"
                     + config.voice + "|" + config.style + "|" + config.instructions + "|"
                     + config.referenceAudioBase64 + "|" + Math.round(normalizeHttpSpeed(speed) * 100) + "|"
-                    + Math.round(pitch * 100) + "|" + text;
+                    + Math.round(normalizePitchRatio(pitch) * 100) + "|" + text;
             return sha256Hex(raw.getBytes(StandardCharsets.UTF_8));
         } catch (Throwable t) {
             return null;
@@ -671,7 +677,7 @@ public class CloudAiTtsEngine implements h {
             throw new IOException("请先填写 OpenAI 兼容协议的 Base URL（例如 http://192.168.1.9:8080/v1）");
         }
         String url = base.endsWith("/audio/speech") ? base : base + "/audio/speech";
-        float clampedSpeed = Math.max(0.25f, Math.min(4.0f, speed));
+        float clampedSpeed = normalizeHttpSpeed(speed);
         String voice = resolveVoice(config.providerType);
         String model = config.model != null ? config.model.trim() : "";
         if (TextUtils.isEmpty(model) && !isCompat) {
@@ -940,7 +946,7 @@ public class CloudAiTtsEngine implements h {
         String base = cleanBaseUrl(config.effectiveBaseUrl());
         String url = base.endsWith("/tts") ? base : base + "/tts";
         String voice = resolveVoice(CloudTtsProviderType.FISHAUDIO);
-        float clampedSpeed = Math.max(0.5f, Math.min(2.0f, speed));
+        float clampedSpeed = Math.max(0.5f, Math.min(2.0f, normalizeHttpSpeed(speed)));
 
         JSONObject body = new JSONObject();
         body.put("text", text);
@@ -969,9 +975,12 @@ public class CloudAiTtsEngine implements h {
         String voice = resolveVoice(CloudTtsProviderType.AZURE);
         String[] parts = voice.split("-");
         String locale = parts.length >= 2 ? (parts[0] + "-" + parts[1]) : "zh-CN";
-        int pitchPct = Math.max(-100, Math.min(100, Math.round((pitch - 1.0f) * 100)));
+        float normSpeed = Math.max(0.5f, Math.min(2.0f, normalizeHttpSpeed(speed)));
+        float normPitch = normalizePitchRatio(pitch);
+        int pitchPct = Math.max(-100, Math.min(100, Math.round((normPitch - 1.0f) * 100)));
         String pitchStr = (pitchPct >= 0 ? "+" : "") + pitchPct + "%";
-        String prosody = "<prosody rate=\"" + speed + "\" pitch=\"" + pitchStr + "\" volume=\"0%\">"
+        String rateStr = String.format(Locale.US, "%.2f", normSpeed);
+        String prosody = "<prosody rate=\"" + rateStr + "\" pitch=\"" + pitchStr + "\" volume=\"0%\">"
                 + escapeXml(text) + "</prosody>";
         String inner = !TextUtils.isEmpty(config.style)
                 ? "<mstts:express-as style=\"" + escapeXml(config.style) + "\">" + prosody + "</mstts:express-as>"
@@ -1174,8 +1183,8 @@ public class CloudAiTtsEngine implements h {
     // 8. VolcengineCloudTtsProvider
     private byte[] callVolcengine(float speed, float pitch, String text) throws Exception {
         String url = cleanBaseUrl(config.effectiveBaseUrl());
-        float speedRatio = Math.max(0.2f, Math.min(3.0f, speed));
-        float pitchRatio = Math.max(0.1f, Math.min(3.0f, pitch));
+        float speedRatio = Math.max(0.2f, Math.min(3.0f, normalizeHttpSpeed(speed)));
+        float pitchRatio = Math.max(0.1f, Math.min(3.0f, normalizePitchRatio(pitch)));
         String voice = resolveVoice(CloudTtsProviderType.VOLCENGINE);
         String cluster = TextUtils.isEmpty(config.model) ? "volcano_tts" : config.model.trim();
 
@@ -1432,6 +1441,8 @@ public class CloudAiTtsEngine implements h {
                 && wavOrPcm[10] == 'V' && wavOrPcm[11] == 'E';
         if (isWav) {
             ByteBuffer bb = ByteBuffer.wrap(wavOrPcm).order(ByteOrder.LITTLE_ENDIAN);
+            int audioFormat = 1;
+            int bitsPerSample = 16;
             int parsedCh = bb.getShort(22) & 0xFFFF;
             if (parsedCh == 1 || parsedCh == 2) {
                 wavChannels = parsedCh;
@@ -1443,7 +1454,19 @@ public class CloudAiTtsEngine implements h {
             int pos = 12;
             while (pos + 8 <= wavOrPcm.length) {
                 int chunkSize = bb.getInt(pos + 4);
-                if (wavOrPcm[pos] == 'd' && wavOrPcm[pos + 1] == 'a'
+                if (chunkSize < 0) {
+                    break;
+                }
+                if (wavOrPcm[pos] == 'f' && wavOrPcm[pos + 1] == 'm'
+                        && wavOrPcm[pos + 2] == 't' && wavOrPcm[pos + 3] == ' '
+                        && pos + 24 <= wavOrPcm.length) {
+                    audioFormat = bb.getShort(pos + 8) & 0xFFFF;
+                    int ch = bb.getShort(pos + 10) & 0xFFFF;
+                    if (ch == 1 || ch == 2) wavChannels = ch;
+                    int r = bb.getInt(pos + 12);
+                    if (r >= 8000 && r <= 96000) sampleRate = r;
+                    bitsPerSample = bb.getShort(pos + 22) & 0xFFFF;
+                } else if (wavOrPcm[pos] == 'd' && wavOrPcm[pos + 1] == 'a'
                         && wavOrPcm[pos + 2] == 't' && wavOrPcm[pos + 3] == 'a') {
                     int dataStart = pos + 8;
                     int dataEnd = (chunkSize > 0 && dataStart + chunkSize <= wavOrPcm.length)
@@ -1452,13 +1475,24 @@ public class CloudAiTtsEngine implements h {
                     pcm = Arrays.copyOfRange(wavOrPcm, dataStart, dataEnd);
                     break;
                 }
-                if (chunkSize < 0) {
-                    break;
-                }
                 pos += 8 + chunkSize + (chunkSize & 1);
             }
             if (pcm == null) {
                 invokeCallbackError(callback, "WAV 音频缺少 data 块");
+                return;
+            }
+            if (audioFormat == 3 && bitsPerSample == 32 && pcm.length >= 4) {
+                int count = pcm.length / 4;
+                byte[] pcm16 = new byte[count * 2];
+                ByteBuffer inF = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
+                ByteBuffer out16 = ByteBuffer.wrap(pcm16).order(ByteOrder.LITTLE_ENDIAN);
+                for (int i = 0; i < count; i++) {
+                    float f = Math.max(-1.0f, Math.min(1.0f, inF.getFloat(i * 4)));
+                    out16.putShort((short) Math.round(f * 32767.0f));
+                }
+                pcm = pcm16;
+            } else if (audioFormat != 1 && audioFormat != 3) {
+                invokeCallbackError(callback, "不支持的 WAV 编码格式: " + audioFormat);
                 return;
             }
             if (wavChannels == 2 && pcm.length >= 4) {
