@@ -47,23 +47,12 @@ public class CloudEngineActivity extends Activity {
     private final java.util.concurrent.atomic.AtomicInteger trackSession = new java.util.concurrent.atomic.AtomicInteger(0);
     private AudioTrack activeTrack;
     private boolean isNight = false;
-    private int themeBg = 0;
-    private int themeAccent = 0;
-    private int themeTextPrimary = 0;
-    private int themeTextSecondary = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         isNight = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
-        themeBg = resolveThemeColor(android.R.attr.windowBackground, Color.parseColor(isNight ? "#121212" : "#FAFAFA"));
-        int attrPrimary = getResources().getIdentifier("colorPrimary", "attr", getPackageName());
-        themeAccent = attrPrimary != 0
-                ? resolveThemeColor(attrPrimary, Color.parseColor(isNight ? "#64B5F6" : "#1976D2"))
-                : Color.parseColor(isNight ? "#64B5F6" : "#1976D2");
-        themeTextPrimary = resolveThemeColor(android.R.attr.textColorPrimary, Color.parseColor(isNight ? "#E8E8E8" : "#212121"));
-        themeTextSecondary = resolveThemeColor(android.R.attr.textColorSecondary, Color.parseColor(isNight ? "#A0A0A0" : "#757575"));
 
         Window win = getWindow();
         if (win != null) {
@@ -1591,35 +1580,16 @@ public class CloudEngineActivity extends Activity {
         }
     }
 
-    private int resolveThemeColor(int attr, int fallback) {
-        try {
-            android.util.TypedValue tv = new android.util.TypedValue();
-            if (getTheme().resolveAttribute(attr, tv, true)) {
-                if (tv.type >= android.util.TypedValue.TYPE_FIRST_COLOR_INT
-                        && tv.type <= android.util.TypedValue.TYPE_LAST_COLOR_INT) {
-                    return tv.data;
-                }
-                if (tv.resourceId != 0) {
-                    return getResources().getColor(tv.resourceId);
-                }
-            }
-        } catch (Throwable ignored) {}
-        return fallback;
-    }
-
-    private int cSurface() { return themeBg != 0 ? themeBg : Color.parseColor(isNight ? "#121212" : "#FAFAFA"); }
+    private int cSurface() { return Color.parseColor(isNight ? "#121212" : "#F5F5F5"); }
     private int cCard() { return Color.parseColor(isNight ? "#1E1E1E" : "#FFFFFF"); }
-    private int cCardHigh() { return Color.parseColor(isNight ? "#2A2A2A" : "#EEEEEE"); }
-    private int cPrimaryContainer() {
-        int base = themeAccent != 0 ? themeAccent : Color.parseColor(isNight ? "#64B5F6" : "#1976D2");
-        return Color.argb(isNight ? 48 : 28, Color.red(base), Color.green(base), Color.blue(base));
-    }
-    private int cOnPrimaryContainer() { return themeAccent != 0 ? themeAccent : Color.parseColor(isNight ? "#64B5F6" : "#1976D2"); }
+    private int cCardHigh() { return Color.parseColor(isNight ? "#2A2A2A" : "#EBECEF"); }
+    private int cPrimaryContainer() { return Color.parseColor(isNight ? "#1A324D" : "#E3F2FD"); }
+    private int cOnPrimaryContainer() { return Color.parseColor(isNight ? "#90CAF9" : "#1565C0"); }
     private int cErrorContainer() { return Color.parseColor(isNight ? "#4D2422" : "#FDECEA"); }
     private int cOnErrorContainer() { return Color.parseColor(isNight ? "#F5B8B3" : "#B3261E"); }
-    private int cTextPrimary() { return themeTextPrimary != 0 ? themeTextPrimary : Color.parseColor(isNight ? "#E8E8E8" : "#212121"); }
-    private int cTextSecondary() { return themeTextSecondary != 0 ? themeTextSecondary : Color.parseColor(isNight ? "#A0A0A0" : "#757575"); }
-    private int cDivider() { return Color.parseColor(isNight ? "#2C2C2C" : "#E5E7EB"); }
+    private int cTextPrimary() { return Color.parseColor(isNight ? "#E8E8E8" : "#212121"); }
+    private int cTextSecondary() { return Color.parseColor(isNight ? "#A0A0A0" : "#757575"); }
+    private int cDivider() { return Color.parseColor(isNight ? "#2C2C2C" : "#E0E0E0"); }
 
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
