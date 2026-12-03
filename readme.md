@@ -1,7 +1,7 @@
 # MultiTTS MD3 魔改版 (v1.8.4 / build 85)
 
 在 MultiTTS 原版 `1.8.3` 基础上，加入了 **Material Design 3 界面**、**8 家云端 AI 语音引擎**、**OpenAI 兼容协议**，以及**本地/第三方 HTTP 引擎直连通道**，并修掉了原版不少后台崩溃、配置丢失和重载闪烁问题。
-交流群组：https://web.telegram.org/k/#-5931069520
+交流群组：https://t.me/+8dfq3TzJLSMzM2Q1
 
 ## 主要改了什么
 
