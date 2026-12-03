@@ -1,4 +1,4 @@
-﻿package org.nobody.multitts.cloud.ui;
+package org.nobody.multitts.cloud.ui;
 
 import android.app.Activity;
 import android.app.AlertDialog;
