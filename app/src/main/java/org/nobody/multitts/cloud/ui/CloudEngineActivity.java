@@ -1,4 +1,4 @@
-package org.nobody.multitts.cloud.ui;
+﻿package org.nobody.multitts.cloud.ui;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -1601,7 +1601,7 @@ public class CloudEngineActivity extends Activity {
 
     private void showTopBarSortDialog() {
         new Thread(() -> {
-            List<Engine> all = loadAllEnginesViaReflection();
+            List<Engine> all = loadEnginesViaReflection();
             final List<Engine> sortable = new ArrayList<>();
             for (Engine e : all) {
                 if (e != null && !loadSpeakersForGroupViaReflection(e.code).isEmpty()) {
@@ -1647,7 +1647,7 @@ public class CloudEngineActivity extends Activity {
                         row.addView(nameTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
                         if (idx > 0) {
-                            TextView topBtn = makeActionChip("置顶", false);
+                            TextView topBtn = makeChip("置顶", cPrimaryContainer(), cOnPrimaryContainer());
                             topBtn.setOnClickListener(v -> {
                                 Engine item = sortable.remove(idx);
                                 sortable.add(0, item);
@@ -1657,7 +1657,7 @@ public class CloudEngineActivity extends Activity {
                             lp.leftMargin = dp(4);
                             row.addView(topBtn, lp);
 
-                            TextView upBtn = makeActionChip("↑", false);
+                            TextView upBtn = makeChip("↑", cCardHigh(), cTextPrimary());
                             upBtn.setOnClickListener(v -> {
                                 java.util.Collections.swap(sortable, idx, idx - 1);
                                 renderRef[0].run();
@@ -1667,7 +1667,7 @@ public class CloudEngineActivity extends Activity {
                             row.addView(upBtn, lpUp);
                         }
                         if (idx < sortable.size() - 1) {
-                            TextView downBtn = makeActionChip("↓", false);
+                            TextView downBtn = makeChip("↓", cCardHigh(), cTextPrimary());
                             downBtn.setOnClickListener(v -> {
                                 java.util.Collections.swap(sortable, idx, idx + 1);
                                 renderRef[0].run();
