@@ -113,6 +113,21 @@ public class CloudEngineActivity extends Activity {
         moreBg.setShape(GradientDrawable.OVAL);
         moreBg.setColor(cCard());
         moreBtn.setBackground(moreBg);
+        TextView sortBtn = new TextView(this);
+        sortBtn.setText("排序");
+        sortBtn.setTextSize(12);
+        sortBtn.setTextColor(cOnPrimaryContainer());
+        sortBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        sortBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        GradientDrawable sortBg = new GradientDrawable();
+        sortBg.setColor(cPrimaryContainer());
+        sortBg.setCornerRadius(dp(14));
+        sortBtn.setBackground(sortBg);
+        sortBtn.setOnClickListener(v -> showTopBarSortDialog());
+        LinearLayout.LayoutParams sortLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sortLp.rightMargin = dp(8);
+        topBar.addView(sortBtn, sortLp);
+
         moreBtn.setOnClickListener(v -> showBackupMenu(moreBtn));
         topBar.addView(moreBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
 
@@ -284,6 +299,7 @@ public class CloudEngineActivity extends Activity {
         pm.getMenu().add(0, 1, 1, "设置自定义试听文本");
         pm.getMenu().add(0, 2, 2, "复制云端配置备份到剪贴板");
         pm.getMenu().add(0, 3, 3, "从剪贴板恢复云端配置");
+        pm.getMenu().add(0, 4, 4, "顶栏引擎排序");
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 0) {
@@ -292,6 +308,8 @@ public class CloudEngineActivity extends Activity {
                 showCustomAuditionDialog();
             } else if (id == 2) {
                 exportCloudBackupToClipboard();
+            } else if (id == 4) {
+                showTopBarSortDialog();
             } else {
                 importCloudBackupFromClipboard();
             }
@@ -1578,6 +1596,115 @@ public class CloudEngineActivity extends Activity {
         } catch (Throwable t) {
             Toast.makeText(this, "删除失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+
+    private void showTopBarSortDialog() {
+        new Thread(() -> {
+            List<Engine> all = loadAllEnginesViaReflection();
+            final List<Engine> sortable = new ArrayList<>();
+            for (Engine e : all) {
+                if (e != null && !loadSpeakersForGroupViaReflection(e.code).isEmpty()) {
+                    sortable.add(e);
+                }
+            }
+            CloudTtsConfig.applyTopBarSort(sortable);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (sortable.isEmpty()) {
+                    Toast.makeText(this, "暂无可排序的已挂载音色引擎", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                ScrollView sv = new ScrollView(this);
+                final LinearLayout box = new LinearLayout(this);
+                box.setOrientation(LinearLayout.VERTICAL);
+                box.setPadding(dp(16), dp(8), dp(16), dp(8));
+                sv.addView(box);
+
+                final Runnable[] renderRef = new Runnable[1];
+                renderRef[0] = () -> {
+                    box.removeAllViews();
+                    for (int i = 0; i < sortable.size(); i++) {
+                        final int idx = i;
+                        Engine e = sortable.get(i);
+                        LinearLayout row = new LinearLayout(this);
+                        row.setOrientation(LinearLayout.HORIZONTAL);
+                        row.setGravity(Gravity.CENTER_VERTICAL);
+                        row.setPadding(dp(10), dp(8), dp(10), dp(8));
+                        GradientDrawable rowBg = new GradientDrawable();
+                        rowBg.setColor(cCard());
+                        rowBg.setCornerRadius(dp(10));
+                        rowBg.setStroke(dp(1), cDivider());
+                        row.setBackground(rowBg);
+
+                        TextView nameTv = new TextView(this);
+                        String title = !TextUtils.isEmpty(e.name) ? e.name : e.code;
+                        nameTv.setText((idx + 1) + ". " + title);
+                        nameTv.setTextSize(14);
+                        nameTv.setTextColor(cTextPrimary());
+                        nameTv.setSingleLine(true);
+                        nameTv.setEllipsize(TextUtils.TruncateAt.END);
+                        row.addView(nameTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                        if (idx > 0) {
+                            TextView topBtn = makeActionChip("置顶", false);
+                            topBtn.setOnClickListener(v -> {
+                                Engine item = sortable.remove(idx);
+                                sortable.add(0, item);
+                                renderRef[0].run();
+                            });
+                            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                            lp.leftMargin = dp(4);
+                            row.addView(topBtn, lp);
+
+                            TextView upBtn = makeActionChip("↑", false);
+                            upBtn.setOnClickListener(v -> {
+                                java.util.Collections.swap(sortable, idx, idx - 1);
+                                renderRef[0].run();
+                            });
+                            LinearLayout.LayoutParams lpUp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                            lpUp.leftMargin = dp(4);
+                            row.addView(upBtn, lpUp);
+                        }
+                        if (idx < sortable.size() - 1) {
+                            TextView downBtn = makeActionChip("↓", false);
+                            downBtn.setOnClickListener(v -> {
+                                java.util.Collections.swap(sortable, idx, idx + 1);
+                                renderRef[0].run();
+                            });
+                            LinearLayout.LayoutParams lpDn = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                            lpDn.leftMargin = dp(4);
+                            row.addView(downBtn, lpDn);
+                        }
+
+                        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        rowLp.bottomMargin = dp(6);
+                        box.addView(row, rowLp);
+                    }
+                };
+                renderRef[0].run();
+
+                new AlertDialog.Builder(this)
+                        .setTitle("顶栏引擎排序")
+                        .setView(sv)
+                        .setNeutralButton("恢复默认", (d, w) -> {
+                            CloudTtsConfig.saveTopBarOrder(this, null);
+                            try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
+                            Toast.makeText(this, "已恢复默认排序", Toast.LENGTH_SHORT).show();
+                        })
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("保存", (d, w) -> {
+                            List<String> codes = new ArrayList<>();
+                            for (Engine e : sortable) {
+                                if (e != null && !TextUtils.isEmpty(e.code)) codes.add(e.code);
+                            }
+                            CloudTtsConfig.saveTopBarOrder(this, codes);
+                            try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
+                            Toast.makeText(this, "已更新顶栏引擎顺序", Toast.LENGTH_SHORT).show();
+                        })
+                        .show();
+            });
+        }).start();
     }
 
     private int cSurface() { return Color.parseColor(isNight ? "#121212" : "#F5F5F5"); }
