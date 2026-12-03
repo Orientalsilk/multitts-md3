@@ -204,7 +204,7 @@ public class CloudAiTtsEngine implements h {
                                 invokeCallbackStart(callback);
                                 started = true;
                             }
-                            deliverAudioChunk(callback, audioBytes, i == chunks.size() - 1, myEpoch);
+                            deliverAudioChunk(callback, audioBytes, i == 0, i == chunks.size() - 1, myEpoch);
                         } else if (i == chunks.size() - 1) {
                             if (started) {
                                 finishAudioCallback(callback);
@@ -238,7 +238,7 @@ public class CloudAiTtsEngine implements h {
                     return;
                 }
                 invokeCallbackStart(callback);
-                deliverAudioChunk(callback, audioBytes, true, myEpoch);
+                deliverAudioChunk(callback, audioBytes, true, true, myEpoch);
             } catch (Exception e) {
                 if (!isCancelled(myEpoch)) {
                     invokeCallbackError(callback, e.getMessage() != null ? e.getMessage() : "Cloud TTS Error");
@@ -1424,7 +1424,7 @@ public class CloudAiTtsEngine implements h {
         } catch (Throwable ignored) {}
     }
 
-    private void deliverAudioChunk(g callback, byte[] wavOrPcm, boolean finishStream, long epoch) {
+    private void deliverAudioChunk(g callback, byte[] wavOrPcm, boolean isFirstChunk, boolean finishStream, long epoch) {
         if (isCancelled(epoch)) return;
         if (callback == null || wavOrPcm == null || wavOrPcm.length == 0) {
             if (finishStream && !isCancelled(epoch)) finishAudioCallback(callback);
@@ -1530,6 +1530,7 @@ public class CloudAiTtsEngine implements h {
         if (speaker != null && speaker.sampleRate != targetRate) {
             speaker.sampleRate = targetRate;
         }
+        applyEdgeFadePcm16Mono(pcm, targetRate, isFirstChunk, finishStream);
 
         try {
             if (isCancelled(epoch)) return;
@@ -1568,6 +1569,26 @@ public class CloudAiTtsEngine implements h {
             return speaker.sampleRate;
         }
         return 24000;
+    }
+
+    private static void applyEdgeFadePcm16Mono(byte[] pcm, int sampleRate, boolean fadeIn, boolean fadeOut) {
+        if ((!fadeIn && !fadeOut) || pcm == null || pcm.length < 64) return;
+        int totalSamples = pcm.length / 2;
+        int fadeSamples = Math.min(totalSamples / 4, Math.max(16, (sampleRate * 4) / 1000));
+        if (fadeSamples <= 1) return;
+        ByteBuffer bb = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < fadeSamples; i++) {
+            float gain = (float) i / (float) fadeSamples;
+            if (fadeIn) {
+                int sIn = bb.getShort(i * 2);
+                bb.putShort(i * 2, (short) Math.round(sIn * gain));
+            }
+            if (fadeOut) {
+                int tailIdx = totalSamples - 1 - i;
+                int sOut = bb.getShort(tailIdx * 2);
+                bb.putShort(tailIdx * 2, (short) Math.round(sOut * gain));
+            }
+        }
     }
 
     private static byte[] stereoToMonoPcm16(byte[] stereo) {
