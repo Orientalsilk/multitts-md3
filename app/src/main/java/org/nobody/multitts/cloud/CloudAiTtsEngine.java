@@ -1055,16 +1055,36 @@ public class CloudAiTtsEngine implements h {
 
     // 2. GeminiCloudTtsProvider
     private byte[] callGemini(String text) throws Exception {
+        try {
+            return callGeminiOnce(text, false);
+        } catch (IOException e) {
+            String msg = e.getMessage() != null ? e.getMessage() : "";
+            if (msg.contains("finishReason=OTHER")) {
+                String stripped = text.replaceAll("^[\\s“”\"'「」『』]+|[\\s“”\"'「」『』]+$", "").trim();
+                if (!stripped.isEmpty()) {
+                    return callGeminiOnce(stripped, true);
+                }
+            }
+            throw e;
+        }
+    }
+
+    private byte[] callGeminiOnce(String text, boolean simplePrompt) throws Exception {
         String base = cleanBaseUrl(config.effectiveBaseUrl()).replaceFirst("/openai$", "");
         String model = config.model.startsWith("models/") ? config.model.substring(7) : config.model;
         String url = base + "/models/" + model + ":generateContent";
         String voice = resolveVoice(CloudTtsProviderType.GEMINI);
 
-        StringBuilder prompt = new StringBuilder("Synthesize the following transcript as speech.\n");
-        if (!TextUtils.isEmpty(config.instructions)) {
-            prompt.append("### DIRECTOR'S NOTES\n").append(config.instructions.trim()).append("\n");
+        StringBuilder prompt = new StringBuilder();
+        if (simplePrompt) {
+            prompt.append("Read aloud naturally: ").append(text);
+        } else {
+            prompt.append("Synthesize the following transcript as speech.\n");
+            if (!TextUtils.isEmpty(config.instructions)) {
+                prompt.append("### DIRECTOR'S NOTES\n").append(config.instructions.trim()).append("\n");
+            }
+            prompt.append("### TRANSCRIPT\n").append(text);
         }
-        prompt.append("### TRANSCRIPT\n").append(text);
 
         JSONObject voiceConfig = new JSONObject()
                 .put("prebuiltVoiceConfig", new JSONObject().put("voiceName", voice));
