@@ -229,6 +229,9 @@ public class CloudAiTtsEngine implements h {
                 if (isCancelled(myEpoch)) {
                     return;
                 }
+                if (isPlainHttpEngine(engine) && tryStreamPlainHttpWav(speed, pitch, speakable, callback, myEpoch)) {
+                    return;
+                }
                 byte[] audioBytes = synthesizeInternal(speed, pitch, speakable, myEpoch);
                 if (isCancelled(myEpoch)) {
                     return;
@@ -383,7 +386,7 @@ public class CloudAiTtsEngine implements h {
         long t0 = System.currentTimeMillis();
         STAT_REQUESTS.incrementAndGet();
         String cacheKey = null;
-        if (context != null && !TextUtils.isEmpty(text) && text.length() <= 240) {
+        if (context != null && !isLocalLoopbackEngine(engine, config) && !TextUtils.isEmpty(text) && text.length() <= 240) {
             cacheKey = buildCacheKey(speed, pitch, text);
             byte[] cached = readCacheAudio(context, cacheKey);
             if (cached != null && cached.length > 0) {
@@ -432,13 +435,24 @@ public class CloudAiTtsEngine implements h {
         return true;
     }
 
-    private static float normalizeHttpSpeed(float speed) {
+    static boolean isLocalLoopbackUrl(String url) {
+        if (url == null) return false;
+        String low = url.trim().toLowerCase(Locale.US);
+        return low.contains("://127.0.0.1") || low.contains("://localhost") || low.contains("://[::1]");
+    }
+
+    private static boolean isLocalLoopbackEngine(Engine engine, CloudTtsConfig cfg) {
+        if (engine != null && isLocalLoopbackUrl(engine.url)) return true;
+        return cfg != null && isLocalLoopbackUrl(cfg.baseUrl);
+    }
+
+    static float normalizeHttpSpeed(float speed) {
         if (speed <= 0f) return 1.0f;
         float ratio = speed > 5.0f ? (speed / 50.0f) : speed;
         return Math.max(0.25f, Math.min(4.0f, ratio));
     }
 
-    private static float normalizePitchRatio(float pitch) {
+    static float normalizePitchRatio(float pitch) {
         if (pitch <= 0f) return 1.0f;
         float ratio = pitch > 5.0f ? (pitch / 25.0f) : pitch;
         return Math.max(0.25f, Math.min(2.0f, ratio));
@@ -479,11 +493,12 @@ public class CloudAiTtsEngine implements h {
         if (!finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
             finalUrl += (finalUrl.contains("?") ? "&" : "?") + "voice=" + encodedVoice;
         }
+        boolean isLocal = isLocalLoopbackUrl(finalUrl);
         HttpURLConnection conn = (HttpURLConnection) new URL(finalUrl).openConnection();
         activeConns.add(conn);
         try {
             conn.setRequestMethod("GET");
-            conn.setConnectTimeout(10000);
+            conn.setConnectTimeout(isLocal ? 2000 : 10000);
             conn.setReadTimeout(readTimeoutMs);
             if (engine != null && !TextUtils.isEmpty(engine.header)) {
                 try {
@@ -503,6 +518,267 @@ public class CloudAiTtsEngine implements h {
                 throw new IOException("HTTP " + code + ": " + msg);
             }
             return resp;
+        } finally {
+            activeConns.remove(conn);
+            conn.disconnect();
+        }
+    }
+
+    private static final class PlainHttpSpec {
+        final String url;
+        final int readTimeoutMs;
+        final boolean isLocal;
+        PlainHttpSpec(String url, int readTimeoutMs, boolean isLocal) {
+            this.url = url;
+            this.readTimeoutMs = readTimeoutMs;
+            this.isLocal = isLocal;
+        }
+    }
+
+    private PlainHttpSpec buildPlainHttpSpec(float speed, String text) throws Exception {
+        String rawTpl = engine != null && engine.url != null ? engine.url.trim() : "";
+        int readTimeoutMs = 30000;
+        int optIdx = rawTpl.indexOf(",{");
+        if (optIdx > 0) {
+            String optJson = rawTpl.substring(optIdx + 1).trim();
+            rawTpl = rawTpl.substring(0, optIdx).trim();
+            try {
+                JSONObject obj = new JSONObject(optJson);
+                long t = obj.optLong("timeout", 30000L);
+                if (t > 0) readTimeoutMs = (int) Math.max(15000L, Math.min(120000L, t));
+            } catch (Throwable ignored) {}
+        }
+        String encodedText = URLEncoder.encode(text, "UTF-8").replace("+", "%20");
+        String voiceCode = "";
+        if (speaker != null) {
+            if (!TextUtils.isEmpty(speaker.code) && !speaker.code.equals(engine.code) && !speaker.code.endsWith("_default")) {
+                voiceCode = speaker.code;
+            } else if (!TextUtils.isEmpty(speaker.param)) {
+                voiceCode = speaker.param;
+            }
+        }
+        String encodedVoice = URLEncoder.encode(voiceCode, "UTF-8");
+        float normSpeed = normalizeHttpSpeed(speed);
+        String speedStr = String.format(Locale.US, "%.2f", normSpeed);
+        String finalUrl = rawTpl
+                .replace("{{java.encodeURI(speakText)}}", encodedText)
+                .replace("{{speakText}}", encodedText)
+                .replace("{{(speakSpeed/50).toFixed(2)}}", speedStr)
+                .replace("{{speakSpeed}}", speedStr)
+                .replace("{{voiceCode}}", encodedVoice)
+                .replace("{{voice}}", encodedVoice);
+        if (!finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
+            finalUrl += (finalUrl.contains("?") ? "&" : "?") + "voice=" + encodedVoice;
+        }
+        return new PlainHttpSpec(finalUrl, readTimeoutMs, isLocalLoopbackUrl(finalUrl));
+    }
+
+    private boolean tryStreamPlainHttpWav(float speed, float pitch, String text, g callback, long epoch) throws Exception {
+        if (isCancelled(epoch)) return true;
+        PlainHttpSpec spec = buildPlainHttpSpec(speed, text);
+        String cacheKey = null;
+        if (context != null && !spec.isLocal && text.length() <= 240) {
+            cacheKey = buildCacheKey(speed, pitch, text);
+            byte[] cached = readCacheAudio(context, cacheKey);
+            if (cached != null && cached.length > 0) {
+                STAT_REQUESTS.incrementAndGet();
+                STAT_CACHE_HITS.incrementAndGet();
+                invokeCallbackStart(callback);
+                deliverAudioChunk(callback, cached, true, true, epoch);
+                return true;
+            }
+        }
+        long t0 = System.currentTimeMillis();
+        STAT_REQUESTS.incrementAndGet();
+        HttpURLConnection conn = (HttpURLConnection) new URL(spec.url).openConnection();
+        activeConns.add(conn);
+        try {
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(spec.isLocal ? 2000 : 10000);
+            conn.setReadTimeout(spec.readTimeoutMs);
+            if (engine != null && !TextUtils.isEmpty(engine.header)) {
+                try {
+                    JSONObject hdrs = new JSONObject(engine.header.trim());
+                    java.util.Iterator<String> keys = hdrs.keys();
+                    while (keys.hasNext()) {
+                        String k = keys.next();
+                        conn.setRequestProperty(k, hdrs.optString(k, ""));
+                    }
+                } catch (Throwable ignored) {}
+            }
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                InputStream err = conn.getErrorStream();
+                byte[] resp = err != null ? readAllBytes(err) : new byte[0];
+                String msg = resp.length > 0 ? new String(resp, StandardCharsets.UTF_8) : ("HTTP " + code);
+                throw new IOException("HTTP " + code + ": " + msg);
+            }
+            InputStream is = conn.getInputStream();
+            byte[] hdr = new byte[512];
+            int hdrRead = 0;
+            while (hdrRead < 44) {
+                if (isCancelled(epoch)) return true;
+                int n = is.read(hdr, hdrRead, hdr.length - hdrRead);
+                if (n < 0) break;
+                hdrRead += n;
+            }
+            boolean isWav = hdrRead >= 44
+                    && hdr[0] == 'R' && hdr[1] == 'I' && hdr[2] == 'F' && hdr[3] == 'F'
+                    && hdr[8] == 'W' && hdr[9] == 'A' && hdr[10] == 'V' && hdr[11] == 'E';
+            if (!isWav) {
+                ByteArrayOutputStream rest = new ByteArrayOutputStream();
+                rest.write(hdr, 0, hdrRead);
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = is.read(buf)) >= 0) {
+                    if (isCancelled(epoch)) return true;
+                    rest.write(buf, 0, n);
+                }
+                byte[] full = rest.toByteArray();
+                STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
+                if (cacheKey != null && full.length > 0 && full.length <= 2_000_000) writeCacheAudio(context, cacheKey, full);
+                invokeCallbackStart(callback);
+                deliverAudioChunk(callback, full, true, true, epoch);
+                return true;
+            }
+
+            ByteBuffer hbb = ByteBuffer.wrap(hdr, 0, hdrRead).order(ByteOrder.LITTLE_ENDIAN);
+            int audioFormat = 1;
+            int channels = Math.max(1, Math.min(2, hbb.getShort(22) & 0xFFFF));
+            int sampleRate = hbb.getInt(24);
+            if (sampleRate < 8000 || sampleRate > 96000) sampleRate = 24000;
+            int bitsPerSample = hbb.getShort(34) & 0xFFFF;
+            int dataOffset = -1;
+            int pos = 12;
+            while (pos + 8 <= hdrRead) {
+                int cSize = hbb.getInt(pos + 4);
+                if (cSize < 0) break;
+                if (hdr[pos] == 'f' && hdr[pos + 1] == 'm' && hdr[pos + 2] == 't' && hdr[pos + 3] == ' ' && pos + 24 <= hdrRead) {
+                    audioFormat = hbb.getShort(pos + 8) & 0xFFFF;
+                    int ch = hbb.getShort(pos + 10) & 0xFFFF;
+                    if (ch == 1 || ch == 2) channels = ch;
+                    int r = hbb.getInt(pos + 12);
+                    if (r >= 8000 && r <= 96000) sampleRate = r;
+                    bitsPerSample = hbb.getShort(pos + 22) & 0xFFFF;
+                } else if (hdr[pos] == 'd' && hdr[pos + 1] == 'a' && hdr[pos + 2] == 't' && hdr[pos + 3] == 'a') {
+                    dataOffset = pos + 8;
+                    break;
+                }
+                pos += 8 + cSize + (cSize & 1);
+            }
+            if (dataOffset < 0 || (audioFormat != 1 && audioFormat != 3) || (audioFormat == 1 && bitsPerSample != 16) || (audioFormat == 3 && bitsPerSample != 32)) {
+                ByteArrayOutputStream rest = new ByteArrayOutputStream();
+                rest.write(hdr, 0, hdrRead);
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = is.read(buf)) >= 0) {
+                    if (isCancelled(epoch)) return true;
+                    rest.write(buf, 0, n);
+                }
+                byte[] full = rest.toByteArray();
+                STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
+                invokeCallbackStart(callback);
+                deliverAudioChunk(callback, full, true, true, epoch);
+                return true;
+            }
+
+            int targetRate = resolveTargetSampleRate(callback);
+            if (speaker != null && speaker.sampleRate != targetRate) speaker.sampleRate = targetRate;
+            int frameBytes = channels * (bitsPerSample / 8);
+            int fadeTailBytes = Math.max(32, ((targetRate * 4) / 1000) * 2);
+            Method writeMethod = callback.getClass().getMethod("w", int.class, byte[].class);
+            invokeCallbackStart(callback);
+
+            ByteArrayOutputStream cacheRaw = (cacheKey != null) ? new ByteArrayOutputStream() : null;
+            if (cacheRaw != null) cacheRaw.write(hdr, 0, hdrRead);
+
+            byte[] readBuf = new byte[8192];
+            byte[] carry = new byte[8];
+            int carryLen = 0;
+            byte[] tailHold = new byte[0];
+            boolean sentAny = false;
+
+            // Feed initial PCM bytes already inside hdr[dataOffset..hdrRead)
+            byte[] initSlice = dataOffset < hdrRead ? Arrays.copyOfRange(hdr, dataOffset, hdrRead) : new byte[0];
+            int pass = 0;
+            while (true) {
+                byte[] rawChunk;
+                if (pass == 0) {
+                    pass = 1;
+                    rawChunk = initSlice;
+                } else {
+                    if (isCancelled(epoch)) return true;
+                    int n = is.read(readBuf);
+                    if (n < 0) break;
+                    if (cacheRaw != null && cacheRaw.size() <= 2_000_000) cacheRaw.write(readBuf, 0, n);
+                    rawChunk = Arrays.copyOf(readBuf, n);
+                }
+                if (rawChunk.length == 0 && carryLen == 0) continue;
+
+                byte[] combined = new byte[carryLen + rawChunk.length];
+                if (carryLen > 0) System.arraycopy(carry, 0, combined, 0, carryLen);
+                if (rawChunk.length > 0) System.arraycopy(rawChunk, 0, combined, carryLen, rawChunk.length);
+                int usable = (combined.length / frameBytes) * frameBytes;
+                carryLen = combined.length - usable;
+                if (carryLen > 0) System.arraycopy(combined, usable, carry, 0, carryLen);
+                if (usable <= 0) continue;
+
+                byte[] pcm = Arrays.copyOf(combined, usable);
+                if (audioFormat == 3 && bitsPerSample == 32) {
+                    int count = pcm.length / 4;
+                    byte[] pcm16 = new byte[count * 2];
+                    ByteBuffer inF = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
+                    ByteBuffer out16 = ByteBuffer.wrap(pcm16).order(ByteOrder.LITTLE_ENDIAN);
+                    for (int i = 0; i < count; i++) {
+                        float f = Math.max(-1.0f, Math.min(1.0f, inF.getFloat(i * 4)));
+                        out16.putShort((short) Math.round(f * 32767.0f));
+                    }
+                    pcm = pcm16;
+                }
+                if (channels == 2 && pcm.length >= 4) pcm = stereoToMonoPcm16(pcm);
+                if (sampleRate != targetRate && pcm.length >= 4) pcm = resamplePcm16Mono(pcm, sampleRate, targetRate);
+
+                // Merge with previous tailHold, keep last fadeTailBytes for EOF fade-out
+                byte[] merged = new byte[tailHold.length + pcm.length];
+                if (tailHold.length > 0) System.arraycopy(tailHold, 0, merged, 0, tailHold.length);
+                System.arraycopy(pcm, 0, merged, tailHold.length, pcm.length);
+                if (merged.length > fadeTailBytes) {
+                    int emitLen = (merged.length - fadeTailBytes) & ~1;
+                    if (emitLen > 0) {
+                        byte[] emit = Arrays.copyOfRange(merged, 0, emitLen);
+                        tailHold = Arrays.copyOfRange(merged, emitLen, merged.length);
+                        if (!sentAny) {
+                            applyEdgeFadePcm16Mono(emit, targetRate, true, false);
+                            sentAny = true;
+                        }
+                        if (!isCancelled(epoch)) writeMethod.invoke(callback, emit.length, emit);
+                    } else {
+                        tailHold = merged;
+                    }
+                } else {
+                    tailHold = merged;
+                }
+            }
+
+            if (!isCancelled(epoch) && tailHold.length >= 2) {
+                int evenTail = tailHold.length & ~1;
+                byte[] finalPcm = evenTail == tailHold.length ? tailHold : Arrays.copyOf(tailHold, evenTail);
+                applyEdgeFadePcm16Mono(finalPcm, targetRate, !sentAny, true);
+                writeMethod.invoke(callback, finalPcm.length, finalPcm);
+            }
+            if (!isCancelled(epoch)) finishAudioCallback(callback);
+            STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
+            if (cacheKey != null && cacheRaw != null && cacheRaw.size() > 44 && cacheRaw.size() <= 2_000_000) {
+                writeCacheAudio(context, cacheKey, cacheRaw.toByteArray());
+            }
+            return true;
+        } catch (java.net.ConnectException | java.net.SocketTimeoutException netEx) {
+            STAT_ERRORS.incrementAndGet();
+            String msg = spec.isLocal
+                    ? ("无法连接本地 TTS 服务，请确认服务已启动（" + netEx.getMessage() + "）")
+                    : (netEx.getMessage() != null ? netEx.getMessage() : netEx.getClass().getSimpleName());
+            LAST_ERROR = msg;
+            throw new IOException(msg, netEx);
         } finally {
             activeConns.remove(conn);
             conn.disconnect();
@@ -1571,7 +1847,7 @@ public class CloudAiTtsEngine implements h {
         return 24000;
     }
 
-    private static void applyEdgeFadePcm16Mono(byte[] pcm, int sampleRate, boolean fadeIn, boolean fadeOut) {
+    static void applyEdgeFadePcm16Mono(byte[] pcm, int sampleRate, boolean fadeIn, boolean fadeOut) {
         if ((!fadeIn && !fadeOut) || pcm == null || pcm.length < 64) return;
         int totalSamples = pcm.length / 2;
         int fadeSamples = Math.min(totalSamples / 4, Math.max(16, (sampleRate * 4) / 1000));

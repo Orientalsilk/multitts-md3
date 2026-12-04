@@ -384,52 +384,116 @@ public class CloudEngineActivity extends Activity {
     }
 
     private void exportCloudBackupToClipboard() {
+        new AlertDialog.Builder(this)
+                .setTitle("导出配置到剪贴板")
+                .setMessage("如果仅用于分享给他人，建议选择「脱敏分享」以自动隐藏 API Key。")
+                .setNegativeButton("取消", null)
+                .setNeutralButton("脱敏分享（隐藏密钥）", (d, w) -> performExportBackup(true))
+                .setPositiveButton("完整备份（含密钥）", (d, w) -> performExportBackup(false))
+                .show();
+    }
+
+    private void performExportBackup(final boolean redactSecrets) {
         new Thread(() -> {
             try {
+                List<Engine> list = loadEnginesViaReflection();
                 org.json.JSONArray arr = new org.json.JSONArray();
-                List<Engine> all = loadEnginesViaReflection();
-                for (Engine e : all) {
-                    if (!CloudTtsProviderType.isCloudType(e.type) && !isHttpEngine(e)) continue;
-                    org.json.JSONObject eo = new org.json.JSONObject();
-                    eo.put("code", e.code);
-                    eo.put("name", e.name);
-                    eo.put("type", e.type);
-                    eo.put("url", e.url);
-                    eo.put("header", e.header != null ? e.header : "");
-                    eo.put("param", e.param != null ? e.param : "");
-                    eo.put("note", e.note != null ? e.note : "");
-                    org.json.JSONArray sps = new org.json.JSONArray();
-                    for (Speaker sp : loadSpeakersForGroupViaReflection(e.code)) {
-                        org.json.JSONObject so = new org.json.JSONObject();
-                        so.put("id", sp.id);
-                        so.put("code", sp.code);
-                        so.put("name", sp.name);
-                        so.put("param", sp.param);
-                        so.put("locale", sp.locale);
-                        so.put("desc", sp.desc != null ? sp.desc : "");
-                        so.put("sampleRate", sp.sampleRate);
-                        so.put("type", sp.type);
-                        so.put("gender", sp.gender);
-                        so.put("speed", sp.speed);
-                        so.put("pitch", sp.pitch);
-                        so.put("volume", sp.volume);
-                        sps.put(so);
+                for (Engine e : list) {
+                    if (e != null && (CloudTtsProviderType.isCloudType(e.type) || isHttpEngine(e))) {
+                        org.json.JSONObject obj = new org.json.JSONObject();
+                        obj.put("code", e.code != null ? e.code : "");
+                        obj.put("name", e.name != null ? e.name : "");
+                        obj.put("type", e.type != null ? e.type : "");
+                        obj.put("param", e.param != null ? e.param : "");
+                        obj.put("url", e.url != null ? e.url : "");
+                        String hdr = e.header != null ? e.header : "";
+                        String note = e.note != null ? e.note : "";
+                        if (redactSecrets) {
+                            hdr = redactHeaderJson(hdr);
+                            note = redactNoteJson(note);
+                        }
+                        obj.put("header", hdr);
+                        obj.put("note", note);
+                        org.json.JSONArray spArr = new org.json.JSONArray();
+                        for (Speaker sp : loadSpeakersForGroupViaReflection(e.code)) {
+                            org.json.JSONObject so = new org.json.JSONObject();
+                            so.put("id", sp.id != null ? sp.id : "");
+                            so.put("code", sp.code != null ? sp.code : "");
+                            so.put("name", sp.name != null ? sp.name : "");
+                            so.put("locale", sp.locale != null ? sp.locale : "zh-CN");
+                            so.put("type", sp.type);
+                            so.put("gender", sp.gender);
+                            so.put("sampleRate", sp.sampleRate);
+                            so.put("speed", sp.speed);
+                            so.put("pitch", sp.pitch);
+                            so.put("volume", sp.volume);
+                            so.put("param", sp.param != null ? sp.param : "");
+                            spArr.put(so);
+                        }
+                        obj.put("speakers", spArr);
+                        arr.put(obj);
                     }
-                    eo.put("speakers", sps);
-                    arr.put(eo);
                 }
-                final String out = arr.toString(2);
+                org.json.JSONObject root = new org.json.JSONObject();
+                root.put("version", 3);
+                root.put("engines", arr);
+                List<String> order = CloudTtsConfig.getTopBarOrder(this);
+                if (!order.isEmpty()) {
+                    root.put("topBarOrder", new org.json.JSONArray(order));
+                }
+                final String json = root.toString(2);
+                final int cnt = arr.length();
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                     if (cm != null) {
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("MultiTTS_Cloud_Backup", out));
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("multitts_cloud_backup", json));
                     }
-                    Toast.makeText(this, "已复制 " + arr.length() + " 个云引擎配置到剪贴板", Toast.LENGTH_LONG).show();
+                    String modeLabel = redactSecrets ? "（已脱敏，不含密钥）" : "（含密钥）";
+                    Toast.makeText(this, "已导出 " + cnt + " 个引擎配置到剪贴板" + modeLabel, Toast.LENGTH_SHORT).show();
                 });
             } catch (Throwable t) {
-                runOnUiThread(() -> Toast.makeText(this, "导出失败：" + t.getMessage(), Toast.LENGTH_LONG).show());
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Toast.makeText(this, "备份失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
+                });
             }
         }).start();
+    }
+
+    private static String redactNoteJson(String note) {
+        if (TextUtils.isEmpty(note)) return "";
+        try {
+            org.json.JSONObject obj = new org.json.JSONObject(note);
+            for (String k : new String[] { "apiKey", "secretKey", "appId", "token" }) {
+                if (obj.has(k) && !TextUtils.isEmpty(obj.optString(k, ""))) {
+                    obj.put(k, "");
+                }
+            }
+            return obj.toString();
+        } catch (Throwable ignored) {
+            return note;
+        }
+    }
+
+    private static String redactHeaderJson(String header) {
+        if (TextUtils.isEmpty(header)) return "";
+        try {
+            org.json.JSONObject obj = new org.json.JSONObject(header);
+            java.util.Iterator<String> it = obj.keys();
+            List<String> toClear = new ArrayList<>();
+            while (it.hasNext()) {
+                String k = it.next();
+                String low = k.toLowerCase(java.util.Locale.US);
+                if (low.contains("auth") || low.contains("key") || low.contains("token") || low.contains("secret")) {
+                    toClear.add(k);
+                }
+            }
+            for (String k : toClear) obj.put(k, "");
+            return obj.toString();
+        } catch (Throwable ignored) {
+            return header;
+        }
     }
 
     private void importCloudBackupFromClipboard() {
@@ -489,6 +553,15 @@ public class CloudEngineActivity extends Activity {
                         qc.getMethod("a0", String.class, List.class).invoke(null, e.code, spList);
                     }
                     imported++;
+                }
+                org.json.JSONArray ordArr = root.optJSONArray("topBarOrder");
+                if (ordArr != null && ordArr.length() > 0) {
+                    List<String> ord = new ArrayList<>();
+                    for (int i = 0; i < ordArr.length(); i++) {
+                        String c = ordArr.optString(i, "").trim();
+                        if (!c.isEmpty()) ord.add(c);
+                    }
+                    if (!ord.isEmpty()) CloudTtsConfig.saveTopBarOrder(this, ord);
                 }
                 CloudTtsConfig.invalidateRuntimeEngineCache();
                 qc.getMethod("Z").invoke(null);
