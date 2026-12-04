@@ -889,7 +889,7 @@ public class CloudAiTtsEngine implements h {
     private String buildCacheKey(float speed, float pitch, String text) {
         try {
             String httpUrlKey = isPlainHttpEngine(engine) && engine != null && engine.url != null ? engine.url : "";
-            String raw = config.providerType.engineType + "|" + httpUrlKey + "|" + config.model + "|"
+            String raw = "v48|" + config.providerType.engineType + "|" + httpUrlKey + "|" + config.model + "|"
                     + config.voice + "|" + config.style + "|" + config.instructions + "|"
                     + config.referenceAudioBase64 + "|" + Math.round(normalizeHttpSpeed(speed) * 100) + "|"
                     + Math.round(normalizePitchRatio(pitch) * 100) + "|" + text;
@@ -1948,7 +1948,8 @@ public class CloudAiTtsEngine implements h {
     static boolean isAllZeroPcm16(byte[] pcm) {
         if (pcm == null || pcm.length < 2) return true;
         for (int i = 0; i + 1 < pcm.length; i += 2) {
-            if (pcm[i] != 0 || pcm[i + 1] != 0) return false;
+            int s = (short) ((pcm[i] & 0xFF) | ((pcm[i + 1] & 0xFF) << 8));
+            if (s > 24 || s < -24) return false;
         }
         return true;
     }

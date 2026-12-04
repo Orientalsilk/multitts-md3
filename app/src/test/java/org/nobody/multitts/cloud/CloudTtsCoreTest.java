@@ -65,8 +65,12 @@ public class CloudTtsCoreTest {
     @Test
     public void testAllZeroSilenceDetection() {
         assertTrue(CloudAiTtsEngine.isAllZeroPcm16(new byte[1024]));
-        byte[] nonZero = new byte[1024];
-        nonZero[500] = 1;
-        assertFalse(CloudAiTtsEngine.isAllZeroPcm16(nonZero));
+        byte[] dither = new byte[1024];
+        dither[100] = 10;
+        assertTrue(CloudAiTtsEngine.isAllZeroPcm16(dither));
+        byte[] speech = new byte[1024];
+        speech[500] = 0x10;
+        speech[501] = 0x05; // 1296
+        assertFalse(CloudAiTtsEngine.isAllZeroPcm16(speech));
     }
 }
