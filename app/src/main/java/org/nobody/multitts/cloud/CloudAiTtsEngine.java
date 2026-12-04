@@ -224,7 +224,10 @@ public class CloudAiTtsEngine implements h {
                             return;
                         }
                         if (audioBytes != null && audioBytes.length > 0) {
-                            deliverAudioChunk(callback, audioBytes, !started, i == chunks.size() - 1, myEpoch);
+                            if (!deliverAudioChunk(callback, audioBytes, !started, i == chunks.size() - 1, myEpoch)) {
+                                for (int j = i + 1; j < futures.size(); j++) futures.get(j).cancel(true);
+                                return;
+                            }
                             started = true;
                         } else if (i == chunks.size() - 1) {
                             if (started) {
@@ -704,7 +707,6 @@ public class CloudAiTtsEngine implements h {
             int frameBytes = channels * (bitsPerSample / 8);
             int fadeTailBytes = Math.max(32, ((targetRate * 4) / 1000) * 2);
             Method writeMethod = callback.getClass().getMethod("w", int.class, byte[].class);
-            invokeCallbackStart(callback);
 
             ByteArrayOutputStream cacheRaw = (cacheKey != null) ? new ByteArrayOutputStream() : null;
             if (cacheRaw != null) cacheRaw.write(hdr, 0, hdrRead);
@@ -765,7 +767,11 @@ public class CloudAiTtsEngine implements h {
                         byte[] emit = Arrays.copyOfRange(merged, 0, emitLen);
                         tailHold = Arrays.copyOfRange(merged, emitLen, merged.length);
                         if (!sentAny) {
+                            if (isAllZeroPcm16(emit)) {
+                                continue;
+                            }
                             applyEdgeFadePcm16Mono(emit, targetRate, true, false);
+                            if (!isCancelled(epoch)) invokeCallbackStart(callback);
                             sentAny = true;
                         }
                         if (!isCancelled(epoch)) writeMethod.invoke(callback, emit.length, emit);
@@ -780,10 +786,22 @@ public class CloudAiTtsEngine implements h {
             if (!isCancelled(epoch) && tailHold.length >= 2) {
                 int evenTail = tailHold.length & ~1;
                 byte[] finalPcm = evenTail == tailHold.length ? tailHold : Arrays.copyOf(tailHold, evenTail);
+                if (!sentAny && isAllZeroPcm16(finalPcm)) {
+                    invokeCallbackError(callback, "云端返回全静音无效音频");
+                    return true;
+                }
+                if (!sentAny) invokeCallbackStart(callback);
                 applyEdgeFadePcm16Mono(finalPcm, targetRate, !sentAny, true);
                 writeMethod.invoke(callback, finalPcm.length, finalPcm);
+                sentAny = true;
             }
-            if (!isCancelled(epoch)) finishAudioCallback(callback);
+            if (!isCancelled(epoch)) {
+                if (!sentAny) {
+                    invokeCallbackError(callback, "云端返回空音频");
+                    return true;
+                }
+                finishAudioCallback(callback);
+            }
             STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
             if (cacheKey != null && cacheRaw != null && cacheRaw.size() > 44 && cacheRaw.size() <= 2_000_000) {
                 writeCacheAudio(context, cacheKey, cacheRaw.toByteArray());
@@ -1753,11 +1771,11 @@ public class CloudAiTtsEngine implements h {
         } catch (Throwable ignored) {}
     }
 
-    private void deliverAudioChunk(g callback, byte[] wavOrPcm, boolean isFirstChunk, boolean finishStream, long epoch) {
-        if (isCancelled(epoch)) return;
+    private boolean deliverAudioChunk(g callback, byte[] wavOrPcm, boolean isFirstChunk, boolean finishStream, long epoch) {
+        if (isCancelled(epoch)) return false;
         if (callback == null || wavOrPcm == null || wavOrPcm.length == 0) {
-            if (finishStream && !isCancelled(epoch)) finishAudioCallback(callback);
-            return;
+            invokeCallbackError(callback, "Cloud TTS returned empty audio");
+            return false;
         }
         byte[] pcm = null;
         int sampleRate = 24000;
@@ -1808,7 +1826,7 @@ public class CloudAiTtsEngine implements h {
             }
             if (pcm == null) {
                 invokeCallbackError(callback, "WAV 音频缺少 data 块");
-                return;
+                return false;
             }
             if (audioFormat == 3 && bitsPerSample == 32 && pcm.length >= 4) {
                 int count = pcm.length / 4;
@@ -1822,7 +1840,7 @@ public class CloudAiTtsEngine implements h {
                 pcm = pcm16;
             } else if (audioFormat != 1 && audioFormat != 3) {
                 invokeCallbackError(callback, "不支持的 WAV 编码格式: " + audioFormat);
-                return;
+                return false;
             }
             if (wavChannels == 2 && pcm.length >= 4) {
                 pcm = stereoToMonoPcm16(pcm);
@@ -1830,23 +1848,23 @@ public class CloudAiTtsEngine implements h {
         } else {
             if (context == null) {
                 invokeCallbackError(callback, "缺少上下文，无法解码压缩音频");
-                return;
+                return false;
             }
             int[] decodedRate = new int[] { sampleRate };
             byte[] decodedPcm = decodeCompressedAudioToPcm(context, wavOrPcm, decodedRate);
             if (decodedPcm == null || decodedPcm.length == 0) {
                 invokeCallbackError(callback, "云端音频解码失败");
-                return;
+                return false;
             }
             pcm = decodedPcm;
             sampleRate = decodedRate[0];
         }
 
-        if (isCancelled(epoch)) return;
+        if (isCancelled(epoch)) return false;
         int evenLen = pcm.length & ~1;
         if (evenLen <= 0) {
-            if (finishStream && !isCancelled(epoch)) finishAudioCallback(callback);
-            return;
+            invokeCallbackError(callback, "Cloud TTS returned empty audio");
+            return false;
         }
         if (evenLen != pcm.length) {
             pcm = Arrays.copyOf(pcm, evenLen);
@@ -1854,7 +1872,7 @@ public class CloudAiTtsEngine implements h {
 
         if (isAllZeroPcm16(pcm)) {
             invokeCallbackError(callback, "云端返回全静音无效音频");
-            return;
+            return false;
         }
         int targetRate = resolveTargetSampleRate(callback);
         if (sampleRate != targetRate && pcm.length >= 4) {
@@ -1866,7 +1884,7 @@ public class CloudAiTtsEngine implements h {
         applyEdgeFadePcm16Mono(pcm, targetRate, isFirstChunk, finishStream);
 
         try {
-            if (isCancelled(epoch)) return;
+            if (isCancelled(epoch)) return false;
             if (isFirstChunk) invokeCallbackStart(callback);
             Method writeMethod = callback.getClass().getMethod("w", int.class, byte[].class);
             writeMethod.invoke(callback, pcm.length, pcm);
@@ -1878,7 +1896,9 @@ public class CloudAiTtsEngine implements h {
             if (!isCancelled(epoch)) {
                 invokeCallbackError(callback, "Audio delivery failed: " + t.getMessage());
             }
+            return false;
         }
+        return true;
     }
 
     private int resolveTargetSampleRate(g callback) {
