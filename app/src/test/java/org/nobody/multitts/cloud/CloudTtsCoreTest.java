@@ -61,4 +61,12 @@ public class CloudTtsCoreTest {
         assertTrue(CloudAiTtsEngine.isQuotaOrAuthError(new Exception("HTTP 401: invalid_api_key")));
         assertFalse(CloudAiTtsEngine.isQuotaOrAuthError(new Exception("HTTP 500: Internal server error")));
     }
+
+    @Test
+    public void testAllZeroSilenceDetection() {
+        assertTrue(CloudAiTtsEngine.isAllZeroPcm16(new byte[1024]));
+        byte[] nonZero = new byte[1024];
+        nonZero[500] = 1;
+        assertFalse(CloudAiTtsEngine.isAllZeroPcm16(nonZero));
+    }
 }

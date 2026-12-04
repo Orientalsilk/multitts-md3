@@ -224,11 +224,8 @@ public class CloudAiTtsEngine implements h {
                             return;
                         }
                         if (audioBytes != null && audioBytes.length > 0) {
-                            if (!started) {
-                                invokeCallbackStart(callback);
-                                started = true;
-                            }
-                            deliverAudioChunk(callback, audioBytes, i == 0, i == chunks.size() - 1, myEpoch);
+                            deliverAudioChunk(callback, audioBytes, !started, i == chunks.size() - 1, myEpoch);
+                            started = true;
                         } else if (i == chunks.size() - 1) {
                             if (started) {
                                 finishAudioCallback(callback);
@@ -264,7 +261,6 @@ public class CloudAiTtsEngine implements h {
                     invokeCallbackError(callback, "Cloud TTS returned empty audio");
                     return;
                 }
-                invokeCallbackStart(callback);
                 deliverAudioChunk(callback, audioBytes, true, true, myEpoch);
             } catch (Exception e) {
                 if (!isCancelled(myEpoch)) {
@@ -607,7 +603,6 @@ public class CloudAiTtsEngine implements h {
             if (cached != null && cached.length > 0) {
                 STAT_REQUESTS.incrementAndGet();
                 STAT_CACHE_HITS.incrementAndGet();
-                invokeCallbackStart(callback);
                 deliverAudioChunk(callback, cached, true, true, epoch);
                 return true;
             }
@@ -661,7 +656,6 @@ public class CloudAiTtsEngine implements h {
                 byte[] full = rest.toByteArray();
                 STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
                 if (cacheKey != null && full.length > 0 && full.length <= 2_000_000) writeCacheAudio(context, cacheKey, full);
-                invokeCallbackStart(callback);
                 deliverAudioChunk(callback, full, true, true, epoch);
                 return true;
             }
@@ -701,7 +695,6 @@ public class CloudAiTtsEngine implements h {
                 }
                 byte[] full = rest.toByteArray();
                 STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
-                invokeCallbackStart(callback);
                 deliverAudioChunk(callback, full, true, true, epoch);
                 return true;
             }
@@ -1859,6 +1852,10 @@ public class CloudAiTtsEngine implements h {
             pcm = Arrays.copyOf(pcm, evenLen);
         }
 
+        if (isAllZeroPcm16(pcm)) {
+            invokeCallbackError(callback, "云端返回全静音无效音频");
+            return;
+        }
         int targetRate = resolveTargetSampleRate(callback);
         if (sampleRate != targetRate && pcm.length >= 4) {
             pcm = resamplePcm16Mono(pcm, sampleRate, targetRate);
@@ -1870,6 +1867,7 @@ public class CloudAiTtsEngine implements h {
 
         try {
             if (isCancelled(epoch)) return;
+            if (isFirstChunk) invokeCallbackStart(callback);
             Method writeMethod = callback.getClass().getMethod("w", int.class, byte[].class);
             writeMethod.invoke(callback, pcm.length, pcm);
             if (finishStream && !isCancelled(epoch)) {
@@ -1905,6 +1903,14 @@ public class CloudAiTtsEngine implements h {
             return speaker.sampleRate;
         }
         return 24000;
+    }
+
+    static boolean isAllZeroPcm16(byte[] pcm) {
+        if (pcm == null || pcm.length < 2) return true;
+        for (int i = 0; i + 1 < pcm.length; i += 2) {
+            if (pcm[i] != 0 || pcm[i + 1] != 0) return false;
+        }
+        return true;
     }
 
     static void applyEdgeFadePcm16Mono(byte[] pcm, int sampleRate, boolean fadeIn, boolean fadeOut) {
