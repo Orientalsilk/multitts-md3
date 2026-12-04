@@ -844,6 +844,12 @@ public class CloudEngineActivity extends Activity {
         int pos = 12;
         while (pos + 8 <= wav.length) {
             int chunkSize = bb.getInt(pos + 4);
+            if (wav[pos] == 'd' && wav[pos + 1] == 'a' && wav[pos + 2] == 't' && wav[pos + 3] == 'a') {
+                int dataStart = pos + 8;
+                int dataEnd = (chunkSize > 0 && dataStart + chunkSize <= wav.length) ? (dataStart + chunkSize) : wav.length;
+                pcm = Arrays.copyOfRange(wav, dataStart, dataEnd);
+                break;
+            }
             if (chunkSize < 0) break;
             if (wav[pos] == 'f' && wav[pos + 1] == 'm' && wav[pos + 2] == 't' && wav[pos + 3] == ' ' && pos + 24 <= wav.length) {
                 audioFormat = bb.getShort(pos + 8) & 0xFFFF;
@@ -851,11 +857,6 @@ public class CloudEngineActivity extends Activity {
                 int r = bb.getInt(pos + 12);
                 if (r >= 8000 && r <= 96000) sampleRate = r;
                 bitsPerSample = bb.getShort(pos + 22) & 0xFFFF;
-            } else if (wav[pos] == 'd' && wav[pos + 1] == 'a' && wav[pos + 2] == 't' && wav[pos + 3] == 'a') {
-                int dataStart = pos + 8;
-                int dataEnd = (chunkSize > 0 && dataStart + chunkSize <= wav.length) ? (dataStart + chunkSize) : wav.length;
-                pcm = Arrays.copyOfRange(wav, dataStart, dataEnd);
-                break;
             }
             pos += 8 + chunkSize + (chunkSize & 1);
         }

@@ -673,6 +673,10 @@ public class CloudAiTtsEngine implements h {
             int pos = 12;
             while (pos + 8 <= hdrRead) {
                 int cSize = hbb.getInt(pos + 4);
+                if (hdr[pos] == 'd' && hdr[pos + 1] == 'a' && hdr[pos + 2] == 't' && hdr[pos + 3] == 'a') {
+                    dataOffset = pos + 8;
+                    break;
+                }
                 if (cSize < 0) break;
                 if (hdr[pos] == 'f' && hdr[pos + 1] == 'm' && hdr[pos + 2] == 't' && hdr[pos + 3] == ' ' && pos + 24 <= hdrRead) {
                     audioFormat = hbb.getShort(pos + 8) & 0xFFFF;
@@ -681,9 +685,6 @@ public class CloudAiTtsEngine implements h {
                     int r = hbb.getInt(pos + 12);
                     if (r >= 8000 && r <= 96000) sampleRate = r;
                     bitsPerSample = hbb.getShort(pos + 22) & 0xFFFF;
-                } else if (hdr[pos] == 'd' && hdr[pos + 1] == 'a' && hdr[pos + 2] == 't' && hdr[pos + 3] == 'a') {
-                    dataOffset = pos + 8;
-                    break;
                 }
                 pos += 8 + cSize + (cSize & 1);
             }
@@ -1821,6 +1822,15 @@ public class CloudAiTtsEngine implements h {
             int pos = 12;
             while (pos + 8 <= wavOrPcm.length) {
                 int chunkSize = bb.getInt(pos + 4);
+                if (wavOrPcm[pos] == 'd' && wavOrPcm[pos + 1] == 'a'
+                        && wavOrPcm[pos + 2] == 't' && wavOrPcm[pos + 3] == 'a') {
+                    int dataStart = pos + 8;
+                    int dataEnd = (chunkSize > 0 && dataStart + chunkSize <= wavOrPcm.length)
+                            ? dataStart + chunkSize
+                            : wavOrPcm.length;
+                    pcm = Arrays.copyOfRange(wavOrPcm, dataStart, dataEnd);
+                    break;
+                }
                 if (chunkSize < 0) {
                     break;
                 }
@@ -1833,14 +1843,6 @@ public class CloudAiTtsEngine implements h {
                     int r = bb.getInt(pos + 12);
                     if (r >= 8000 && r <= 96000) sampleRate = r;
                     bitsPerSample = bb.getShort(pos + 22) & 0xFFFF;
-                } else if (wavOrPcm[pos] == 'd' && wavOrPcm[pos + 1] == 'a'
-                        && wavOrPcm[pos + 2] == 't' && wavOrPcm[pos + 3] == 'a') {
-                    int dataStart = pos + 8;
-                    int dataEnd = (chunkSize > 0 && dataStart + chunkSize <= wavOrPcm.length)
-                            ? dataStart + chunkSize
-                            : wavOrPcm.length;
-                    pcm = Arrays.copyOfRange(wavOrPcm, dataStart, dataEnd);
-                    break;
                 }
                 pos += 8 + chunkSize + (chunkSize & 1);
             }
