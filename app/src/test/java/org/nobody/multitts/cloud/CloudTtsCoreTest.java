@@ -47,4 +47,18 @@ public class CloudTtsCoreTest {
         assertEquals(0x10, pcm[pcm.length - 2]);
         assertEquals(0x27, pcm[pcm.length - 1]);
     }
+
+    @Test
+    public void testMultiApiKeyListAndQuotaDetection() {
+        CloudTtsConfig cfg = new CloudTtsConfig();
+        cfg.apiKey = "  sk-key-1 \n\n sk-key-2 \r\n sk-key-3 ";
+        java.util.List<String> keys = cfg.getApiKeyList();
+        assertEquals(3, keys.size());
+        assertEquals("sk-key-1", keys.get(0));
+        assertEquals("sk-key-3", keys.get(2));
+
+        assertTrue(CloudAiTtsEngine.isQuotaOrAuthError(new Exception("HTTP 429: Rate limit exceeded")));
+        assertTrue(CloudAiTtsEngine.isQuotaOrAuthError(new Exception("HTTP 401: invalid_api_key")));
+        assertFalse(CloudAiTtsEngine.isQuotaOrAuthError(new Exception("HTTP 500: Internal server error")));
+    }
 }

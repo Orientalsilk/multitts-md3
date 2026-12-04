@@ -61,6 +61,8 @@ public class CloudAiTtsEngine implements h {
     private final Engine engine;
     private final Speaker speaker;
     private final CloudTtsConfig config;
+    private static final ConcurrentHashMap<String, Integer> ACTIVE_KEY_INDEX = new ConcurrentHashMap<>();
+    private final ThreadLocal<String> threadActiveKey = new ThreadLocal<>();
     private final Set<HttpURLConnection> activeConns = ConcurrentHashMap.newKeySet();
     private volatile boolean cancelled = false;
     private final java.util.concurrent.atomic.AtomicLong runEpoch = new java.util.concurrent.atomic.AtomicLong(0);
@@ -132,9 +134,31 @@ public class CloudAiTtsEngine implements h {
         }
     }
 
+    private String activeApiKey() {
+        String k = threadActiveKey.get();
+        if (k != null) return k;
+        java.util.List<String> list = config.getApiKeyList();
+        if (list.isEmpty()) return "";
+        String slotKey = (engine != null && !TextUtils.isEmpty(engine.code)) ? engine.code : config.providerType.engineType;
+        Integer idx = ACTIVE_KEY_INDEX.get(slotKey);
+        int i = idx != null ? Math.floorMod(idx, list.size()) : 0;
+        return list.get(i);
+    }
+
+    static boolean isQuotaOrAuthError(Throwable t) {
+        if (t == null || t.getMessage() == null) return false;
+        String m = t.getMessage().toLowerCase(Locale.US);
+        return m.contains("401") || m.contains("402") || m.contains("403") || m.contains("429")
+                || m.contains("quota") || m.contains("insufficient") || m.contains("balance")
+                || m.contains("exhausted") || m.contains("credit") || m.contains("rate limit")
+                || m.contains("exceeded") || m.contains("unauthorized")
+                || m.contains("invalid api key") || m.contains("invalid_api_key");
+    }
+
     private String resolveLimiterKey() {
-        if (!TextUtils.isEmpty(config.apiKey)) {
-            return config.providerType.engineType + ":key:" + Integer.toHexString(config.apiKey.trim().hashCode());
+        String key = activeApiKey();
+        if (!TextUtils.isEmpty(key)) {
+            return config.providerType.engineType + ":key:" + Integer.toHexString(key.hashCode());
         }
         return engine != null && !TextUtils.isEmpty(engine.code)
                 ? engine.code
@@ -789,29 +813,65 @@ public class CloudAiTtsEngine implements h {
         if (isPlainHttpEngine(engine)) {
             return callPlainHttp(speed, text);
         }
-        if (TextUtils.isEmpty(config.apiKey) && TextUtils.isEmpty(config.baseUrl)) {
-            throw new IOException("请先填写 " + config.providerType.displayName + " 的 API Key");
+        java.util.List<String> keys = config.getApiKeyList();
+        if (keys.isEmpty()) {
+            if (TextUtils.isEmpty(config.baseUrl)) {
+                throw new IOException("请先填写 " + config.providerType.displayName + " 的 API Key");
+            }
+            return synthesizeOnceWithKey(speed, pitch, text, epoch, "");
         }
-        switch (config.providerType) {
-            case OPENAI:
-            case OPENAI_COMPAT:
-                return callOpenAi(speed, text);
-            case GEMINI:
-                return callGemini(text);
-            case MIMO:
-                return callMimo(text, epoch);
-            case FISHAUDIO:
-                return callFishAudio(speed, text);
-            case VOLCENGINE:
-                return callVolcengine(speed, pitch, text);
-            case AZURE:
-                return callAzure(speed, pitch, text);
-            case ALIBABA:
-                return callAlibabaDashScope(text, epoch);
-            case POLLY:
-                return callAwsPolly(text);
-            default:
-                return callOpenAi(speed, text);
+        if (keys.size() == 1) {
+            return synthesizeOnceWithKey(speed, pitch, text, epoch, keys.get(0));
+        }
+        String slotKey = (engine != null && !TextUtils.isEmpty(engine.code)) ? engine.code : config.providerType.engineType;
+        Integer stored = ACTIVE_KEY_INDEX.get(slotKey);
+        int startIdx = stored != null ? Math.floorMod(stored, keys.size()) : 0;
+        Exception lastEx = null;
+        for (int offset = 0; offset < keys.size(); offset++) {
+            if (isCancelled(epoch)) throw new IOException("Cancelled");
+            int idx = (startIdx + offset) % keys.size();
+            try {
+                byte[] out = synthesizeOnceWithKey(speed, pitch, text, epoch, keys.get(idx));
+                ACTIVE_KEY_INDEX.put(slotKey, idx);
+                return out;
+            } catch (Exception ex) {
+                lastEx = ex;
+                if (!isQuotaOrAuthError(ex) || offset == keys.size() - 1) {
+                    throw ex;
+                }
+            }
+        }
+        throw lastEx != null ? lastEx : new IOException("所有 API Key 均已失效或额度耗尽");
+    }
+
+    private byte[] synthesizeOnceWithKey(float speed, float pitch, String text, long epoch, String key) throws Exception {
+        String prev = threadActiveKey.get();
+        threadActiveKey.set(key);
+        try {
+            switch (config.providerType) {
+                case OPENAI:
+                case OPENAI_COMPAT:
+                    return callOpenAi(speed, text);
+                case GEMINI:
+                    return callGemini(text);
+                case MIMO:
+                    return callMimo(text, epoch);
+                case FISHAUDIO:
+                    return callFishAudio(speed, text);
+                case VOLCENGINE:
+                    return callVolcengine(speed, pitch, text);
+                case AZURE:
+                    return callAzure(speed, pitch, text);
+                case ALIBABA:
+                    return callAlibabaDashScope(text, epoch);
+                case POLLY:
+                    return callAwsPolly(text);
+                default:
+                    return callOpenAi(speed, text);
+            }
+        } finally {
+            if (prev != null) threadActiveKey.set(prev);
+            else threadActiveKey.remove();
         }
     }
 
@@ -975,8 +1035,8 @@ public class CloudAiTtsEngine implements h {
         }
 
         Map<String, String> headers = new HashMap<>();
-        if (!TextUtils.isEmpty(config.apiKey)) {
-            headers.put("Authorization", "Bearer " + config.apiKey);
+        if (!TextUtils.isEmpty(activeApiKey())) {
+            headers.put("Authorization", "Bearer " + activeApiKey());
         }
         headers.put("Content-Type", "application/json; charset=utf-8");
         return executeBytes("POST", url, headers, body.toString().getBytes(StandardCharsets.UTF_8));
@@ -1007,7 +1067,7 @@ public class CloudAiTtsEngine implements h {
                 .put("generationConfig", genConfig);
 
         Map<String, String> headers = new HashMap<>();
-        headers.put("x-goog-api-key", config.apiKey);
+        headers.put("x-goog-api-key", activeApiKey());
         headers.put("Content-Type", "application/json; charset=utf-8");
 
         String jsonStr = new String(
@@ -1099,7 +1159,7 @@ public class CloudAiTtsEngine implements h {
                     .put("stream", false);
 
             Map<String, String> headers = new HashMap<>();
-            headers.put("api-key", config.apiKey);
+            headers.put("api-key", activeApiKey());
             headers.put("Content-Type", "application/json; charset=utf-8");
 
             String jsonStr = new String(
@@ -1128,7 +1188,7 @@ public class CloudAiTtsEngine implements h {
             if (isCancelled(epoch)) throw new IOException("Cancelled");
             pcmOut.reset();
             HttpURLConnection conn = openConnection("POST", url);
-            conn.setRequestProperty("api-key", config.apiKey);
+            conn.setRequestProperty("api-key", activeApiKey());
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             activeConns.add(conn);
             try {
@@ -1233,7 +1293,7 @@ public class CloudAiTtsEngine implements h {
         }
 
         Map<String, String> headers = new HashMap<>();
-        headers.put("Authorization", "Bearer " + config.apiKey);
+        headers.put("Authorization", "Bearer " + activeApiKey());
         headers.put("Content-Type", "application/json; charset=utf-8");
         String fishModel = !TextUtils.isEmpty(config.model) ? config.model.trim() : CloudTtsProviderType.FISHAUDIO.defaultModel;
         headers.put("model", fishModel);
@@ -1266,7 +1326,7 @@ public class CloudAiTtsEngine implements h {
                 + "<voice name=\"" + escapeXml(voice) + "\">" + inner + "</voice></speak>";
 
         Map<String, String> headers = new HashMap<>();
-        headers.put("Ocp-Apim-Subscription-Key", config.apiKey);
+        headers.put("Ocp-Apim-Subscription-Key", activeApiKey());
         headers.put("X-Microsoft-OutputFormat", "riff-24khz-16bit-mono-pcm");
         headers.put("Content-Type", "application/ssml+xml; charset=utf-8");
         headers.put("User-Agent", "MultiTTS");
@@ -1293,7 +1353,7 @@ public class CloudAiTtsEngine implements h {
             }
             JSONObject body = new JSONObject().put("model", model).put("input", input);
             Map<String, String> headers = new HashMap<>();
-            headers.put("Authorization", "Bearer " + config.apiKey);
+            headers.put("Authorization", "Bearer " + activeApiKey());
             headers.put("Content-Type", "application/json; charset=utf-8");
             String respStr = new String(
                     executeBytes("POST", synthUrl, headers, body.toString().getBytes(StandardCharsets.UTF_8)),
@@ -1330,7 +1390,7 @@ public class CloudAiTtsEngine implements h {
             pcmOut.reset();
             fallbackUrl = "";
             HttpURLConnection conn = openConnection("POST", url);
-            conn.setRequestProperty("Authorization", "Bearer " + config.apiKey);
+            conn.setRequestProperty("Authorization", "Bearer " + activeApiKey());
             conn.setRequestProperty("X-DashScope-SSE", "enable");
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             activeConns.add(conn);
@@ -1449,7 +1509,7 @@ public class CloudAiTtsEngine implements h {
         headers.put("X-Amz-Date", amzDate);
         headers.put("X-Amz-Content-Sha256", payloadHash);
         headers.put("Content-Type", "application/json; charset=utf-8");
-        headers.put("Authorization", "AWS4-HMAC-SHA256 Credential=" + config.apiKey + "/" + scope
+        headers.put("Authorization", "AWS4-HMAC-SHA256 Credential=" + activeApiKey() + "/" + scope
                 + ", SignedHeaders=" + signedHeaders + ", Signature=" + signature);
 
         byte[] pcm = executeBytes("POST", url, headers, bodyBytes);
@@ -1475,7 +1535,7 @@ public class CloudAiTtsEngine implements h {
         }
 
         JSONObject body = new JSONObject()
-                .put("app", new JSONObject().put("appid", config.appId).put("token", config.apiKey).put("cluster", cluster))
+                .put("app", new JSONObject().put("appid", config.appId).put("token", activeApiKey()).put("cluster", cluster))
                 .put("user", new JSONObject().put("uid", "multitts"))
                 .put("audio", audio)
                 .put("request", new JSONObject()
@@ -1485,7 +1545,7 @@ public class CloudAiTtsEngine implements h {
                         .put("operation", "query"));
 
         Map<String, String> headers = new HashMap<>();
-        headers.put("Authorization", "Bearer;" + config.apiKey);
+        headers.put("Authorization", "Bearer;" + activeApiKey());
         headers.put("Content-Type", "application/json; charset=utf-8");
 
         String jsonStr = new String(

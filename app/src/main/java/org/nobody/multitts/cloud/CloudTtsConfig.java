@@ -23,6 +23,16 @@ public class CloudTtsConfig {
     public int maxConcurrency = 2;
     public int timeoutSeconds = 60;
 
+    public java.util.List<String> getApiKeyList() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (apiKey == null || apiKey.trim().isEmpty()) return out;
+        for (String line : apiKey.split("\\r?\\n")) {
+            String t = line.trim();
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out;
+    }
+
     public String effectiveBaseUrl() {
         String raw = !TextUtils.isEmpty(baseUrl) ? baseUrl.trim() : providerType.defaultBaseUrl;
         int commaIdx = raw.indexOf(",={");

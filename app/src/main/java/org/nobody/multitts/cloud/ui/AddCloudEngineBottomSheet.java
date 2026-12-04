@@ -406,7 +406,10 @@ public class AddCloudEngineBottomSheet {
                 TextUtils.isEmpty(config.name) ? config.providerType.displayName : config.name, false);
         EditText urlEdit = addInput(activity, root, "自定义 Base URL（留空使用官方默认）", config.baseUrl, false);
         urlEdit.setHint(config.providerType.defaultBaseUrl);
-        EditText keyEdit = addInput(activity, root, "API Key / Access Key", config.apiKey, true);
+        EditText keyEdit = addInput(activity, root, "API Key / Access Key（支持一行一个，额度用完自动轮换）", config.apiKey, true);
+        keyEdit.setSingleLine(false);
+        keyEdit.setMaxLines(4);
+        keyEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         TextView toggleKeyBtn = new TextView(activity);
         toggleKeyBtn.setText("显示密钥");
         toggleKeyBtn.setTextSize(12);
@@ -416,8 +419,8 @@ public class AddCloudEngineBottomSheet {
         toggleKeyBtn.setOnClickListener(v -> {
             keyVisible[0] = !keyVisible[0];
             keyEdit.setInputType(keyVisible[0]
-                    ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
-                    : (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD));
+                    ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
+                    : (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_VARIATION_PASSWORD));
             keyEdit.setSelection(keyEdit.getText().length());
             toggleKeyBtn.setText(keyVisible[0] ? "隐藏密钥" : "显示密钥");
         });
