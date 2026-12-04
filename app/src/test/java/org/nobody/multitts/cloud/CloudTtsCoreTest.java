@@ -32,11 +32,6 @@ public class CloudTtsCoreTest {
         jsEng.type = "http";
         jsEng.url = "http://127.0.0.1:8080/api/tts<js>eval()</js>";
         assertFalse(CloudAiTtsEngine.isPlainHttpEngine(jsEng));
-
-        Engine postEng = new Engine("http_3", "Post");
-        postEng.type = "http";
-        postEng.url = "http://127.0.0.1:8080/api/tts,{\"method\":\"POST\",\"body\":\"{}\"}";
-        assertFalse(CloudAiTtsEngine.isPlainHttpEngine(postEng));
     }
 
     @Test

@@ -504,13 +504,14 @@ public class CloudEngineActivity extends Activity {
         }
         CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
         final String raw = cs != null ? cs.toString().trim() : "";
-        if (!raw.startsWith("[")) {
+        if (!raw.startsWith("[") && !raw.startsWith("{")) {
             Toast.makeText(this, "剪贴板内容不是有效的云配置 JSON", Toast.LENGTH_SHORT).show();
             return;
         }
         new Thread(() -> {
             try {
-                org.json.JSONArray arr = new org.json.JSONArray(raw);
+                final org.json.JSONObject root = raw.startsWith("{") ? new org.json.JSONObject(raw) : null;
+                org.json.JSONArray arr = root != null ? root.getJSONArray("engines") : new org.json.JSONArray(raw);
                 Class<?> helper = Class.forName("K6.d");
                 Class<?> qc = Class.forName("Q6.c");
                 int imported = 0;
@@ -554,7 +555,7 @@ public class CloudEngineActivity extends Activity {
                     }
                     imported++;
                 }
-                org.json.JSONArray ordArr = root.optJSONArray("topBarOrder");
+                org.json.JSONArray ordArr = root != null ? root.optJSONArray("topBarOrder") : null;
                 if (ordArr != null && ordArr.length() > 0) {
                     List<String> ord = new ArrayList<>();
                     for (int i = 0; i < ordArr.length(); i++) {
