@@ -139,7 +139,7 @@ public final class EdgeFreeTtsClient {
             if (targetRate > 0 && detectedRate != targetRate) {
                 pcm = CloudAiTtsEngine.resamplePcm16Mono(pcm, detectedRate, targetRate);
             }
-            int rate = targetRate > 0 ? targetRate : detectedRate; android.util.Log.i("MultiTTS-EdgeV2", "voice=" + voiceShort + " rate=" + rateStr + " pitch=" + pitchStr + " detectedRate=" + detectedRate + " targetRate=" + rate);
+            int rate = targetRate > 0 ? targetRate : detectedRate;
             sink.onStart(rate);
             sink.onPcmAvailable(pcm, 0, pcm.length);
             sink.onDone();
@@ -261,8 +261,8 @@ public final class EdgeFreeTtsClient {
 
     private static int compareVersions(String a, String b) {
         if (b == null) return 1;
-        String[] pa = a.split("\\.");
-        String[] pb = b.split("\\.");
+        String[] pa = a.split("\.");
+        String[] pb = b.split("\.");
         int n = Math.max(pa.length, pb.length);
         for (int i = 0; i < n; i++) {
             int va = i < pa.length ? parseIntSafe(pa[i]) : 0;
@@ -274,6 +274,16 @@ public final class EdgeFreeTtsClient {
 
     private static int parseIntSafe(String s) {
         try { return Integer.parseInt(s.replaceAll("[^0-9]", "")); } catch (Throwable t) { return 0; }
+    }
+
+    private static String resolveXmlLang(String voice) {
+        if (!TextUtils.isEmpty(voice)) {
+            String[] parts = voice.trim().split("-");
+            if (parts.length >= 2 && parts[0].length() >= 2 && parts[1].length() >= 2) {
+                return parts[0].toLowerCase(Locale.US) + "-" + parts[1].toUpperCase(Locale.US);
+            }
+        }
+        return "zh-CN";
     }
 
     private byte[] synthesizeOnce(String edgeVersion, String voice, String rate, String pitch, String text) throws Exception {
@@ -298,18 +308,31 @@ public final class EdgeFreeTtsClient {
             OutputStream out = socket.getOutputStream();
             BufferedInputStream in = new BufferedInputStream(socket.getInputStream(), 16384);
 
-            String req = "GET " + WS_PATH + "?" + query + " HTTP/1.1\r\n"
-                    + "Host: " + HOST + "\r\n"
-                    + "Upgrade: websocket\r\n"
-                    + "Connection: Upgrade\r\n"
-                    + "Sec-WebSocket-Key: " + wsKey + "\r\n"
-                    + "Sec-WebSocket-Version: 13\r\n"
-                    + "Pragma: no-cache\r\n"
-                    + "Cache-Control: no-cache\r\n"
-                    + "Origin: " + ORIGIN + "\r\n"
-                    + "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + edgeVersion.split("\\.")[0] + ".0.0.0 Safari/537.36 Edg/" + edgeVersion.split("\\.")[0] + ".0.0.0\r\n"
-                    + "Accept-Language: en-US,en;q=0.9\r\n"
-                    + "Cookie: muid=" + muid + ";\r\n\r\n";
+            String req = "GET " + WS_PATH + "?" + query + " HTTP/1.1
+"
+                    + "Host: " + HOST + "
+"
+                    + "Upgrade: websocket
+"
+                    + "Connection: Upgrade
+"
+                    + "Sec-WebSocket-Key: " + wsKey + "
+"
+                    + "Sec-WebSocket-Version: 13
+"
+                    + "Pragma: no-cache
+"
+                    + "Cache-Control: no-cache
+"
+                    + "Origin: " + ORIGIN + "
+"
+                    + "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + edgeVersion.split("\.")[0] + ".0.0.0 Safari/537.36 Edg/" + edgeVersion.split("\.")[0] + ".0.0.0
+"
+                    + "Accept-Language: en-US,en;q=0.9
+"
+                    + "Cookie: muid=" + muid + ";
+
+";
             out.write(req.getBytes(StandardCharsets.US_ASCII));
             out.flush();
 
@@ -329,21 +352,31 @@ public final class EdgeFreeTtsClient {
             }
 
             String ts = isoTimestamp();
-            String cfgFrame = "X-Timestamp:" + ts + "\r\n"
-                    + "Content-Type:application/json; charset=utf-8\r\n"
-                    + "Path:speech.config\r\n\r\n"
-                    + "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{\"sentenceBoundaryEnabled\":false,\"wordBoundaryEnabled\":false},\"outputFormat\":\"" + OUTPUT_FORMAT + "\"}}}}";
+            String cfgFrame = "X-Timestamp:" + ts + "
+"
+                    + "Content-Type:application/json; charset=utf-8
+"
+                    + "Path:speech.config
+
+"
+                    + "{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":false,"wordBoundaryEnabled":false},"outputFormat":"" + OUTPUT_FORMAT + ""}}}}";
             writeWsTextFrame(out, cfgFrame);
 
-            String ssmlBody = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'>"
+            String xmlLang = resolveXmlLang(voice);
+            String ssmlBody = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='" + escapeXml(xmlLang) + "'>"
                     + "<voice name='" + escapeXml(voice) + "'>"
                     + "<prosody pitch='" + pitch + "' rate='" + rate + "' volume='+0%'>"
                     + escapeXml(text)
                     + "</prosody></voice></speak>";
-            String ssmlFrame = "X-RequestId:" + connId + "\r\n"
-                    + "Content-Type:application/ssml+xml\r\n"
-                    + "X-Timestamp:" + ts + "\r\n"
-                    + "Path:ssml\r\n\r\n"
+            String ssmlFrame = "X-RequestId:" + connId + "
+"
+                    + "Content-Type:application/ssml+xml
+"
+                    + "X-Timestamp:" + ts + "
+"
+                    + "Path:ssml
+
+"
                     + ssmlBody;
             writeWsTextFrame(out, ssmlFrame);
 
@@ -398,17 +431,10 @@ public final class EdgeFreeTtsClient {
     }
 
     private static String formatPitch(float pitch) {
-        try {
-            Class<?> zaCls = Class.forName("z6.a");
-            Object za = zaCls.getField("a0").get(null);
-            if (za != null) {
-                int sliderPitch = zaCls.getField("c").getInt(za);
-                if (sliderPitch == 25 || sliderPitch <= 0) return "+0Hz";
-                int rounded = Math.max(-80, Math.min(80, (sliderPitch - 25) * 2));
-                return (rounded >= 0 ? "+" : "") + rounded + "Hz";
-            }
-        } catch (Throwable ignored) {}
-        return "+0Hz";
+        // 宿主 pitch 正常基准值为 50.0f（0~100 刻度），原版减 25.0f 会导致默认多出 +50Hz 造成声音尖细
+        float hz = (pitch - 50.0f) * 1.0f;
+        int rounded = Math.max(-50, Math.min(50, Math.round(hz)));
+        return (rounded >= 0 ? "+" : "") + rounded + "Hz";
     }
 
     /**
@@ -692,8 +718,9 @@ public final class EdgeFreeTtsClient {
         ByteArrayOutputStream bos = new ByteArrayOutputStream(128);
         int b;
         while ((b = in.read()) != -1) {
-            if (b == '\n') break;
-            if (b != '\r') bos.write(b);
+            if (b == '
+') break;
+            if (b != '') bos.write(b);
         }
         if (b == -1 && bos.size() == 0) return null;
         return new String(bos.toByteArray(), StandardCharsets.US_ASCII);
@@ -740,7 +767,7 @@ public final class EdgeFreeTtsClient {
                 .replace("<", "&lt;")
                 .replace(">", "&gt;")
                 .replace("'", "&apos;")
-                .replace("\"", "&quot;");
+                .replace(""", "&quot;");
     }
 
     private static final class HttpStatusException extends IOException {
