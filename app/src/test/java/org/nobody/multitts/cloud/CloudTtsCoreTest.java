@@ -65,12 +65,39 @@ public class CloudTtsCoreTest {
     @Test
     public void testAllZeroSilenceDetection() {
         assertTrue(CloudAiTtsEngine.isAllZeroPcm16(new byte[1024]));
-        byte[] dither = new byte[1024];
-        dither[100] = 10;
-        assertTrue(CloudAiTtsEngine.isAllZeroPcm16(dither));
-        byte[] speech = new byte[1024];
-        speech[500] = 0x10;
-        speech[501] = 0x05; // 1296
+        byte[] spikeInSilence = new byte[2048];
+        spikeInSilence[100] = 50; // single tiny spike should still count as silence
+        assertTrue(CloudAiTtsEngine.isAllZeroPcm16(spikeInSilence));
+        byte[] speech = new byte[2048];
+        for (int i = 0; i < speech.length; i += 2) {
+            speech[i] = 0x10;
+            speech[i + 1] = 0x05; // 1296 across whole buffer
+        }
         assertFalse(CloudAiTtsEngine.isAllZeroPcm16(speech));
+    }
+
+    @Test
+    public void testStreamingWavWithNegativeOneDataSize() {
+        byte[] wav = new byte[44 + 64];
+        wav[0] = 'R'; wav[1] = 'I'; wav[2] = 'F'; wav[3] = 'F';
+        wav[4] = -1; wav[5] = -1; wav[6] = -1; wav[7] = -1;
+        wav[8] = 'W'; wav[9] = 'A'; wav[10] = 'V'; wav[11] = 'E';
+        wav[12] = 'f'; wav[13] = 'm'; wav[14] = 't'; wav[15] = ' ';
+        wav[16] = 16; // fmt size
+        wav[20] = 1;  // PCM
+        wav[22] = 1;  // mono
+        // 24000 Hz LE = 0x00005DC0
+        wav[24] = (byte) 0xC0; wav[25] = 0x5D;
+        wav[34] = 16; // bits per sample
+        wav[36] = 'd'; wav[37] = 'a'; wav[38] = 't'; wav[39] = 'a';
+        wav[40] = -1; wav[41] = -1; wav[42] = -1; wav[43] = -1; // 0xFFFFFFFF streaming size
+        wav[44] = 0x10; wav[45] = 0x05;
+
+        CloudAiTtsEngine.WavData wd = CloudAiTtsEngine.tryParseWavToPcm16Mono(wav);
+        assertNotNull(wd);
+        assertEquals(24000, wd.sampleRate);
+        assertEquals(64, wd.pcm.length);
+        assertEquals(0x10, wd.pcm[0]);
+        assertEquals(0x05, wd.pcm[1]);
     }
 }

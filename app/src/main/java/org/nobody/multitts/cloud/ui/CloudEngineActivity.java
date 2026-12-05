@@ -831,52 +831,14 @@ public class CloudEngineActivity extends Activity {
     }
 
     private void playWavBytes(byte[] wav) {
-        if (wav == null || wav.length < 44) {
+        CloudAiTtsEngine.WavData wd = CloudAiTtsEngine.tryParseWavToPcm16Mono(wav);
+        if (wd == null || wd.pcm.length == 0) {
             return;
         }
         stopActiveTrack();
-        ByteBuffer bb = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN);
-        int audioFormat = 1;
+        byte[] pcm = wd.pcm;
+        int sampleRate = wd.sampleRate;
         int channels = 1;
-        int sampleRate = 24000;
-        int bitsPerSample = 16;
-        byte[] pcm = null;
-        int pos = 12;
-        while (pos + 8 <= wav.length) {
-            int chunkSize = bb.getInt(pos + 4);
-            if (wav[pos] == 'd' && wav[pos + 1] == 'a' && wav[pos + 2] == 't' && wav[pos + 3] == 'a') {
-                int dataStart = pos + 8;
-                int dataEnd = (chunkSize > 0 && dataStart + chunkSize <= wav.length) ? (dataStart + chunkSize) : wav.length;
-                pcm = Arrays.copyOfRange(wav, dataStart, dataEnd);
-                break;
-            }
-            if (chunkSize < 0) break;
-            if (wav[pos] == 'f' && wav[pos + 1] == 'm' && wav[pos + 2] == 't' && wav[pos + 3] == ' ' && pos + 24 <= wav.length) {
-                audioFormat = bb.getShort(pos + 8) & 0xFFFF;
-                channels = Math.max(1, Math.min(2, bb.getShort(pos + 10) & 0xFFFF));
-                int r = bb.getInt(pos + 12);
-                if (r >= 8000 && r <= 96000) sampleRate = r;
-                bitsPerSample = bb.getShort(pos + 22) & 0xFFFF;
-            }
-            pos += 8 + chunkSize + (chunkSize & 1);
-        }
-        if (pcm == null) {
-            channels = Math.max(1, Math.min(2, bb.getShort(22) & 0xFFFF));
-            int r = bb.getInt(24);
-            if (r >= 8000 && r <= 96000) sampleRate = r;
-            pcm = Arrays.copyOfRange(wav, 44, wav.length);
-        }
-        if (audioFormat == 3 && bitsPerSample == 32 && pcm.length >= 4) {
-            int count = pcm.length / 4;
-            byte[] pcm16 = new byte[count * 2];
-            ByteBuffer inF = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
-            ByteBuffer out16 = ByteBuffer.wrap(pcm16).order(ByteOrder.LITTLE_ENDIAN);
-            for (int i = 0; i < count; i++) {
-                float f = Math.max(-1.0f, Math.min(1.0f, inF.getFloat(i * 4)));
-                out16.putShort((short) Math.round(f * 32767.0f));
-            }
-            pcm = pcm16;
-        }
         int channelMask = (channels == 2) ? AudioFormat.CHANNEL_OUT_STEREO : AudioFormat.CHANNEL_OUT_MONO;
         int minBuf = AudioTrack.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT);
         int bufSize = Math.max(minBuf * 2, 16384);

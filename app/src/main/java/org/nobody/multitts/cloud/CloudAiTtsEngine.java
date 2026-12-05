@@ -63,6 +63,7 @@ public class CloudAiTtsEngine implements h {
     private final CloudTtsConfig config;
     private static final ConcurrentHashMap<String, Integer> ACTIVE_KEY_INDEX = new ConcurrentHashMap<>();
     private final ThreadLocal<String> threadActiveKey = new ThreadLocal<>();
+    private final ThreadLocal<String> threadLastCacheKey = new ThreadLocal<>();
     private final Set<HttpURLConnection> activeConns = ConcurrentHashMap.newKeySet();
     private volatile boolean cancelled = false;
     private final java.util.concurrent.atomic.AtomicLong runEpoch = new java.util.concurrent.atomic.AtomicLong(0);
@@ -224,7 +225,16 @@ public class CloudAiTtsEngine implements h {
                             return;
                         }
                         if (audioBytes != null && audioBytes.length > 0) {
-                            if (!deliverAudioChunk(callback, audioBytes, !started, i == chunks.size() - 1, myEpoch)) {
+                            boolean ok = deliverAudioChunk(callback, audioBytes, !started, i == chunks.size() - 1, myEpoch, false);
+                            if (!ok && !isCancelled(myEpoch)) {
+                                byte[] retryBytes = synthesizeDirect(speed, pitch, chunks.get(i), myEpoch);
+                                if (retryBytes != null && retryBytes.length > 0) {
+                                    ok = deliverAudioChunk(callback, retryBytes, !started, i == chunks.size() - 1, myEpoch, true);
+                                } else {
+                                    invokeCallbackError(callback, "云端返回全静音无效音频");
+                                }
+                            }
+                            if (!ok) {
                                 for (int j = i + 1; j < futures.size(); j++) futures.get(j).cancel(true);
                                 return;
                             }
@@ -264,7 +274,16 @@ public class CloudAiTtsEngine implements h {
                     invokeCallbackError(callback, "Cloud TTS returned empty audio");
                     return;
                 }
-                deliverAudioChunk(callback, audioBytes, true, true, myEpoch);
+                if (!deliverAudioChunk(callback, audioBytes, true, true, myEpoch, false) && !isCancelled(myEpoch)) {
+                    byte[] retryBytes = synthesizeDirect(speed, pitch, speakable, myEpoch);
+                    if (!isCancelled(myEpoch)) {
+                        if (retryBytes != null && retryBytes.length > 0) {
+                            deliverAudioChunk(callback, retryBytes, true, true, myEpoch, true);
+                        } else {
+                            invokeCallbackError(callback, "云端返回全静音无效音频");
+                        }
+                    }
+                }
             } catch (Exception e) {
                 if (!isCancelled(myEpoch)) {
                     invokeCallbackError(callback, e.getMessage() != null ? e.getMessage() : "Cloud TTS Error");
@@ -414,6 +433,7 @@ public class CloudAiTtsEngine implements h {
             byte[] cached = readCacheAudio(context, cacheKey);
             if (cached != null && cached.length > 0) {
                 STAT_CACHE_HITS.incrementAndGet();
+                threadLastCacheKey.set(cacheKey);
                 return cached;
             }
         }
@@ -421,7 +441,11 @@ public class CloudAiTtsEngine implements h {
             byte[] out = synthesizeDirect(speed, pitch, text, epoch);
             STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
             if (cacheKey != null && out != null && out.length > 0 && out.length <= 2_000_000) {
-                writeCacheAudio(context, cacheKey, out);
+                WavData wd = tryParseWavToPcm16Mono(out);
+                if (wd == null || !isAllZeroPcm16(wd.pcm)) {
+                    writeCacheAudio(context, cacheKey, out);
+                    threadLastCacheKey.set(cacheKey);
+                }
             }
             return out;
         } catch (Exception ex) {
@@ -890,7 +914,7 @@ public class CloudAiTtsEngine implements h {
     private String buildCacheKey(float speed, float pitch, String text) {
         try {
             String httpUrlKey = isPlainHttpEngine(engine) && engine != null && engine.url != null ? engine.url : "";
-            String raw = "v48|" + config.providerType.engineType + "|" + httpUrlKey + "|" + config.model + "|"
+            String raw = "v51|" + config.providerType.engineType + "|" + httpUrlKey + "|" + config.model + "|"
                     + config.voice + "|" + config.style + "|" + config.instructions + "|"
                     + config.referenceAudioBase64 + "|" + Math.round(normalizeHttpSpeed(speed) * 100) + "|"
                     + Math.round(normalizePitchRatio(pitch) * 100) + "|" + text;
@@ -912,6 +936,14 @@ public class CloudAiTtsEngine implements h {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    private static void deleteCacheAudio(Context ctx, String key) {
+        if (ctx == null || TextUtils.isEmpty(key)) return;
+        try {
+            File f = new File(new File(ctx.getCacheDir(), "cloud_tts_cache"), key + ".bin");
+            if (f.exists()) f.delete();
+        } catch (Throwable ignored) {}
     }
 
     private static void writeCacheAudio(Context ctx, String key, byte[] data) {
@@ -1231,7 +1263,8 @@ public class CloudAiTtsEngine implements h {
                 if (code < 200 || code >= 300) {
                     long retryAfterMs = parseRetryAfterMs(conn, code);
                     IOException err = new IOException("HTTP " + code + ": " + readError(conn));
-                    boolean retryable = (code == 429 || code == 502 || code == 503 || code == 504);
+                    boolean hasBackup = config.getApiKeyList().size() > 1;
+                boolean retryable = (code == 502 || code == 503 || code == 504 || (code == 429 && !hasBackup));
                     if (!retryable || attempt == 2) throw err;
                     lastSseErr = err;
                     sleepQuietly(retryAfterMs > 0 ? retryAfterMs : (attempt == 0 ? 450L : 1100L));
@@ -1792,100 +1825,116 @@ public class CloudAiTtsEngine implements h {
         } catch (Throwable ignored) {}
     }
 
+    public static final class WavData {
+        public final byte[] pcm;
+        public final int sampleRate;
+        public WavData(byte[] pcm, int sampleRate) {
+            this.pcm = pcm;
+            this.sampleRate = sampleRate;
+        }
+    }
+
+    public static WavData tryParseWavToPcm16Mono(byte[] wavOrPcm) {
+        if (wavOrPcm == null || wavOrPcm.length < 44) return null;
+        boolean isWav = wavOrPcm[0] == 'R' && wavOrPcm[1] == 'I'
+                && wavOrPcm[2] == 'F' && wavOrPcm[3] == 'F'
+                && wavOrPcm[8] == 'W' && wavOrPcm[9] == 'A'
+                && wavOrPcm[10] == 'V' && wavOrPcm[11] == 'E';
+        if (!isWav) return null;
+        ByteBuffer bb = ByteBuffer.wrap(wavOrPcm).order(ByteOrder.LITTLE_ENDIAN);
+        int audioFormat = 1;
+        int bitsPerSample = 16;
+        int wavChannels = 1;
+        int parsedCh = bb.getShort(22) & 0xFFFF;
+        if (parsedCh == 1 || parsedCh == 2) wavChannels = parsedCh;
+        int sampleRate = bb.getInt(24);
+        if (sampleRate < 8000 || sampleRate > 96000) sampleRate = 24000;
+        byte[] pcm = null;
+        int pos = 12;
+        while (pos + 8 <= wavOrPcm.length) {
+            int chunkSize = bb.getInt(pos + 4);
+            if (wavOrPcm[pos] == 'd' && wavOrPcm[pos + 1] == 'a'
+                    && wavOrPcm[pos + 2] == 't' && wavOrPcm[pos + 3] == 'a') {
+                int dataStart = pos + 8;
+                int dataEnd = (chunkSize > 0 && dataStart + chunkSize <= wavOrPcm.length)
+                        ? dataStart + chunkSize
+                        : wavOrPcm.length;
+                pcm = Arrays.copyOfRange(wavOrPcm, dataStart, dataEnd);
+                break;
+            }
+            if (chunkSize < 0) break;
+            if (wavOrPcm[pos] == 'f' && wavOrPcm[pos + 1] == 'm'
+                    && wavOrPcm[pos + 2] == 't' && wavOrPcm[pos + 3] == ' '
+                    && pos + 24 <= wavOrPcm.length) {
+                audioFormat = bb.getShort(pos + 8) & 0xFFFF;
+                int ch = bb.getShort(pos + 10) & 0xFFFF;
+                if (ch == 1 || ch == 2) wavChannels = ch;
+                int r = bb.getInt(pos + 12);
+                if (r >= 8000 && r <= 96000) sampleRate = r;
+                bitsPerSample = bb.getShort(pos + 22) & 0xFFFF;
+            }
+            pos += 8 + chunkSize + (chunkSize & 1);
+        }
+        if (pcm == null) return new WavData(new byte[0], sampleRate);
+        if (audioFormat == 3 && bitsPerSample == 32 && pcm.length >= 4) {
+            int count = pcm.length / 4;
+            byte[] pcm16 = new byte[count * 2];
+            ByteBuffer inF = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
+            ByteBuffer out16 = ByteBuffer.wrap(pcm16).order(ByteOrder.LITTLE_ENDIAN);
+            for (int i = 0; i < count; i++) {
+                float f = Math.max(-1.0f, Math.min(1.0f, inF.getFloat(i * 4)));
+                out16.putShort((short) Math.round(f * 32767.0f));
+            }
+            pcm = pcm16;
+        } else if (audioFormat != 1 && audioFormat != 3) {
+            return new WavData(new byte[0], sampleRate);
+        }
+        if (wavChannels == 2 && pcm.length >= 4) {
+            pcm = stereoToMonoPcm16(pcm);
+        }
+        return new WavData(pcm, sampleRate);
+    }
+
     private boolean deliverAudioChunk(g callback, byte[] wavOrPcm, boolean isFirstChunk, boolean finishStream, long epoch) {
+        return deliverAudioChunk(callback, wavOrPcm, isFirstChunk, finishStream, epoch, true);
+    }
+
+    private boolean deliverAudioChunk(g callback, byte[] wavOrPcm, boolean isFirstChunk, boolean finishStream, long epoch, boolean reportError) {
         if (isCancelled(epoch)) return false;
         if (callback == null || wavOrPcm == null || wavOrPcm.length == 0) {
-            invokeCallbackError(callback, "Cloud TTS returned empty audio");
+            if (reportError) invokeCallbackError(callback, "Cloud TTS returned empty audio");
             return false;
         }
         byte[] pcm = null;
         int sampleRate = 24000;
         int wavChannels = 1;
 
-        boolean isWav = wavOrPcm.length >= 44
-                && wavOrPcm[0] == 'R' && wavOrPcm[1] == 'I'
-                && wavOrPcm[2] == 'F' && wavOrPcm[3] == 'F'
-                && wavOrPcm[8] == 'W' && wavOrPcm[9] == 'A'
-                && wavOrPcm[10] == 'V' && wavOrPcm[11] == 'E';
-        if (isWav) {
-            ByteBuffer bb = ByteBuffer.wrap(wavOrPcm).order(ByteOrder.LITTLE_ENDIAN);
-            int audioFormat = 1;
-            int bitsPerSample = 16;
-            int parsedCh = bb.getShort(22) & 0xFFFF;
-            if (parsedCh == 1 || parsedCh == 2) {
-                wavChannels = parsedCh;
-            }
-            int parsedRate = bb.getInt(24);
-            if (parsedRate >= 8000 && parsedRate <= 96000) {
-                sampleRate = parsedRate;
-            }
-            int pos = 12;
-            while (pos + 8 <= wavOrPcm.length) {
-                int chunkSize = bb.getInt(pos + 4);
-                if (wavOrPcm[pos] == 'd' && wavOrPcm[pos + 1] == 'a'
-                        && wavOrPcm[pos + 2] == 't' && wavOrPcm[pos + 3] == 'a') {
-                    int dataStart = pos + 8;
-                    int dataEnd = (chunkSize > 0 && dataStart + chunkSize <= wavOrPcm.length)
-                            ? dataStart + chunkSize
-                            : wavOrPcm.length;
-                    pcm = Arrays.copyOfRange(wavOrPcm, dataStart, dataEnd);
-                    break;
-                }
-                if (chunkSize < 0) {
-                    break;
-                }
-                if (wavOrPcm[pos] == 'f' && wavOrPcm[pos + 1] == 'm'
-                        && wavOrPcm[pos + 2] == 't' && wavOrPcm[pos + 3] == ' '
-                        && pos + 24 <= wavOrPcm.length) {
-                    audioFormat = bb.getShort(pos + 8) & 0xFFFF;
-                    int ch = bb.getShort(pos + 10) & 0xFFFF;
-                    if (ch == 1 || ch == 2) wavChannels = ch;
-                    int r = bb.getInt(pos + 12);
-                    if (r >= 8000 && r <= 96000) sampleRate = r;
-                    bitsPerSample = bb.getShort(pos + 22) & 0xFFFF;
-                }
-                pos += 8 + chunkSize + (chunkSize & 1);
-            }
-            if (pcm == null) {
-                invokeCallbackError(callback, "WAV 音频缺少 data 块");
+        WavData wavData = tryParseWavToPcm16Mono(wavOrPcm);
+        if (wavData != null) {
+            if (wavData.pcm.length == 0) {
+                if (reportError) invokeCallbackError(callback, "WAV 音频缺少有效 data 块");
                 return false;
             }
-            if (audioFormat == 3 && bitsPerSample == 32 && pcm.length >= 4) {
-                int count = pcm.length / 4;
-                byte[] pcm16 = new byte[count * 2];
-                ByteBuffer inF = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
-                ByteBuffer out16 = ByteBuffer.wrap(pcm16).order(ByteOrder.LITTLE_ENDIAN);
-                for (int i = 0; i < count; i++) {
-                    float f = Math.max(-1.0f, Math.min(1.0f, inF.getFloat(i * 4)));
-                    out16.putShort((short) Math.round(f * 32767.0f));
-                }
-                pcm = pcm16;
-            } else if (audioFormat != 1 && audioFormat != 3) {
-                invokeCallbackError(callback, "不支持的 WAV 编码格式: " + audioFormat);
-                return false;
-            }
-            if (wavChannels == 2 && pcm.length >= 4) {
-                pcm = stereoToMonoPcm16(pcm);
-            }
+            pcm = wavData.pcm;
+            sampleRate = wavData.sampleRate;
         } else {
             if (context == null) {
-                invokeCallbackError(callback, "缺少上下文，无法解码压缩音频");
+                if (reportError) invokeCallbackError(callback, "缺少上下文，无法解码压缩音频");
                 return false;
             }
             int[] decodedRate = new int[] { sampleRate };
             byte[] decodedPcm = decodeCompressedAudioToPcm(context, wavOrPcm, decodedRate);
             if (decodedPcm == null || decodedPcm.length == 0) {
-                invokeCallbackError(callback, "云端音频解码失败");
+                if (reportError) invokeCallbackError(callback, "云端音频解码失败");
                 return false;
             }
             pcm = decodedPcm;
             sampleRate = decodedRate[0];
         }
-
         if (isCancelled(epoch)) return false;
         int evenLen = pcm.length & ~1;
         if (evenLen <= 0) {
-            invokeCallbackError(callback, "Cloud TTS returned empty audio");
+            if (reportError) invokeCallbackError(callback, "Cloud TTS returned empty audio");
             return false;
         }
         if (evenLen != pcm.length) {
@@ -1893,7 +1942,9 @@ public class CloudAiTtsEngine implements h {
         }
 
         if (isAllZeroPcm16(pcm)) {
-            invokeCallbackError(callback, "云端返回全静音无效音频");
+            String ck = threadLastCacheKey.get();
+            if (ck != null) deleteCacheAudio(context, ck);
+            if (reportError) invokeCallbackError(callback, "云端返回全静音无效音频");
             return false;
         }
         int targetRate = resolveTargetSampleRate(callback);
@@ -1916,7 +1967,7 @@ public class CloudAiTtsEngine implements h {
             }
         } catch (Throwable t) {
             if (!isCancelled(epoch)) {
-                invokeCallbackError(callback, "Audio delivery failed: " + t.getMessage());
+                if (reportError) invokeCallbackError(callback, "Audio delivery failed: " + t.getMessage());
             }
             return false;
         }
@@ -1949,11 +2000,20 @@ public class CloudAiTtsEngine implements h {
 
     static boolean isAllZeroPcm16(byte[] pcm) {
         if (pcm == null || pcm.length < 2) return true;
+        int samples = pcm.length / 2;
+        double sumSq = 0.0;
+        int loudCount = 0;
         for (int i = 0; i + 1 < pcm.length; i += 2) {
             int s = (short) ((pcm[i] & 0xFF) | ((pcm[i + 1] & 0xFF) << 8));
-            if (s > 24 || s < -24) return false;
+            int abs = s < 0 ? -s : s;
+            sumSq += (double) s * (double) s;
+            if (abs > 96) {
+                loudCount++;
+            }
         }
-        return true;
+        double rms = Math.sqrt(sumSq / samples);
+        // Normal speech RMS is 1000-6000+; < 48 (-57 dBFS) or < 0.5% samples above 96 is digital silence
+        return rms < 48.0 || loudCount * 200 < samples;
     }
 
     static void applyEdgeFadePcm16Mono(byte[] pcm, int sampleRate, boolean fadeIn, boolean fadeOut) {
