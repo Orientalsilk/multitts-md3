@@ -100,4 +100,18 @@ public class CloudTtsCoreTest {
         assertEquals(0x10, wd.pcm[0]);
         assertEquals(0x05, wd.pcm[1]);
     }
+
+    @Test
+    public void testDirectTtsPipelineFallbackGuard() {
+        assertEquals(DirectTtsPipeline.UNHANDLED, DirectTtsPipeline.tryHandle(null, null, null));
+        Engine offline = new Engine("local", "local");
+        offline.url = "";
+        assertFalse(CloudAiTtsEngine.shouldUseCloudEngine(offline));
+        Engine jsHttp = new Engine("js_http", "js_http");
+        jsHttp.url = "https://example.com/tts,@js:build()";
+        assertFalse(CloudAiTtsEngine.shouldUseCloudEngine(jsHttp));
+        Engine plainGet = new Engine("plain_get", "plain_get");
+        plainGet.url = "http://127.0.0.1:8080/tts?text={{speakText}}";
+        assertTrue(CloudAiTtsEngine.shouldUseCloudEngine(plainGet));
+    }
 }

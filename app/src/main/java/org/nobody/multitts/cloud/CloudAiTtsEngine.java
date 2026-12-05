@@ -51,6 +51,15 @@ import org.nobody.multitts.tts.speaker.Speaker;
  */
 public class CloudAiTtsEngine implements h {
 
+    public interface DirectSink {
+        void onStart(int sampleRate);
+        void onPcmAvailable(byte[] pcm, int offset, int length);
+        void onDone();
+        void onError(String message);
+        int getTargetSampleRate(int fallbackRate);
+    }
+
+
     private static final java.util.concurrent.atomic.AtomicLong STAT_REQUESTS = new java.util.concurrent.atomic.AtomicLong(0);
     private static final java.util.concurrent.atomic.AtomicLong STAT_CACHE_HITS = new java.util.concurrent.atomic.AtomicLong(0);
     private static final java.util.concurrent.atomic.AtomicLong STAT_ERRORS = new java.util.concurrent.atomic.AtomicLong(0);
@@ -177,14 +186,19 @@ public class CloudAiTtsEngine implements h {
         return "";
     }
 
-    @Override
-    public void d(float speed, float pitch, String text, g callback) {
+
+    public void synthesizeToSink(float speed, float pitch, String text, final DirectSink sink) {
+        if (sink == null) return;
         final long myEpoch = runEpoch.incrementAndGet();
         cancelled = false;
         String speakable = sanitizeSpeakable(text);
         if (speakable.isEmpty()) {
-            invokeCallbackStart(callback);
-            finishAudioCallback(callback);
+            // Pure punctuation: emit 20ms silence cleanly so upstream TextToSpeech does not misread it as an error
+            int rate = sink.getTargetSampleRate(24000);
+            sink.onStart(rate);
+            byte[] tinySilence = new byte[Math.max(64, (rate * 2) / 50) & ~1];
+            sink.onPcmAvailable(tinySilence, 0, tinySilence.length);
+            sink.onDone();
             return;
         }
         activeJobs.incrementAndGet();
@@ -225,13 +239,13 @@ public class CloudAiTtsEngine implements h {
                             return;
                         }
                         if (audioBytes != null && audioBytes.length > 0) {
-                            boolean ok = deliverAudioChunk(callback, audioBytes, !started, i == chunks.size() - 1, myEpoch, false);
+                            boolean ok = deliverAudioChunkToSink(sink, audioBytes, !started, i == chunks.size() - 1, myEpoch, false);
                             if (!ok && !isCancelled(myEpoch)) {
                                 byte[] retryBytes = synthesizeDirect(speed, pitch, chunks.get(i), myEpoch);
                                 if (retryBytes != null && retryBytes.length > 0) {
-                                    ok = deliverAudioChunk(callback, retryBytes, !started, i == chunks.size() - 1, myEpoch, true);
+                                    ok = deliverAudioChunkToSink(sink, retryBytes, !started, i == chunks.size() - 1, myEpoch, true);
                                 } else {
-                                    invokeCallbackError(callback, "云端返回全静音无效音频");
+                                    sink.onError("云端返回全静音无效音频");
                                 }
                             }
                             if (!ok) {
@@ -240,18 +254,15 @@ public class CloudAiTtsEngine implements h {
                             }
                             started = true;
                         } else if (i == chunks.size() - 1) {
-                            if (started) {
-                                finishAudioCallback(callback);
-                            } else {
-                                invokeCallbackError(callback, "Cloud TTS returned empty audio");
-                            }
+                            if (started) sink.onDone();
+                            else sink.onError("Cloud TTS returned empty audio");
                         }
                     }
                 } catch (Exception e) {
                     for (java.util.concurrent.Future<byte[]> fut : futures) fut.cancel(true);
                     if (!isCancelled(myEpoch)) {
                         Throwable cause = e.getCause() != null ? e.getCause() : e;
-                        invokeCallbackError(callback, cause.getMessage() != null ? cause.getMessage() : "Cloud TTS Error");
+                        sink.onError(cause.getMessage() != null ? cause.getMessage() : "Cloud TTS Error");
                     }
                 }
                 return;
@@ -260,42 +271,140 @@ public class CloudAiTtsEngine implements h {
             SynthesisLimiter.PermitPool pool = null;
             try {
                 pool = SynthesisLimiter.acquirePool(engineKey, effConcurrency);
-                if (isCancelled(myEpoch)) {
-                    return;
-                }
-                if (isPlainHttpEngine(engine) && tryStreamPlainHttpWav(speed, pitch, speakable, callback, myEpoch)) {
+                if (isCancelled(myEpoch)) return;
+                if (isPlainHttpEngine(engine) && tryStreamPlainHttpWav(speed, pitch, speakable, sink, myEpoch)) {
                     return;
                 }
                 byte[] audioBytes = synthesizeInternal(speed, pitch, speakable, myEpoch);
-                if (isCancelled(myEpoch)) {
-                    return;
-                }
+                if (isCancelled(myEpoch)) return;
                 if (audioBytes == null || audioBytes.length == 0) {
-                    invokeCallbackError(callback, "Cloud TTS returned empty audio");
+                    sink.onError("Cloud TTS returned empty audio");
                     return;
                 }
-                if (!deliverAudioChunk(callback, audioBytes, true, true, myEpoch, false) && !isCancelled(myEpoch)) {
+                if (!deliverAudioChunkToSink(sink, audioBytes, true, true, myEpoch, false) && !isCancelled(myEpoch)) {
                     byte[] retryBytes = synthesizeDirect(speed, pitch, speakable, myEpoch);
                     if (!isCancelled(myEpoch)) {
                         if (retryBytes != null && retryBytes.length > 0) {
-                            deliverAudioChunk(callback, retryBytes, true, true, myEpoch, true);
+                            deliverAudioChunkToSink(sink, retryBytes, true, true, myEpoch, true);
                         } else {
-                            invokeCallbackError(callback, "云端返回全静音无效音频");
+                            sink.onError("云端返回全静音无效音频");
                         }
                     }
                 }
             } catch (Exception e) {
                 if (!isCancelled(myEpoch)) {
-                    invokeCallbackError(callback, e.getMessage() != null ? e.getMessage() : "Cloud TTS Error");
+                    sink.onError(e.getMessage() != null ? e.getMessage() : "Cloud TTS Error");
                 }
             } finally {
                 SynthesisLimiter.releasePool(pool);
             }
         } finally {
             activeJobs.decrementAndGet();
+            threadLastCacheKey.remove();
         }
     }
 
+    private boolean deliverAudioChunkToSink(DirectSink sink, byte[] wavOrPcm, boolean isFirstChunk, boolean finishStream, long epoch, boolean reportError) {
+        if (isCancelled(epoch)) return false;
+        if (sink == null || wavOrPcm == null || wavOrPcm.length == 0) {
+            if (reportError && sink != null) sink.onError("Cloud TTS returned empty audio");
+            return false;
+        }
+        byte[] pcm;
+        int sampleRate = 24000;
+        WavData wavData = tryParseWavToPcm16Mono(wavOrPcm);
+        if (wavData != null) {
+            if (wavData.pcm.length == 0) {
+                if (reportError) sink.onError("WAV 音频缺少有效 data 块");
+                return false;
+            }
+            pcm = wavData.pcm;
+            sampleRate = wavData.sampleRate;
+        } else {
+            if (context == null) {
+                if (reportError) sink.onError("缺少上下文，无法解码压缩音频");
+                return false;
+            }
+            int[] decodedRate = new int[] { sampleRate };
+            byte[] decodedPcm = decodeCompressedAudioToPcm(context, wavOrPcm, decodedRate);
+            if (decodedPcm == null || decodedPcm.length == 0) {
+                if (reportError) sink.onError("云端音频解码失败");
+                return false;
+            }
+            pcm = decodedPcm;
+            sampleRate = decodedRate[0];
+        }
+        if (isCancelled(epoch)) return false;
+        int evenLen = pcm.length & ~1;
+        if (evenLen <= 0) {
+            if (reportError) sink.onError("Cloud TTS returned empty audio");
+            return false;
+        }
+        if (evenLen != pcm.length) pcm = Arrays.copyOf(pcm, evenLen);
+        if (isAllZeroPcm16(pcm)) {
+            String ck = threadLastCacheKey.get();
+            if (ck != null) deleteCacheAudio(context, ck);
+            if (reportError) sink.onError("云端返回全静音无效音频");
+            return false;
+        }
+        int targetRate = sink.getTargetSampleRate(sampleRate);
+        if (sampleRate != targetRate && pcm.length >= 4) {
+            pcm = resamplePcm16Mono(pcm, sampleRate, targetRate);
+        }
+        if (speaker != null && speaker.sampleRate != targetRate) {
+            speaker.sampleRate = targetRate;
+        }
+        applyEdgeFadePcm16Mono(pcm, targetRate, isFirstChunk, finishStream);
+        if (isCancelled(epoch)) return false;
+        if (isFirstChunk) sink.onStart(targetRate);
+        sink.onPcmAvailable(pcm, 0, pcm.length);
+        if (finishStream && !isCancelled(epoch)) sink.onDone();
+        return true;
+    }
+
+    @Override
+    public void d(float speed, float pitch, String text, final g callback) {
+        if (callback == null) return;
+        final Method writeMethod;
+        try {
+            writeMethod = callback.getClass().getMethod("w", int.class, byte[].class);
+        } catch (Throwable t) {
+            invokeCallbackError(callback, "Audio delivery failed: " + t.getMessage());
+            return;
+        }
+        synthesizeToSink(speed, pitch, text, new DirectSink() {
+            @Override
+            public int getTargetSampleRate(int fallbackRate) {
+                return resolveTargetSampleRate(callback);
+            }
+
+            @Override
+            public void onStart(int sampleRate) {
+                invokeCallbackStart(callback);
+            }
+
+            @Override
+            public void onPcmAvailable(byte[] pcm, int offset, int length) {
+                try {
+                    byte[] slice = (offset == 0 && length == pcm.length)
+                            ? pcm : Arrays.copyOfRange(pcm, offset, offset + length);
+                    writeMethod.invoke(callback, slice.length, slice);
+                } catch (Throwable t) {
+                    invokeCallbackError(callback, "Audio delivery failed: " + t.getMessage());
+                }
+            }
+
+            @Override
+            public void onDone() {
+                finishAudioCallback(callback);
+            }
+
+            @Override
+            public void onError(String message) {
+                invokeCallbackError(callback, message);
+            }
+        });
+    }
     private static java.util.List<String> splitLongTextForConcurrency(String text, int maxChunkLen) {
         java.util.List<String> out = new java.util.ArrayList<>();
         if (TextUtils.isEmpty(text)) return out;
@@ -620,7 +729,7 @@ public class CloudAiTtsEngine implements h {
         return new PlainHttpSpec(finalUrl, readTimeoutMs, isLocalLoopbackUrl(finalUrl));
     }
 
-    private boolean tryStreamPlainHttpWav(float speed, float pitch, String text, g callback, long epoch) throws Exception {
+    private boolean tryStreamPlainHttpWav(float speed, float pitch, String text, DirectSink sink, long epoch) throws Exception {
         if (isCancelled(epoch)) return true;
         PlainHttpSpec spec = buildPlainHttpSpec(speed, text);
         String cacheKey = null;
@@ -630,8 +739,11 @@ public class CloudAiTtsEngine implements h {
             if (cached != null && cached.length > 0) {
                 STAT_REQUESTS.incrementAndGet();
                 STAT_CACHE_HITS.incrementAndGet();
-                deliverAudioChunk(callback, cached, true, true, epoch);
-                return true;
+                threadLastCacheKey.set(cacheKey);
+                if (deliverAudioChunkToSink(sink, cached, true, true, epoch, false)) {
+                    return true;
+                }
+                deleteCacheAudio(context, cacheKey);
             }
         }
         long t0 = System.currentTimeMillis();
@@ -683,7 +795,7 @@ public class CloudAiTtsEngine implements h {
                 byte[] full = rest.toByteArray();
                 STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
                 if (cacheKey != null && full.length > 0 && full.length <= 2_000_000) writeCacheAudio(context, cacheKey, full);
-                deliverAudioChunk(callback, full, true, true, epoch);
+                deliverAudioChunkToSink(sink, full, true, true, epoch, true);
                 return true;
             }
 
@@ -723,15 +835,14 @@ public class CloudAiTtsEngine implements h {
                 }
                 byte[] full = rest.toByteArray();
                 STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
-                deliverAudioChunk(callback, full, true, true, epoch);
+                deliverAudioChunkToSink(sink, full, true, true, epoch, true);
                 return true;
             }
 
-            int targetRate = resolveTargetSampleRate(callback);
+            int targetRate = sink.getTargetSampleRate(sampleRate);
             if (speaker != null && speaker.sampleRate != targetRate) speaker.sampleRate = targetRate;
             int frameBytes = channels * (bitsPerSample / 8);
             int fadeTailBytes = Math.max(32, ((targetRate * 4) / 1000) * 2);
-            Method writeMethod = callback.getClass().getMethod("w", int.class, byte[].class);
 
             ByteArrayOutputStream cacheRaw = (cacheKey != null) ? new ByteArrayOutputStream() : null;
             if (cacheRaw != null) cacheRaw.write(hdr, 0, hdrRead);
@@ -742,7 +853,6 @@ public class CloudAiTtsEngine implements h {
             byte[] tailHold = new byte[0];
             boolean sentAny = false;
 
-            // Feed initial PCM bytes already inside hdr[dataOffset..hdrRead)
             byte[] initSlice = dataOffset < hdrRead ? Arrays.copyOfRange(hdr, dataOffset, hdrRead) : new byte[0];
             int pass = 0;
             while (true) {
@@ -782,7 +892,6 @@ public class CloudAiTtsEngine implements h {
                 if (channels == 2 && pcm.length >= 4) pcm = stereoToMonoPcm16(pcm);
                 if (sampleRate != targetRate && pcm.length >= 4) pcm = resamplePcm16Mono(pcm, sampleRate, targetRate);
 
-                // Merge with previous tailHold, keep last fadeTailBytes for EOF fade-out
                 byte[] merged = new byte[tailHold.length + pcm.length];
                 if (tailHold.length > 0) System.arraycopy(tailHold, 0, merged, 0, tailHold.length);
                 System.arraycopy(pcm, 0, merged, tailHold.length, pcm.length);
@@ -796,10 +905,10 @@ public class CloudAiTtsEngine implements h {
                                 continue;
                             }
                             applyEdgeFadePcm16Mono(emit, targetRate, true, false);
-                            if (!isCancelled(epoch)) invokeCallbackStart(callback);
+                            if (!isCancelled(epoch)) sink.onStart(targetRate);
                             sentAny = true;
                         }
-                        if (!isCancelled(epoch)) writeMethod.invoke(callback, emit.length, emit);
+                        if (!isCancelled(epoch)) sink.onPcmAvailable(emit, 0, emit.length);
                     } else {
                         tailHold = merged;
                     }
@@ -812,20 +921,20 @@ public class CloudAiTtsEngine implements h {
                 int evenTail = tailHold.length & ~1;
                 byte[] finalPcm = evenTail == tailHold.length ? tailHold : Arrays.copyOf(tailHold, evenTail);
                 if (!sentAny && isAllZeroPcm16(finalPcm)) {
-                    invokeCallbackError(callback, "云端返回全静音无效音频");
+                    sink.onError("云端返回全静音无效音频");
                     return true;
                 }
-                if (!sentAny) invokeCallbackStart(callback);
+                if (!sentAny) sink.onStart(targetRate);
                 applyEdgeFadePcm16Mono(finalPcm, targetRate, !sentAny, true);
-                writeMethod.invoke(callback, finalPcm.length, finalPcm);
+                sink.onPcmAvailable(finalPcm, 0, finalPcm.length);
                 sentAny = true;
             }
             if (!isCancelled(epoch)) {
                 if (!sentAny) {
-                    invokeCallbackError(callback, "云端返回空音频");
+                    sink.onError("云端返回空音频");
                     return true;
                 }
-                finishAudioCallback(callback);
+                sink.onDone();
             }
             STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
             if (cacheKey != null && cacheRaw != null && cacheRaw.size() > 44 && cacheRaw.size() <= 2_000_000) {
@@ -844,7 +953,6 @@ public class CloudAiTtsEngine implements h {
             conn.disconnect();
         }
     }
-
     private byte[] synthesizeDirect(float speed, float pitch, String text, long epoch) throws Exception {
         if (isPlainHttpEngine(engine)) {
             return callPlainHttp(speed, text);
@@ -1895,84 +2003,6 @@ public class CloudAiTtsEngine implements h {
         return new WavData(pcm, sampleRate);
     }
 
-    private boolean deliverAudioChunk(g callback, byte[] wavOrPcm, boolean isFirstChunk, boolean finishStream, long epoch) {
-        return deliverAudioChunk(callback, wavOrPcm, isFirstChunk, finishStream, epoch, true);
-    }
-
-    private boolean deliverAudioChunk(g callback, byte[] wavOrPcm, boolean isFirstChunk, boolean finishStream, long epoch, boolean reportError) {
-        if (isCancelled(epoch)) return false;
-        if (callback == null || wavOrPcm == null || wavOrPcm.length == 0) {
-            if (reportError) invokeCallbackError(callback, "Cloud TTS returned empty audio");
-            return false;
-        }
-        byte[] pcm = null;
-        int sampleRate = 24000;
-        int wavChannels = 1;
-
-        WavData wavData = tryParseWavToPcm16Mono(wavOrPcm);
-        if (wavData != null) {
-            if (wavData.pcm.length == 0) {
-                if (reportError) invokeCallbackError(callback, "WAV 音频缺少有效 data 块");
-                return false;
-            }
-            pcm = wavData.pcm;
-            sampleRate = wavData.sampleRate;
-        } else {
-            if (context == null) {
-                if (reportError) invokeCallbackError(callback, "缺少上下文，无法解码压缩音频");
-                return false;
-            }
-            int[] decodedRate = new int[] { sampleRate };
-            byte[] decodedPcm = decodeCompressedAudioToPcm(context, wavOrPcm, decodedRate);
-            if (decodedPcm == null || decodedPcm.length == 0) {
-                if (reportError) invokeCallbackError(callback, "云端音频解码失败");
-                return false;
-            }
-            pcm = decodedPcm;
-            sampleRate = decodedRate[0];
-        }
-        if (isCancelled(epoch)) return false;
-        int evenLen = pcm.length & ~1;
-        if (evenLen <= 0) {
-            if (reportError) invokeCallbackError(callback, "Cloud TTS returned empty audio");
-            return false;
-        }
-        if (evenLen != pcm.length) {
-            pcm = Arrays.copyOf(pcm, evenLen);
-        }
-
-        if (isAllZeroPcm16(pcm)) {
-            String ck = threadLastCacheKey.get();
-            if (ck != null) deleteCacheAudio(context, ck);
-            if (reportError) invokeCallbackError(callback, "云端返回全静音无效音频");
-            return false;
-        }
-        int targetRate = resolveTargetSampleRate(callback);
-        if (sampleRate != targetRate && pcm.length >= 4) {
-            pcm = resamplePcm16Mono(pcm, sampleRate, targetRate);
-        }
-        if (speaker != null && speaker.sampleRate != targetRate) {
-            speaker.sampleRate = targetRate;
-        }
-        applyEdgeFadePcm16Mono(pcm, targetRate, isFirstChunk, finishStream);
-
-        try {
-            if (isCancelled(epoch)) return false;
-            if (isFirstChunk) invokeCallbackStart(callback);
-            Method writeMethod = callback.getClass().getMethod("w", int.class, byte[].class);
-            writeMethod.invoke(callback, pcm.length, pcm);
-            if (finishStream && !isCancelled(epoch)) {
-                Method finishMethod = callback.getClass().getMethod("t");
-                finishMethod.invoke(callback);
-            }
-        } catch (Throwable t) {
-            if (!isCancelled(epoch)) {
-                if (reportError) invokeCallbackError(callback, "Audio delivery failed: " + t.getMessage());
-            }
-            return false;
-        }
-        return true;
-    }
 
     private int resolveTargetSampleRate(g callback) {
         if (callback != null) {
