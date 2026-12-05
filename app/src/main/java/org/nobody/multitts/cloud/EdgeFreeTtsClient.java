@@ -252,7 +252,7 @@ public final class EdgeFreeTtsClient {
                             .putLong(KEY_LAST_SYNC_MS, now)
                             .apply();
                 }
-                CloudRuntimeLog.log("EdgeV2", "已自动同步微软 Edge 最新版本号: " + bestVer);
+                android.util.Log.i("MultiTTS-EdgeV2", "已自动同步微软 Edge 最新版本号: " + bestVer);
                 return bestVer;
             }
         } catch (Throwable ignored) {}
