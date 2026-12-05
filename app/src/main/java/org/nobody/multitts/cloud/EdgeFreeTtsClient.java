@@ -398,7 +398,7 @@ public final class EdgeFreeTtsClient {
     }
 
     private static String formatPitch(float pitch) {
-        float hz = (pitch - 25.0f) * 2.0f;
+        if (pitch <= 0.0f || Math.abs(pitch - 25.0f) < 1.0f || (pitch >= 3.5f && pitch <= 5.0f)) return "+0Hz"; float hz = (pitch < 12.0f) ? (pitch * 6.0f - 25.0f) * 2.0f : (pitch - 25.0f) * 2.0f;
         int rounded = Math.max(-80, Math.min(80, Math.round(hz)));
         return (rounded >= 0 ? "+" : "") + rounded + "Hz";
     }

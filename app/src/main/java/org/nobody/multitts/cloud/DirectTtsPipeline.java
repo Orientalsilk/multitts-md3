@@ -88,8 +88,8 @@ public final class DirectTtsPipeline {
             if (hVal instanceof Context) p.ctx = (Context) hVal;
             Object gVal = cls.getField("g").get(riObj);
             if (gVal instanceof String) p.text = (String) gVal;
-            p.speed = cls.getField("d").getFloat(riObj);
-            p.pitch = cls.getField("e").getFloat(riObj);
+            p.speed = cls.getField("e").getFloat(riObj);
+            p.pitch = cls.getField("d").getFloat(riObj);
             int r = cls.getField("f").getInt(riObj);
             if (r >= 8000 && r <= 96000) p.sampleRate = r;
             Object aVal = cls.getField("a").get(riObj);
