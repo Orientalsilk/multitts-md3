@@ -261,8 +261,8 @@ public final class EdgeFreeTtsClient {
 
     private static int compareVersions(String a, String b) {
         if (b == null) return 1;
-        String[] pa = a.split("\.");
-        String[] pb = b.split("\.");
+        String[] pa = a.split("\\.");
+        String[] pb = b.split("\\.");
         int n = Math.max(pa.length, pb.length);
         for (int i = 0; i < n; i++) {
             int va = i < pa.length ? parseIntSafe(pa[i]) : 0;
