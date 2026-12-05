@@ -139,7 +139,7 @@ public final class EdgeFreeTtsClient {
             if (targetRate > 0 && detectedRate != targetRate) {
                 pcm = CloudAiTtsEngine.resamplePcm16Mono(pcm, detectedRate, targetRate);
             }
-            int rate = targetRate > 0 ? targetRate : detectedRate;
+            int rate = targetRate > 0 ? targetRate : detectedRate; android.util.Log.i("MultiTTS-EdgeV2", "voice=" + voiceShort + " rate=" + rateStr + " pitch=" + pitchStr + " detectedRate=" + detectedRate + " targetRate=" + rate);
             sink.onStart(rate);
             sink.onPcmAvailable(pcm, 0, pcm.length);
             sink.onDone();
@@ -398,9 +398,17 @@ public final class EdgeFreeTtsClient {
     }
 
     private static String formatPitch(float pitch) {
-        if (pitch <= 0.0f || Math.abs(pitch - 25.0f) < 1.0f || (pitch >= 3.5f && pitch <= 5.0f)) return "+0Hz"; float hz = (pitch < 12.0f) ? (pitch * 6.0f - 25.0f) * 2.0f : (pitch - 25.0f) * 2.0f;
-        int rounded = Math.max(-80, Math.min(80, Math.round(hz)));
-        return (rounded >= 0 ? "+" : "") + rounded + "Hz";
+        try {
+            Class<?> zaCls = Class.forName("z6.a");
+            Object za = zaCls.getField("a0").get(null);
+            if (za != null) {
+                int sliderPitch = zaCls.getField("c").getInt(za);
+                if (sliderPitch == 25 || sliderPitch <= 0) return "+0Hz";
+                int rounded = Math.max(-80, Math.min(80, (sliderPitch - 25) * 2));
+                return (rounded >= 0 ? "+" : "") + rounded + "Hz";
+            }
+        } catch (Throwable ignored) {}
+        return "+0Hz";
     }
 
     /**
