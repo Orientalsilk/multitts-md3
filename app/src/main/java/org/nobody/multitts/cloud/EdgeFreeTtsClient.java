@@ -261,8 +261,8 @@ public final class EdgeFreeTtsClient {
 
     private static int compareVersions(String a, String b) {
         if (b == null) return 1;
-        String[] pa = a.split("\.");
-        String[] pb = b.split("\.");
+        String[] pa = a.split("\\.");
+        String[] pb = b.split("\\.");
         int n = Math.max(pa.length, pb.length);
         for (int i = 0; i < n; i++) {
             int va = i < pa.length ? parseIntSafe(pa[i]) : 0;
@@ -308,31 +308,18 @@ public final class EdgeFreeTtsClient {
             OutputStream out = socket.getOutputStream();
             BufferedInputStream in = new BufferedInputStream(socket.getInputStream(), 16384);
 
-            String req = "GET " + WS_PATH + "?" + query + " HTTP/1.1
-"
-                    + "Host: " + HOST + "
-"
-                    + "Upgrade: websocket
-"
-                    + "Connection: Upgrade
-"
-                    + "Sec-WebSocket-Key: " + wsKey + "
-"
-                    + "Sec-WebSocket-Version: 13
-"
-                    + "Pragma: no-cache
-"
-                    + "Cache-Control: no-cache
-"
-                    + "Origin: " + ORIGIN + "
-"
-                    + "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + edgeVersion.split("\.")[0] + ".0.0.0 Safari/537.36 Edg/" + edgeVersion.split("\.")[0] + ".0.0.0
-"
-                    + "Accept-Language: en-US,en;q=0.9
-"
-                    + "Cookie: muid=" + muid + ";
-
-";
+            String req = "GET " + WS_PATH + "?" + query + " HTTP/1.1\r\n"
+                    + "Host: " + HOST + "\r\n"
+                    + "Upgrade: websocket\r\n"
+                    + "Connection: Upgrade\r\n"
+                    + "Sec-WebSocket-Key: " + wsKey + "\r\n"
+                    + "Sec-WebSocket-Version: 13\r\n"
+                    + "Pragma: no-cache\r\n"
+                    + "Cache-Control: no-cache\r\n"
+                    + "Origin: " + ORIGIN + "\r\n"
+                    + "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + edgeVersion.split("\\.")[0] + ".0.0.0 Safari/537.36 Edg/" + edgeVersion.split("\\.")[0] + ".0.0.0\r\n"
+                    + "Accept-Language: en-US,en;q=0.9\r\n"
+                    + "Cookie: muid=" + muid + ";\r\n\r\n";
             out.write(req.getBytes(StandardCharsets.US_ASCII));
             out.flush();
 
@@ -352,14 +339,10 @@ public final class EdgeFreeTtsClient {
             }
 
             String ts = isoTimestamp();
-            String cfgFrame = "X-Timestamp:" + ts + "
-"
-                    + "Content-Type:application/json; charset=utf-8
-"
-                    + "Path:speech.config
-
-"
-                    + "{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":false,"wordBoundaryEnabled":false},"outputFormat":"" + OUTPUT_FORMAT + ""}}}}";
+            String cfgFrame = "X-Timestamp:" + ts + "\r\n"
+                    + "Content-Type:application/json; charset=utf-8\r\n"
+                    + "Path:speech.config\r\n\r\n"
+                    + "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{\"sentenceBoundaryEnabled\":false,\"wordBoundaryEnabled\":false},\"outputFormat\":\"" + OUTPUT_FORMAT + "\"}}}}";
             writeWsTextFrame(out, cfgFrame);
 
             String xmlLang = resolveXmlLang(voice);
@@ -368,15 +351,10 @@ public final class EdgeFreeTtsClient {
                     + "<prosody pitch='" + pitch + "' rate='" + rate + "' volume='+0%'>"
                     + escapeXml(text)
                     + "</prosody></voice></speak>";
-            String ssmlFrame = "X-RequestId:" + connId + "
-"
-                    + "Content-Type:application/ssml+xml
-"
-                    + "X-Timestamp:" + ts + "
-"
-                    + "Path:ssml
-
-"
+            String ssmlFrame = "X-RequestId:" + connId + "\r\n"
+                    + "Content-Type:application/ssml+xml\r\n"
+                    + "X-Timestamp:" + ts + "\r\n"
+                    + "Path:ssml\r\n\r\n"
                     + ssmlBody;
             writeWsTextFrame(out, ssmlFrame);
 
@@ -718,9 +696,8 @@ public final class EdgeFreeTtsClient {
         ByteArrayOutputStream bos = new ByteArrayOutputStream(128);
         int b;
         while ((b = in.read()) != -1) {
-            if (b == '
-') break;
-            if (b != '') bos.write(b);
+            if (b == '\n') break;
+            if (b != '\r') bos.write(b);
         }
         if (b == -1 && bos.size() == 0) return null;
         return new String(bos.toByteArray(), StandardCharsets.US_ASCII);
@@ -767,7 +744,7 @@ public final class EdgeFreeTtsClient {
                 .replace("<", "&lt;")
                 .replace(">", "&gt;")
                 .replace("'", "&apos;")
-                .replace(""", "&quot;");
+                .replace("\"", "&quot;");
     }
 
     private static final class HttpStatusException extends IOException {
