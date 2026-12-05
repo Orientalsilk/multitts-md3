@@ -405,7 +405,7 @@ public class CloudAiTtsEngine implements h {
             }
         });
     }
-    private static java.util.List<String> splitLongTextForConcurrency(String text, int maxChunkLen) {
+    static java.util.List<String> splitLongTextForConcurrency(String text, int maxChunkLen) {
         java.util.List<String> out = new java.util.ArrayList<>();
         if (TextUtils.isEmpty(text)) return out;
         String trimmed = text.trim();
@@ -425,17 +425,26 @@ public class CloudAiTtsEngine implements h {
                     : ((isHardBreak && cur.length() >= 30) || (isSoftBreak && cur.length() >= maxChunkLen) || cur.length() >= maxChunkLen + 40);
             if (shouldCut) {
                 String seg = cur.toString().trim();
-                if (!seg.isEmpty()) out.add(seg);
+                if (!seg.isEmpty()) {
+                    if (sanitizeSpeakable(seg).isEmpty()) {
+                        if (!out.isEmpty()) {
+                            int last = out.size() - 1;
+                            out.set(last, out.get(last) + seg);
+                        }
+                    } else {
+                        out.add(seg);
+                    }
+                }
                 cur.setLength(0);
             }
         }
         if (cur.length() > 0) {
             String tail = cur.toString().trim();
             if (!tail.isEmpty()) {
-                if (!out.isEmpty() && tail.length() < 12) {
+                if (!out.isEmpty() && (tail.length() < 12 || sanitizeSpeakable(tail).isEmpty())) {
                     int last = out.size() - 1;
                     out.set(last, out.get(last) + tail);
-                } else {
+                } else if (!sanitizeSpeakable(tail).isEmpty()) {
                     out.add(tail);
                 }
             }
@@ -794,8 +803,11 @@ public class CloudAiTtsEngine implements h {
                 }
                 byte[] full = rest.toByteArray();
                 STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
-                if (cacheKey != null && full.length > 0 && full.length <= 2_000_000) writeCacheAudio(context, cacheKey, full);
-                deliverAudioChunkToSink(sink, full, true, true, epoch, true);
+                if (deliverAudioChunkToSink(sink, full, true, true, epoch, true)) {
+                    if (cacheKey != null && full.length > 0 && full.length <= 2_000_000) {
+                        writeCacheAudio(context, cacheKey, full);
+                    }
+                }
                 return true;
             }
 
@@ -1817,6 +1829,9 @@ public class CloudAiTtsEngine implements h {
                 }
                 String errBody = readError(conn);
                 lastErr = new IOException("HTTP " + code + ": " + errBody);
+                if (code == 429 && config.getApiKeyList().size() > 1) {
+                    throw lastErr;
+                }
                 boolean retryable = (code == 429 || code == 502 || code == 503 || code == 504);
                 if (!retryable || attempt == maxAttempts - 1) {
                     throw lastErr;

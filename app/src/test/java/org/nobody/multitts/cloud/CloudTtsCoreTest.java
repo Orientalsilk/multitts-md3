@@ -104,6 +104,7 @@ public class CloudTtsCoreTest {
     @Test
     public void testDirectTtsPipelineFallbackGuard() {
         assertEquals(DirectTtsPipeline.UNHANDLED, DirectTtsPipeline.tryHandle(null, null, null));
+        assertEquals(DirectTtsPipeline.UNHANDLED, DirectTtsPipeline.tryHandleSegments(null, null, null));
         Engine offline = new Engine("local", "local");
         offline.url = "";
         assertFalse(CloudAiTtsEngine.shouldUseCloudEngine(offline));
@@ -113,5 +114,24 @@ public class CloudTtsCoreTest {
         Engine plainGet = new Engine("plain_get", "plain_get");
         plainGet.url = "http://127.0.0.1:8080/tts?text={{speakText}}";
         assertTrue(CloudAiTtsEngine.shouldUseCloudEngine(plainGet));
+    }
+
+    @Test
+    public void testSplitLongTextNeverEmitsPunctuationOnlyChunk() {
+        String text = "第一句话很长很长用来触发分段逻辑，后面跟着一个引号。”"
+                + "……"
+                + "然后这里还有一段非常长的正常朗读文本用来测试切分边界。";
+        java.util.List<String> chunks = CloudAiTtsEngine.splitLongTextForConcurrency(text, 40);
+        assertFalse(chunks.isEmpty());
+        for (String c : chunks) {
+            boolean hasAlnum = false;
+            for (int i = 0; i < c.length(); i++) {
+                if (Character.isLetterOrDigit(c.charAt(i))) {
+                    hasAlnum = true;
+                    break;
+                }
+            }
+            assertTrue("Chunk must contain speakable characters: " + c, hasAlnum);
+        }
     }
 }
