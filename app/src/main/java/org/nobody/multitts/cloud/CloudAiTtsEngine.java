@@ -2094,7 +2094,7 @@ public class CloudAiTtsEngine implements h {
         return mono;
     }
 
-    private static byte[] resamplePcm16Mono(byte[] src, int srcRate, int dstRate) {
+    public static byte[] resamplePcm16Mono(byte[] src, int srcRate, int dstRate) {
         if (src == null || src.length < 4 || srcRate <= 0 || dstRate <= 0 || srcRate == dstRate) {
             return src;
         }
@@ -2140,7 +2140,7 @@ public class CloudAiTtsEngine implements h {
 
     private static final Object DECODER_LOCK = new Object();
 
-    private static byte[] decodeCompressedAudioToPcm(Context ctx, byte[] encoded, int[] outSampleRate) {
+    public static byte[] decodeCompressedAudioToPcm(Context ctx, byte[] encoded, int[] outSampleRate) {
         synchronized (DECODER_LOCK) {
             return decodeCompressedAudioToPcmLocked(ctx, encoded, outSampleRate);
         }

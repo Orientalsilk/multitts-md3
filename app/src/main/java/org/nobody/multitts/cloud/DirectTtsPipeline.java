@@ -27,6 +27,7 @@ public final class DirectTtsPipeline {
     public static final String UNHANDLED = "__UNHANDLED__";
     private static final AtomicLong PIPELINE_EPOCH = new AtomicLong(0L);
     private static final Set<CloudAiTtsEngine> ACTIVE_ENGINES = ConcurrentHashMap.newKeySet();
+    private static final Set<EdgeFreeTtsClient> ACTIVE_EDGE_CLIENTS = ConcurrentHashMap.newKeySet();
 
     private DirectTtsPipeline() {
     }
@@ -39,6 +40,10 @@ public final class DirectTtsPipeline {
             } catch (Throwable ignored) {}
         }
         ACTIVE_ENGINES.clear();
+        for (EdgeFreeTtsClient ec : ACTIVE_EDGE_CLIENTS) {
+            try { ec.cancel(); } catch (Throwable ignored) {}
+        }
+        ACTIVE_EDGE_CLIENTS.clear();
     }
 
     private static Engine resolveEngine(Speaker speaker) {
@@ -115,7 +120,7 @@ public final class DirectTtsPipeline {
             return UNHANDLED;
         }
         Engine engine = resolveEngine(speaker);
-        if (!CloudAiTtsEngine.shouldUseCloudEngine(engine)) {
+        if (!CloudAiTtsEngine.shouldUseCloudEngine(engine) && !EdgeFreeTtsClient.isBuiltInEdgeEngine(engine, speaker)) {
             return UNHANDLED;
         }
         HostParams host = readHostParams(riObj);
@@ -170,7 +175,7 @@ public final class DirectTtsPipeline {
 
                 Speaker spk = resolveSpeakerByName(spkName);
                 Engine eng = resolveEngine(spk);
-                if (!CloudAiTtsEngine.shouldUseCloudEngine(eng)) {
+                if (!CloudAiTtsEngine.shouldUseCloudEngine(eng) && !EdgeFreeTtsClient.isBuiltInEdgeEngine(eng, spk)) {
                     return UNHANDLED;
                 }
                 plans.add(new SegmentPlan(segText != null ? segText : "", spk, eng));
@@ -200,18 +205,19 @@ public final class DirectTtsPipeline {
             }
             final boolean isLast = (idx == total - 1);
             final SegmentPlan plan = plans.get(idx);
-            final CloudAiTtsEngine ttsEngine = new CloudAiTtsEngine(host.ctx, plan.engine, plan.speaker);
-            ACTIVE_ENGINES.add(ttsEngine);
+            final boolean useEdgeV2 = !CloudAiTtsEngine.shouldUseCloudEngine(plan.engine)
+                    && EdgeFreeTtsClient.isBuiltInEdgeEngine(plan.engine, plan.speaker);
+            final CloudAiTtsEngine ttsEngine = useEdgeV2 ? null : new CloudAiTtsEngine(host.ctx, plan.engine, plan.speaker);
+            final EdgeFreeTtsClient edgeClient = useEdgeV2 ? new EdgeFreeTtsClient() : null;
+            if (ttsEngine != null) ACTIVE_ENGINES.add(ttsEngine);
+            if (edgeClient != null) ACTIVE_EDGE_CLIENTS.add(edgeClient);
             try {
                 if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
                     break;
                 }
-                ttsEngine.synthesizeToSink(host.speed, host.pitch, plan.text, new CloudAiTtsEngine.DirectSink() {
+                CloudAiTtsEngine.DirectSink sink = new CloudAiTtsEngine.DirectSink() {
                     @Override
                     public int getTargetSampleRate(int detectedRate) {
-                        if (total == 1 && detectedRate >= 8000 && detectedRate <= 96000) {
-                            return detectedRate;
-                        }
                         return targetRate;
                     }
 
@@ -222,7 +228,7 @@ public final class DirectTtsPipeline {
                             int ret = callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1);
                             if (ret != TextToSpeech.SUCCESS) {
                                 clientStopped.set(true);
-                                ttsEngine.cancel();
+                                if (ttsEngine != null) ttsEngine.cancel(); if (edgeClient != null) edgeClient.cancel();
                             }
                         }
                     }
@@ -242,7 +248,7 @@ public final class DirectTtsPipeline {
                             int ret = callback.audioAvailable(pcm, pos, n);
                             if (ret != TextToSpeech.SUCCESS) {
                                 clientStopped.set(true);
-                                ttsEngine.cancel();
+                                if (ttsEngine != null) ttsEngine.cancel(); if (edgeClient != null) edgeClient.cancel();
                                 break;
                             }
                             pos += n;
@@ -270,9 +276,15 @@ public final class DirectTtsPipeline {
                             callback.error(TextToSpeech.ERROR_NETWORK);
                         }
                     }
-                });
+                };
+                if (edgeClient != null) {
+                    edgeClient.synthesizeToSink(host.ctx, plan.speaker, host.speed, host.pitch, plan.text, sink);
+                } else {
+                    ttsEngine.synthesizeToSink(host.speed, host.pitch, plan.text, sink);
+                }
             } finally {
-                ACTIVE_ENGINES.remove(ttsEngine);
+                if (ttsEngine != null) ACTIVE_ENGINES.remove(ttsEngine);
+                if (edgeClient != null) ACTIVE_EDGE_CLIENTS.remove(edgeClient);
             }
         }
 
