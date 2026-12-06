@@ -92,6 +92,7 @@ public class CloudEngineActivity extends Activity {
         backBg.setShape(GradientDrawable.OVAL);
         backBg.setColor(CloudThemeHelper.topBarActionBg(this));
         back.setBackground(backBg);
+        back.setElevation(dp(2));
         back.setOnClickListener(v -> finish());
         LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(dp(38), dp(38));
         backLp.rightMargin = dp(12);
@@ -113,6 +114,7 @@ public class CloudEngineActivity extends Activity {
         moreBg.setShape(GradientDrawable.OVAL);
         moreBg.setColor(CloudThemeHelper.topBarActionBg(this));
         moreBtn.setBackground(moreBg);
+        moreBtn.setElevation(dp(2));
         TextView sortBtn = new TextView(this);
         sortBtn.setText("排序");
         sortBtn.setTextSize(12);
@@ -123,6 +125,7 @@ public class CloudEngineActivity extends Activity {
         sortBg.setColor(CloudThemeHelper.topBarActionBg(this));
         sortBg.setCornerRadius(dp(14));
         sortBtn.setBackground(sortBg);
+        sortBtn.setElevation(dp(2));
         sortBtn.setOnClickListener(v -> showTopBarSortDialog());
         LinearLayout.LayoutParams sortLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sortLp.rightMargin = dp(8);

@@ -36,8 +36,8 @@ import org.json.JSONObject;
  */
 public final class AppUpdateChecker {
 
-    public static final int PATCH_VERSION = 60;
-    public static final String PATCH_LABEL = "v60";
+    public static final int PATCH_VERSION = 61;
+    public static final String PATCH_LABEL = "v61";
     public static final String REPO_OWNER = "Orientalsilk";
     public static final String REPO_NAME = "multitts-md3";
     public static final String LATEST_RELEASE_API =

@@ -32,7 +32,7 @@ public final class CloudThemeHelper {
     }
 
     public static int surface(Context ctx) {
-        return Color.parseColor(isNight(ctx) ? "#101415" : "#EAEFF0");
+        return Color.parseColor(isNight(ctx) ? "#101415" : "#E3E9EB");
     }
 
     public static int card(Context ctx) {
@@ -40,7 +40,7 @@ public final class CloudThemeHelper {
     }
 
     public static int cardHigh(Context ctx) {
-        return Color.parseColor(isNight(ctx) ? "#252D30" : "#DCE3E5");
+        return Color.parseColor(isNight(ctx) ? "#252D30" : "#D5DEE0");
     }
 
     public static int primary(Context ctx) {
@@ -72,6 +72,6 @@ public final class CloudThemeHelper {
     }
 
     public static int divider(Context ctx) {
-        return Color.parseColor(isNight(ctx) ? "#2C3538" : "#CFD8DA");
+        return Color.parseColor(isNight(ctx) ? "#2C3538" : "#BAC7CA");
     }
 }
