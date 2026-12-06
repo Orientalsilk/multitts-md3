@@ -70,12 +70,14 @@ public class AiRoleAnalyzerActivity extends Activity {
         String age = "young";      // child, young, middle, elder
         String importance = "supporting"; // protagonist, supporting, minor
         String assignedVoice = "";
+        String existingVoice = "";
         boolean selected = true;
     }
 
     private static final class PoolVoice {
         String id;
         String group;
+        String gender = "unknown"; // male, female, unknown
         boolean isOnline;
     }
 
@@ -86,6 +88,7 @@ public class AiRoleAnalyzerActivity extends Activity {
     private Spinner spStrategy;
     private final List<AnalyzedRole> analyzedRoles = new ArrayList<>();
     private final List<PoolVoice> poolVoices = new ArrayList<>();
+    private final Map<String, String> existingRoles = new LinkedHashMap<>();
     private boolean isNight;
 
     private int dp(int v) {
@@ -233,7 +236,22 @@ public class AiRoleAnalyzerActivity extends Activity {
         body.addView(resCard);
 
         setContentView(root);
+        reloadPoolAndRoles();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        reloadPoolAndRoles();
+    }
+
+    private void reloadPoolAndRoles() {
         loadVoicePoolFromDb();
+        loadExistingRolesFromDb();
+        if (!analyzedRoles.isEmpty()) {
+            assignVoicesFromPool(analyzedRoles);
+            renderRoles();
+        }
         refreshStatus();
     }
 
@@ -242,7 +260,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         String aiState = !TextUtils.isEmpty(srcLabel)
                 ? ("AI 已就绪 · " + srcLabel)
                 : "未配置 AI Key（点右上角「AI 配置」，或直接用本地规则）";
-        tvStatus.setText(aiState + " · 已加载声音池 " + poolVoices.size() + " 个启用音色");
+        tvStatus.setText(aiState + " · 声音池 " + poolVoices.size() + " 个 · 已有角色 " + existingRoles.size() + " 条");
     }
 
     private void launchFilePicker() {
@@ -431,7 +449,7 @@ public class AiRoleAnalyzerActivity extends Activity {
 
     private List<AnalyzedRole> analyzeWithAi(String text) throws Exception {
         String sample = text.length() > 9000 ? text.substring(0, 9000) : text;
-        String sys = "你是专业有声书配音导演。请从小说正文中提取有对话出场的角色，合并同一人的别名/昵称/称谓，返回纯 JSON 数组（不要 markdown 代码块），每项字段："
+        String sys = "你是专业有声书配音导演。请从小说正文中提取实际剧情里出场说话的角色（忽略作者名、版权页、目录），合并同一人的别名/昵称/称谓，返回纯 JSON 数组（不要 markdown 代码块），每项字段："
                 + "name(规范姓名), aliases(字符串数组,可空), gender(male/female/unknown), age(child/young/middle/elder), importance(protagonist/supporting/minor)。最多返回25个主要角色。";
         String raw = AiConfigHelper.chatCompletion(this, sys, sample, 1800);
         int s = raw.indexOf('[');
@@ -500,10 +518,30 @@ public class AiRoleAnalyzerActivity extends Activity {
         int strategy = spStrategy != null ? spStrategy.getSelectedItemPosition() : 0; // 0=balanced, 1=offline-first, 2=online-first
         Set<String> used = new LinkedHashSet<>();
         for (AnalyzedRole r : roles) {
+            String ex = findExistingMatch(r);
+            if (!TextUtils.isEmpty(ex)) {
+                r.existingVoice = ex;
+                r.assignedVoice = ex;
+                r.selected = false; // Keep user's existing custom role/regex intact by default!
+                used.add(ex);
+                continue;
+            }
+            r.existingVoice = "";
             String targetGroup = mapGroup(r.gender, r.age);
-            PoolVoice picked = pickBestVoice(targetGroup, strategy, used);
-            if (picked == null) picked = pickBestVoice(null, strategy, used);
-            if (picked == null && !poolVoices.isEmpty()) picked = poolVoices.get(0);
+            // 1) Exact group + same gender
+            PoolVoice picked = pickBestVoice(targetGroup, r.gender, strategy, used);
+            // 2) Any age within the SAME gender (never cross male <-> female!)
+            if (picked == null && ("male".equalsIgnoreCase(r.gender) || "female".equalsIgnoreCase(r.gender))) {
+                picked = pickBestVoice(null, r.gender, strategy, used);
+            }
+            // 3) Only if role gender itself is unknown, pick any
+            if (picked == null && "unknown".equalsIgnoreCase(r.gender)) {
+                picked = pickBestVoice(null, null, strategy, used);
+            }
+            // 4) Last resort if pool truly has zero voices of that gender
+            if (picked == null) {
+                picked = pickBestVoice(null, null, strategy, used);
+            }
             if (picked != null) {
                 r.assignedVoice = picked.id;
                 used.add(picked.id);
@@ -511,14 +549,16 @@ public class AiRoleAnalyzerActivity extends Activity {
         }
     }
 
-    private PoolVoice pickBestVoice(String targetGroup, int strategy, Set<String> used) {
+    private PoolVoice pickBestVoice(String targetGroup, String requiredGender, int strategy, Set<String> used) {
         List<PoolVoice> cands = new ArrayList<>();
         for (PoolVoice pv : poolVoices) {
             if (targetGroup != null && (pv.group == null || !pv.group.contains(targetGroup))) continue;
+            if (!TextUtils.isEmpty(requiredGender) && !"unknown".equalsIgnoreCase(requiredGender)) {
+                if (!requiredGender.equalsIgnoreCase(pv.gender)) continue;
+            }
             cands.add(pv);
         }
         if (cands.isEmpty()) return null;
-        // Prefer unused first, and apply strategy preference
         for (int pass = 0; pass < 2; pass++) {
             boolean checkUsed = (pass == 0);
             for (PoolVoice pv : cands) {
@@ -532,6 +572,23 @@ public class AiRoleAnalyzerActivity extends Activity {
             if (!used.contains(pv.id)) return pv;
         }
         return cands.get(0);
+    }
+
+    private static String inferVoiceGender(String id, String group, int dbGender) {
+        if (group != null) {
+            if (group.matches(".*(女|姐|妹|娘|婆|姑|姨|萝莉|御姐|少女|女神).*")) return "female";
+            if (group.matches(".*(男|叔|爷|哥|少|伯|弟|公|正太|大叔|青年|老者).*") && !group.contains("女")) return "male";
+        }
+        if (dbGender == 2) return "female";
+        if (dbGender == 1) return "male";
+        String low = ((id != null ? id : "") + " " + (group != null ? group : "")).toLowerCase();
+        if (low.matches(".*(xiaoxiao|xiaoyi|xiaochen|xiaohan|xiaomo|xiaorui|xiaoshuang|xiaoxuan|xiaoyan|xiaoyou|xiaozhen|晓|丽|欣|灵|琴|璃|雯|婷|娜|静|敏|雪|梦|瑶|蕾|婉|娇|甜|女|姐|妹|姑|娘|婆).*")) {
+            return "female";
+        }
+        if (low.matches(".*(yunxi|yunyang|yunyi|yunjian|yunze|yunfeng|yunhao|云希|云扬|云健|阿龙|忠祥|逍遥|男|叔|爷|哥|少|老|道|博|宇|杰|强|磊|刚|伟).*")) {
+            return "male";
+        }
+        return "unknown";
     }
 
     private static String mapGroup(String gender, String age) {
@@ -576,8 +633,9 @@ public class AiRoleAnalyzerActivity extends Activity {
             info.addView(tvName);
 
             final TextView tvSub = new TextView(this);
-            String tag = ("female".equals(r.gender) ? "女" : ("male".equals(r.gender) ? "男" : "未知"))
-                    + "·" + r.age + " → 音色: " + (TextUtils.isEmpty(r.assignedVoice) ? "未匹配(声音池为空)" : r.assignedVoice);
+            String prefix = !TextUtils.isEmpty(r.existingVoice) ? "[保留已有] " : "";
+            String tag = prefix + ("female".equals(r.gender) ? "女" : ("male".equals(r.gender) ? "男" : "未知"))
+                    + "·" + r.age + " → 音色: " + (TextUtils.isEmpty(r.assignedVoice) ? "未匹配(请先在声音池或引擎启用音色)" : r.assignedVoice);
             tvSub.setText(tag);
             tvSub.setTextSize(12f);
             tvSub.setTextColor(CloudThemeHelper.primary(this));
@@ -667,8 +725,13 @@ public class AiRoleAnalyzerActivity extends Activity {
                 } catch (Throwable ignored) {}
             }
             String viTbl = findTableWithColumns(db, "id", "group", "activate");
+            String actCol = "activate";
+            if (viTbl == null) {
+                viTbl = findTableWithColumns(db, "id", "group", "enable");
+                actCol = "enable";
+            }
             if (viTbl != null) {
-                try (Cursor c = db.rawQuery("SELECT `id`, `group` FROM `" + viTbl + "` WHERE `activate` = 1", null)) {
+                try (Cursor c = db.rawQuery("SELECT `id`, `group` FROM `" + viTbl + "` WHERE `" + actCol + "` = 1", null)) {
                     while (c.moveToNext()) {
                         PoolVoice pv = new PoolVoice();
                         pv.id = c.getString(0);
@@ -687,13 +750,50 @@ public class AiRoleAnalyzerActivity extends Activity {
                         pv.id = cs.getString(0);
                         String grp = cs.getString(1);
                         int g = cs.getInt(2); // 1=male, 2=female
-                        pv.group = (g == 2 ? "女性青年" : (g == 1 ? "男性青年" : "通用")) + (TextUtils.isEmpty(grp) ? "" : ("·" + grp));
+                        pv.gender = inferVoiceGender(pv.id, grp, g);
+                        pv.group = ("female".equals(pv.gender) ? "女性青年" : ("male".equals(pv.gender) ? "男性青年" : "通用")) + (TextUtils.isEmpty(grp) ? "" : ("·" + grp));
                         pv.isOnline = cs.getInt(3) != 0;
                         if (!TextUtils.isEmpty(pv.id)) poolVoices.add(pv);
                     }
                 } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}
+    }
+
+    private void loadExistingRolesFromDb() {
+        existingRoles.clear();
+        File dbFile = findAppDbFile();
+        if (dbFile == null) return;
+        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
+            String vpTbl = findTableWithColumns(db, "person", "voice");
+            if (vpTbl == null) return;
+            try (Cursor c = db.rawQuery("SELECT `person`, `voice` FROM `" + vpTbl + "`", null)) {
+                while (c.moveToNext()) {
+                    String p = c.getString(0);
+                    String v = c.getString(1);
+                    if (!TextUtils.isEmpty(p) && !TextUtils.isEmpty(v)) {
+                        existingRoles.put(p, v);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private String findExistingMatch(AnalyzedRole r) {
+        if (existingRoles.containsKey(r.name)) return existingRoles.get(r.name);
+        for (String al : r.aliases) {
+            if (existingRoles.containsKey(al)) return existingRoles.get(al);
+        }
+        // Check if user wrote a custom regex in RoleActivity that already matches r.name
+        for (Map.Entry<String, String> e : existingRoles.entrySet()) {
+            String k = e.getKey();
+            if (k != null && (k.contains("*") || k.contains("|") || k.contains("[") || k.contains("("))) {
+                try {
+                    if (Pattern.compile(k).matcher(r.name).matches()) return e.getValue();
+                } catch (Throwable ignored) {}
+            }
+        }
+        return "";
     }
 
     private void applyToDatabase() {
