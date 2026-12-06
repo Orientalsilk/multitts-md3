@@ -762,15 +762,14 @@ public class AiRoleAnalyzerActivity extends Activity {
 
     private void loadExistingRolesFromDb() {
         existingRoles.clear();
-        File dbFile = findAppDbFile();
-        if (dbFile == null) return;
-        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
-            String vpTbl = findTableWithColumns(db, "person", "voice");
-            if (vpTbl == null) return;
-            try (Cursor c = db.rawQuery("SELECT `person`, `voice` FROM `" + vpTbl + "`", null)) {
-                while (c.moveToNext()) {
-                    String p = c.getString(0);
-                    String v = c.getString(1);
+        try {
+            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+            Object res = vpCls.getMethod("load").invoke(null);
+            if (res instanceof List) {
+                for (Object item : (List<?>) res) {
+                    if (item == null) continue;
+                    String p = (String) vpCls.getField("person").get(item);
+                    String v = (String) vpCls.getField("voice").get(item);
                     if (!TextUtils.isEmpty(p) && !TextUtils.isEmpty(v)) {
                         existingRoles.put(p, v);
                     }
@@ -801,40 +800,35 @@ public class AiRoleAnalyzerActivity extends Activity {
             Toast.makeText(this, "请先运行分析", Toast.LENGTH_SHORT).show();
             return;
         }
-        File dbFile = findAppDbFile();
-        if (dbFile == null) {
-            Toast.makeText(this, "未找到 MultiTTS 角色数据库", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        int saved = 0;
-        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE)) {
-            String vpTbl = findTableWithColumns(db, "person", "voice");
-            if (vpTbl == null) {
-                Toast.makeText(this, "未找到 VoicePair 表", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            db.beginTransaction();
+        tvStatus.setText("正在写入原生声音池分配表...");
+        final List<AnalyzedRole> snapshot = new ArrayList<>(analyzedRoles);
+        new Thread(() -> {
+            int saved = 0;
             try {
-                for (AnalyzedRole r : analyzedRoles) {
+                Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+                java.lang.reflect.Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
+                java.lang.reflect.Method addMethod = vpCls.getMethod("add", vpCls);
+                for (AnalyzedRole r : snapshot) {
                     if (!r.selected || TextUtils.isEmpty(r.name) || TextUtils.isEmpty(r.assignedVoice)) continue;
-                    insertOrReplacePair(db, vpTbl, r.name, r.assignedVoice);
+                    addMethod.invoke(null, ctor.newInstance(r.name, r.assignedVoice));
                     saved++;
                     for (String al : r.aliases) {
                         if (!TextUtils.isEmpty(al)) {
-                            insertOrReplacePair(db, vpTbl, al, r.assignedVoice);
+                            addMethod.invoke(null, ctor.newInstance(al, r.assignedVoice));
                             saved++;
                         }
                     }
                 }
-                db.setTransactionSuccessful();
-            } finally {
-                db.endTransaction();
+                final int finalSaved = saved;
+                runOnUiThread(() -> {
+                    loadExistingRolesFromDb();
+                    tvStatus.setText("已写入 " + finalSaved + " 条到「声音池 → 分配表」");
+                    Toast.makeText(this, "已成功写入 " + finalSaved + " 条映射（可在「声音池 → 分配表」查看）", Toast.LENGTH_LONG).show();
+                });
+            } catch (Throwable e) {
+                runOnUiThread(() -> Toast.makeText(this, "写入失败: " + e.getMessage(), Toast.LENGTH_LONG).show());
             }
-        } catch (Throwable e) {
-            Toast.makeText(this, "写入失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
-            return;
-        }
-        Toast.makeText(this, "已成功写入 " + saved + " 条角色/别名映射（可在「角色分配」查看）", Toast.LENGTH_LONG).show();
+        }).start();
     }
 
     private static void insertOrReplacePair(SQLiteDatabase db, String tbl, String person, String voice) {
