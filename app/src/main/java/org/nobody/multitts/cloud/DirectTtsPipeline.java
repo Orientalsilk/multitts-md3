@@ -137,10 +137,10 @@ public final class DirectTtsPipeline {
         }
         HostParams host = readHostParams(riObj);
         if (host == null) return UNHANDLED;
+        DialogueContextTracker.enhanceSegments(host.ctx, segments);
 
         int curK = host.k;
         int curL = host.l;
-        DialogueContextTracker.enhanceSegments(host.ctx, segments);
         List<SegmentPlan> plans = new ArrayList<>(segments.size());
 
         try {

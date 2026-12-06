@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.text.InputType;
 import android.text.TextUtils;
 import android.widget.Button;
 import android.widget.EditText;
@@ -20,14 +19,16 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.nobody.multitts.tts.engine.Engine;
 
 /**
  * 三方共用 AI 服务配置（云端引擎 + AI 多音字词库 + AI 书籍人物分析）：
- * - 若已在「朗读引擎与音色」配置过 Gemini / 通义千问 / Xiaomi MiMo / OpenAI 兼容引擎，
- *   未单独填写 Key 时将自动复用其 Key 与兼容接口，零重复配置；也支持随时一键导入或独立覆盖。
+ * 1. 支持直接「引用」已配云端引擎（自动同步其全部多 Key 列表并轮换，无需复制 Key）
+ * 2. 支持手动填写多行 API Key（每行一个 Key，429/401/超时自动轮换下一个 Key）
+ * 3. Gemini 默认文本模型已更新为 gemini-3.5-flash-lite
  */
 public final class AiConfigHelper {
 
@@ -35,19 +36,23 @@ public final class AiConfigHelper {
     public static final String KEY_BASE_URL = "ai_shared_base_url";
     public static final String KEY_API_KEY = "ai_shared_api_key";
     public static final String KEY_MODEL = "ai_shared_model";
+    public static final String KEY_REF_ENGINE_CODE = "ai_ref_engine_code";
 
     private static final String DEFAULT_BASE_URL = "https://api.deepseek.com/v1";
     private static final String DEFAULT_MODEL = "deepseek-chat";
+    private static final AtomicInteger KEY_CURSOR = new AtomicInteger(0);
 
     public static final class DetectedCloudLlm {
+        public final String engineCode;
         public final String label;
         public final String baseUrl;
-        public final String apiKey;
+        public final List<String> apiKeys;
         public final String model;
-        DetectedCloudLlm(String label, String baseUrl, String apiKey, String model) {
+        DetectedCloudLlm(String engineCode, String label, String baseUrl, List<String> apiKeys, String model) {
+            this.engineCode = engineCode;
             this.label = label;
             this.baseUrl = baseUrl;
-            this.apiKey = apiKey;
+            this.apiKeys = apiKeys;
             this.model = model;
         }
     }
@@ -67,19 +72,19 @@ public final class AiConfigHelper {
                 CloudTtsConfig cfg = CloudTtsConfig.fromEngine(e);
                 List<String> keys = cfg.getApiKeyList();
                 if (keys.isEmpty()) continue;
-                String key = keys.get(0);
                 String name = !TextUtils.isEmpty(e.name) ? e.name : cfg.providerType.displayName;
+                String code = e.code != null ? e.code : name;
                 if (cfg.providerType == CloudTtsProviderType.ALIBABA) {
-                    out.add(new DetectedCloudLlm(name + " (通义文本)", "https://dashscope.aliyuncs.com/compatible-mode/v1", key, "qwen-turbo"));
+                    out.add(new DetectedCloudLlm(code, name + " (通义文本·" + keys.size() + " Key)", "https://dashscope.aliyuncs.com/compatible-mode/v1", keys, "qwen-turbo"));
                 } else if (cfg.providerType == CloudTtsProviderType.GEMINI) {
-                    out.add(new DetectedCloudLlm(name + " (Gemini)", "https://generativelanguage.googleapis.com/v1beta/openai", key, "gemini-2.5-flash"));
+                    out.add(new DetectedCloudLlm(code, name + " (Gemini·" + keys.size() + " Key)", "https://generativelanguage.googleapis.com/v1beta/openai", keys, "gemini-3.5-flash-lite"));
                 } else if (cfg.providerType == CloudTtsProviderType.MIMO) {
-                    out.add(new DetectedCloudLlm(name + " (MiMo)", "https://api.xiaomimimo.com/v1", key, "mimo-v2-flash"));
+                    out.add(new DetectedCloudLlm(code, name + " (MiMo·" + keys.size() + " Key)", "https://api.xiaomimimo.com/v1", keys, "mimo-v2-flash"));
                 } else if (cfg.providerType == CloudTtsProviderType.OPENAI || cfg.providerType == CloudTtsProviderType.OPENAI_COMPAT) {
                     String u = cfg.effectiveBaseUrl();
                     if (u.endsWith("/audio/speech")) u = u.substring(0, u.length() - "/audio/speech".length());
                     if (!TextUtils.isEmpty(u)) {
-                        out.add(new DetectedCloudLlm(name + " (OpenAI兼容)", u, key, "gpt-4o-mini"));
+                        out.add(new DetectedCloudLlm(code, name + " (OpenAI兼容·" + keys.size() + " Key)", u, keys, "gpt-4o-mini"));
                     }
                 }
             }
@@ -87,7 +92,29 @@ public final class AiConfigHelper {
         return out;
     }
 
-    private static String getManualKey(Context ctx) {
+    private static DetectedCloudLlm findReferencedEngine(Context ctx) {
+        List<DetectedCloudLlm> list = detectCloudLlmEngines();
+        if (list.isEmpty()) return null;
+        String refCode = ctx != null ? ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_REF_ENGINE_CODE, "") : "";
+        if (!TextUtils.isEmpty(refCode)) {
+            for (DetectedCloudLlm d : list) {
+                if (refCode.equals(d.engineCode)) return d;
+            }
+        }
+        return null;
+    }
+
+    private static List<String> splitKeys(String raw) {
+        List<String> out = new ArrayList<>();
+        if (TextUtils.isEmpty(raw)) return out;
+        for (String line : raw.split("\\r?\\n")) {
+            String t = line.trim();
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out;
+    }
+
+    private static String getManualRawKey(Context ctx) {
         if (ctx == null) return "";
         SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         String v = sp.getString(KEY_API_KEY, "");
@@ -99,34 +126,48 @@ public final class AiConfigHelper {
     }
 
     public static String getActiveSourceLabel(Context ctx) {
-        if (!TextUtils.isEmpty(getManualKey(ctx))) {
-            return "独立配置 (" + getModel(ctx) + ")";
+        DetectedCloudLlm ref = findReferencedEngine(ctx);
+        if (ref != null) {
+            return "引用引擎: " + ref.label + " [" + getModel(ctx) + "]";
+        }
+        List<String> manual = splitKeys(getManualRawKey(ctx));
+        if (!manual.isEmpty()) {
+            return "独立配置 (" + getModel(ctx) + " · " + manual.size() + " Key 轮换)";
         }
         List<DetectedCloudLlm> detected = detectCloudLlmEngines();
         if (!detected.isEmpty()) {
-            return "已自动复用云端引擎: " + detected.get(0).label;
+            return "自动复用引擎: " + detected.get(0).label;
         }
         return "";
     }
 
     public static String getBaseUrl(Context ctx) {
+        DetectedCloudLlm ref = findReferencedEngine(ctx);
+        if (ref != null) return ref.baseUrl;
         if (ctx != null) {
             SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             String v = sp.getString(KEY_BASE_URL, "");
             if (!TextUtils.isEmpty(v)) return v.trim();
-            if (!TextUtils.isEmpty(getManualKey(ctx))) return DEFAULT_BASE_URL;
+            if (!TextUtils.isEmpty(getManualRawKey(ctx))) return DEFAULT_BASE_URL;
         }
         List<DetectedCloudLlm> detected = detectCloudLlmEngines();
         if (!detected.isEmpty()) return detected.get(0).baseUrl;
         return DEFAULT_BASE_URL;
     }
 
-    public static String getApiKey(Context ctx) {
-        String manual = getManualKey(ctx);
-        if (!TextUtils.isEmpty(manual)) return manual;
+    public static List<String> getApiKeyList(Context ctx) {
+        DetectedCloudLlm ref = findReferencedEngine(ctx);
+        if (ref != null && !ref.apiKeys.isEmpty()) return ref.apiKeys;
+        List<String> manual = splitKeys(getManualRawKey(ctx));
+        if (!manual.isEmpty()) return manual;
         List<DetectedCloudLlm> detected = detectCloudLlmEngines();
-        if (!detected.isEmpty()) return detected.get(0).apiKey;
-        return "";
+        if (!detected.isEmpty()) return detected.get(0).apiKeys;
+        return new ArrayList<>();
+    }
+
+    public static String getApiKey(Context ctx) {
+        List<String> list = getApiKeyList(ctx);
+        return list.isEmpty() ? "" : TextUtils.join("\n", list);
     }
 
     public static String getModel(Context ctx) {
@@ -134,15 +175,26 @@ public final class AiConfigHelper {
             SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             String v = sp.getString(KEY_MODEL, "");
             if (!TextUtils.isEmpty(v)) return v.trim();
-            if (!TextUtils.isEmpty(getManualKey(ctx))) return DEFAULT_MODEL;
         }
+        DetectedCloudLlm ref = findReferencedEngine(ctx);
+        if (ref != null) return ref.model;
+        if (ctx != null && !TextUtils.isEmpty(getManualRawKey(ctx))) return DEFAULT_MODEL;
         List<DetectedCloudLlm> detected = detectCloudLlmEngines();
         if (!detected.isEmpty()) return detected.get(0).model;
         return DEFAULT_MODEL;
     }
 
     public static boolean isConfigured(Context ctx) {
-        return !TextUtils.isEmpty(getApiKey(ctx)) && !TextUtils.isEmpty(getBaseUrl(ctx));
+        return !getApiKeyList(ctx).isEmpty() && !TextUtils.isEmpty(getBaseUrl(ctx));
+    }
+
+    public static void setReferencedEngine(Context ctx, DetectedCloudLlm item) {
+        if (ctx == null || item == null) return;
+        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putString(KEY_REF_ENGINE_CODE, item.engineCode)
+                .putString(KEY_BASE_URL, item.baseUrl)
+                .putString(KEY_MODEL, item.model)
+                .apply();
     }
 
     public static void save(Context ctx, String baseUrl, String apiKey, String model) {
@@ -152,23 +204,25 @@ public final class AiConfigHelper {
         String k = apiKey == null ? "" : apiKey.trim();
         String m = model == null ? "" : model.trim();
         ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .remove(KEY_REF_ENGINE_CODE)
                 .putString(KEY_BASE_URL, u)
                 .putString(KEY_API_KEY, k)
                 .putString(KEY_MODEL, m)
                 .apply();
         String chatUrl = u.endsWith("/chat/completions") ? u : (u + "/chat/completions");
+        List<String> keys = splitKeys(k);
         ctx.getSharedPreferences("cloud_poly_ai", Context.MODE_PRIVATE).edit()
                 .putString("api_url", chatUrl)
-                .putString("api_key", k)
+                .putString("api_key", keys.isEmpty() ? "" : keys.get(0))
                 .putString("model", m)
                 .apply();
     }
 
     public static String chatCompletion(Context ctx, String systemPrompt, String userPrompt, int maxTokens) throws Exception {
         String baseUrl = getBaseUrl(ctx);
-        String apiKey = getApiKey(ctx);
+        List<String> keys = getApiKeyList(ctx);
         String model = getModel(ctx);
-        if (TextUtils.isEmpty(apiKey)) {
+        if (keys.isEmpty()) {
             throw new IllegalStateException("未配置 AI API Key");
         }
         String endpoint = baseUrl.endsWith("/chat/completions") ? baseUrl : (baseUrl + "/chat/completions");
@@ -182,32 +236,41 @@ public final class AiConfigHelper {
         }
         msgs.put(new JSONObject().put("role", "user").put("content", userPrompt));
         req.put("messages", msgs);
-
-        HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
-        conn.setRequestMethod("POST");
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(45000);
-        conn.setDoOutput(true);
-        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-        conn.setRequestProperty("Authorization", "Bearer " + apiKey);
-
         byte[] body = req.toString().getBytes(StandardCharsets.UTF_8);
-        try (OutputStream os = conn.getOutputStream()) {
-            os.write(body);
+
+        int startIdx = Math.abs(KEY_CURSOR.getAndIncrement()) % keys.size();
+        Throwable lastErr = null;
+        for (int attempt = 0; attempt < keys.size(); attempt++) {
+            String key = keys.get((startIdx + attempt) % keys.size());
+            try {
+                HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(45000);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                conn.setRequestProperty("Authorization", "Bearer " + key);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body);
+                }
+                int code = conn.getResponseCode();
+                BufferedReader br = new BufferedReader(new InputStreamReader(
+                        code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream(),
+                        StandardCharsets.UTF_8));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line).append('\n');
+                br.close();
+                if (code >= 200 && code < 300) {
+                    JSONObject resp = new JSONObject(sb.toString());
+                    return resp.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
+                }
+                lastErr = new IllegalStateException("Key#" + ((startIdx + attempt) % keys.size() + 1) + " HTTP " + code + ": " + sb.toString().trim());
+            } catch (Throwable t) {
+                lastErr = t;
+            }
         }
-        int code = conn.getResponseCode();
-        BufferedReader br = new BufferedReader(new InputStreamReader(
-                code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream(),
-                StandardCharsets.UTF_8));
-        StringBuilder sb = new StringBuilder();
-        String line;
-        while ((line = br.readLine()) != null) sb.append(line).append('\n');
-        br.close();
-        if (code < 200 || code >= 300) {
-            throw new IllegalStateException("HTTP " + code + ": " + sb.toString().trim());
-        }
-        JSONObject resp = new JSONObject(sb.toString());
-        return resp.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
+        throw (lastErr instanceof Exception) ? (Exception) lastErr : new RuntimeException(lastErr);
     }
 
     public static void showConfigDialog(final Activity activity, final Runnable onSaved) {
@@ -220,7 +283,7 @@ public final class AiConfigHelper {
         sv.addView(root);
 
         TextView tip = new TextView(activity);
-        tip.setText("小提示：此处模型只用于「分析小说人物」与「提取多音字词库」（不合成语音），推荐选免费或高速文本模型（如智谱 glm-4-flash / Gemini / DeepSeek）。若已在云端引擎填过通义/Gemini/MiMo，可直接一键导入或自动复用同一个 Key：");
+        tip.setText("支持直接「引用云端引擎」（自动同步其全部多 Key 并轮换），也支持手动填写多行 Key（一行一个轮换）。推荐免费/高速文本模型：");
         tip.setTextSize(12.5f);
         tip.setPadding(0, 0, 0, pad / 2);
         root.addView(tip);
@@ -231,34 +294,36 @@ public final class AiConfigHelper {
         etUrl.setSingleLine(true);
 
         final EditText etModel = new EditText(activity);
-        etModel.setHint("模型名称 (如 deepseek-chat / qwen-turbo)");
+        etModel.setHint("模型名称 (如 glm-4-flash / gemini-3.5-flash-lite)");
         etModel.setText(getModel(activity));
         etModel.setSingleLine(true);
 
         final EditText etKey = new EditText(activity);
-        etKey.setHint("API Key (sk-...)");
+        etKey.setHint("API Key（支持每行一个 Key 自动轮换）");
         etKey.setText(getApiKey(activity));
-        etKey.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        etKey.setSingleLine(true);
+        etKey.setMinLines(1);
+        etKey.setMaxLines(4);
 
         final List<DetectedCloudLlm> cloudLlms = detectCloudLlmEngines();
         if (!cloudLlms.isEmpty()) {
-            Button importCloudBtn = new Button(activity);
-            importCloudBtn.setText("从已配云端引擎一键导入 (" + cloudLlms.size() + " 个可用)");
-            importCloudBtn.setOnClickListener(v -> {
+            Button refCloudBtn = new Button(activity);
+            refCloudBtn.setText("引用已配云端引擎（" + cloudLlms.size() + " 个，自动多 Key 轮换）");
+            refCloudBtn.setOnClickListener(v -> {
                 String[] labels = new String[cloudLlms.size()];
                 for (int i = 0; i < cloudLlms.size(); i++) labels[i] = cloudLlms.get(i).label;
                 new AlertDialog.Builder(activity)
-                        .setTitle("选择要复用的云端引擎")
+                        .setTitle("选择要引用的云端引擎")
                         .setItems(labels, (d, idx) -> {
                             DetectedCloudLlm item = cloudLlms.get(idx);
+                            setReferencedEngine(activity, item);
                             etUrl.setText(item.baseUrl);
                             etModel.setText(item.model);
-                            etKey.setText(item.apiKey);
+                            etKey.setText(TextUtils.join("\n", item.apiKeys));
+                            Toast.makeText(activity, "已绑定引用: " + item.label, Toast.LENGTH_SHORT).show();
                         })
                         .show();
             });
-            root.addView(importCloudBtn);
+            root.addView(refCloudBtn);
         }
 
         Button presetBtn = new Button(activity);
@@ -266,7 +331,7 @@ public final class AiConfigHelper {
         presetBtn.setOnClickListener(v -> {
             final String[] names = {
                     "智谱 AI · glm-4-flash【完全免费 · 人物/多音字够用】",
-                    "Google Gemini · gemini-2.5-flash【免费额度 · 长文本最准】",
+                    "Google Gemini · gemini-3.5-flash-lite【免费额度 · 长文本最准】",
                     "DeepSeek · deepseek-chat【中文小说理解最强 · 极低价】",
                     "通义千问 · qwen-turbo【阿里云 · 与 qwen-tts 共用 Key】",
                     "硅基流动 · Qwen2.5-7B【免费/低价多模型聚合】"
@@ -280,7 +345,7 @@ public final class AiConfigHelper {
             };
             final String[] models = {
                     "glm-4-flash",
-                    "gemini-2.5-flash",
+                    "gemini-3.5-flash-lite",
                     "deepseek-chat",
                     "qwen-turbo",
                     "Qwen/Qwen2.5-7B-Instruct"
@@ -303,7 +368,7 @@ public final class AiConfigHelper {
         tvStatus.setPadding(0, pad / 3, 0, 0);
 
         Button testBtn = new Button(activity);
-        testBtn.setText("测试连通性");
+        testBtn.setText("测试连通性（自动轮换校验）");
         testBtn.setOnClickListener(v -> {
             save(activity, etUrl.getText().toString(), etKey.getText().toString(), etModel.getText().toString());
             tvStatus.setText("正在测试连接...");
@@ -326,7 +391,7 @@ public final class AiConfigHelper {
                 .setView(sv)
                 .setPositiveButton("保存", (d, w) -> {
                     save(activity, etUrl.getText().toString(), etKey.getText().toString(), etModel.getText().toString());
-                    Toast.makeText(activity, "AI 配置已保存（三方共用）", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(activity, "AI 配置已保存（三方共用 · 支持多 Key 轮换）", Toast.LENGTH_SHORT).show();
                     if (onSaved != null) onSaved.run();
                 })
                 .setNegativeButton("取消", null)

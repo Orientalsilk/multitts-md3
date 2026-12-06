@@ -133,7 +133,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         title.setTextColor(CloudThemeHelper.onTopBar(this));
         topBar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView aiCfgBtn = makePillBtn("AI 配置", v -> AiConfigHelper.showConfigDialog(this, this::refreshStatus));
+        TextView aiCfgBtn = makePillBtn("引用引擎 / AI", v -> AiConfigHelper.showConfigDialog(this, this::refreshStatus));
         topBar.addView(aiCfgBtn);
         root.addView(topBar);
 
@@ -355,17 +355,17 @@ public class AiRoleAnalyzerActivity extends Activity {
                     while ((r = zis.read(buf)) > 0) bos.write(buf, 0, r);
                     String html = decodeSmartCharset(bos.toByteArray());
                     String clean = html.replaceAll("(?is)<(script|style)[^>]*>.*?</\\1>", " ")
-                            .replaceAll("(?i)<br\\s*/?>|</p>|</div>|</h[1-6]>", "\\n")
+                            .replaceAll("(?i)<br\\s*/?>|</p>|</div>|</h[1-6]>", "\n")
                             .replaceAll("<[^>]+>", "")
                             .replace("&nbsp;", " ")
                             .replace("&ldquo;", "“")
                             .replace("&rdquo;", "”")
                             .replace("&amp;", "&")
                             .replaceAll("[ \\t\\r]+", " ")
-                            .replaceAll("\\n{3,}", "\\n\\n")
+                            .replaceAll("\\n{3,}", "\n\n")
                             .trim();
                     if (clean.length() > 30) {
-                        sb.append(clean).append("\\n\\n");
+                        sb.append(clean).append("\n\n");
                     }
                 }
             }
@@ -467,7 +467,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         Matcher m = p.matcher(text);
         while (m.find()) {
             String n = m.group(1);
-            if (n.length() >= 2 && !n.matches("^(他|她|它|自己|众人|大家|有人|那人|对方|此时|随后).*")) {
+            if (n.length() >= 2 && !n.matches("^(他|她|它|自己|众人|大家|有人|那人|对方|此时|随后|对着|朝|向|把|将|被|满心|抱怨|招呼|招乎).*") && !n.matches(".*(着|了|过|地|得|吃味|歉意|愤怒)$")) {
                 freq.put(n, freq.containsKey(n) ? freq.get(n) + 1 : 1);
             }
         }
@@ -657,10 +657,8 @@ public class AiRoleAnalyzerActivity extends Activity {
         File dbFile = findAppDbFile();
         if (dbFile == null) return;
         try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
-            String viTbl = findTableWithColumns(db, "id", "group", "activate");
-            if (viTbl == null) return;
             Map<String, Boolean> spkOnline = new HashMap<>();
-            String spkTbl = findTableWithColumns(db, "name", "type");
+            String spkTbl = findTableWithColumns(db, "name", "type", "group");
             if (spkTbl != null) {
                 try (Cursor cs = db.rawQuery("SELECT `name`, `type` FROM `" + spkTbl + "`", null)) {
                     while (cs.moveToNext()) {
@@ -668,15 +666,32 @@ public class AiRoleAnalyzerActivity extends Activity {
                     }
                 } catch (Throwable ignored) {}
             }
-            try (Cursor c = db.rawQuery("SELECT `id`, `group`, `activate` FROM `" + viTbl + "` WHERE `activate` = 1", null)) {
-                while (c.moveToNext()) {
-                    PoolVoice pv = new PoolVoice();
-                    pv.id = c.getString(0);
-                    pv.group = c.getString(1);
-                    Boolean on = spkOnline.get(pv.id);
-                    pv.isOnline = on != null && on;
-                    if (!TextUtils.isEmpty(pv.id)) poolVoices.add(pv);
-                }
+            String viTbl = findTableWithColumns(db, "id", "group", "activate");
+            if (viTbl != null) {
+                try (Cursor c = db.rawQuery("SELECT `id`, `group` FROM `" + viTbl + "` WHERE `activate` = 1", null)) {
+                    while (c.moveToNext()) {
+                        PoolVoice pv = new PoolVoice();
+                        pv.id = c.getString(0);
+                        pv.group = c.getString(1);
+                        Boolean on = spkOnline.get(pv.id);
+                        pv.isOnline = on != null && on;
+                        if (!TextUtils.isEmpty(pv.id)) poolVoices.add(pv);
+                    }
+                } catch (Throwable ignored) {}
+            }
+            // If VoicePool has no activated entries, fall back to enabled/all Speakers in DB!
+            if (poolVoices.isEmpty() && spkTbl != null) {
+                try (Cursor cs = db.rawQuery("SELECT `name`, `group`, `gender`, `type` FROM `" + spkTbl + "`", null)) {
+                    while (cs.moveToNext()) {
+                        PoolVoice pv = new PoolVoice();
+                        pv.id = cs.getString(0);
+                        String grp = cs.getString(1);
+                        int g = cs.getInt(2); // 1=male, 2=female
+                        pv.group = (g == 2 ? "女性青年" : (g == 1 ? "男性青年" : "通用")) + (TextUtils.isEmpty(grp) ? "" : ("·" + grp));
+                        pv.isOnline = cs.getInt(3) != 0;
+                        if (!TextUtils.isEmpty(pv.id)) poolVoices.add(pv);
+                    }
+                } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}
     }
