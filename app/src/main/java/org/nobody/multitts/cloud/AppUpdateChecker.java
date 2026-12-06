@@ -210,7 +210,7 @@ public final class AppUpdateChecker {
         String clean = remoteTag.trim();
         // 支持 "v59" / "MultiTTS-v59" 等纯补丁号；遇到 "MultiTTS-v1.8.4-V1.9" 这种带小数点的历史标签，不误拼成 18419
         java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("(?:^|[-_])[vV](\d+)$")
+                .compile("(?:^|[-_])[vV](\\d+)$")
                 .matcher(clean);
         if (m.find()) {
             try {
