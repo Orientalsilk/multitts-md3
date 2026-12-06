@@ -115,6 +115,11 @@ public final class EdgeFreeTtsClient {
             sink.onDone();
             return;
         }
+        if (EngineHealthMonitor.isCircuitOpen("EdgeTTS")) {
+            sink.onError("EdgeTTS 熔断冷却中 (" + EngineHealthMonitor.getRemainingCooldownSeconds("EdgeTTS") + "s)");
+            return;
+        }
+        long startMs = System.currentTimeMillis();
         String voiceShort = resolveEdgeVoiceName(speaker);
         String rateStr = formatRate(speed);
         String pitchStr = formatPitch(pitch);
@@ -139,12 +144,14 @@ public final class EdgeFreeTtsClient {
             if (targetRate > 0 && detectedRate != targetRate) {
                 pcm = CloudAiTtsEngine.resamplePcm16Mono(pcm, detectedRate, targetRate);
             }
-            int rate = targetRate > 0 ? targetRate : detectedRate; android.util.Log.i("MultiTTS-EdgeV2", "voice=" + voiceShort + " rate=" + rateStr + " pitch=" + pitchStr + " detectedRate=" + detectedRate + " targetRate=" + rate);
+            int rate = targetRate > 0 ? targetRate : detectedRate;
             sink.onStart(rate);
             sink.onPcmAvailable(pcm, 0, pcm.length);
+            EngineHealthMonitor.recordSuccess("EdgeTTS", System.currentTimeMillis() - startMs);
             sink.onDone();
         } catch (Throwable t) {
             if (!cancelled.get()) {
+                EngineHealthMonitor.recordFailure("EdgeTTS", t.getMessage());
                 sink.onError("EdgeTTS v2 失败: " + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName()));
             }
         }
@@ -276,6 +283,16 @@ public final class EdgeFreeTtsClient {
         try { return Integer.parseInt(s.replaceAll("[^0-9]", "")); } catch (Throwable t) { return 0; }
     }
 
+    private static String resolveXmlLang(String voice) {
+        if (!TextUtils.isEmpty(voice)) {
+            String[] parts = voice.trim().split("-");
+            if (parts.length >= 2 && parts[0].length() >= 2 && parts[1].length() >= 2) {
+                return parts[0].toLowerCase(Locale.US) + "-" + parts[1].toUpperCase(Locale.US);
+            }
+        }
+        return "zh-CN";
+    }
+
     private byte[] synthesizeOnce(String edgeVersion, String voice, String rate, String pitch, String text) throws Exception {
         String connId = UUID.randomUUID().toString().replace("-", "");
         long nowSec = (System.currentTimeMillis() / 1000L) + CLOCK_SKEW_SEC.get();
@@ -335,7 +352,8 @@ public final class EdgeFreeTtsClient {
                     + "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{\"sentenceBoundaryEnabled\":false,\"wordBoundaryEnabled\":false},\"outputFormat\":\"" + OUTPUT_FORMAT + "\"}}}}";
             writeWsTextFrame(out, cfgFrame);
 
-            String ssmlBody = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'>"
+            String xmlLang = resolveXmlLang(voice);
+            String ssmlBody = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='" + escapeXml(xmlLang) + "'>"
                     + "<voice name='" + escapeXml(voice) + "'>"
                     + "<prosody pitch='" + pitch + "' rate='" + rate + "' volume='+0%'>"
                     + escapeXml(text)
@@ -398,17 +416,10 @@ public final class EdgeFreeTtsClient {
     }
 
     private static String formatPitch(float pitch) {
-        try {
-            Class<?> zaCls = Class.forName("z6.a");
-            Object za = zaCls.getField("a0").get(null);
-            if (za != null) {
-                int sliderPitch = zaCls.getField("c").getInt(za);
-                if (sliderPitch == 25 || sliderPitch <= 0) return "+0Hz";
-                int rounded = Math.max(-80, Math.min(80, (sliderPitch - 25) * 2));
-                return (rounded >= 0 ? "+" : "") + rounded + "Hz";
-            }
-        } catch (Throwable ignored) {}
-        return "+0Hz";
+        // 宿主 pitch 正常基准值为 50.0f（0~100 刻度），原版减 25.0f 会导致默认多出 +50Hz 造成声音尖细
+        float hz = (pitch - 50.0f) * 1.0f;
+        int rounded = Math.max(-50, Math.min(50, Math.round(hz)));
+        return (rounded >= 0 ? "+" : "") + rounded + "Hz";
     }
 
     /**

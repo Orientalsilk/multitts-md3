@@ -149,6 +149,7 @@ public class CloudEngineActivity extends Activity {
                 showingVoices = true;
                 updateTabStyles();
                 reloadContent();
+        org.nobody.multitts.cloud.AppUpdateChecker.silentCheckIfNeeded(this);
             }
         });
         tabEngine.setOnClickListener(v -> {
@@ -300,6 +301,13 @@ public class CloudEngineActivity extends Activity {
         pm.getMenu().add(0, 2, 2, "复制云端配置备份到剪贴板");
         pm.getMenu().add(0, 3, 3, "从剪贴板恢复云端配置");
         pm.getMenu().add(0, 4, 4, "顶栏引擎排序");
+        pm.getMenu().add(0, 5, 5, "引擎健康度与重置熔断");
+        pm.getMenu().add(0, 6, 6, "WebDAV 与全量备份");
+        pm.getMenu().add(0, 7, 7, "AI 多音字纠错词库");
+        String updTitle = org.nobody.multitts.cloud.AppUpdateChecker.hasCachedNewer(this)
+                ? ("检查软件更新 • 新版 " + org.nobody.multitts.cloud.AppUpdateChecker.getCachedRemoteTag(this))
+                : "检查软件更新 (" + org.nobody.multitts.cloud.AppUpdateChecker.PATCH_LABEL + ")";
+        pm.getMenu().add(0, 8, 8, updTitle);
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 0) {
@@ -310,6 +318,23 @@ public class CloudEngineActivity extends Activity {
                 exportCloudBackupToClipboard();
             } else if (id == 4) {
                 showTopBarSortDialog();
+            } else if (id == 5) {
+                new AlertDialog.Builder(this)
+                        .setTitle("引擎健康度与熔断状态")
+                        .setMessage(org.nobody.multitts.cloud.EngineHealthMonitor.buildSummaryReport())
+                        .setPositiveButton("重置全部熔断", (d, w) -> {
+                            org.nobody.multitts.cloud.EngineHealthMonitor.resetAll();
+                            reloadContent();
+                            Toast.makeText(this, "已重置所有引擎熔断状态", Toast.LENGTH_SHORT).show();
+                        })
+                        .setNegativeButton("关闭", null)
+                        .show();
+            } else if (id == 6) {
+                org.nobody.multitts.cloud.CloudBackupManager.showDialog(this, this::reloadContent);
+            } else if (id == 7) {
+                org.nobody.multitts.cloud.PolyphonicDictHelper.showDialog(this);
+            } else if (id == 8) {
+                org.nobody.multitts.cloud.AppUpdateChecker.checkAndPrompt(this);
             } else {
                 importCloudBackupFromClipboard();
             }
@@ -1744,16 +1769,16 @@ public class CloudEngineActivity extends Activity {
         }).start();
     }
 
-    private int cSurface() { return Color.parseColor(isNight ? "#121212" : "#F5F5F5"); }
-    private int cCard() { return Color.parseColor(isNight ? "#1E1E1E" : "#FFFFFF"); }
-    private int cCardHigh() { return Color.parseColor(isNight ? "#2A2A2A" : "#EBECEF"); }
-    private int cPrimaryContainer() { return Color.parseColor(isNight ? "#1A324D" : "#E3F2FD"); }
-    private int cOnPrimaryContainer() { return Color.parseColor(isNight ? "#90CAF9" : "#1565C0"); }
-    private int cErrorContainer() { return Color.parseColor(isNight ? "#4D2422" : "#FDECEA"); }
-    private int cOnErrorContainer() { return Color.parseColor(isNight ? "#F5B8B3" : "#B3261E"); }
-    private int cTextPrimary() { return Color.parseColor(isNight ? "#E8E8E8" : "#212121"); }
-    private int cTextSecondary() { return Color.parseColor(isNight ? "#A0A0A0" : "#757575"); }
-    private int cDivider() { return Color.parseColor(isNight ? "#2C2C2C" : "#E0E0E0"); }
+    private int cSurface() { return CloudThemeHelper.surface(this); }
+    private int cCard() { return CloudThemeHelper.card(this); }
+    private int cCardHigh() { return CloudThemeHelper.cardHigh(this); }
+    private int cPrimaryContainer() { return CloudThemeHelper.primaryContainer(this); }
+    private int cOnPrimaryContainer() { return CloudThemeHelper.onPrimaryContainer(this); }
+    private int cErrorContainer() { return CloudThemeHelper.errorContainer(this); }
+    private int cOnErrorContainer() { return CloudThemeHelper.onErrorContainer(this); }
+    private int cTextPrimary() { return CloudThemeHelper.textPrimary(this); }
+    private int cTextSecondary() { return CloudThemeHelper.textSecondary(this); }
+    private int cDivider() { return CloudThemeHelper.divider(this); }
 
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);

@@ -170,7 +170,7 @@ public class AddCloudEngineBottomSheet {
             TextView statusTv = activeStatusTvRef.get();
             if (statusTv != null) {
                 statusTv.setVisibility(View.VISIBLE);
-                statusTv.setTextColor(Color.parseColor("#1976D2"));
+                statusTv.setTextColor(CloudThemeHelper.primary(activity));
                 statusTv.setText("参考音频已载入，可点击「连接测试」或「保存引擎」。");
             }
         } catch (Throwable t) {
@@ -397,7 +397,7 @@ public class AddCloudEngineBottomSheet {
 
         TextView guideTv = new TextView(activity);
         guideTv.setTextSize(12);
-        guideTv.setTextColor(Color.parseColor(night ? "#BBDEFB" : "#1565C0"));
+        guideTv.setTextColor(CloudThemeHelper.onPrimaryContainer(activity));
         guideTv.setBackground(roundedBox(activity, night ? "#1A2634" : "#E3F2FD"));
         guideTv.setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 8));
         root.addView(guideTv, lpMarginTop(activity, 10));
@@ -502,7 +502,7 @@ public class AddCloudEngineBottomSheet {
         TextView toggleKeyBtn = new TextView(activity);
         toggleKeyBtn.setText("显示密钥");
         toggleKeyBtn.setTextSize(12);
-        toggleKeyBtn.setTextColor(Color.parseColor(night ? "#64B5F6" : "#1976D2"));
+        toggleKeyBtn.setTextColor(CloudThemeHelper.primary(activity));
         toggleKeyBtn.setOnClickListener(v -> {
             keyVisible[0] = !keyVisible[0];
             int it = keyVisible[0]
@@ -519,7 +519,7 @@ public class AddCloudEngineBottomSheet {
         TextView addKeyBtn = new TextView(activity);
         addKeyBtn.setText("+ 添加备用 Key");
         addKeyBtn.setTextSize(12);
-        addKeyBtn.setTextColor(Color.parseColor(night ? "#64B5F6" : "#1976D2"));
+        addKeyBtn.setTextColor(CloudThemeHelper.primary(activity));
         addKeyBtn.setOnClickListener(v -> {
             addKeyRow.accept("");
             EditText last = keyEdits.get(keyEdits.size() - 1);
@@ -823,7 +823,7 @@ public class AddCloudEngineBottomSheet {
                     if (activity.isFinishing() || activity.isDestroyed() || !dialog.isShowing()) return;
                     testBtn.setEnabled(true);
                     statusTv.setTextColor(res.startsWith("连接成功")
-                            ? Color.parseColor("#1976D2")
+                            ? CloudThemeHelper.primary(activity)
                             : Color.parseColor("#BA1A1A"));
                     statusTv.setText(res);
                 });
@@ -1124,7 +1124,7 @@ public class AddCloudEngineBottomSheet {
         TextView guideTv = new TextView(activity);
         guideTv.setText("支持任意自定义 HTTP 接口或 MultiTTS / 开源阅读 JS 规则，保存后自动走原生 HTTP 引擎解析。");
         guideTv.setTextSize(12);
-        guideTv.setTextColor(Color.parseColor(night ? "#BBDEFB" : "#1565C0"));
+        guideTv.setTextColor(CloudThemeHelper.onPrimaryContainer(activity));
         guideTv.setBackground(roundedBox(activity, night ? "#1A2634" : "#E3F2FD"));
         guideTv.setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 8));
         root.addView(guideTv);

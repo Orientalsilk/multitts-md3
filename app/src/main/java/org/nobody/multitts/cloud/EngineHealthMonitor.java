@@ -1,0 +1,138 @@
+package org.nobody.multitts.cloud;
+
+import android.text.TextUtils;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * 引擎健康度监控与轻量熔断器：
+ * 连续失败 2 次自动进入 90 秒熔断冷却，直接秒抛异常让 Legado 瞬间切替补，避免干等 45 秒超时。
+ */
+public final class EngineHealthMonitor {
+
+    private static final int FAIL_THRESHOLD = 2;
+    private static final long COOLDOWN_MS = 90_000L;
+
+    public static final class Status {
+        public long lastLatencyMs = -1L;
+        public long lastSuccessAtMs = 0L;
+        public long lastFailAtMs = 0L;
+        public long circuitOpenUntilMs = 0L;
+        public int consecutiveFails = 0;
+        public int successCount = 0;
+        public int failCount = 0;
+        public String lastError = "";
+    }
+
+    private static final ConcurrentHashMap<String, Status> STATS = new ConcurrentHashMap<>();
+
+    private EngineHealthMonitor() {}
+
+    private static String normKey(String key) {
+        return TextUtils.isEmpty(key) ? "default" : key.trim();
+    }
+
+    private static Status getOrCreate(String key) {
+        String k = normKey(key);
+        Status s = STATS.get(k);
+        if (s == null) {
+            Status created = new Status();
+            Status existing = STATS.putIfAbsent(k, created);
+            s = existing != null ? existing : created;
+        }
+        return s;
+    }
+
+    public static boolean isCircuitOpen(String key) {
+        Status s = STATS.get(normKey(key));
+        if (s == null) return false;
+        long now = System.currentTimeMillis();
+        if (s.circuitOpenUntilMs > now) {
+            return true;
+        }
+        if (s.circuitOpenUntilMs > 0L) {
+            // 冷却期结束，进入半开探测
+            s.circuitOpenUntilMs = 0L;
+            s.consecutiveFails = Math.max(0, FAIL_THRESHOLD - 1);
+        }
+        return false;
+    }
+
+    public static long getRemainingCooldownSeconds(String key) {
+        Status s = STATS.get(normKey(key));
+        if (s == null) return 0L;
+        long diff = s.circuitOpenUntilMs - System.currentTimeMillis();
+        return diff > 0 ? ((diff + 999L) / 1000L) : 0L;
+    }
+
+    public static void recordSuccess(String key, long latencyMs) {
+        Status s = getOrCreate(key);
+        synchronized (s) {
+            s.lastLatencyMs = Math.max(1L, latencyMs);
+            s.lastSuccessAtMs = System.currentTimeMillis();
+            s.consecutiveFails = 0;
+            s.circuitOpenUntilMs = 0L;
+            s.successCount++;
+            s.lastError = "";
+        }
+    }
+
+    public static void recordFailure(String key, String errorMsg) {
+        Status s = getOrCreate(key);
+        synchronized (s) {
+            long now = System.currentTimeMillis();
+            s.lastFailAtMs = now;
+            s.failCount++;
+            s.consecutiveFails++;
+            s.lastError = errorMsg != null ? errorMsg : "error";
+            if (s.consecutiveFails >= FAIL_THRESHOLD) {
+                s.circuitOpenUntilMs = now + COOLDOWN_MS;
+            }
+        }
+    }
+
+    public static void resetAll() {
+        STATS.clear();
+    }
+
+    public static Status getStatus(String key) {
+        return STATS.get(normKey(key));
+    }
+
+    public static String formatBadge(String key) {
+        Status s = STATS.get(normKey(key));
+        if (s == null || (s.successCount == 0 && s.failCount == 0)) {
+            return "未测试";
+        }
+        long cool = getRemainingCooldownSeconds(key);
+        if (cool > 0) {
+            return "熔断冷却 (" + cool + "s)";
+        }
+        if (s.consecutiveFails > 0) {
+            return "异常重试 (" + s.consecutiveFails + ")";
+        }
+        if (s.lastLatencyMs > 0) {
+            return "正常 · " + s.lastLatencyMs + "ms";
+        }
+        return "正常";
+    }
+
+    public static String buildSummaryReport() {
+        if (STATS.isEmpty()) {
+            return "暂无引擎运行记录（开始朗读或试听后自动统计耗时与健康状态）。";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, Status> e : STATS.entrySet()) {
+            Status s = e.getValue();
+            sb.append("• ").append(e.getKey()).append("：")
+                    .append(formatBadge(e.getKey()))
+                    .append("（成功 ").append(s.successCount)
+                    .append(" / 失败 ").append(s.failCount).append("）");
+            if (!TextUtils.isEmpty(s.lastError) && s.consecutiveFails > 0) {
+                sb.append("\n  最近错误：").append(s.lastError);
+            }
+            sb.append("\n");
+        }
+        return sb.toString().trim();
+    }
+}

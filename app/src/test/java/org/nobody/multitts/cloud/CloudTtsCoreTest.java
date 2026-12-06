@@ -140,4 +140,22 @@ public class CloudTtsCoreTest {
         String token = EdgeFreeTtsClient.generateSecMsGecV2(1700000000L);
         assertEquals("2CD23A2CA0B2595A-F3C846C370E05F9CC83ACC5F995C5F5D87A4D0F14CE8936A0F902E64099E38A2", token);
     }
+
+    @org.junit.Test
+    public void testHealthMonitorCircuitBreaker() {
+        EngineHealthMonitor.resetAll();
+        EngineHealthMonitor.recordFailure("TestEng", "timeout");
+        assertFalse(EngineHealthMonitor.isCircuitOpen("TestEng"));
+        EngineHealthMonitor.recordFailure("TestEng", "timeout");
+        assertTrue(EngineHealthMonitor.isCircuitOpen("TestEng"));
+        EngineHealthMonitor.recordSuccess("TestEng", 210L);
+        assertFalse(EngineHealthMonitor.isCircuitOpen("TestEng"));
+    }
+
+    @org.junit.Test
+    public void testPatchVersionComparison() {
+        assertTrue(AppUpdateChecker.isRemotePatchNewer("v59", 58));
+        assertFalse(AppUpdateChecker.isRemotePatchNewer("v58", 58));
+        assertFalse(AppUpdateChecker.isRemotePatchNewer("v54", 58));
+    }
 }

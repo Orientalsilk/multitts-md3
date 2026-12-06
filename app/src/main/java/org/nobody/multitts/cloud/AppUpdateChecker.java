@@ -1,0 +1,481 @@
+package org.nobody.multitts.cloud;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.ProgressDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.widget.Toast;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * 同 versionCode(85) 可覆盖降级的无打扰客户端更新器：
+ * - 启动不弹大长条弹窗，仅静默检查一次并把新版本标记缓存在本地；
+ * - 在「软件设置 -> 关于 -> 检查软件更新」及菜单中安静展示状态微标，点进去才弹出详情与下载。
+ */
+public final class AppUpdateChecker {
+
+    public static final int PATCH_VERSION = 58;
+    public static final String PATCH_LABEL = "v58";
+    public static final String REPO_OWNER = "Orientalsilk";
+    public static final String REPO_NAME = "multitts-md3";
+    public static final String LATEST_RELEASE_API =
+            "https://api.github.com/repos/" + REPO_OWNER + "/" + REPO_NAME + "/releases/latest";
+    public static final String RELEASES_PAGE =
+            "https://github.com/" + REPO_OWNER + "/" + REPO_NAME + "/releases";
+
+    private static final String PREF_NAME = "cloud_app_updater";
+    private static final String KEY_LAST_CHECK_MS = "last_check_ms";
+    private static final String KEY_REMOTE_TAG = "remote_tag";
+    private static final String KEY_HAS_NEWER = "has_newer";
+
+    private AppUpdateChecker() {}
+
+    public static String getCurrentVersionDisplay(Context ctx) {
+        try {
+            PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+            long code = Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
+            return PATCH_LABEL + " (内核 " + pi.versionName + "/" + code + ")";
+        } catch (Throwable t) {
+            return PATCH_LABEL;
+        }
+    }
+
+    public static boolean hasCachedNewer(Context ctx) {
+        if (ctx == null) return false;
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        return sp.getBoolean(KEY_HAS_NEWER, false);
+    }
+
+    public static String getCachedRemoteTag(Context ctx) {
+        if (ctx == null) return "";
+        return ctx.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_REMOTE_TAG, "");
+    }
+
+    public static void silentCheckIfNeeded(final Context ctx) {
+        if (ctx == null) return;
+        final Context appCtx = ctx.getApplicationContext();
+        SharedPreferences sp = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        long now = System.currentTimeMillis();
+        if (now - sp.getLong(KEY_LAST_CHECK_MS, 0L) < 12 * 3600 * 1000L) {
+            return;
+        }
+        sp.edit().putLong(KEY_LAST_CHECK_MS, now).apply();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject json = fetchLatestReleaseJson();
+                    if (json == null) return;
+                    String tag = json.optString("tag_name", "").trim();
+                    boolean newer = isRemotePatchNewer(tag, PATCH_VERSION);
+                    appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+                            .putString(KEY_REMOTE_TAG, tag)
+                            .putBoolean(KEY_HAS_NEWER, newer)
+                            .apply();
+                } catch (Throwable ignored) {}
+            }
+        }, "MultiTTS-SilentUpdateCheck").start();
+    }
+
+    public static void checkAndPrompt(final Activity activity) {
+        if (activity == null || activity.isFinishing()) return;
+        Toast.makeText(activity, "正在检查更新 (" + getCurrentVersionDisplay(activity) + ")…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final JSONObject json = fetchLatestReleaseJson();
+                    if (json == null) {
+                        activity.runOnUiThread(() -> {
+                            if (!activity.isFinishing()) {
+                                Toast.makeText(activity, "检查更新失败，请检查网络", Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                        return;
+                    }
+                    final String tagName = json.optString("tag_name", "").trim();
+                    final String releaseName = json.optString("name", tagName).trim();
+                    final String body = json.optString("body", "无更新说明").trim();
+                    final String htmlUrl = json.optString("html_url", RELEASES_PAGE);
+
+                    String apkUrl = "";
+                    String apkName = "MultiTTS_update.apk";
+                    JSONArray assets = json.optJSONArray("assets");
+                    if (assets != null) {
+                        for (int i = 0; i < assets.length(); i++) {
+                            JSONObject a = assets.optJSONObject(i);
+                            if (a == null) continue;
+                            String name = a.optString("name", "");
+                            if (name.toLowerCase().endsWith(".apk")) {
+                                apkUrl = a.optString("browser_download_url", "");
+                                apkName = name;
+                                break;
+                            }
+                        }
+                    }
+
+                    final boolean hasNewer = isRemotePatchNewer(tagName, PATCH_VERSION);
+                    activity.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+                            .putString(KEY_REMOTE_TAG, tagName)
+                            .putBoolean(KEY_HAS_NEWER, hasNewer)
+                            .putLong(KEY_LAST_CHECK_MS, System.currentTimeMillis())
+                            .apply();
+
+                    final String finalApkUrl = apkUrl;
+                    final String finalApkName = apkName;
+                    activity.runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (activity.isFinishing()) return;
+                            if (!hasNewer) {
+                                new AlertDialog.Builder(activity)
+                                        .setTitle("已是最新版本")
+                                        .setMessage("当前版本：" + getCurrentVersionDisplay(activity)
+                                                + "\n远端最新：" + (TextUtils.isEmpty(tagName) ? "暂无 Release" : tagName))
+                                        .setNeutralButton("查看所有历史版本", (d, w) -> openUrl(activity, RELEASES_PAGE))
+                                        .setPositiveButton("确定", null)
+                                        .show();
+                                return;
+                            }
+                            AlertDialog.Builder b = new AlertDialog.Builder(activity)
+                                    .setTitle("发现新版本：" + (TextUtils.isEmpty(releaseName) ? tagName : releaseName))
+                                    .setMessage("当前版本：" + getCurrentVersionDisplay(activity)
+                                            + "\n远端版本：" + tagName
+                                            + "\n(同 versionCode 打包，支持随时覆盖退回旧版)\n\n" + body)
+                                    .setNegativeButton("暂不更新", null)
+                                    .setNeutralButton("浏览器打开", (d, w) -> openUrl(activity, !TextUtils.isEmpty(finalApkUrl) ? finalApkUrl : htmlUrl));
+                            if (!TextUtils.isEmpty(finalApkUrl)) {
+                                b.setPositiveButton("立即下载安装", (d, w) -> downloadAndInstall(activity, finalApkUrl, finalApkName, htmlUrl));
+                            } else {
+                                b.setPositiveButton("前往下载页", (d, w) -> openUrl(activity, htmlUrl));
+                            }
+                            b.show();
+                        }
+                    });
+                } catch (final Throwable t) {
+                    activity.runOnUiThread(() -> {
+                        if (!activity.isFinishing()) {
+                            Toast.makeText(activity, "检查更新异常: " + t.getMessage(), Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                }
+            }
+        }, "MultiTTS-ManualUpdateCheck").start();
+    }
+
+    private static JSONObject fetchLatestReleaseJson() {
+        try {
+            HttpURLConnection conn = (HttpURLConnection) new URL(LATEST_RELEASE_API).openConnection();
+            conn.setConnectTimeout(9000);
+            conn.setReadTimeout(12000);
+            conn.setRequestProperty("Accept", "application/vnd.github+json");
+            conn.setRequestProperty("User-Agent", "MultiTTS-MD3-Updater");
+            if (conn.getResponseCode() != 200) return null;
+            BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+            br.close();
+            return new JSONObject(sb.toString());
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    public static boolean isRemotePatchNewer(String remoteTag, int localPatch) {
+        if (TextUtils.isEmpty(remoteTag)) return false;
+        String clean = remoteTag.trim();
+        if (clean.startsWith("v") || clean.startsWith("V")) {
+            clean = clean.substring(1).trim();
+        }
+        String digits = clean.replaceAll("[^0-9]", "");
+        if (digits.isEmpty()) return false;
+        try {
+            int remoteVal = Integer.parseInt(digits);
+            return remoteVal > localPatch;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static void attachAboutUpdatePreference(Object aboutPref) {
+        if (aboutPref == null) return;
+        try {
+            Class<?> prefCls = aboutPref.getClass();
+            while (prefCls != null && !"androidx.preference.Preference".equals(prefCls.getName())) {
+                prefCls = prefCls.getSuperclass();
+            }
+            if (prefCls == null) return;
+
+            Context ctx = null;
+            try {
+                Field aField = prefCls.getDeclaredField("a");
+                aField.setAccessible(true);
+                Object av = aField.get(aboutPref);
+                if (av instanceof Context) ctx = (Context) av;
+            } catch (Throwable ignored) {}
+            if (ctx == null) return;
+
+            silentCheckIfNeeded(ctx);
+
+            Object parentGroup = null;
+            for (Field f : prefCls.getDeclaredFields()) {
+                f.setAccessible(true);
+                Object val = f.get(aboutPref);
+                if (val != null && isInstanceOfClassName(val.getClass(), "androidx.preference.PreferenceGroup")) {
+                    parentGroup = val;
+                    break;
+                }
+            }
+            if (parentGroup == null) return;
+
+            Object newPref = prefCls.getConstructor(Context.class).newInstance(ctx);
+            String titleText = hasCachedNewer(ctx)
+                    ? ("检查软件更新  •  发现新版 " + getCachedRemoteTag(ctx))
+                    : "检查软件更新";
+            String summaryText = "当前版本：" + getCurrentVersionDisplay(ctx) + " · 点击检查更新";
+
+            Field titleField = null;
+            Field keyField = null;
+            for (Field f : prefCls.getDeclaredFields()) {
+                if (!CharSequence.class.isAssignableFrom(f.getType())) continue;
+                f.setAccessible(true);
+                Object val = f.get(aboutPref);
+                if (val instanceof CharSequence) {
+                    String s = val.toString();
+                    if ("about_disclaimer".equals(s)) {
+                        f.set(newPref, "about_check_update");
+                        keyField = f;
+                    } else if (s.contains("免责") || s.contains("Disclaimer")) {
+                        f.set(newPref, titleText);
+                        titleField = f;
+                    }
+                }
+            }
+            for (Field f : prefCls.getDeclaredFields()) {
+                if (!CharSequence.class.isAssignableFrom(f.getType())) continue;
+                if (f == titleField || f == keyField) continue;
+                f.setAccessible(true);
+                if (f.get(newPref) == null) {
+                    f.set(newPref, summaryText);
+                    break;
+                }
+            }
+
+            Field fField = prefCls.getDeclaredField("f");
+            fField.setAccessible(true);
+            Class<?> listenerCls = fField.getType();
+            final Context finalCtx = ctx;
+            Object listenerProxy = Proxy.newProxyInstance(
+                    listenerCls.getClassLoader(),
+                    new Class<?>[] { listenerCls },
+                    new InvocationHandler() {
+                        @Override
+                        public Object invoke(Object proxy, Method method, Object[] args) {
+                            Activity act = findActivity(finalCtx);
+                            if (act != null) {
+                                checkAndPrompt(act);
+                            }
+                            return Boolean.TRUE;
+                        }
+                    });
+            fField.set(newPref, listenerProxy);
+
+            Class<?> grpCls = parentGroup.getClass();
+            List<Method> boolPrefMethods = new ArrayList<>();
+            for (Class<?> c = grpCls; c != null; c = c.getSuperclass()) {
+                for (Method m : c.getDeclaredMethods()) {
+                    Class<?>[] pts = m.getParameterTypes();
+                    if (pts.length == 1 && pts[0] == prefCls && m.getReturnType() == boolean.class) {
+                        m.setAccessible(true);
+                        boolPrefMethods.add(m);
+                    }
+                }
+            }
+            int beforeCount = getGroupListSize(parentGroup);
+            for (Method m : boolPrefMethods) {
+                Object res = m.invoke(parentGroup, newPref);
+                int afterCount = getGroupListSize(parentGroup);
+                if (Boolean.TRUE.equals(res) && afterCount > beforeCount) {
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static int getGroupListSize(Object group) {
+        for (Class<?> c = group.getClass(); c != null; c = c.getSuperclass()) {
+            for (Field f : c.getDeclaredFields()) {
+                if (List.class.isAssignableFrom(f.getType())) {
+                    try {
+                        f.setAccessible(true);
+                        Object v = f.get(group);
+                        if (v instanceof List) return ((List<?>) v).size();
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isInstanceOfClassName(Class<?> cls, String targetName) {
+        for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
+            if (targetName.equals(c.getName())) return true;
+        }
+        return false;
+    }
+
+    private static Activity findActivity(Context ctx) {
+        while (ctx instanceof android.content.ContextWrapper) {
+            if (ctx instanceof Activity) return (Activity) ctx;
+            ctx = ((android.content.ContextWrapper) ctx).getBaseContext();
+        }
+        return null;
+    }
+
+    private static void downloadAndInstall(final Activity activity, final String apkUrl, final String fileName, final String fallbackPage) {
+        if (Build.VERSION.SDK_INT >= 26 && !activity.getPackageManager().canRequestPackageInstalls()) {
+            new AlertDialog.Builder(activity)
+                    .setTitle("需要安装权限")
+                    .setMessage("请先允许 MultiTTS 安装未知应用，授权后再次点击安装。")
+                    .setPositiveButton("去授权", (d, w) -> {
+                        try {
+                            Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + activity.getPackageName()));
+                            activity.startActivity(intent);
+                        } catch (Throwable ignored) {}
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+
+        final ProgressDialog pd = new ProgressDialog(activity);
+        pd.setTitle("正在下载更新");
+        pd.setMessage("准备下载 " + fileName + "…");
+        pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        pd.setMax(100);
+        pd.setCancelable(false);
+        pd.show();
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    File outFile = pickWritableApkFile(activity, fileName);
+                    HttpURLConnection conn = (HttpURLConnection) new URL(apkUrl).openConnection();
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(30000);
+                    conn.setInstanceFollowRedirects(true);
+                    conn.setRequestProperty("User-Agent", "MultiTTS-MD3-Updater");
+                    if (conn.getResponseCode() != 200) {
+                        throw new IllegalStateException("HTTP " + conn.getResponseCode());
+                    }
+                    final int total = conn.getContentLength();
+                    InputStream is = conn.getInputStream();
+                    FileOutputStream fos = new FileOutputStream(outFile);
+                    byte[] buf = new byte[16384];
+                    long downloaded = 0;
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        fos.write(buf, 0, n);
+                        downloaded += n;
+                        if (total > 0) {
+                            final int pct = (int) ((downloaded * 100L) / total);
+                            activity.runOnUiThread(() -> { if (pd.isShowing()) pd.setProgress(pct); });
+                        }
+                    }
+                    fos.flush();
+                    fos.close();
+                    is.close();
+
+                    final File finalApk = outFile;
+                    activity.runOnUiThread(() -> {
+                        if (pd.isShowing()) pd.dismiss();
+                        installApkFile(activity, finalApk, apkUrl, fallbackPage);
+                    });
+                } catch (final Throwable t) {
+                    activity.runOnUiThread(() -> {
+                        if (pd.isShowing()) pd.dismiss();
+                        if (!activity.isFinishing()) {
+                            new AlertDialog.Builder(activity)
+                                    .setTitle("下载失败")
+                                    .setMessage("直接下载出错：" + t.getMessage() + "\n你可以改用浏览器下载安装。")
+                                    .setPositiveButton("浏览器下载", (d, w) -> openUrl(activity, apkUrl))
+                                    .setNegativeButton("取消", null)
+                                    .show();
+                        }
+                    });
+                }
+            }
+        }, "MultiTTS-UpdateDownload").start();
+    }
+
+    private static File pickWritableApkFile(Context ctx, String fileName) {
+        File[] dirs = new File[] {
+                ctx.getExternalFilesDir("updates"),
+                ctx.getExternalCacheDir(),
+                ctx.getCacheDir(),
+                ctx.getFilesDir()
+        };
+        for (File d : dirs) {
+            if (d != null) {
+                if (!d.exists()) d.mkdirs();
+                if (d.exists() && d.canWrite()) return new File(d, fileName);
+            }
+        }
+        return new File(ctx.getCacheDir(), fileName);
+    }
+
+    private static void installApkFile(Activity activity, File apkFile, String apkUrl, String fallbackPage) {
+        try {
+            Class<?> fpCls = Class.forName("androidx.core.content.FileProvider");
+            Method getUri = fpCls.getMethod("getUriForFile", Context.class, String.class, File.class);
+            Uri uri = (Uri) getUri.invoke(null, activity, activity.getPackageName(), apkFile);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(intent);
+        } catch (Throwable t) {
+            new AlertDialog.Builder(activity)
+                    .setTitle("调起安装失败")
+                    .setMessage("无法通过 FileProvider 调起安装：" + t.getMessage() + "\n请用浏览器打开下载链接安装。")
+                    .setPositiveButton("浏览器打开", (d, w) -> openUrl(activity, !TextUtils.isEmpty(apkUrl) ? apkUrl : fallbackPage))
+                    .setNegativeButton("取消", null)
+                    .show();
+        }
+    }
+
+    private static void openUrl(Context ctx, String url) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+        } catch (Throwable t) {
+            Toast.makeText(ctx, "无法打开链接: " + t.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+}
