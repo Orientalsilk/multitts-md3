@@ -8,13 +8,13 @@ import java.util.regex.Pattern;
 
 /**
  * 跨句对话状态机 + 表强调双引号过滤（纯本地、零延迟，同时增强离线与在线多角色）：
- * 1. 自动识别小说中表强调/专有名词/称谓的双引号（如 “九转金身诀”、“废物”），将其还原为旁白朗读，不乱切配角。
- * 2. 维护当前场景最近两个活跃对话说话人 [speakerA, speakerB]（超过 90 秒无对话自动重置），
- *    在无主语连续对话时按 A <-> B 交替接续。
+ * 1. 自动识别小说中表强调/专有名词/称谓的双引号（如 “九转金身诀”、“废物”），还原为旁白朗读，不乱切配角。
+ * 2. 维护同一场景近 25 秒内活跃的双人对话角色 [A, B]；遇到长旁白（>80字）或前文出现其他说话线索时主动清空，防止跨场景串台。
  */
 public final class DialogueContextTracker {
 
-    private static final long SESSION_TIMEOUT_MS = 90_000L;
+    private static final long SESSION_TIMEOUT_MS = 25_000L;
+    private static final int SCENE_BREAK_NARRATION_LEN = 80;
     private static final Pattern END_SPEECH_PUNC = Pattern.compile(".*[。！？…?!~]$");
     private static final Pattern PREV_SPEECH_CUE = Pattern.compile(".*(?:说|道|问|喊|叫|笑|骂|答|回|哼|叹|喝|吟|念|嚷|哭|喃|低声|冷声|轻声|大声|怒|笑|问)[：:，,]?$");
     private static final Pattern PREV_EMPHASIS_CUE = Pattern.compile(".*(?:的|这|那|所谓|称为|叫做|名叫|号称|号|一句|二字|两字|一词|之为|是为|视为|当作|当成|成为|变成|仿佛|犹如|宛如|像是|像)$");
@@ -57,15 +57,23 @@ public final class DialogueContextTracker {
                 Field fD = sc.getField("d"); // segText
                 Field fE = sc.getField("e"); // explicitSpk name
                 boolean isNarration = fB.getBoolean(seg);
-                if (isNarration) continue;
-
                 String segText = (String) fD.get(seg);
+
+                if (isNarration) {
+                    // Long narration usually means scene/action shift; clear stale dialogue pair
+                    if (segText != null && segText.trim().length() > SCENE_BREAK_NARRATION_LEN) {
+                        reset();
+                        sLastTimeMs = now;
+                    }
+                    continue;
+                }
+
                 String prevText = getSegText(segments, i - 1);
                 String nextText = getSegText(segments, i + 1);
 
                 if (filterEmphasis && isLikelyEmphasisQuote(segText, prevText, nextText)) {
-                    fB.setBoolean(seg, true);  // Force narration
-                    fC.setBoolean(seg, true);  // Ignore any guessed role
+                    fB.setBoolean(seg, true);
+                    fC.setBoolean(seg, true);
                     fE.set(seg, null);
                     continue;
                 }
@@ -77,11 +85,14 @@ public final class DialogueContextTracker {
                 if (!ignoreExplicit && !TextUtils.isEmpty(explicitSpk)) {
                     recordActiveSpeaker(explicitSpk);
                 } else if (TextUtils.isEmpty(explicitSpk)) {
-                    String inferred = inferNextSpeaker();
-                    if (!TextUtils.isEmpty(inferred)) {
-                        fE.set(seg, inferred);
-                        fC.setBoolean(seg, false);
-                        sLastDialogueSpeaker = inferred;
+                    // Only infer A <-> B when the quote is truly unattributed (no speech cue in prevText)
+                    if (!PREV_SPEECH_CUE.matcher(prevText).matches()) {
+                        String inferred = inferNextSpeaker();
+                        if (!TextUtils.isEmpty(inferred)) {
+                            fE.set(seg, inferred);
+                            fC.setBoolean(seg, false);
+                            sLastDialogueSpeaker = inferred;
+                        }
                     }
                 }
             } catch (Throwable ignored) {}
@@ -103,9 +114,7 @@ public final class DialogueContextTracker {
     private static boolean isLikelyEmphasisQuote(String segText, String prevText, String nextText) {
         if (TextUtils.isEmpty(segText)) return false;
         String t = segText.trim();
-        // Real spoken sentences ending with 。！？…?! are dialogue
         if (END_SPEECH_PUNC.matcher(t).matches()) return false;
-        // If preceded by explicit colon or speech verb, keep as dialogue
         if (!TextUtils.isEmpty(prevText)) {
             if (prevText.endsWith("：") || prevText.endsWith(":")) return false;
             if (PREV_SPEECH_CUE.matcher(prevText).matches()) return false;
@@ -114,7 +123,6 @@ public final class DialogueContextTracker {
         if (!TextUtils.isEmpty(nextText) && NEXT_EMPHASIS_CUE.matcher(nextText).matches() && t.length() <= 12) {
             return true;
         }
-        // Short phrase (<= 8 chars) with no sentence-ending punctuation and no commas embedded mid-narration
         return t.length() <= 8 && !t.contains("，") && !t.contains(",");
     }
 
@@ -132,6 +140,6 @@ public final class DialogueContextTracker {
             if (sSpeakerA.equals(sLastDialogueSpeaker)) return sSpeakerB;
             return sSpeakerA;
         }
-        return sSpeakerA;
+        return null; // Do NOT force single speaker onto unknown lines
     }
 }

@@ -313,9 +313,13 @@ public final class BackgroundRoleAnalyzer {
 
     private static List<PoolVoice> loadPoolVoices(Context ctx) {
         List<PoolVoice> list = new ArrayList<>();
-        File dbFile = findAppDbFile(ctx);
-        if (dbFile == null) return list;
-        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
+        String[] dbNames = ctx.databaseList();
+        if (dbNames == null) return list;
+        for (String dbName : dbNames) {
+            if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
+            File dbFile = ctx.getDatabasePath(dbName);
+            if (dbFile == null || !dbFile.exists()) continue;
+            try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
             Map<String, String> spkGender = new HashMap<>();
             Map<String, Boolean> spkOnline = new HashMap<>();
             String spkTbl = findTableWithColumns(db, "id", "name", "type");
@@ -365,7 +369,9 @@ public final class BackgroundRoleAnalyzer {
                     list.add(pv);
                 }
             }
-        } catch (Throwable ignored) {}
+                if (!list.isEmpty()) break;
+            } catch (Throwable ignored) {}
+        }
         return list;
     }
 
