@@ -36,7 +36,7 @@ import org.json.JSONObject;
  */
 public final class AppUpdateChecker {
 
-    public static final int PATCH_VERSION = 59;
+    public static final int PATCH_VERSION = 60;
     public static final String PATCH_LABEL = "v58";
     public static final String REPO_OWNER = "Orientalsilk";
     public static final String REPO_NAME = "multitts-md3";
@@ -520,4 +520,38 @@ public final class AppUpdateChecker {
             Toast.makeText(ctx, "无法打开链接: " + t.getMessage(), Toast.LENGTH_SHORT).show();
         }
     }
+
+    /**
+     * 直接绑定 root_preferences.xml 中声明的三个云端增强入口，彻底规避 R8 反射创建 Preference 失败问题。
+     */
+    public static void bindSettingPreferences(Object webdavPref, Object dictPref, Object updatePref) {
+        bindClick(webdavPref, ctx -> CloudBackupManager.showBackupDialog(ctx));
+        bindClick(dictPref, ctx -> PolyphonicDictHelper.showAiDictDialog(ctx));
+        bindClick(updatePref, ctx -> manualCheck(ctx));
+    }
+
+    private interface ContextAction {
+        void run(Context ctx);
+    }
+
+    private static void bindClick(Object pref, final ContextAction action) {
+        if (pref == null) return;
+        try {
+            java.lang.reflect.Field ctxField = pref.getClass().getField("a");
+            final Context ctx = (Context) ctxField.get(pref);
+            java.lang.reflect.Field clickField = pref.getClass().getField("f");
+            Class<?> listenerType = clickField.getType();
+            Object proxy = java.lang.reflect.Proxy.newProxyInstance(
+                    listenerType.getClassLoader(),
+                    new Class<?>[]{listenerType},
+                    (p, method, args) -> {
+                        if (ctx != null) {
+                            action.run(ctx);
+                        }
+                        return Boolean.TRUE;
+                    });
+            clickField.set(pref, proxy);
+        } catch (Throwable ignored) {}
+    }
+
 }

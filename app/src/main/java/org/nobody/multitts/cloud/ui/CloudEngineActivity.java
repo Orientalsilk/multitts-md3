@@ -296,23 +296,15 @@ public class CloudEngineActivity extends Activity {
 
     private void showBackupMenu(View anchor) {
         PopupMenu pm = new PopupMenu(this, anchor);
-        pm.getMenu().add(0, 0, 0, "运行统计与缓存清理");
-        pm.getMenu().add(0, 1, 1, "设置自定义试听文本");
-        pm.getMenu().add(0, 2, 2, "复制云端配置备份到剪贴板");
-        pm.getMenu().add(0, 3, 3, "从剪贴板恢复云端配置");
-        pm.getMenu().add(0, 4, 4, "顶栏引擎排序");
-        pm.getMenu().add(0, 5, 5, "引擎健康度与重置熔断");
+        pm.getMenu().add(0, 0, 0, "运行统计与缓存");
+        pm.getMenu().add(0, 1, 1, "引擎健康与熔断");
+        pm.getMenu().add(0, 2, 2, "顶栏引擎排序");
+        pm.getMenu().add(0, 3, 3, "云端配置导入/导出");
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 0) {
                 showStatsAndCacheDialog();
             } else if (id == 1) {
-                showCustomAuditionDialog();
-            } else if (id == 2) {
-                exportCloudBackupToClipboard();
-            } else if (id == 4) {
-                showTopBarSortDialog();
-            } else if (id == 5) {
                 new AlertDialog.Builder(this)
                         .setTitle("引擎健康度与熔断状态")
                         .setMessage(org.nobody.multitts.cloud.EngineHealthMonitor.buildSummaryReport())
@@ -323,8 +315,16 @@ public class CloudEngineActivity extends Activity {
                         })
                         .setNegativeButton("关闭", null)
                         .show();
+            } else if (id == 2) {
+                showTopBarSortDialog();
             } else {
-                importCloudBackupFromClipboard();
+                new AlertDialog.Builder(this)
+                        .setTitle("云端配置导入/导出")
+                        .setMessage("可将当前云端 AI 引擎配置复制到剪贴板，或从剪贴板恢复。")
+                        .setPositiveButton("复制到剪贴板", (d, w) -> exportCloudBackupToClipboard())
+                        .setNeutralButton("从剪贴板恢复", (d, w) -> importCloudBackupFromClipboard())
+                        .setNegativeButton("取消", null)
+                        .show();
             }
             return true;
         });

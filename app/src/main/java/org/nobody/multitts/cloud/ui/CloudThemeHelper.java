@@ -5,9 +5,9 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 
 /**
- * 统一 Material 3 极简青色系规范（与原生界面 res/values/colors.xml 100% 同步）：
- * 浅色：柔和雾白底 (#F5F7F7) + 纯白描边卡片 (#FFFFFF / #DCE3E3) + 克制青色 (#00696C)
- * 深色：深岩灰底 (#111414) + 深炭灰卡片 (#1B1F1F / #2B3131) + 柔青色 (#80CBC4)
+ * V60 统一 Material 3 护眼高对比配色规范（与原生 res/values/colors.xml 100% 同步）：
+ * 浅色：冷雾灰衬底 (#EAEFF0) + 纯白锐利描边卡片 (#FFFFFF / #CFD8DA) + 矿石青 (#006B6F)
+ * 深色：深岩灰衬底 (#101415) + 深炭灰卡片 (#1A2022 / #2C3538) + 柔矿青 (#76D1D4)
  */
 public final class CloudThemeHelper {
 
@@ -32,27 +32,27 @@ public final class CloudThemeHelper {
     }
 
     public static int surface(Context ctx) {
-        return Color.parseColor(isNight(ctx) ? "#111414" : "#F5F7F7");
+        return Color.parseColor(isNight(ctx) ? "#101415" : "#EAEFF0");
     }
 
     public static int card(Context ctx) {
-        return Color.parseColor(isNight(ctx) ? "#1B1F1F" : "#FFFFFF");
+        return Color.parseColor(isNight(ctx) ? "#1A2022" : "#FFFFFF");
     }
 
     public static int cardHigh(Context ctx) {
-        return Color.parseColor(isNight(ctx) ? "#252B2B" : "#E8EEEE");
+        return Color.parseColor(isNight(ctx) ? "#252D30" : "#DCE3E5");
     }
 
     public static int primary(Context ctx) {
-        return Color.parseColor(isNight(ctx) ? "#80CBC4" : "#00696C");
+        return Color.parseColor(isNight(ctx) ? "#76D1D4" : "#006B6F");
     }
 
     public static int primaryContainer(Context ctx) {
-        return Color.parseColor(isNight(ctx) ? "#14383A" : "#DCEFEF");
+        return Color.parseColor(isNight(ctx) ? "#143A3D" : "#CBE5E6");
     }
 
     public static int onPrimaryContainer(Context ctx) {
-        return Color.parseColor(isNight(ctx) ? "#B2DFDB" : "#004D54");
+        return Color.parseColor(isNight(ctx) ? "#BCEBEB" : "#003D40");
     }
 
     public static int errorContainer(Context ctx) {
@@ -64,14 +64,14 @@ public final class CloudThemeHelper {
     }
 
     public static int textPrimary(Context ctx) {
-        return Color.parseColor(isNight(ctx) ? "#E6EAEA" : "#191C1C");
+        return Color.parseColor(isNight(ctx) ? "#E4EAEB" : "#151B1C");
     }
 
     public static int textSecondary(Context ctx) {
-        return Color.parseColor(isNight(ctx) ? "#9EA7A7" : "#5F6B6B");
+        return Color.parseColor(isNight(ctx) ? "#98A4A6" : "#536062");
     }
 
     public static int divider(Context ctx) {
-        return Color.parseColor(isNight(ctx) ? "#2B3131" : "#DCE3E3");
+        return Color.parseColor(isNight(ctx) ? "#2C3538" : "#CFD8DA");
     }
 }
