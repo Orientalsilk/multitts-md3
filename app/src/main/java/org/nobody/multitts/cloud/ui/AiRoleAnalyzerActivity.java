@@ -76,6 +76,7 @@ public class AiRoleAnalyzerActivity extends Activity {
 
     private static final class PoolVoice {
         String id;
+        String displayName;
         String group;
         String gender = "unknown"; // male, female, unknown
         boolean isOnline;
@@ -654,7 +655,7 @@ public class AiRoleAnalyzerActivity extends Activity {
                 String[] names = new String[poolVoices.size()];
                 for (int i = 0; i < poolVoices.size(); i++) {
                     PoolVoice pv = poolVoices.get(i);
-                    names[i] = "[" + pv.group + "] " + pv.id;
+                    names[i] = "[" + pv.group + "] " + (!TextUtils.isEmpty(pv.displayName) ? pv.displayName : pv.id);
                 }
                 new AlertDialog.Builder(this)
                         .setTitle("为「" + r.name + "」选择音色")
@@ -719,11 +720,18 @@ public class AiRoleAnalyzerActivity extends Activity {
         if (dbFile == null) return;
         try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
             Map<String, Boolean> spkOnline = new HashMap<>();
-            String spkTbl = findTableWithColumns(db, "name", "type", "group");
+            Map<String, String> spkNames = new HashMap<>();
+            String spkTbl = findTableWithColumns(db, "id", "name", "type");
+            if (spkTbl == null) spkTbl = findTableWithColumns(db, "name", "type", "group");
             if (spkTbl != null) {
-                try (Cursor cs = db.rawQuery("SELECT `name`, `type` FROM `" + spkTbl + "`", null)) {
+                try (Cursor cs = db.rawQuery("SELECT `id`, `name`, `type` FROM `" + spkTbl + "`", null)) {
                     while (cs.moveToNext()) {
-                        spkOnline.put(cs.getString(0), cs.getInt(1) != 0);
+                        String sid = cs.getString(0);
+                        String sname = cs.getString(1);
+                        if (!TextUtils.isEmpty(sid)) {
+                            spkOnline.put(sid, cs.getInt(2) != 0);
+                            if (!TextUtils.isEmpty(sname)) spkNames.put(sid, sname);
+                        }
                     }
                 } catch (Throwable ignored) {}
             }
@@ -738,6 +746,7 @@ public class AiRoleAnalyzerActivity extends Activity {
                     while (c.moveToNext()) {
                         PoolVoice pv = new PoolVoice();
                         pv.id = c.getString(0);
+                        pv.displayName = spkNames.containsKey(pv.id) ? spkNames.get(pv.id) : pv.id;
                         pv.group = c.getString(1);
                         Boolean on = spkOnline.get(pv.id);
                         pv.isOnline = on != null && on;
@@ -745,17 +754,19 @@ public class AiRoleAnalyzerActivity extends Activity {
                     }
                 } catch (Throwable ignored) {}
             }
-            // If VoicePool has no activated entries, fall back to enabled/all Speakers in DB!
+            // If VoicePool has no activated entries, fall back to enabled/all Speakers in DB using Speaker.id!
             if (poolVoices.isEmpty() && spkTbl != null) {
-                try (Cursor cs = db.rawQuery("SELECT `name`, `group`, `gender`, `type` FROM `" + spkTbl + "`", null)) {
+                try (Cursor cs = db.rawQuery("SELECT `id`, `name`, `group`, `gender`, `type` FROM `" + spkTbl + "`", null)) {
                     while (cs.moveToNext()) {
                         PoolVoice pv = new PoolVoice();
                         pv.id = cs.getString(0);
-                        String grp = cs.getString(1);
-                        int g = cs.getInt(2); // 1=male, 2=female
-                        pv.gender = inferVoiceGender(pv.id, grp, g);
+                        String sname = cs.getString(1);
+                        pv.displayName = !TextUtils.isEmpty(sname) ? sname : pv.id;
+                        String grp = cs.getString(2);
+                        int g = cs.getInt(3); // 1=male, 2=female
+                        pv.gender = inferVoiceGender(pv.displayName, grp, g);
                         pv.group = ("female".equals(pv.gender) ? "女性青年" : ("male".equals(pv.gender) ? "男性青年" : "通用")) + (TextUtils.isEmpty(grp) ? "" : ("·" + grp));
-                        pv.isOnline = cs.getInt(3) != 0;
+                        pv.isOnline = cs.getInt(4) != 0;
                         if (!TextUtils.isEmpty(pv.id)) poolVoices.add(pv);
                     }
                 } catch (Throwable ignored) {}
@@ -867,17 +878,22 @@ public class AiRoleAnalyzerActivity extends Activity {
 
                 Object memCache = null;
                 java.lang.reflect.Method cachePut = null;
+                String cacheErr = "";
                 try {
                     memCache = Class.forName("O6.j").getField("d").get(null);
                     cachePut = Class.forName("com.google.common.cache.Cache").getMethod("put", Object.class, Object.class);
-                } catch (Throwable ignored) {}
+                } catch (Throwable ce) {
+                    cacheErr = ce.getClass().getSimpleName() + ": " + ce.getMessage();
+                }
 
                 for (AnalyzedRole r : snapshot) {
                     if (!r.selected || TextUtils.isEmpty(r.name) || TextUtils.isEmpty(r.assignedVoice)) continue;
                     String key = r.name.contains("+") ? r.name : (bookPrefix + "+" + r.name);
                     addMethod.invoke(null, ctor.newInstance(key, r.assignedVoice));
                     if (memCache != null && cachePut != null) {
-                        try { cachePut.invoke(memCache, key, r.assignedVoice); } catch (Throwable ignored) {}
+                        try { cachePut.invoke(memCache, key, r.assignedVoice); } catch (Throwable ce) {
+                            if (cacheErr.isEmpty()) cacheErr = ce.getClass().getSimpleName();
+                        }
                     }
                     saved++;
                     for (String al : r.aliases) {
@@ -885,16 +901,21 @@ public class AiRoleAnalyzerActivity extends Activity {
                             String alKey = al.contains("+") ? al : (bookPrefix + "+" + al);
                             addMethod.invoke(null, ctor.newInstance(alKey, r.assignedVoice));
                             if (memCache != null && cachePut != null) {
-                                try { cachePut.invoke(memCache, alKey, r.assignedVoice); } catch (Throwable ignored) {}
+                                try { cachePut.invoke(memCache, alKey, r.assignedVoice); } catch (Throwable ce) {
+                                    if (cacheErr.isEmpty()) cacheErr = ce.getClass().getSimpleName();
+                                }
                             }
                             saved++;
                         }
                     }
                 }
                 final int finalSaved = saved;
+                final String finalCacheErr = cacheErr;
                 runOnUiThread(() -> {
                     loadExistingRolesFromDb();
-                    tvStatus.setText("已写入 " + finalSaved + " 条到「声音池 → 分配表」（" + bookPrefix + "）");
+                    String msg = "已写入 " + finalSaved + " 条到「声音池 → 分配表」（" + bookPrefix + "）";
+                    if (!finalCacheErr.isEmpty()) msg += " · 缓存异常: " + finalCacheErr;
+                    tvStatus.setText(msg);
                     Toast.makeText(this, "已成功写入 " + finalSaved + " 条映射（可在「声音池 → 分配表」查看）", Toast.LENGTH_LONG).show();
                 });
             } catch (Throwable e) {
