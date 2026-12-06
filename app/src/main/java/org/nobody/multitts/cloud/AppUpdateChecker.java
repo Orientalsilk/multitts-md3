@@ -37,7 +37,7 @@ import org.json.JSONObject;
 public final class AppUpdateChecker {
 
     public static final int PATCH_VERSION = 60;
-    public static final String PATCH_LABEL = "v58";
+    public static final String PATCH_LABEL = "v60";
     public static final String REPO_OWNER = "Orientalsilk";
     public static final String REPO_NAME = "multitts-md3";
     public static final String LATEST_RELEASE_API =
@@ -525,33 +525,54 @@ public final class AppUpdateChecker {
      * 直接绑定 root_preferences.xml 中声明的三个云端增强入口，彻底规避 R8 反射创建 Preference 失败问题。
      */
     public static void bindSettingPreferences(Object webdavPref, Object dictPref, Object updatePref) {
-        bindClick(webdavPref, ctx -> CloudBackupManager.showBackupDialog(ctx));
-        bindClick(dictPref, ctx -> PolyphonicDictHelper.showAiDictDialog(ctx));
-        bindClick(updatePref, ctx -> manualCheck(ctx));
+        bindClick(webdavPref, new ActivityAction() {
+            @Override
+            public void run(Activity act) {
+                CloudBackupManager.showDialog(act, null);
+            }
+        });
+        bindClick(dictPref, new ActivityAction() {
+            @Override
+            public void run(Activity act) {
+                PolyphonicDictHelper.showDialog(act);
+            }
+        });
+        bindClick(updatePref, new ActivityAction() {
+            @Override
+            public void run(Activity act) {
+                checkAndPrompt(act);
+            }
+        });
     }
 
-    private interface ContextAction {
-        void run(Context ctx);
+    private interface ActivityAction {
+        void run(Activity act);
     }
 
-    private static void bindClick(Object pref, final ContextAction action) {
+    private static Activity unwrapActivity(Context ctx) {
+        while (ctx instanceof android.content.ContextWrapper) {
+            if (ctx instanceof Activity) return (Activity) ctx;
+            ctx = ((android.content.ContextWrapper) ctx).getBaseContext();
+        }
+        return null;
+    }
+
+    private static void bindClick(Object pref, final ActivityAction action) {
         if (pref == null) return;
         try {
             java.lang.reflect.Field ctxField = pref.getClass().getField("a");
-            final Context ctx = (Context) ctxField.get(pref);
+            final Activity act = unwrapActivity((Context) ctxField.get(pref));
+            if (act == null) return;
             java.lang.reflect.Field clickField = pref.getClass().getField("f");
             Class<?> listenerType = clickField.getType();
             Object proxy = java.lang.reflect.Proxy.newProxyInstance(
                     listenerType.getClassLoader(),
                     new Class<?>[]{listenerType},
                     (p, method, args) -> {
-                        if (ctx != null) {
-                            action.run(ctx);
-                        }
+                        action.run(act);
                         return Boolean.TRUE;
                     });
             clickField.set(pref, proxy);
         } catch (Throwable ignored) {}
     }
-
 }
