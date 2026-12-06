@@ -36,8 +36,8 @@ import org.json.JSONObject;
  */
 public final class AppUpdateChecker {
 
-    public static final int PATCH_VERSION = 61;
-    public static final String PATCH_LABEL = "v61";
+    public static final int PATCH_VERSION = 63;
+    public static final String PATCH_LABEL = "v63";
     public static final String REPO_OWNER = "Orientalsilk";
     public static final String REPO_NAME = "multitts-md3";
     public static final String LATEST_RELEASE_API =
@@ -524,7 +524,25 @@ public final class AppUpdateChecker {
     /**
      * 直接绑定 root_preferences.xml 中声明的三个云端增强入口，彻底规避 R8 反射创建 Preference 失败问题。
      */
-    public static void bindSettingPreferences(Object webdavPref, Object dictPref, Object updatePref) {
+    public static void bindSettingPreferences(Object webdavPref, Object dictPref, Object updatePref, Object audioPref, Object aiCfgPref, Object analyzeRolePref) {
+        bindClick(aiCfgPref, new ActivityAction() {
+            @Override
+            public void run(Activity act) {
+                AiConfigHelper.showConfigDialog(act, null);
+            }
+        });
+        bindClick(analyzeRolePref, new ActivityAction() {
+            @Override
+            public void run(Activity act) {
+                act.startActivity(new Intent(act, org.nobody.multitts.cloud.ui.AiRoleAnalyzerActivity.class));
+            }
+        });
+        bindClick(audioPref, new ActivityAction() {
+            @Override
+            public void run(Activity act) {
+                AudioPostProcessCallback.showSettingsDialog(act);
+            }
+        });
         bindClick(webdavPref, new ActivityAction() {
             @Override
             public void run(Activity act) {

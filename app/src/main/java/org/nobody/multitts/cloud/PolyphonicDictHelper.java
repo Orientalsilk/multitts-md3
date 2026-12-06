@@ -55,17 +55,21 @@ public final class PolyphonicDictHelper {
 
         final EditText etApi = new EditText(activity);
         etApi.setHint("Chat API URL (如 https://api.openai.com/v1/chat/completions)");
-        etApi.setText(sp.getString(KEY_API, "https://api.openai.com/v1/chat/completions"));
+        String sharedBase = AiConfigHelper.getBaseUrl(activity);
+        String sharedChat = sharedBase.endsWith("/chat/completions") ? sharedBase : (sharedBase + "/chat/completions");
+        etApi.setText(sp.getString(KEY_API, sharedChat));
         root.addView(etApi);
 
         final EditText etKey = new EditText(activity);
         etKey.setHint("API Key (Bearer Token)");
-        etKey.setText(sp.getString(KEY_KEY, ""));
+        String savedPolyKey = sp.getString(KEY_KEY, "");
+        etKey.setText(TextUtils.isEmpty(savedPolyKey) ? AiConfigHelper.getApiKey(activity) : savedPolyKey);
         root.addView(etKey);
 
         final EditText etModel = new EditText(activity);
         etModel.setHint("模型名 (如 gpt-4o-mini / deepseek-chat / qwen-plus)");
-        etModel.setText(sp.getString(KEY_MODEL, "gpt-4o-mini"));
+        String savedPolyModel = sp.getString(KEY_MODEL, "");
+        etModel.setText(TextUtils.isEmpty(savedPolyModel) ? AiConfigHelper.getModel(activity) : savedPolyModel);
         root.addView(etModel);
 
         final EditText etSample = new EditText(activity);
@@ -82,6 +86,8 @@ public final class PolyphonicDictHelper {
                     String model = etModel.getText().toString().trim();
                     String sample = etSample.getText().toString().trim();
                     sp.edit().putString(KEY_API, api).putString(KEY_KEY, key).putString(KEY_MODEL, model).apply();
+                    String normBase = api.endsWith("/chat/completions") ? api.substring(0, api.length() - "/chat/completions".length()) : api;
+                    AiConfigHelper.save(activity, normBase, key, model);
                     if (TextUtils.isEmpty(key) || TextUtils.isEmpty(sample)) {
                         Toast.makeText(activity, "请填写 API Key 和待扫描文本", Toast.LENGTH_SHORT).show();
                         return;

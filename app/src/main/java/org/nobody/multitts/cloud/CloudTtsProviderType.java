@@ -8,7 +8,7 @@ public enum CloudTtsProviderType {
     OPENAI_COMPAT("cloud_openai_compat", "OpenAI 兼容协议 (自建/第三方)", "", "", "", true),
     GEMINI("cloud_gemini", "Google Gemini TTS", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash-preview-tts", "Kore", true),
     MIMO("cloud_mimo", "Xiaomi MiMo", "https://api.xiaomimimo.com/v1", "mimo-v2.5-tts", "mimo_default", false),
-    FISHAUDIO("cloud_fishaudio", "Fish Audio", "https://api.fish.audio/v1", "s2.1-pro-free", "", false),
+    FISHAUDIO("cloud_fishaudio", "Fish Audio", "https://api.fish.audio/v1", "s3-pro-free", "", false),
     AZURE("cloud_azure", "Microsoft Azure Speech", "https://eastasia.tts.speech.microsoft.com", "neural", "zh-CN-XiaoxiaoNeural", false),
     ALIBABA("cloud_dashscope", "Alibaba Cloud Model Studio", "https://dashscope.aliyuncs.com/api/v1", "qwen3-tts-flash", "Cherry", true),
     POLLY("cloud_polly", "Amazon Polly", "https://polly.us-east-1.amazonaws.com", "neural", "Zhiyu", false),

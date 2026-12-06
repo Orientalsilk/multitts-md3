@@ -225,7 +225,7 @@ public class AddCloudEngineBottomSheet {
             case MIMO:
                 return "填小米 MiMo API Key；可在下方切换标准合成、音色设计或声音克隆（支持单音色独立音频）。";
             case FISHAUDIO:
-                return "填 Fish Audio Bearer Token；默认 s2.1-pro-free，音色填 32 位 reference_id。";
+                return "填 Fish Audio Bearer Token；默认 s3-pro-free（最新免费S3旗舰，替代s2.1-pro-free），音色填 32 位 reference_id。";
             case AZURE:
                 return "填 Azure 语音订阅密钥与区域 Region（如 eastasia），Base URL 留空自动拼接。";
             case ALIBABA:
@@ -294,7 +294,7 @@ public class AddCloudEngineBottomSheet {
             case MIMO:
                 return MIMO_MODELS;
             case FISHAUDIO:
-                return new String[] { "s2.1-pro-free", "s2.1-pro", "s2-pro", "s1" };
+                return new String[] { "s3-pro-free", "s3-pro", "drama-3", "s2.1-pro", "s2-pro" };
             case AZURE:
                 return new String[] { "neural", "hd", "multilingual" };
             case ALIBABA:
