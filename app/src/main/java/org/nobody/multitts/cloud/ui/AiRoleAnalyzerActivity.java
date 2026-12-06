@@ -212,6 +212,20 @@ public class AiRoleAnalyzerActivity extends Activity {
         runRow.addView(localRunBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f));
         actionCard.addView(runRow);
 
+        CheckBox cbBgAuto = new CheckBox(this);
+        cbBgAuto.setText("朗读时后台边读边静默分析新人物并自动入表");
+        cbBgAuto.setTextSize(12.5f);
+        cbBgAuto.setTextColor(CloudThemeHelper.textPrimary(this));
+        cbBgAuto.setChecked(org.nobody.multitts.cloud.AudioPostProcessCallback.isAutoRoleAnalyzeEnabled(this));
+        cbBgAuto.setOnCheckedChangeListener((btn, checked) -> {
+            getSharedPreferences(org.nobody.multitts.cloud.AudioPostProcessCallback.PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(org.nobody.multitts.cloud.AudioPostProcessCallback.KEY_AUTO_ROLE_ANALYZE, checked)
+                    .apply();
+            Toast.makeText(this, checked ? "已开启后台边读边静默分析" : "已关闭后台边读边静默分析", Toast.LENGTH_SHORT).show();
+        });
+        actionCard.addView(cbBgAuto);
+
         tvStatus = new TextView(this);
         tvStatus.setTextSize(12.5f);
         tvStatus.setTextColor(CloudThemeHelper.textSecondary(this));
@@ -867,6 +881,10 @@ public class AiRoleAnalyzerActivity extends Activity {
             return;
         }
         final String bookPrefix = resolveBookPrefix();
+        getSharedPreferences(org.nobody.multitts.cloud.AudioPostProcessCallback.PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putString(org.nobody.multitts.cloud.BackgroundRoleAnalyzer.KEY_AUTO_BOOK_PREFIX, bookPrefix)
+                .apply();
         tvStatus.setText("正在写入原生声音池分配表（" + bookPrefix + "）...");
         final List<AnalyzedRole> snapshot = new ArrayList<>(analyzedRoles);
         new Thread(() -> {

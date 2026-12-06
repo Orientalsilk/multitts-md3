@@ -26,6 +26,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     public static final String KEY_BREATH_PAUSE = "audio_breath_pause";
     public static final String KEY_DIALOGUE_TRACKER = "dialogue_context_tracker";
     public static final String KEY_FILTER_EMPHASIS_QUOTES = "filter_emphasis_quotes";
+    public static final String KEY_AUTO_ROLE_ANALYZE = "auto_role_analyze_bg";
 
     private static final float TARGET_RMS = 4200.0f;
     private static volatile float sSharedGain = 1.0f;
@@ -69,9 +70,18 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     }
 
     public static SynthesisCallback wrap(Context ctx, SynthesisRequest req, SynthesisCallback delegate) {
+        if (ctx != null && req != null && req.getCharSequenceText() != null) {
+            BackgroundRoleAnalyzer.onUtterance(ctx, req.getCharSequenceText().toString());
+        }
         if (delegate == null) return null;
         if (delegate instanceof AudioPostProcessCallback) return delegate;
         return new AudioPostProcessCallback(ctx, req, delegate);
+    }
+
+    public static boolean isAutoRoleAnalyzeEnabled(Context ctx) {
+        if (ctx == null) return false;
+        return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_AUTO_ROLE_ANALYZE, false);
     }
 
     public static boolean isDialogueTrackerEnabled(Context ctx) {
@@ -271,6 +281,11 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         cbEmp.setChecked(sp.getBoolean(KEY_FILTER_EMPHASIS_QUOTES, true));
         root.addView(cbEmp);
 
+        final CheckBox cbAutoRole = new CheckBox(activity);
+        cbAutoRole.setText("后台边读边静默自动分析新人物并分配音色（不卡顿朗读）");
+        cbAutoRole.setChecked(sp.getBoolean(KEY_AUTO_ROLE_ANALYZE, false));
+        root.addView(cbAutoRole);
+
         new AlertDialog.Builder(activity)
                 .setTitle("听书音质与对话增强")
                 .setView(root)
@@ -281,6 +296,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                             .putBoolean(KEY_BREATH_PAUSE, cbPause.isChecked())
                             .putBoolean(KEY_DIALOGUE_TRACKER, cbTracker.isChecked())
                             .putBoolean(KEY_FILTER_EMPHASIS_QUOTES, cbEmp.isChecked())
+                            .putBoolean(KEY_AUTO_ROLE_ANALYZE, cbAutoRole.isChecked())
                             .apply();
                     sSharedGain = 1.0f;
                     Toast.makeText(activity, "听书增强设置已保存并立即生效", Toast.LENGTH_SHORT).show();
