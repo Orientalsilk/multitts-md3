@@ -23,6 +23,16 @@ public class CloudTtsConfig {
     public int maxConcurrency = 2;
     public int timeoutSeconds = 60;
 
+    public java.util.List<String> getApiKeyList() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (apiKey == null || apiKey.trim().isEmpty()) return out;
+        for (String line : apiKey.split("\\r?\\n")) {
+            String t = line.trim();
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out;
+    }
+
     public String effectiveBaseUrl() {
         String raw = !TextUtils.isEmpty(baseUrl) ? baseUrl.trim() : providerType.defaultBaseUrl;
         int commaIdx = raw.indexOf(",={");
@@ -198,5 +208,66 @@ public class CloudTtsConfig {
                 cache.getClass().getMethod("invalidateAll").invoke(cache);
             }
         } catch (Throwable ignored) {}
+    }
+
+    private static android.content.Context resolveAppContext() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object app = at.getMethod("currentApplication").invoke(null);
+            if (app instanceof android.content.Context) return (android.content.Context) app;
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    public static java.util.List<String> getTopBarOrder(android.content.Context ctx) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        android.content.Context app = ctx != null ? ctx.getApplicationContext() : resolveAppContext();
+        if (app == null) return out;
+        try {
+            String raw = app.getSharedPreferences("cloud_tts_ui", android.content.Context.MODE_PRIVATE)
+                    .getString("top_bar_engine_order", "");
+            if (!TextUtils.isEmpty(raw)) {
+                org.json.JSONArray arr = new org.json.JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    String s = arr.optString(i, "").trim();
+                    if (!s.isEmpty()) out.add(s);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    public static void saveTopBarOrder(android.content.Context ctx, java.util.List<String> codes) {
+        android.content.Context app = ctx != null ? ctx.getApplicationContext() : resolveAppContext();
+        if (app == null) return;
+        android.content.SharedPreferences.Editor ed = app.getSharedPreferences("cloud_tts_ui", android.content.Context.MODE_PRIVATE).edit();
+        if (codes == null || codes.isEmpty()) {
+            ed.remove("top_bar_engine_order").commit();
+        } else {
+            org.json.JSONArray arr = new org.json.JSONArray();
+            for (String c : codes) {
+                if (!TextUtils.isEmpty(c)) arr.put(c);
+            }
+            ed.putString("top_bar_engine_order", arr.toString()).commit();
+        }
+    }
+
+    public static void applyTopBarSort(java.util.List<Engine> list) {
+        if (list == null || list.size() <= 1) return;
+        java.util.List<String> order = getTopBarOrder(null);
+        if (order.isEmpty()) return;
+        final java.util.Map<String, Integer> rank = new java.util.HashMap<>();
+        for (int i = 0; i < order.size(); i++) {
+            String c = order.get(i);
+            if (c != null && !rank.containsKey(c)) rank.put(c, i);
+        }
+        java.util.Collections.sort(list, (a, b) -> {
+            Integer ra = (a != null && a.code != null) ? rank.get(a.code) : null;
+            Integer rb = (b != null && b.code != null) ? rank.get(b.code) : null;
+            if (ra != null && rb != null) return Integer.compare(ra, rb);
+            if (ra != null) return -1;
+            if (rb != null) return 1;
+            return 0;
+        });
     }
 }

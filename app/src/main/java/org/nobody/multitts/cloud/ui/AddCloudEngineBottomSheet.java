@@ -170,7 +170,7 @@ public class AddCloudEngineBottomSheet {
             TextView statusTv = activeStatusTvRef.get();
             if (statusTv != null) {
                 statusTv.setVisibility(View.VISIBLE);
-                statusTv.setTextColor(Color.parseColor("#1976D2"));
+                statusTv.setTextColor(CloudThemeHelper.primary(activity));
                 statusTv.setText("参考音频已载入，可点击「连接测试」或「保存引擎」。");
             }
         } catch (Throwable t) {
@@ -397,7 +397,7 @@ public class AddCloudEngineBottomSheet {
 
         TextView guideTv = new TextView(activity);
         guideTv.setTextSize(12);
-        guideTv.setTextColor(Color.parseColor(night ? "#BBDEFB" : "#1565C0"));
+        guideTv.setTextColor(CloudThemeHelper.onPrimaryContainer(activity));
         guideTv.setBackground(roundedBox(activity, night ? "#1A2634" : "#E3F2FD"));
         guideTv.setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 8));
         root.addView(guideTv, lpMarginTop(activity, 10));
@@ -406,22 +406,130 @@ public class AddCloudEngineBottomSheet {
                 TextUtils.isEmpty(config.name) ? config.providerType.displayName : config.name, false);
         EditText urlEdit = addInput(activity, root, "自定义 Base URL（留空使用官方默认）", config.baseUrl, false);
         urlEdit.setHint(config.providerType.defaultBaseUrl);
-        EditText keyEdit = addInput(activity, root, "API Key / Access Key", config.apiKey, true);
+        final List<EditText> keyEdits = new ArrayList<>();
+        final boolean[] keyVisible = new boolean[] { false };
+        LinearLayout keySection = new LinearLayout(activity);
+        keySection.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams keySecLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        keySecLp.topMargin = dp(activity, 10);
+
+        TextView keyHeaderTv = new TextView(activity);
+        keyHeaderTv.setText("API Key / Access Key（支持多 Key 额度耗尽自动轮换）");
+        keyHeaderTv.setTextSize(12);
+        keyHeaderTv.setTextColor(Color.parseColor(night ? "#B0B0B0" : "#666666"));
+        keyHeaderTv.setPadding(dp(activity, 4), 0, dp(activity, 4), dp(activity, 4));
+        keySection.addView(keyHeaderTv);
+
+        final LinearLayout keyRowsContainer = new LinearLayout(activity);
+        keyRowsContainer.setOrientation(LinearLayout.VERTICAL);
+        keySection.addView(keyRowsContainer);
+
+        final Runnable[] refreshLabelsRef = new Runnable[1];
+        refreshLabelsRef[0] = () -> {
+            for (int i = 0; i < keyRowsContainer.getChildCount(); i++) {
+                View rowView = keyRowsContainer.getChildAt(i);
+                if (rowView instanceof LinearLayout) {
+                    LinearLayout row = (LinearLayout) rowView;
+                    if (row.getChildCount() >= 2) {
+                        View et = row.getChildAt(0);
+                        if (et instanceof EditText) {
+                            ((EditText) et).setHint(i == 0 ? "API Key 1（主密钥）" : ("API Key " + (i + 1) + "（备用）"));
+                        }
+                        View delBtn = row.getChildAt(1);
+                        delBtn.setVisibility(keyEdits.size() > 1 ? View.VISIBLE : View.GONE);
+                    }
+                }
+            }
+        };
+
+        final java.util.function.Consumer<String> addKeyRow = (initialVal) -> {
+            LinearLayout row = new LinearLayout(activity);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.bottomMargin = dp(activity, 6);
+
+            EditText et = new EditText(activity);
+            et.setText(initialVal != null ? initialVal : "");
+            et.setTextSize(14);
+            et.setSingleLine(true);
+            et.setHorizontallyScrolling(true);
+            et.setTextColor(Color.parseColor(night ? "#ECECEC" : "#1F1F1F"));
+            et.setHintTextColor(Color.parseColor(night ? "#777777" : "#999999"));
+            et.setInputType(keyVisible[0]
+                    ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
+                    : (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            et.setPadding(dp(activity, 12), dp(activity, 10), dp(activity, 12), dp(activity, 10));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor(night ? "#252525" : "#F0F2F5"));
+            bg.setCornerRadius(dp(activity, 12));
+            et.setBackground(bg);
+
+            TextView delBtn = new TextView(activity);
+            delBtn.setText("×");
+            delBtn.setTextSize(18);
+            delBtn.setGravity(Gravity.CENTER);
+            delBtn.setTextColor(Color.parseColor(night ? "#F5B8B3" : "#B3261E"));
+            delBtn.setPadding(dp(activity, 10), dp(activity, 4), dp(activity, 6), dp(activity, 4));
+            delBtn.setOnClickListener(v -> {
+                if (keyEdits.size() <= 1) return;
+                keyEdits.remove(et);
+                keyRowsContainer.removeView(row);
+                refreshLabelsRef[0].run();
+            });
+
+            keyEdits.add(et);
+            row.addView(et, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(delBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            keyRowsContainer.addView(row, rLp);
+            refreshLabelsRef[0].run();
+        };
+
+        List<String> initialKeys = config.getApiKeyList();
+        if (initialKeys.isEmpty()) {
+            addKeyRow.accept("");
+        } else {
+            for (String k : initialKeys) addKeyRow.accept(k);
+        }
+
+        LinearLayout keyActionRow = new LinearLayout(activity);
+        keyActionRow.setOrientation(LinearLayout.HORIZONTAL);
+        keyActionRow.setGravity(Gravity.CENTER_VERTICAL);
+        keyActionRow.setPadding(dp(activity, 4), dp(activity, 2), dp(activity, 4), 0);
+
         TextView toggleKeyBtn = new TextView(activity);
         toggleKeyBtn.setText("显示密钥");
         toggleKeyBtn.setTextSize(12);
-        toggleKeyBtn.setTextColor(Color.parseColor(night ? "#64B5F6" : "#1976D2"));
-        toggleKeyBtn.setPadding(dp(activity, 4), dp(activity, 4), dp(activity, 4), 0);
-        final boolean[] keyVisible = new boolean[] { false };
+        toggleKeyBtn.setTextColor(CloudThemeHelper.primary(activity));
         toggleKeyBtn.setOnClickListener(v -> {
             keyVisible[0] = !keyVisible[0];
-            keyEdit.setInputType(keyVisible[0]
+            int it = keyVisible[0]
                     ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
-                    : (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD));
-            keyEdit.setSelection(keyEdit.getText().length());
+                    : (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            for (EditText et : keyEdits) {
+                int sel = et.getSelectionEnd();
+                et.setInputType(it);
+                if (sel >= 0 && sel <= et.getText().length()) et.setSelection(sel);
+            }
             toggleKeyBtn.setText(keyVisible[0] ? "隐藏密钥" : "显示密钥");
         });
-        ((LinearLayout) keyEdit.getParent()).addView(toggleKeyBtn);
+
+        TextView addKeyBtn = new TextView(activity);
+        addKeyBtn.setText("+ 添加备用 Key");
+        addKeyBtn.setTextSize(12);
+        addKeyBtn.setTextColor(CloudThemeHelper.primary(activity));
+        addKeyBtn.setOnClickListener(v -> {
+            addKeyRow.accept("");
+            EditText last = keyEdits.get(keyEdits.size() - 1);
+            last.requestFocus();
+        });
+
+        keyActionRow.addView(toggleKeyBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        keyActionRow.addView(addKeyBtn);
+        keySection.addView(keyActionRow);
+        root.addView(keySection, keySecLp);
 
         EditText secretKeyEdit = addInput(activity, root, "Secret Access Key（Amazon Polly 必填）", config.secretKey, true);
         View secretKeyWrap = (View) secretKeyEdit.getParent();
@@ -643,7 +751,7 @@ public class AddCloudEngineBottomSheet {
         });
 
         aliEnrollBtn.setOnClickListener(v -> {
-            sync(config, nameEdit, urlEdit, keyEdit, secretKeyEdit, appIdEdit, regionEdit, modelEdit, voiceEdit, instructionsEdit);
+            sync(config, nameEdit, urlEdit, keyEdits, secretKeyEdit, appIdEdit, regionEdit, modelEdit, voiceEdit, instructionsEdit);
             if (TextUtils.isEmpty(config.apiKey)) {
                 Toast.makeText(activity, "请先填写阿里云百炼 API Key", Toast.LENGTH_SHORT).show();
                 return;
@@ -697,7 +805,7 @@ public class AddCloudEngineBottomSheet {
         });
 
         testBtn.setOnClickListener(v -> {
-            sync(config, nameEdit, urlEdit, keyEdit, secretKeyEdit, appIdEdit, regionEdit, modelEdit, voiceEdit, instructionsEdit);
+            sync(config, nameEdit, urlEdit, keyEdits, secretKeyEdit, appIdEdit, regionEdit, modelEdit, voiceEdit, instructionsEdit);
             config.style = styleEdit.getText().toString().trim();
             try {
                 config.maxConcurrency = Math.max(1, Math.min(8, Integer.parseInt(concEdit.getText().toString().trim())));
@@ -715,7 +823,7 @@ public class AddCloudEngineBottomSheet {
                     if (activity.isFinishing() || activity.isDestroyed() || !dialog.isShowing()) return;
                     testBtn.setEnabled(true);
                     statusTv.setTextColor(res.startsWith("连接成功")
-                            ? Color.parseColor("#1976D2")
+                            ? CloudThemeHelper.primary(activity)
                             : Color.parseColor("#BA1A1A"));
                     statusTv.setText(res);
                 });
@@ -723,7 +831,7 @@ public class AddCloudEngineBottomSheet {
         });
 
         saveBtn.setOnClickListener(v -> {
-            sync(config, nameEdit, urlEdit, keyEdit, secretKeyEdit, appIdEdit, regionEdit, modelEdit, voiceEdit, instructionsEdit);
+            sync(config, nameEdit, urlEdit, keyEdits, secretKeyEdit, appIdEdit, regionEdit, modelEdit, voiceEdit, instructionsEdit);
             config.style = styleEdit.getText().toString().trim();
             try {
                 config.maxConcurrency = Math.max(1, Math.min(8, Integer.parseInt(concEdit.getText().toString().trim())));
@@ -783,7 +891,7 @@ public class AddCloudEngineBottomSheet {
             CloudTtsConfig config,
             EditText nameEdit,
             EditText urlEdit,
-            EditText keyEdit,
+            List<EditText> keyEdits,
             EditText secretKeyEdit,
             EditText appIdEdit,
             EditText regionEdit,
@@ -792,7 +900,15 @@ public class AddCloudEngineBottomSheet {
             EditText instructionsEdit) {
         config.name = nameEdit.getText().toString().trim();
         config.baseUrl = urlEdit.getText().toString().trim();
-        config.apiKey = keyEdit.getText().toString().trim();
+        StringBuilder keySb = new StringBuilder();
+        for (EditText et : keyEdits) {
+            String v = et.getText().toString().trim();
+            if (!v.isEmpty()) {
+                if (keySb.length() > 0) keySb.append("\n");
+                keySb.append(v);
+            }
+        }
+        config.apiKey = keySb.toString();
         config.secretKey = secretKeyEdit.getText().toString().trim();
         config.appId = appIdEdit.getText().toString().trim();
         config.region = regionEdit.getText().toString().trim();
@@ -1008,7 +1124,7 @@ public class AddCloudEngineBottomSheet {
         TextView guideTv = new TextView(activity);
         guideTv.setText("支持任意自定义 HTTP 接口或 MultiTTS / 开源阅读 JS 规则，保存后自动走原生 HTTP 引擎解析。");
         guideTv.setTextSize(12);
-        guideTv.setTextColor(Color.parseColor(night ? "#BBDEFB" : "#1565C0"));
+        guideTv.setTextColor(CloudThemeHelper.onPrimaryContainer(activity));
         guideTv.setBackground(roundedBox(activity, night ? "#1A2634" : "#E3F2FD"));
         guideTv.setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 8));
         root.addView(guideTv);
@@ -1161,7 +1277,7 @@ public class AddCloudEngineBottomSheet {
         boolean isOaiCompatSp = (!isHttp && cfg.providerType == CloudTtsProviderType.OPENAI_COMPAT);
         EditText spVoiceEdit = addInput(activity, root,
                 isDesign ? "音色设计描述词（如：温柔知性的年轻女声）"
-                        : (isHttp ? "音色代号（如：aobing，可在 URL 中用 {{voice}} 引用）"
+                        : (isHttp ? "音色代号（如：aobing，可在 URL 中用 {{voiceCode}} 引用）"
                                   : (isOaiCompatSp ? "服务端音色名 / alias（例如 aobing，留空由服务端兜底）"
                                                    : "Voice ID / Fish Audio reference_id")),
                 initVoice, false);
@@ -1352,12 +1468,14 @@ public class AddCloudEngineBottomSheet {
                     }
                 }
 
-                if (isHttp && !TextUtils.isEmpty(engine.url)
-                        && !engine.url.contains("<js>")
-                        && !engine.url.contains("{{voice}}")
-                        && !engine.url.contains("voice=")) {
-                    engine.url = engine.url.trim() + (engine.url.contains("?") ? "&" : "?") + "voice={{voice}}";
-                    CloudTtsConfig.restoreEngines(java.util.Collections.singletonList(engine));
+                if (isHttp && !TextUtils.isEmpty(engine.url) && !engine.url.contains("<js>")) {
+                    if (engine.url.contains("{{voice}}")) {
+                        engine.url = engine.url.replace("{{voice}}", "{{voiceCode}}");
+                        CloudTtsConfig.restoreEngines(java.util.Collections.singletonList(engine));
+                    } else if (!engine.url.contains("{{voiceCode}}") && !engine.url.contains("voice=")) {
+                        engine.url = engine.url.trim() + (engine.url.contains("?") ? "&" : "?") + "voice={{voiceCode}}";
+                        CloudTtsConfig.restoreEngines(java.util.Collections.singletonList(engine));
+                    }
                 }
                 qc.getMethod("a0", String.class, List.class).invoke(null, engine.code, list);
                 try {

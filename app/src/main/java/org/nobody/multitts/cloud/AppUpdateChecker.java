@@ -36,7 +36,7 @@ import org.json.JSONObject;
  */
 public final class AppUpdateChecker {
 
-    public static final int PATCH_VERSION = 58;
+    public static final int PATCH_VERSION = 59;
     public static final String PATCH_LABEL = "v58";
     public static final String REPO_OWNER = "Orientalsilk";
     public static final String REPO_NAME = "multitts-md3";
@@ -208,17 +208,100 @@ public final class AppUpdateChecker {
     public static boolean isRemotePatchNewer(String remoteTag, int localPatch) {
         if (TextUtils.isEmpty(remoteTag)) return false;
         String clean = remoteTag.trim();
-        if (clean.startsWith("v") || clean.startsWith("V")) {
-            clean = clean.substring(1).trim();
+        // 支持 "v59" / "MultiTTS-v59" 等纯补丁号；遇到 "MultiTTS-v1.8.4-V1.9" 这种带小数点的历史标签，不误拼成 18419
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?:^|[-_])[vV](\d+)$")
+                .matcher(clean);
+        if (m.find()) {
+            try {
+                return Integer.parseInt(m.group(1)) > localPatch;
+            } catch (Throwable ignored) {}
         }
-        String digits = clean.replaceAll("[^0-9]", "");
-        if (digits.isEmpty()) return false;
+        return false;
+    }
+
+    private static Object newPreferenceCompat(Class<?> prefCls, Context ctx) throws Exception {
         try {
-            int remoteVal = Integer.parseInt(digits);
-            return remoteVal > localPatch;
-        } catch (Throwable ignored) {
-            return false;
-        }
+            return prefCls.getDeclaredConstructor(Context.class, android.util.AttributeSet.class).newInstance(ctx, null);
+        } catch (Throwable ignored) {}
+        try {
+            return prefCls.getDeclaredConstructor(Context.class, android.util.AttributeSet.class, int.class).newInstance(ctx, null, 0);
+        } catch (Throwable ignored) {}
+        return prefCls.getDeclaredConstructor(Context.class).newInstance(ctx);
+    }
+
+    private static void addCustomSettingItem(
+            final Class<?> prefCls,
+            final Object aboutPref,
+            final Object parentGroup,
+            final Context ctx,
+            final String key,
+            final String title,
+            final String summary,
+            final Runnable onClick) {
+        try {
+            final Object newPref = newPreferenceCompat(prefCls, ctx);
+            Field titleField = null;
+            Field keyField = null;
+            for (Field f : prefCls.getDeclaredFields()) {
+                if (!CharSequence.class.isAssignableFrom(f.getType())) continue;
+                f.setAccessible(true);
+                Object val = f.get(aboutPref);
+                if (val instanceof CharSequence) {
+                    String s = val.toString();
+                    if ("about_disclaimer".equals(s)) {
+                        f.set(newPref, key);
+                        keyField = f;
+                    } else if (s.contains("免责") || s.contains("Disclaimer")) {
+                        f.set(newPref, title);
+                        titleField = f;
+                    }
+                }
+            }
+            for (Field f : prefCls.getDeclaredFields()) {
+                if (!CharSequence.class.isAssignableFrom(f.getType())) continue;
+                if (f == titleField || f == keyField) continue;
+                f.setAccessible(true);
+                if (f.get(newPref) == null) {
+                    f.set(newPref, summary);
+                    break;
+                }
+            }
+            Field fField = prefCls.getDeclaredField("f");
+            fField.setAccessible(true);
+            Class<?> listenerCls = fField.getType();
+            Object listenerProxy = Proxy.newProxyInstance(
+                    listenerCls.getClassLoader(),
+                    new Class<?>[] { listenerCls },
+                    new InvocationHandler() {
+                        @Override
+                        public Object invoke(Object proxy, Method method, Object[] args) {
+                            onClick.run();
+                            return Boolean.TRUE;
+                        }
+                    });
+            fField.set(newPref, listenerProxy);
+
+            Class<?> grpCls = parentGroup.getClass();
+            List<Method> boolPrefMethods = new ArrayList<>();
+            for (Class<?> c = grpCls; c != null; c = c.getSuperclass()) {
+                for (Method m : c.getDeclaredMethods()) {
+                    Class<?>[] pts = m.getParameterTypes();
+                    if (pts.length == 1 && pts[0] == prefCls && m.getReturnType() == boolean.class) {
+                        m.setAccessible(true);
+                        boolPrefMethods.add(m);
+                    }
+                }
+            }
+            int beforeCount = getGroupListSize(parentGroup);
+            for (Method m : boolPrefMethods) {
+                Object res = m.invoke(parentGroup, newPref);
+                int afterCount = getGroupListSize(parentGroup);
+                if (Boolean.TRUE.equals(res) && (beforeCount < 0 || afterCount > beforeCount)) {
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     public static void attachAboutUpdatePreference(Object aboutPref) {
@@ -252,77 +335,36 @@ public final class AppUpdateChecker {
             }
             if (parentGroup == null) return;
 
-            Object newPref = prefCls.getConstructor(Context.class).newInstance(ctx);
-            String titleText = hasCachedNewer(ctx)
+            final Context finalCtx = ctx;
+            addCustomSettingItem(prefCls, aboutPref, parentGroup, ctx,
+                    "about_webdav_backup",
+                    "WebDAV 与全量备份",
+                    "备份云端引擎、Key、排序与替换规则",
+                    () -> {
+                        Activity act = findActivity(finalCtx);
+                        if (act != null) CloudBackupManager.showDialog(act, null);
+                    });
+            addCustomSettingItem(prefCls, aboutPref, parentGroup, ctx,
+                    "about_ai_polyphonic",
+                    "AI 多音字纠错词库",
+                    "扫描生僻人名地名并写入 replaces.yaml",
+                    () -> {
+                        Activity act = findActivity(finalCtx);
+                        if (act != null) PolyphonicDictHelper.showDialog(act);
+                    });
+
+            String updTitle = hasCachedNewer(ctx)
                     ? ("检查软件更新  •  发现新版 " + getCachedRemoteTag(ctx))
                     : "检查软件更新";
-            String summaryText = "当前版本：" + getCurrentVersionDisplay(ctx) + " · 点击检查更新";
-
-            Field titleField = null;
-            Field keyField = null;
-            for (Field f : prefCls.getDeclaredFields()) {
-                if (!CharSequence.class.isAssignableFrom(f.getType())) continue;
-                f.setAccessible(true);
-                Object val = f.get(aboutPref);
-                if (val instanceof CharSequence) {
-                    String s = val.toString();
-                    if ("about_disclaimer".equals(s)) {
-                        f.set(newPref, "about_check_update");
-                        keyField = f;
-                    } else if (s.contains("免责") || s.contains("Disclaimer")) {
-                        f.set(newPref, titleText);
-                        titleField = f;
-                    }
-                }
-            }
-            for (Field f : prefCls.getDeclaredFields()) {
-                if (!CharSequence.class.isAssignableFrom(f.getType())) continue;
-                if (f == titleField || f == keyField) continue;
-                f.setAccessible(true);
-                if (f.get(newPref) == null) {
-                    f.set(newPref, summaryText);
-                    break;
-                }
-            }
-
-            Field fField = prefCls.getDeclaredField("f");
-            fField.setAccessible(true);
-            Class<?> listenerCls = fField.getType();
-            final Context finalCtx = ctx;
-            Object listenerProxy = Proxy.newProxyInstance(
-                    listenerCls.getClassLoader(),
-                    new Class<?>[] { listenerCls },
-                    new InvocationHandler() {
-                        @Override
-                        public Object invoke(Object proxy, Method method, Object[] args) {
-                            Activity act = findActivity(finalCtx);
-                            if (act != null) {
-                                checkAndPrompt(act);
-                            }
-                            return Boolean.TRUE;
-                        }
+            String updSummary = "当前版本：" + getCurrentVersionDisplay(ctx) + " · 点击检查更新";
+            addCustomSettingItem(prefCls, aboutPref, parentGroup, ctx,
+                    "about_check_update",
+                    updTitle,
+                    updSummary,
+                    () -> {
+                        Activity act = findActivity(finalCtx);
+                        if (act != null) checkAndPrompt(act);
                     });
-            fField.set(newPref, listenerProxy);
-
-            Class<?> grpCls = parentGroup.getClass();
-            List<Method> boolPrefMethods = new ArrayList<>();
-            for (Class<?> c = grpCls; c != null; c = c.getSuperclass()) {
-                for (Method m : c.getDeclaredMethods()) {
-                    Class<?>[] pts = m.getParameterTypes();
-                    if (pts.length == 1 && pts[0] == prefCls && m.getReturnType() == boolean.class) {
-                        m.setAccessible(true);
-                        boolPrefMethods.add(m);
-                    }
-                }
-            }
-            int beforeCount = getGroupListSize(parentGroup);
-            for (Method m : boolPrefMethods) {
-                Object res = m.invoke(parentGroup, newPref);
-                int afterCount = getGroupListSize(parentGroup);
-                if (Boolean.TRUE.equals(res) && afterCount > beforeCount) {
-                    break;
-                }
-            }
         } catch (Throwable ignored) {}
     }
 

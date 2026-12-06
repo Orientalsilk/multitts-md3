@@ -157,5 +157,6 @@ public class CloudTtsCoreTest {
         assertTrue(AppUpdateChecker.isRemotePatchNewer("v59", 58));
         assertFalse(AppUpdateChecker.isRemotePatchNewer("v58", 58));
         assertFalse(AppUpdateChecker.isRemotePatchNewer("v54", 58));
+        assertFalse(AppUpdateChecker.isRemotePatchNewer("MultiTTS-v1.8.4-V1.9", 58));
     }
 }

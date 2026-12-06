@@ -3,11 +3,11 @@ package org.nobody.multitts.cloud.ui;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Color;
-import android.os.Build;
 
 /**
- * 统一 MD3 主题色板：优先读取 Android 12+ 系统莫奈动态取色，
- * 其余系统对齐 MultiTTS 原生青色 (Teal) 基调，保证整体视觉一致、无补丁割裂感。
+ * 统一 Material 3 极简青色系规范（与原生界面 res/values/colors.xml 100% 同步）：
+ * 浅色：柔和雾白底 (#F5F7F7) + 纯白描边卡片 (#FFFFFF / #DCE3E3) + 克制青色 (#00696C)
+ * 深色：深岩灰底 (#111414) + 深炭灰卡片 (#1B1F1F / #2B3131) + 柔青色 (#80CBC4)
  */
 public final class CloudThemeHelper {
 
@@ -19,8 +19,20 @@ public final class CloudThemeHelper {
                 == Configuration.UI_MODE_NIGHT_YES;
     }
 
+    public static int topBar(Context ctx) {
+        return surface(ctx);
+    }
+
+    public static int onTopBar(Context ctx) {
+        return textPrimary(ctx);
+    }
+
+    public static int topBarActionBg(Context ctx) {
+        return card(ctx);
+    }
+
     public static int surface(Context ctx) {
-        return Color.parseColor(isNight(ctx) ? "#111414" : "#F4F7F7");
+        return Color.parseColor(isNight(ctx) ? "#111414" : "#F5F7F7");
     }
 
     public static int card(Context ctx) {
@@ -32,36 +44,15 @@ public final class CloudThemeHelper {
     }
 
     public static int primary(Context ctx) {
-        if (Build.VERSION.SDK_INT >= 31 && ctx != null) {
-            try {
-                return ctx.getColor(isNight(ctx)
-                        ? android.R.color.system_accent1_200
-                        : android.R.color.system_accent1_600);
-            } catch (Throwable ignored) {}
-        }
         return Color.parseColor(isNight(ctx) ? "#80CBC4" : "#00696C");
     }
 
     public static int primaryContainer(Context ctx) {
-        if (Build.VERSION.SDK_INT >= 31 && ctx != null) {
-            try {
-                return ctx.getColor(isNight(ctx)
-                        ? android.R.color.system_accent1_800
-                        : android.R.color.system_accent1_100);
-            } catch (Throwable ignored) {}
-        }
         return Color.parseColor(isNight(ctx) ? "#14383A" : "#DCEFEF");
     }
 
     public static int onPrimaryContainer(Context ctx) {
-        if (Build.VERSION.SDK_INT >= 31 && ctx != null) {
-            try {
-                return ctx.getColor(isNight(ctx)
-                        ? android.R.color.system_accent1_100
-                        : android.R.color.system_accent1_900);
-            } catch (Throwable ignored) {}
-        }
-        return Color.parseColor(isNight(ctx) ? "#B2DFDB" : "#004D4F");
+        return Color.parseColor(isNight(ctx) ? "#B2DFDB" : "#004D54");
     }
 
     public static int errorContainer(Context ctx) {
@@ -82,13 +73,5 @@ public final class CloudThemeHelper {
 
     public static int divider(Context ctx) {
         return Color.parseColor(isNight(ctx) ? "#2B3131" : "#DCE3E3");
-    }
-
-    public static int okColor(Context ctx) {
-        return Color.parseColor(isNight(ctx) ? "#81C784" : "#2E7D32");
-    }
-
-    public static int warnColor(Context ctx) {
-        return Color.parseColor(isNight(ctx) ? "#FFB74D" : "#EF6C00");
     }
 }
