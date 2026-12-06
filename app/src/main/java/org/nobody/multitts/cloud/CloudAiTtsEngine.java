@@ -3,25 +3,24 @@ package org.nobody.multitts.cloud;
 import R6.g;
 import R6.h;
 import android.content.Context;
-import android.media.MediaCodec;
-import android.media.MediaExtractor;
-import android.media.MediaFormat;
 import android.text.TextUtils;
 import android.util.Base64;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
-import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -32,9 +31,9 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -51,15 +50,6 @@ import org.nobody.multitts.tts.speaker.Speaker;
  */
 public class CloudAiTtsEngine implements h {
 
-    public interface DirectSink {
-        void onStart(int sampleRate);
-        void onPcmAvailable(byte[] pcm, int offset, int length);
-        void onDone();
-        void onError(String message);
-        int getTargetSampleRate(int fallbackRate);
-    }
-
-
     private static final java.util.concurrent.atomic.AtomicLong STAT_REQUESTS = new java.util.concurrent.atomic.AtomicLong(0);
     private static final java.util.concurrent.atomic.AtomicLong STAT_CACHE_HITS = new java.util.concurrent.atomic.AtomicLong(0);
     private static final java.util.concurrent.atomic.AtomicLong STAT_ERRORS = new java.util.concurrent.atomic.AtomicLong(0);
@@ -70,9 +60,6 @@ public class CloudAiTtsEngine implements h {
     private final Engine engine;
     private final Speaker speaker;
     private final CloudTtsConfig config;
-    private static final ConcurrentHashMap<String, Integer> ACTIVE_KEY_INDEX = new ConcurrentHashMap<>();
-    private final ThreadLocal<String> threadActiveKey = new ThreadLocal<>();
-    private final ThreadLocal<String> threadLastCacheKey = new ThreadLocal<>();
     private final Set<HttpURLConnection> activeConns = ConcurrentHashMap.newKeySet();
     private volatile boolean cancelled = false;
     private final java.util.concurrent.atomic.AtomicLong runEpoch = new java.util.concurrent.atomic.AtomicLong(0);
@@ -81,7 +68,6 @@ public class CloudAiTtsEngine implements h {
     private boolean isCancelled(long epoch) {
         return cancelled || (epoch >= 0 && runEpoch.get() != epoch);
     }
-
     private static final ExecutorService CACHE_WRITER = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "CloudTts-CacheIO");
         t.setDaemon(true);
@@ -144,31 +130,9 @@ public class CloudAiTtsEngine implements h {
         }
     }
 
-    private String activeApiKey() {
-        String k = threadActiveKey.get();
-        if (k != null) return k;
-        java.util.List<String> list = config.getApiKeyList();
-        if (list.isEmpty()) return "";
-        String slotKey = (engine != null && !TextUtils.isEmpty(engine.code)) ? engine.code : config.providerType.engineType;
-        Integer idx = ACTIVE_KEY_INDEX.get(slotKey);
-        int i = idx != null ? Math.floorMod(idx, list.size()) : 0;
-        return list.get(i);
-    }
-
-    static boolean isQuotaOrAuthError(Throwable t) {
-        if (t == null || t.getMessage() == null) return false;
-        String m = t.getMessage().toLowerCase(Locale.US);
-        return m.contains("401") || m.contains("402") || m.contains("403") || m.contains("429")
-                || m.contains("quota") || m.contains("insufficient") || m.contains("balance")
-                || m.contains("exhausted") || m.contains("credit") || m.contains("rate limit")
-                || m.contains("exceeded") || m.contains("unauthorized")
-                || m.contains("invalid api key") || m.contains("invalid_api_key");
-    }
-
     private String resolveLimiterKey() {
-        String key = activeApiKey();
-        if (!TextUtils.isEmpty(key)) {
-            return config.providerType.engineType + ":key:" + Integer.toHexString(key.hashCode());
+        if (!TextUtils.isEmpty(config.apiKey)) {
+            return config.providerType.engineType + ":key:" + Integer.toHexString(config.apiKey.trim().hashCode());
         }
         return engine != null && !TextUtils.isEmpty(engine.code)
                 ? engine.code
@@ -186,40 +150,19 @@ public class CloudAiTtsEngine implements h {
         return "";
     }
 
-
-    public void synthesizeToSink(float speed, float pitch, String text, final DirectSink rawSink) {
-        if (rawSink == null) return;
-        final String healthKey = (engine != null && !TextUtils.isEmpty(engine.name)) ? engine.name : resolveLimiterKey();
-        if (EngineHealthMonitor.isCircuitOpen(healthKey)) {
-            rawSink.onError("引擎熔断保护中 (" + EngineHealthMonitor.getRemainingCooldownSeconds(healthKey) + "s)，已快速跳过");
-            return;
-        }
-        final long healthStartMs = System.currentTimeMillis();
-        final DirectSink sink = new DirectSink() {
-            @Override public int getTargetSampleRate(int detectedRate) { return rawSink.getTargetSampleRate(detectedRate); }
-            @Override public void onStart(int sampleRate) { rawSink.onStart(sampleRate); }
-            @Override public void onPcmAvailable(byte[] pcm, int offset, int length) { rawSink.onPcmAvailable(pcm, offset, length); }
-            @Override public void onDone() { EngineHealthMonitor.recordSuccess(healthKey, System.currentTimeMillis() - healthStartMs); rawSink.onDone(); }
-            @Override public void onError(String message) { EngineHealthMonitor.recordFailure(healthKey, message); rawSink.onError(message); }
-        };
+    @Override
+    public void d(float speed, float pitch, String text, g callback) {
         final long myEpoch = runEpoch.incrementAndGet();
         cancelled = false;
         String speakable = sanitizeSpeakable(text);
         if (speakable.isEmpty()) {
-            // Pure punctuation: emit 20ms silence cleanly so upstream TextToSpeech does not misread it as an error
-            int rate = sink.getTargetSampleRate(24000);
-            sink.onStart(rate);
-            byte[] tinySilence = new byte[Math.max(64, (rate * 2) / 50) & ~1];
-            sink.onPcmAvailable(tinySilence, 0, tinySilence.length);
-            sink.onDone();
+            invokeCallbackStart(callback);
+            finishAudioCallback(callback);
             return;
         }
         activeJobs.incrementAndGet();
         try {
             String engineKey = resolveLimiterKey();
-            int effConcurrency = (isPlainHttpEngine(engine) && engine != null && engine.url != null
-                    && (engine.url.contains("127.0.0.1") || engine.url.contains("localhost")))
-                    ? 1 : config.maxConcurrency;
             java.util.List<String> chunks = splitLongTextForConcurrency(speakable, 90);
             if (chunks.size() > 1) {
                 int winSize = Math.max(2, Math.min(4, config.maxConcurrency + 1));
@@ -228,7 +171,7 @@ public class CloudAiTtsEngine implements h {
                 try {
                     while (nextSubmit < chunks.size() && nextSubmit < winSize) {
                         final String chunk = chunks.get(nextSubmit++);
-                        futures.add(SynthesisLimiter.submitPreSynthesis(engineKey, effConcurrency, () -> {
+                        futures.add(SynthesisLimiter.submitPreSynthesis(engineKey, config.maxConcurrency, () -> {
                             if (isCancelled(myEpoch)) return new byte[0];
                             return synthesizeInternal(speed, pitch, chunk, myEpoch);
                         }));
@@ -242,7 +185,7 @@ public class CloudAiTtsEngine implements h {
                         byte[] audioBytes = futures.get(i).get();
                         if (nextSubmit < chunks.size() && !isCancelled(myEpoch)) {
                             final String chunk = chunks.get(nextSubmit++);
-                            futures.add(SynthesisLimiter.submitPreSynthesis(engineKey, effConcurrency, () -> {
+                            futures.add(SynthesisLimiter.submitPreSynthesis(engineKey, config.maxConcurrency, () -> {
                                 if (isCancelled(myEpoch)) return new byte[0];
                                 return synthesizeInternal(speed, pitch, chunk, myEpoch);
                             }));
@@ -252,30 +195,24 @@ public class CloudAiTtsEngine implements h {
                             return;
                         }
                         if (audioBytes != null && audioBytes.length > 0) {
-                            boolean ok = deliverAudioChunkToSink(sink, audioBytes, !started, i == chunks.size() - 1, myEpoch, false);
-                            if (!ok && !isCancelled(myEpoch)) {
-                                byte[] retryBytes = synthesizeDirect(speed, pitch, chunks.get(i), myEpoch);
-                                if (retryBytes != null && retryBytes.length > 0) {
-                                    ok = deliverAudioChunkToSink(sink, retryBytes, !started, i == chunks.size() - 1, myEpoch, true);
-                                } else {
-                                    sink.onError("云端返回全静音无效音频");
-                                }
+                            if (!started) {
+                                invokeCallbackStart(callback);
+                                started = true;
                             }
-                            if (!ok) {
-                                for (int j = i + 1; j < futures.size(); j++) futures.get(j).cancel(true);
-                                return;
-                            }
-                            started = true;
+                            deliverAudioChunk(callback, audioBytes, i == chunks.size() - 1, myEpoch);
                         } else if (i == chunks.size() - 1) {
-                            if (started) sink.onDone();
-                            else sink.onError("Cloud TTS returned empty audio");
+                            if (started) {
+                                finishAudioCallback(callback);
+                            } else {
+                                invokeCallbackError(callback, "Cloud TTS returned empty audio");
+                            }
                         }
                     }
                 } catch (Exception e) {
                     for (java.util.concurrent.Future<byte[]> fut : futures) fut.cancel(true);
                     if (!isCancelled(myEpoch)) {
                         Throwable cause = e.getCause() != null ? e.getCause() : e;
-                        sink.onError(cause.getMessage() != null ? cause.getMessage() : "Cloud TTS Error");
+                        invokeCallbackError(callback, cause.getMessage() != null ? cause.getMessage() : "Cloud TTS Error");
                     }
                 }
                 return;
@@ -283,142 +220,33 @@ public class CloudAiTtsEngine implements h {
 
             SynthesisLimiter.PermitPool pool = null;
             try {
-                pool = SynthesisLimiter.acquirePool(engineKey, effConcurrency);
-                if (isCancelled(myEpoch)) return;
-                if (isPlainHttpEngine(engine) && tryStreamPlainHttpWav(speed, pitch, speakable, sink, myEpoch)) {
+                pool = SynthesisLimiter.acquirePool(engineKey, config.maxConcurrency);
+                if (isCancelled(myEpoch)) {
                     return;
                 }
                 byte[] audioBytes = synthesizeInternal(speed, pitch, speakable, myEpoch);
-                if (isCancelled(myEpoch)) return;
-                if (audioBytes == null || audioBytes.length == 0) {
-                    sink.onError("Cloud TTS returned empty audio");
+                if (isCancelled(myEpoch)) {
                     return;
                 }
-                if (!deliverAudioChunkToSink(sink, audioBytes, true, true, myEpoch, false) && !isCancelled(myEpoch)) {
-                    byte[] retryBytes = synthesizeDirect(speed, pitch, speakable, myEpoch);
-                    if (!isCancelled(myEpoch)) {
-                        if (retryBytes != null && retryBytes.length > 0) {
-                            deliverAudioChunkToSink(sink, retryBytes, true, true, myEpoch, true);
-                        } else {
-                            sink.onError("云端返回全静音无效音频");
-                        }
-                    }
+                if (audioBytes == null || audioBytes.length == 0) {
+                    invokeCallbackError(callback, "Cloud TTS returned empty audio");
+                    return;
                 }
+                invokeCallbackStart(callback);
+                deliverAudioChunk(callback, audioBytes, true, myEpoch);
             } catch (Exception e) {
                 if (!isCancelled(myEpoch)) {
-                    sink.onError(e.getMessage() != null ? e.getMessage() : "Cloud TTS Error");
+                    invokeCallbackError(callback, e.getMessage() != null ? e.getMessage() : "Cloud TTS Error");
                 }
             } finally {
                 SynthesisLimiter.releasePool(pool);
             }
         } finally {
             activeJobs.decrementAndGet();
-            threadLastCacheKey.remove();
         }
     }
 
-    private boolean deliverAudioChunkToSink(DirectSink sink, byte[] wavOrPcm, boolean isFirstChunk, boolean finishStream, long epoch, boolean reportError) {
-        if (isCancelled(epoch)) return false;
-        if (sink == null || wavOrPcm == null || wavOrPcm.length == 0) {
-            if (reportError && sink != null) sink.onError("Cloud TTS returned empty audio");
-            return false;
-        }
-        byte[] pcm;
-        int sampleRate = 24000;
-        WavData wavData = tryParseWavToPcm16Mono(wavOrPcm);
-        if (wavData != null) {
-            if (wavData.pcm.length == 0) {
-                if (reportError) sink.onError("WAV 音频缺少有效 data 块");
-                return false;
-            }
-            pcm = wavData.pcm;
-            sampleRate = wavData.sampleRate;
-        } else {
-            if (context == null) {
-                if (reportError) sink.onError("缺少上下文，无法解码压缩音频");
-                return false;
-            }
-            int[] decodedRate = new int[] { sampleRate };
-            byte[] decodedPcm = decodeCompressedAudioToPcm(context, wavOrPcm, decodedRate);
-            if (decodedPcm == null || decodedPcm.length == 0) {
-                if (reportError) sink.onError("云端音频解码失败");
-                return false;
-            }
-            pcm = decodedPcm;
-            sampleRate = decodedRate[0];
-        }
-        if (isCancelled(epoch)) return false;
-        int evenLen = pcm.length & ~1;
-        if (evenLen <= 0) {
-            if (reportError) sink.onError("Cloud TTS returned empty audio");
-            return false;
-        }
-        if (evenLen != pcm.length) pcm = Arrays.copyOf(pcm, evenLen);
-        if (isAllZeroPcm16(pcm)) {
-            String ck = threadLastCacheKey.get();
-            if (ck != null) deleteCacheAudio(context, ck);
-            if (reportError) sink.onError("云端返回全静音无效音频");
-            return false;
-        }
-        int targetRate = sink.getTargetSampleRate(sampleRate);
-        if (sampleRate != targetRate && pcm.length >= 4) {
-            pcm = resamplePcm16Mono(pcm, sampleRate, targetRate);
-        }
-        if (speaker != null && speaker.sampleRate != targetRate) {
-            speaker.sampleRate = targetRate;
-        }
-        applyEdgeFadePcm16Mono(pcm, targetRate, isFirstChunk, finishStream);
-        if (isCancelled(epoch)) return false;
-        if (isFirstChunk) sink.onStart(targetRate);
-        sink.onPcmAvailable(pcm, 0, pcm.length);
-        if (finishStream && !isCancelled(epoch)) sink.onDone();
-        return true;
-    }
-
-    @Override
-    public void d(float speed, float pitch, String text, final g callback) {
-        if (callback == null) return;
-        final Method writeMethod;
-        try {
-            writeMethod = callback.getClass().getMethod("w", int.class, byte[].class);
-        } catch (Throwable t) {
-            invokeCallbackError(callback, "Audio delivery failed: " + t.getMessage());
-            return;
-        }
-        synthesizeToSink(speed, pitch, text, new DirectSink() {
-            @Override
-            public int getTargetSampleRate(int fallbackRate) {
-                return resolveTargetSampleRate(callback);
-            }
-
-            @Override
-            public void onStart(int sampleRate) {
-                invokeCallbackStart(callback);
-            }
-
-            @Override
-            public void onPcmAvailable(byte[] pcm, int offset, int length) {
-                try {
-                    byte[] slice = (offset == 0 && length == pcm.length)
-                            ? pcm : Arrays.copyOfRange(pcm, offset, offset + length);
-                    writeMethod.invoke(callback, slice.length, slice);
-                } catch (Throwable t) {
-                    invokeCallbackError(callback, "Audio delivery failed: " + t.getMessage());
-                }
-            }
-
-            @Override
-            public void onDone() {
-                finishAudioCallback(callback);
-            }
-
-            @Override
-            public void onError(String message) {
-                invokeCallbackError(callback, message);
-            }
-        });
-    }
-    static java.util.List<String> splitLongTextForConcurrency(String text, int maxChunkLen) {
+    private static java.util.List<String> splitLongTextForConcurrency(String text, int maxChunkLen) {
         java.util.List<String> out = new java.util.ArrayList<>();
         if (TextUtils.isEmpty(text)) return out;
         String trimmed = text.trim();
@@ -438,26 +266,17 @@ public class CloudAiTtsEngine implements h {
                     : ((isHardBreak && cur.length() >= 30) || (isSoftBreak && cur.length() >= maxChunkLen) || cur.length() >= maxChunkLen + 40);
             if (shouldCut) {
                 String seg = cur.toString().trim();
-                if (!seg.isEmpty()) {
-                    if (sanitizeSpeakable(seg).isEmpty()) {
-                        if (!out.isEmpty()) {
-                            int last = out.size() - 1;
-                            out.set(last, out.get(last) + seg);
-                        }
-                    } else {
-                        out.add(seg);
-                    }
-                }
+                if (!seg.isEmpty()) out.add(seg);
                 cur.setLength(0);
             }
         }
         if (cur.length() > 0) {
             String tail = cur.toString().trim();
             if (!tail.isEmpty()) {
-                if (!out.isEmpty() && (tail.length() < 12 || sanitizeSpeakable(tail).isEmpty())) {
+                if (!out.isEmpty() && tail.length() < 12) {
                     int last = out.size() - 1;
                     out.set(last, out.get(last) + tail);
-                } else if (!sanitizeSpeakable(tail).isEmpty()) {
+                } else {
                     out.add(tail);
                 }
             }
@@ -559,12 +378,11 @@ public class CloudAiTtsEngine implements h {
         long t0 = System.currentTimeMillis();
         STAT_REQUESTS.incrementAndGet();
         String cacheKey = null;
-        if (context != null && !isLocalLoopbackEngine(engine, config) && !TextUtils.isEmpty(text) && text.length() <= 240) {
+        if (context != null && !TextUtils.isEmpty(text) && text.length() <= 240) {
             cacheKey = buildCacheKey(speed, pitch, text);
             byte[] cached = readCacheAudio(context, cacheKey);
             if (cached != null && cached.length > 0) {
                 STAT_CACHE_HITS.incrementAndGet();
-                threadLastCacheKey.set(cacheKey);
                 return cached;
             }
         }
@@ -572,11 +390,7 @@ public class CloudAiTtsEngine implements h {
             byte[] out = synthesizeDirect(speed, pitch, text, epoch);
             STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
             if (cacheKey != null && out != null && out.length > 0 && out.length <= 2_000_000) {
-                WavData wd = tryParseWavToPcm16Mono(out);
-                if (wd == null || !isAllZeroPcm16(wd.pcm)) {
-                    writeCacheAudio(context, cacheKey, out);
-                    threadLastCacheKey.set(cacheKey);
-                }
+                writeCacheAudio(context, cacheKey, out);
             }
             return out;
         } catch (Exception ex) {
@@ -586,471 +400,39 @@ public class CloudAiTtsEngine implements h {
         }
     }
 
-    public static boolean shouldUseCloudEngine(Engine engine) {
-        if (engine == null) return false;
-        if (CloudTtsProviderType.isCloudType(engine.type)) return true;
-        return isPlainHttpEngine(engine);
-    }
-
-    public static boolean isPlainHttpEngine(Engine engine) {
-        if (engine == null || TextUtils.isEmpty(engine.url)) return false;
-        if (CloudTtsProviderType.isCloudType(engine.type)) return false;
-        String u = engine.url.trim();
-        if (!(u.startsWith("http://") || u.startsWith("https://"))) return false;
-        if (u.contains("<js>") || u.contains("@js:")) return false;
-        int optIdx = u.indexOf(",{");
-        if (optIdx > 0) {
-            String optJson = u.substring(optIdx + 1).trim();
-            try {
-                JSONObject obj = new JSONObject(optJson);
-                String method = obj.optString("method", "GET").trim();
-                if (!"GET".equalsIgnoreCase(method) && !method.isEmpty()) return false;
-                if (obj.has("body") && !obj.isNull("body")) return false;
-            } catch (Throwable ignored) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    static boolean isLocalLoopbackUrl(String url) {
-        if (url == null) return false;
-        String low = url.trim().toLowerCase(Locale.US);
-        return low.contains("://127.0.0.1") || low.contains("://localhost") || low.contains("://[::1]");
-    }
-
-    private static boolean isLocalLoopbackEngine(Engine engine, CloudTtsConfig cfg) {
-        if (engine != null && isLocalLoopbackUrl(engine.url)) return true;
-        return cfg != null && isLocalLoopbackUrl(cfg.baseUrl);
-    }
-
-    static float normalizeHttpSpeed(float speed) {
-        if (speed <= 0f) return 1.0f;
-        float ratio = speed > 5.0f ? (speed / 50.0f) : speed;
-        return Math.max(0.25f, Math.min(4.0f, ratio));
-    }
-
-    static float normalizePitchRatio(float pitch) {
-        if (pitch <= 0f) return 1.0f;
-        float ratio = pitch > 5.0f ? (pitch / 25.0f) : pitch;
-        return Math.max(0.25f, Math.min(2.0f, ratio));
-    }
-
-    private byte[] callPlainHttp(float speed, String text) throws Exception {
-        String rawTpl = engine != null && engine.url != null ? engine.url.trim() : "";
-        int readTimeoutMs = 30000;
-        int optIdx = rawTpl.indexOf(",{");
-        if (optIdx > 0) {
-            String optJson = rawTpl.substring(optIdx + 1).trim();
-            rawTpl = rawTpl.substring(0, optIdx).trim();
-            try {
-                JSONObject obj = new JSONObject(optJson);
-                long t = obj.optLong("timeout", 30000L);
-                if (t > 0) readTimeoutMs = (int) Math.max(15000L, Math.min(120000L, t));
-            } catch (Throwable ignored) {}
-        }
-        String encodedText = URLEncoder.encode(text, StandardCharsets.UTF_8.name()).replace("+", "%20");
-        String voiceCode = "";
-        if (speaker != null) {
-            if (!TextUtils.isEmpty(speaker.code) && !speaker.code.equals(engine.code) && !speaker.code.endsWith("_default")) {
-                voiceCode = speaker.code;
-            } else if (!TextUtils.isEmpty(speaker.param)) {
-                voiceCode = speaker.param;
-            }
-        }
-        String encodedVoice = URLEncoder.encode(voiceCode, StandardCharsets.UTF_8.name());
-        float normSpeed = normalizeHttpSpeed(speed);
-        String speedStr = String.format(Locale.US, "%.2f", normSpeed);
-        String finalUrl = rawTpl
-                .replace("{{java.encodeURI(speakText)}}", encodedText)
-                .replace("{{speakText}}", encodedText)
-                .replace("{{(speakSpeed/50).toFixed(2)}}", speedStr)
-                .replace("{{speakSpeed}}", speedStr)
-                .replace("{{voiceCode}}", encodedVoice)
-                .replace("{{voice}}", encodedVoice);
-        if (!finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
-            finalUrl += (finalUrl.contains("?") ? "&" : "?") + "voice=" + encodedVoice;
-        }
-        boolean isLocal = isLocalLoopbackUrl(finalUrl);
-        HttpURLConnection conn = (HttpURLConnection) new URL(finalUrl).openConnection();
-        activeConns.add(conn);
-        try {
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(isLocal ? 2000 : 10000);
-            conn.setReadTimeout(readTimeoutMs);
-            if (engine != null && !TextUtils.isEmpty(engine.header)) {
-                try {
-                    JSONObject hdrs = new JSONObject(engine.header.trim());
-                    java.util.Iterator<String> keys = hdrs.keys();
-                    while (keys.hasNext()) {
-                        String k = keys.next();
-                        conn.setRequestProperty(k, hdrs.optString(k, ""));
-                    }
-                } catch (Throwable ignored) {}
-            }
-            int code = conn.getResponseCode();
-            InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
-            byte[] resp = is != null ? readAllBytes(is) : new byte[0];
-            if (code < 200 || code >= 300) {
-                String msg = resp.length > 0 ? new String(resp, StandardCharsets.UTF_8) : ("HTTP " + code);
-                throw new IOException("HTTP " + code + ": " + msg);
-            }
-            return resp;
-        } finally {
-            activeConns.remove(conn);
-            conn.disconnect();
-        }
-    }
-
-    private static final class PlainHttpSpec {
-        final String url;
-        final int readTimeoutMs;
-        final boolean isLocal;
-        PlainHttpSpec(String url, int readTimeoutMs, boolean isLocal) {
-            this.url = url;
-            this.readTimeoutMs = readTimeoutMs;
-            this.isLocal = isLocal;
-        }
-    }
-
-    private PlainHttpSpec buildPlainHttpSpec(float speed, String text) throws Exception {
-        String rawTpl = engine != null && engine.url != null ? engine.url.trim() : "";
-        int readTimeoutMs = 30000;
-        int optIdx = rawTpl.indexOf(",{");
-        if (optIdx > 0) {
-            String optJson = rawTpl.substring(optIdx + 1).trim();
-            rawTpl = rawTpl.substring(0, optIdx).trim();
-            try {
-                JSONObject obj = new JSONObject(optJson);
-                long t = obj.optLong("timeout", 30000L);
-                if (t > 0) readTimeoutMs = (int) Math.max(15000L, Math.min(120000L, t));
-            } catch (Throwable ignored) {}
-        }
-        String encodedText = URLEncoder.encode(text, "UTF-8").replace("+", "%20");
-        String voiceCode = "";
-        if (speaker != null) {
-            if (!TextUtils.isEmpty(speaker.code) && !speaker.code.equals(engine.code) && !speaker.code.endsWith("_default")) {
-                voiceCode = speaker.code;
-            } else if (!TextUtils.isEmpty(speaker.param)) {
-                voiceCode = speaker.param;
-            }
-        }
-        String encodedVoice = URLEncoder.encode(voiceCode, "UTF-8");
-        float normSpeed = normalizeHttpSpeed(speed);
-        String speedStr = String.format(Locale.US, "%.2f", normSpeed);
-        String finalUrl = rawTpl
-                .replace("{{java.encodeURI(speakText)}}", encodedText)
-                .replace("{{speakText}}", encodedText)
-                .replace("{{(speakSpeed/50).toFixed(2)}}", speedStr)
-                .replace("{{speakSpeed}}", speedStr)
-                .replace("{{voiceCode}}", encodedVoice)
-                .replace("{{voice}}", encodedVoice);
-        if (!finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
-            finalUrl += (finalUrl.contains("?") ? "&" : "?") + "voice=" + encodedVoice;
-        }
-        return new PlainHttpSpec(finalUrl, readTimeoutMs, isLocalLoopbackUrl(finalUrl));
-    }
-
-    private boolean tryStreamPlainHttpWav(float speed, float pitch, String text, DirectSink sink, long epoch) throws Exception {
-        if (isCancelled(epoch)) return true;
-        PlainHttpSpec spec = buildPlainHttpSpec(speed, text);
-        String cacheKey = null;
-        if (context != null && !spec.isLocal && text.length() <= 240) {
-            cacheKey = buildCacheKey(speed, pitch, text);
-            byte[] cached = readCacheAudio(context, cacheKey);
-            if (cached != null && cached.length > 0) {
-                STAT_REQUESTS.incrementAndGet();
-                STAT_CACHE_HITS.incrementAndGet();
-                threadLastCacheKey.set(cacheKey);
-                if (deliverAudioChunkToSink(sink, cached, true, true, epoch, false)) {
-                    return true;
-                }
-                deleteCacheAudio(context, cacheKey);
-            }
-        }
-        long t0 = System.currentTimeMillis();
-        STAT_REQUESTS.incrementAndGet();
-        HttpURLConnection conn = (HttpURLConnection) new URL(spec.url).openConnection();
-        activeConns.add(conn);
-        try {
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(spec.isLocal ? 2000 : 10000);
-            conn.setReadTimeout(spec.readTimeoutMs);
-            if (engine != null && !TextUtils.isEmpty(engine.header)) {
-                try {
-                    JSONObject hdrs = new JSONObject(engine.header.trim());
-                    java.util.Iterator<String> keys = hdrs.keys();
-                    while (keys.hasNext()) {
-                        String k = keys.next();
-                        conn.setRequestProperty(k, hdrs.optString(k, ""));
-                    }
-                } catch (Throwable ignored) {}
-            }
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) {
-                InputStream err = conn.getErrorStream();
-                byte[] resp = err != null ? readAllBytes(err) : new byte[0];
-                String msg = resp.length > 0 ? new String(resp, StandardCharsets.UTF_8) : ("HTTP " + code);
-                throw new IOException("HTTP " + code + ": " + msg);
-            }
-            InputStream is = conn.getInputStream();
-            byte[] hdr = new byte[512];
-            int hdrRead = 0;
-            while (hdrRead < 44) {
-                if (isCancelled(epoch)) return true;
-                int n = is.read(hdr, hdrRead, hdr.length - hdrRead);
-                if (n < 0) break;
-                hdrRead += n;
-            }
-            boolean isWav = hdrRead >= 44
-                    && hdr[0] == 'R' && hdr[1] == 'I' && hdr[2] == 'F' && hdr[3] == 'F'
-                    && hdr[8] == 'W' && hdr[9] == 'A' && hdr[10] == 'V' && hdr[11] == 'E';
-            if (!isWav) {
-                ByteArrayOutputStream rest = new ByteArrayOutputStream();
-                rest.write(hdr, 0, hdrRead);
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = is.read(buf)) >= 0) {
-                    if (isCancelled(epoch)) return true;
-                    rest.write(buf, 0, n);
-                }
-                byte[] full = rest.toByteArray();
-                STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
-                if (deliverAudioChunkToSink(sink, full, true, true, epoch, true)) {
-                    if (cacheKey != null && full.length > 0 && full.length <= 2_000_000) {
-                        writeCacheAudio(context, cacheKey, full);
-                    }
-                }
-                return true;
-            }
-
-            ByteBuffer hbb = ByteBuffer.wrap(hdr, 0, hdrRead).order(ByteOrder.LITTLE_ENDIAN);
-            int audioFormat = 1;
-            int channels = Math.max(1, Math.min(2, hbb.getShort(22) & 0xFFFF));
-            int sampleRate = hbb.getInt(24);
-            if (sampleRate < 8000 || sampleRate > 96000) sampleRate = 24000;
-            int bitsPerSample = hbb.getShort(34) & 0xFFFF;
-            int dataOffset = -1;
-            int pos = 12;
-            while (pos + 8 <= hdrRead) {
-                int cSize = hbb.getInt(pos + 4);
-                if (hdr[pos] == 'd' && hdr[pos + 1] == 'a' && hdr[pos + 2] == 't' && hdr[pos + 3] == 'a') {
-                    dataOffset = pos + 8;
-                    break;
-                }
-                if (cSize < 0) break;
-                if (hdr[pos] == 'f' && hdr[pos + 1] == 'm' && hdr[pos + 2] == 't' && hdr[pos + 3] == ' ' && pos + 24 <= hdrRead) {
-                    audioFormat = hbb.getShort(pos + 8) & 0xFFFF;
-                    int ch = hbb.getShort(pos + 10) & 0xFFFF;
-                    if (ch == 1 || ch == 2) channels = ch;
-                    int r = hbb.getInt(pos + 12);
-                    if (r >= 8000 && r <= 96000) sampleRate = r;
-                    bitsPerSample = hbb.getShort(pos + 22) & 0xFFFF;
-                }
-                pos += 8 + cSize + (cSize & 1);
-            }
-            if (dataOffset < 0 || (audioFormat != 1 && audioFormat != 3) || (audioFormat == 1 && bitsPerSample != 16) || (audioFormat == 3 && bitsPerSample != 32)) {
-                ByteArrayOutputStream rest = new ByteArrayOutputStream();
-                rest.write(hdr, 0, hdrRead);
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = is.read(buf)) >= 0) {
-                    if (isCancelled(epoch)) return true;
-                    rest.write(buf, 0, n);
-                }
-                byte[] full = rest.toByteArray();
-                STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
-                deliverAudioChunkToSink(sink, full, true, true, epoch, true);
-                return true;
-            }
-
-            int targetRate = sink.getTargetSampleRate(sampleRate);
-            if (speaker != null && speaker.sampleRate != targetRate) speaker.sampleRate = targetRate;
-            int frameBytes = channels * (bitsPerSample / 8);
-            int fadeTailBytes = Math.max(32, ((targetRate * 4) / 1000) * 2);
-
-            ByteArrayOutputStream cacheRaw = (cacheKey != null) ? new ByteArrayOutputStream() : null;
-            if (cacheRaw != null) cacheRaw.write(hdr, 0, hdrRead);
-
-            byte[] readBuf = new byte[8192];
-            byte[] carry = new byte[8];
-            int carryLen = 0;
-            byte[] tailHold = new byte[0];
-            boolean sentAny = false;
-
-            byte[] initSlice = dataOffset < hdrRead ? Arrays.copyOfRange(hdr, dataOffset, hdrRead) : new byte[0];
-            int pass = 0;
-            while (true) {
-                byte[] rawChunk;
-                if (pass == 0) {
-                    pass = 1;
-                    rawChunk = initSlice;
-                } else {
-                    if (isCancelled(epoch)) return true;
-                    int n = is.read(readBuf);
-                    if (n < 0) break;
-                    if (cacheRaw != null && cacheRaw.size() <= 2_000_000) cacheRaw.write(readBuf, 0, n);
-                    rawChunk = Arrays.copyOf(readBuf, n);
-                }
-                if (rawChunk.length == 0 && carryLen == 0) continue;
-
-                byte[] combined = new byte[carryLen + rawChunk.length];
-                if (carryLen > 0) System.arraycopy(carry, 0, combined, 0, carryLen);
-                if (rawChunk.length > 0) System.arraycopy(rawChunk, 0, combined, carryLen, rawChunk.length);
-                int usable = (combined.length / frameBytes) * frameBytes;
-                carryLen = combined.length - usable;
-                if (carryLen > 0) System.arraycopy(combined, usable, carry, 0, carryLen);
-                if (usable <= 0) continue;
-
-                byte[] pcm = Arrays.copyOf(combined, usable);
-                if (audioFormat == 3 && bitsPerSample == 32) {
-                    int count = pcm.length / 4;
-                    byte[] pcm16 = new byte[count * 2];
-                    ByteBuffer inF = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
-                    ByteBuffer out16 = ByteBuffer.wrap(pcm16).order(ByteOrder.LITTLE_ENDIAN);
-                    for (int i = 0; i < count; i++) {
-                        float f = Math.max(-1.0f, Math.min(1.0f, inF.getFloat(i * 4)));
-                        out16.putShort((short) Math.round(f * 32767.0f));
-                    }
-                    pcm = pcm16;
-                }
-                if (channels == 2 && pcm.length >= 4) pcm = stereoToMonoPcm16(pcm);
-                if (sampleRate != targetRate && pcm.length >= 4) pcm = resamplePcm16Mono(pcm, sampleRate, targetRate);
-
-                byte[] merged = new byte[tailHold.length + pcm.length];
-                if (tailHold.length > 0) System.arraycopy(tailHold, 0, merged, 0, tailHold.length);
-                System.arraycopy(pcm, 0, merged, tailHold.length, pcm.length);
-                if (merged.length > fadeTailBytes) {
-                    int emitLen = (merged.length - fadeTailBytes) & ~1;
-                    if (emitLen > 0) {
-                        byte[] emit = Arrays.copyOfRange(merged, 0, emitLen);
-                        tailHold = Arrays.copyOfRange(merged, emitLen, merged.length);
-                        if (!sentAny) {
-                            if (isAllZeroPcm16(emit)) {
-                                continue;
-                            }
-                            applyEdgeFadePcm16Mono(emit, targetRate, true, false);
-                            if (!isCancelled(epoch)) sink.onStart(targetRate);
-                            sentAny = true;
-                        }
-                        if (!isCancelled(epoch)) sink.onPcmAvailable(emit, 0, emit.length);
-                    } else {
-                        tailHold = merged;
-                    }
-                } else {
-                    tailHold = merged;
-                }
-            }
-
-            if (!isCancelled(epoch) && tailHold.length >= 2) {
-                int evenTail = tailHold.length & ~1;
-                byte[] finalPcm = evenTail == tailHold.length ? tailHold : Arrays.copyOf(tailHold, evenTail);
-                if (!sentAny && isAllZeroPcm16(finalPcm)) {
-                    sink.onError("云端返回全静音无效音频");
-                    return true;
-                }
-                if (!sentAny) sink.onStart(targetRate);
-                applyEdgeFadePcm16Mono(finalPcm, targetRate, !sentAny, true);
-                sink.onPcmAvailable(finalPcm, 0, finalPcm.length);
-                sentAny = true;
-            }
-            if (!isCancelled(epoch)) {
-                if (!sentAny) {
-                    sink.onError("云端返回空音频");
-                    return true;
-                }
-                sink.onDone();
-            }
-            STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
-            if (cacheKey != null && cacheRaw != null && cacheRaw.size() > 44 && cacheRaw.size() <= 2_000_000) {
-                writeCacheAudio(context, cacheKey, cacheRaw.toByteArray());
-            }
-            return true;
-        } catch (java.net.ConnectException | java.net.SocketTimeoutException netEx) {
-            STAT_ERRORS.incrementAndGet();
-            String msg = spec.isLocal
-                    ? ("无法连接本地 TTS 服务，请确认服务已启动（" + netEx.getMessage() + "）")
-                    : (netEx.getMessage() != null ? netEx.getMessage() : netEx.getClass().getSimpleName());
-            LAST_ERROR = msg;
-            throw new IOException(msg, netEx);
-        } finally {
-            activeConns.remove(conn);
-            conn.disconnect();
-        }
-    }
     private byte[] synthesizeDirect(float speed, float pitch, String text, long epoch) throws Exception {
-        if (isPlainHttpEngine(engine)) {
-            return callPlainHttp(speed, text);
+        if (TextUtils.isEmpty(config.apiKey) && TextUtils.isEmpty(config.baseUrl)) {
+            throw new IOException("请先填写 " + config.providerType.displayName + " 的 API Key");
         }
-        java.util.List<String> keys = config.getApiKeyList();
-        if (keys.isEmpty()) {
-            if (TextUtils.isEmpty(config.baseUrl)) {
-                throw new IOException("请先填写 " + config.providerType.displayName + " 的 API Key");
-            }
-            return synthesizeOnceWithKey(speed, pitch, text, epoch, "");
-        }
-        if (keys.size() == 1) {
-            return synthesizeOnceWithKey(speed, pitch, text, epoch, keys.get(0));
-        }
-        String slotKey = (engine != null && !TextUtils.isEmpty(engine.code)) ? engine.code : config.providerType.engineType;
-        Integer stored = ACTIVE_KEY_INDEX.get(slotKey);
-        int startIdx = stored != null ? Math.floorMod(stored, keys.size()) : 0;
-        Exception lastEx = null;
-        for (int offset = 0; offset < keys.size(); offset++) {
-            if (isCancelled(epoch)) throw new IOException("Cancelled");
-            int idx = (startIdx + offset) % keys.size();
-            try {
-                byte[] out = synthesizeOnceWithKey(speed, pitch, text, epoch, keys.get(idx));
-                ACTIVE_KEY_INDEX.put(slotKey, idx);
-                return out;
-            } catch (Exception ex) {
-                lastEx = ex;
-                if (!isQuotaOrAuthError(ex) || offset == keys.size() - 1) {
-                    throw ex;
-                }
-            }
-        }
-        throw lastEx != null ? lastEx : new IOException("所有 API Key 均已失效或额度耗尽");
-    }
-
-    private byte[] synthesizeOnceWithKey(float speed, float pitch, String text, long epoch, String key) throws Exception {
-        String prev = threadActiveKey.get();
-        threadActiveKey.set(key);
-        try {
-            switch (config.providerType) {
-                case OPENAI:
-                case OPENAI_COMPAT:
-                    return callOpenAi(speed, text);
-                case GEMINI:
-                    return callGemini(text);
-                case MIMO:
-                    return callMimo(text, epoch);
-                case FISHAUDIO:
-                    return callFishAudio(speed, text);
-                case VOLCENGINE:
-                    return callVolcengine(speed, pitch, text);
-                case AZURE:
-                    return callAzure(speed, pitch, text);
-                case ALIBABA:
-                    return callAlibabaDashScope(text, epoch);
-                case POLLY:
-                    return callAwsPolly(text);
-                default:
-                    return callOpenAi(speed, text);
-            }
-        } finally {
-            if (prev != null) threadActiveKey.set(prev);
-            else threadActiveKey.remove();
+        switch (config.providerType) {
+            case OPENAI:
+            case OPENAI_COMPAT:
+                return callOpenAi(speed, text);
+            case GEMINI:
+                return callGemini(text);
+            case MIMO:
+                return callMimo(text, epoch);
+            case FISHAUDIO:
+                return callFishAudio(speed, text);
+            case VOLCENGINE:
+                return callVolcengine(speed, pitch, text);
+            case AZURE:
+                return callAzure(speed, pitch, text);
+            case ALIBABA:
+                return callAlibabaDashScope(text, epoch);
+            case POLLY:
+                return callAwsPolly(text);
+            default:
+                return callOpenAi(speed, text);
         }
     }
 
     private String buildCacheKey(float speed, float pitch, String text) {
         try {
-            String httpUrlKey = isPlainHttpEngine(engine) && engine != null && engine.url != null ? engine.url : "";
-            String raw = "v51|" + config.providerType.engineType + "|" + httpUrlKey + "|" + config.model + "|"
+            String raw = config.providerType.engineType + "|" + config.model + "|"
                     + config.voice + "|" + config.style + "|" + config.instructions + "|"
-                    + config.referenceAudioBase64 + "|" + Math.round(normalizeHttpSpeed(speed) * 100) + "|"
-                    + Math.round(normalizePitchRatio(pitch) * 100) + "|" + text;
+                    + config.referenceAudioBase64 + "|" + Math.round(speed * 100) + "|"
+                    + Math.round(pitch * 100) + "|" + text;
             return sha256Hex(raw.getBytes(StandardCharsets.UTF_8));
         } catch (Throwable t) {
             return null;
@@ -1069,14 +451,6 @@ public class CloudAiTtsEngine implements h {
         } catch (Throwable ignored) {
             return null;
         }
-    }
-
-    private static void deleteCacheAudio(Context ctx, String key) {
-        if (ctx == null || TextUtils.isEmpty(key)) return;
-        try {
-            File f = new File(new File(ctx.getCacheDir(), "cloud_tts_cache"), key + ".bin");
-            if (f.exists()) f.delete();
-        } catch (Throwable ignored) {}
     }
 
     private static void writeCacheAudio(Context ctx, String key, byte[] data) {
@@ -1159,9 +533,6 @@ public class CloudAiTtsEngine implements h {
         }
         String s = raw.trim();
         int commaIdx = s.indexOf(",={");
-        if (commaIdx < 0) {
-            commaIdx = s.indexOf(",{");
-        }
         if (commaIdx > 0) {
             s = s.substring(0, commaIdx).trim();
         }
@@ -1190,7 +561,7 @@ public class CloudAiTtsEngine implements h {
             throw new IOException("请先填写 OpenAI 兼容协议的 Base URL（例如 http://192.168.1.9:8080/v1）");
         }
         String url = base.endsWith("/audio/speech") ? base : base + "/audio/speech";
-        float clampedSpeed = normalizeHttpSpeed(speed);
+        float clampedSpeed = Math.max(0.25f, Math.min(4.0f, speed));
         String voice = resolveVoice(config.providerType);
         String model = config.model != null ? config.model.trim() : "";
         if (TextUtils.isEmpty(model) && !isCompat) {
@@ -1212,8 +583,8 @@ public class CloudAiTtsEngine implements h {
         }
 
         Map<String, String> headers = new HashMap<>();
-        if (!TextUtils.isEmpty(activeApiKey())) {
-            headers.put("Authorization", "Bearer " + activeApiKey());
+        if (!TextUtils.isEmpty(config.apiKey)) {
+            headers.put("Authorization", "Bearer " + config.apiKey);
         }
         headers.put("Content-Type", "application/json; charset=utf-8");
         return executeBytes("POST", url, headers, body.toString().getBytes(StandardCharsets.UTF_8));
@@ -1221,36 +592,16 @@ public class CloudAiTtsEngine implements h {
 
     // 2. GeminiCloudTtsProvider
     private byte[] callGemini(String text) throws Exception {
-        try {
-            return callGeminiOnce(text, false);
-        } catch (IOException e) {
-            String msg = e.getMessage() != null ? e.getMessage() : "";
-            if (msg.contains("finishReason=OTHER")) {
-                String stripped = text.replaceAll("^[\\s“”\"'「」『』]+|[\\s“”\"'「」『』]+$", "").trim();
-                if (!stripped.isEmpty()) {
-                    return callGeminiOnce(stripped, true);
-                }
-            }
-            throw e;
-        }
-    }
-
-    private byte[] callGeminiOnce(String text, boolean simplePrompt) throws Exception {
         String base = cleanBaseUrl(config.effectiveBaseUrl()).replaceFirst("/openai$", "");
         String model = config.model.startsWith("models/") ? config.model.substring(7) : config.model;
         String url = base + "/models/" + model + ":generateContent";
         String voice = resolveVoice(CloudTtsProviderType.GEMINI);
 
-        StringBuilder prompt = new StringBuilder();
-        if (simplePrompt) {
-            prompt.append("Read aloud naturally: ").append(text);
-        } else {
-            prompt.append("Synthesize the following transcript as speech.\n");
-            if (!TextUtils.isEmpty(config.instructions)) {
-                prompt.append("### DIRECTOR'S NOTES\n").append(config.instructions.trim()).append("\n");
-            }
-            prompt.append("### TRANSCRIPT\n").append(text);
+        StringBuilder prompt = new StringBuilder("Synthesize the following transcript as speech.\n");
+        if (!TextUtils.isEmpty(config.instructions)) {
+            prompt.append("### DIRECTOR'S NOTES\n").append(config.instructions.trim()).append("\n");
         }
+        prompt.append("### TRANSCRIPT\n").append(text);
 
         JSONObject voiceConfig = new JSONObject()
                 .put("prebuiltVoiceConfig", new JSONObject().put("voiceName", voice));
@@ -1264,7 +615,7 @@ public class CloudAiTtsEngine implements h {
                 .put("generationConfig", genConfig);
 
         Map<String, String> headers = new HashMap<>();
-        headers.put("x-goog-api-key", activeApiKey());
+        headers.put("x-goog-api-key", config.apiKey);
         headers.put("Content-Type", "application/json; charset=utf-8");
 
         String jsonStr = new String(
@@ -1356,7 +707,7 @@ public class CloudAiTtsEngine implements h {
                     .put("stream", false);
 
             Map<String, String> headers = new HashMap<>();
-            headers.put("api-key", activeApiKey());
+            headers.put("api-key", config.apiKey);
             headers.put("Content-Type", "application/json; charset=utf-8");
 
             String jsonStr = new String(
@@ -1385,7 +736,7 @@ public class CloudAiTtsEngine implements h {
             if (isCancelled(epoch)) throw new IOException("Cancelled");
             pcmOut.reset();
             HttpURLConnection conn = openConnection("POST", url);
-            conn.setRequestProperty("api-key", activeApiKey());
+            conn.setRequestProperty("api-key", config.apiKey);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             activeConns.add(conn);
             try {
@@ -1396,8 +747,7 @@ public class CloudAiTtsEngine implements h {
                 if (code < 200 || code >= 300) {
                     long retryAfterMs = parseRetryAfterMs(conn, code);
                     IOException err = new IOException("HTTP " + code + ": " + readError(conn));
-                    boolean hasBackup = config.getApiKeyList().size() > 1;
-                boolean retryable = (code == 502 || code == 503 || code == 504 || (code == 429 && !hasBackup));
+                    boolean retryable = (code == 429 || code == 502 || code == 503 || code == 504);
                     if (!retryable || attempt == 2) throw err;
                     lastSseErr = err;
                     sleepQuietly(retryAfterMs > 0 ? retryAfterMs : (attempt == 0 ? 450L : 1100L));
@@ -1480,7 +830,7 @@ public class CloudAiTtsEngine implements h {
         String base = cleanBaseUrl(config.effectiveBaseUrl());
         String url = base.endsWith("/tts") ? base : base + "/tts";
         String voice = resolveVoice(CloudTtsProviderType.FISHAUDIO);
-        float clampedSpeed = Math.max(0.5f, Math.min(2.0f, normalizeHttpSpeed(speed)));
+        float clampedSpeed = Math.max(0.5f, Math.min(2.0f, speed));
 
         JSONObject body = new JSONObject();
         body.put("text", text);
@@ -1491,7 +841,7 @@ public class CloudAiTtsEngine implements h {
         }
 
         Map<String, String> headers = new HashMap<>();
-        headers.put("Authorization", "Bearer " + activeApiKey());
+        headers.put("Authorization", "Bearer " + config.apiKey);
         headers.put("Content-Type", "application/json; charset=utf-8");
         String fishModel = !TextUtils.isEmpty(config.model) ? config.model.trim() : CloudTtsProviderType.FISHAUDIO.defaultModel;
         headers.put("model", fishModel);
@@ -1509,12 +859,9 @@ public class CloudAiTtsEngine implements h {
         String voice = resolveVoice(CloudTtsProviderType.AZURE);
         String[] parts = voice.split("-");
         String locale = parts.length >= 2 ? (parts[0] + "-" + parts[1]) : "zh-CN";
-        float normSpeed = Math.max(0.5f, Math.min(2.0f, normalizeHttpSpeed(speed)));
-        float normPitch = normalizePitchRatio(pitch);
-        int pitchPct = Math.max(-100, Math.min(100, Math.round((normPitch - 1.0f) * 100)));
+        int pitchPct = Math.max(-100, Math.min(100, Math.round((pitch - 1.0f) * 100)));
         String pitchStr = (pitchPct >= 0 ? "+" : "") + pitchPct + "%";
-        String rateStr = String.format(Locale.US, "%.2f", normSpeed);
-        String prosody = "<prosody rate=\"" + rateStr + "\" pitch=\"" + pitchStr + "\" volume=\"0%\">"
+        String prosody = "<prosody rate=\"" + speed + "\" pitch=\"" + pitchStr + "\" volume=\"0%\">"
                 + escapeXml(text) + "</prosody>";
         String inner = !TextUtils.isEmpty(config.style)
                 ? "<mstts:express-as style=\"" + escapeXml(config.style) + "\">" + prosody + "</mstts:express-as>"
@@ -1524,7 +871,7 @@ public class CloudAiTtsEngine implements h {
                 + "<voice name=\"" + escapeXml(voice) + "\">" + inner + "</voice></speak>";
 
         Map<String, String> headers = new HashMap<>();
-        headers.put("Ocp-Apim-Subscription-Key", activeApiKey());
+        headers.put("Ocp-Apim-Subscription-Key", config.apiKey);
         headers.put("X-Microsoft-OutputFormat", "riff-24khz-16bit-mono-pcm");
         headers.put("Content-Type", "application/ssml+xml; charset=utf-8");
         headers.put("User-Agent", "MultiTTS");
@@ -1551,7 +898,7 @@ public class CloudAiTtsEngine implements h {
             }
             JSONObject body = new JSONObject().put("model", model).put("input", input);
             Map<String, String> headers = new HashMap<>();
-            headers.put("Authorization", "Bearer " + activeApiKey());
+            headers.put("Authorization", "Bearer " + config.apiKey);
             headers.put("Content-Type", "application/json; charset=utf-8");
             String respStr = new String(
                     executeBytes("POST", synthUrl, headers, body.toString().getBytes(StandardCharsets.UTF_8)),
@@ -1588,7 +935,7 @@ public class CloudAiTtsEngine implements h {
             pcmOut.reset();
             fallbackUrl = "";
             HttpURLConnection conn = openConnection("POST", url);
-            conn.setRequestProperty("Authorization", "Bearer " + activeApiKey());
+            conn.setRequestProperty("Authorization", "Bearer " + config.apiKey);
             conn.setRequestProperty("X-DashScope-SSE", "enable");
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             activeConns.add(conn);
@@ -1707,7 +1054,7 @@ public class CloudAiTtsEngine implements h {
         headers.put("X-Amz-Date", amzDate);
         headers.put("X-Amz-Content-Sha256", payloadHash);
         headers.put("Content-Type", "application/json; charset=utf-8");
-        headers.put("Authorization", "AWS4-HMAC-SHA256 Credential=" + activeApiKey() + "/" + scope
+        headers.put("Authorization", "AWS4-HMAC-SHA256 Credential=" + config.apiKey + "/" + scope
                 + ", SignedHeaders=" + signedHeaders + ", Signature=" + signature);
 
         byte[] pcm = executeBytes("POST", url, headers, bodyBytes);
@@ -1717,8 +1064,8 @@ public class CloudAiTtsEngine implements h {
     // 8. VolcengineCloudTtsProvider
     private byte[] callVolcengine(float speed, float pitch, String text) throws Exception {
         String url = cleanBaseUrl(config.effectiveBaseUrl());
-        float speedRatio = Math.max(0.2f, Math.min(3.0f, normalizeHttpSpeed(speed)));
-        float pitchRatio = Math.max(0.1f, Math.min(3.0f, normalizePitchRatio(pitch)));
+        float speedRatio = Math.max(0.2f, Math.min(3.0f, speed));
+        float pitchRatio = Math.max(0.1f, Math.min(3.0f, pitch));
         String voice = resolveVoice(CloudTtsProviderType.VOLCENGINE);
         String cluster = TextUtils.isEmpty(config.model) ? "volcano_tts" : config.model.trim();
 
@@ -1733,7 +1080,7 @@ public class CloudAiTtsEngine implements h {
         }
 
         JSONObject body = new JSONObject()
-                .put("app", new JSONObject().put("appid", config.appId).put("token", activeApiKey()).put("cluster", cluster))
+                .put("app", new JSONObject().put("appid", config.appId).put("token", config.apiKey).put("cluster", cluster))
                 .put("user", new JSONObject().put("uid", "multitts"))
                 .put("audio", audio)
                 .put("request", new JSONObject()
@@ -1743,7 +1090,7 @@ public class CloudAiTtsEngine implements h {
                         .put("operation", "query"));
 
         Map<String, String> headers = new HashMap<>();
-        headers.put("Authorization", "Bearer;" + activeApiKey());
+        headers.put("Authorization", "Bearer;" + config.apiKey);
         headers.put("Content-Type", "application/json; charset=utf-8");
 
         String jsonStr = new String(
@@ -1842,9 +1189,6 @@ public class CloudAiTtsEngine implements h {
                 }
                 String errBody = readError(conn);
                 lastErr = new IOException("HTTP " + code + ": " + errBody);
-                if (code == 429 && config.getApiKeyList().size() > 1) {
-                    throw lastErr;
-                }
                 boolean retryable = (code == 429 || code == 502 || code == 503 || code == 504);
                 if (!retryable || attempt == maxAttempts - 1) {
                     throw lastErr;
@@ -1961,74 +1305,101 @@ public class CloudAiTtsEngine implements h {
         } catch (Throwable ignored) {}
     }
 
-    public static final class WavData {
-        public final byte[] pcm;
-        public final int sampleRate;
-        public WavData(byte[] pcm, int sampleRate) {
-            this.pcm = pcm;
-            this.sampleRate = sampleRate;
+    private void deliverAudioChunk(g callback, byte[] wavOrPcm, boolean finishStream, long epoch) {
+        if (isCancelled(epoch)) return;
+        if (callback == null || wavOrPcm == null || wavOrPcm.length == 0) {
+            if (finishStream && !isCancelled(epoch)) finishAudioCallback(callback);
+            return;
         }
-    }
+        byte[] pcm = null;
+        int sampleRate = 24000;
+        int wavChannels = 1;
 
-    public static WavData tryParseWavToPcm16Mono(byte[] wavOrPcm) {
-        if (wavOrPcm == null || wavOrPcm.length < 44) return null;
-        boolean isWav = wavOrPcm[0] == 'R' && wavOrPcm[1] == 'I'
+        boolean isWav = wavOrPcm.length >= 44
+                && wavOrPcm[0] == 'R' && wavOrPcm[1] == 'I'
                 && wavOrPcm[2] == 'F' && wavOrPcm[3] == 'F'
                 && wavOrPcm[8] == 'W' && wavOrPcm[9] == 'A'
                 && wavOrPcm[10] == 'V' && wavOrPcm[11] == 'E';
-        if (!isWav) return null;
-        ByteBuffer bb = ByteBuffer.wrap(wavOrPcm).order(ByteOrder.LITTLE_ENDIAN);
-        int audioFormat = 1;
-        int bitsPerSample = 16;
-        int wavChannels = 1;
-        int parsedCh = bb.getShort(22) & 0xFFFF;
-        if (parsedCh == 1 || parsedCh == 2) wavChannels = parsedCh;
-        int sampleRate = bb.getInt(24);
-        if (sampleRate < 8000 || sampleRate > 96000) sampleRate = 24000;
-        byte[] pcm = null;
-        int pos = 12;
-        while (pos + 8 <= wavOrPcm.length) {
-            int chunkSize = bb.getInt(pos + 4);
-            if (wavOrPcm[pos] == 'd' && wavOrPcm[pos + 1] == 'a'
-                    && wavOrPcm[pos + 2] == 't' && wavOrPcm[pos + 3] == 'a') {
-                int dataStart = pos + 8;
-                int dataEnd = (chunkSize > 0 && dataStart + chunkSize <= wavOrPcm.length)
-                        ? dataStart + chunkSize
-                        : wavOrPcm.length;
-                pcm = Arrays.copyOfRange(wavOrPcm, dataStart, dataEnd);
-                break;
+        if (isWav) {
+            ByteBuffer bb = ByteBuffer.wrap(wavOrPcm).order(ByteOrder.LITTLE_ENDIAN);
+            int parsedCh = bb.getShort(22) & 0xFFFF;
+            if (parsedCh == 1 || parsedCh == 2) {
+                wavChannels = parsedCh;
             }
-            if (chunkSize < 0) break;
-            if (wavOrPcm[pos] == 'f' && wavOrPcm[pos + 1] == 'm'
-                    && wavOrPcm[pos + 2] == 't' && wavOrPcm[pos + 3] == ' '
-                    && pos + 24 <= wavOrPcm.length) {
-                audioFormat = bb.getShort(pos + 8) & 0xFFFF;
-                int ch = bb.getShort(pos + 10) & 0xFFFF;
-                if (ch == 1 || ch == 2) wavChannels = ch;
-                int r = bb.getInt(pos + 12);
-                if (r >= 8000 && r <= 96000) sampleRate = r;
-                bitsPerSample = bb.getShort(pos + 22) & 0xFFFF;
+            int parsedRate = bb.getInt(24);
+            if (parsedRate >= 8000 && parsedRate <= 96000) {
+                sampleRate = parsedRate;
             }
-            pos += 8 + chunkSize + (chunkSize & 1);
-        }
-        if (pcm == null) return new WavData(new byte[0], sampleRate);
-        if (audioFormat == 3 && bitsPerSample == 32 && pcm.length >= 4) {
-            int count = pcm.length / 4;
-            byte[] pcm16 = new byte[count * 2];
-            ByteBuffer inF = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
-            ByteBuffer out16 = ByteBuffer.wrap(pcm16).order(ByteOrder.LITTLE_ENDIAN);
-            for (int i = 0; i < count; i++) {
-                float f = Math.max(-1.0f, Math.min(1.0f, inF.getFloat(i * 4)));
-                out16.putShort((short) Math.round(f * 32767.0f));
+            int pos = 12;
+            while (pos + 8 <= wavOrPcm.length) {
+                int chunkSize = bb.getInt(pos + 4);
+                if (wavOrPcm[pos] == 'd' && wavOrPcm[pos + 1] == 'a'
+                        && wavOrPcm[pos + 2] == 't' && wavOrPcm[pos + 3] == 'a') {
+                    int dataStart = pos + 8;
+                    int dataEnd = (chunkSize > 0 && dataStart + chunkSize <= wavOrPcm.length)
+                            ? dataStart + chunkSize
+                            : wavOrPcm.length;
+                    pcm = Arrays.copyOfRange(wavOrPcm, dataStart, dataEnd);
+                    break;
+                }
+                if (chunkSize < 0) {
+                    break;
+                }
+                pos += 8 + chunkSize + (chunkSize & 1);
             }
-            pcm = pcm16;
-        } else if (audioFormat != 1 && audioFormat != 3) {
-            return new WavData(new byte[0], sampleRate);
+            if (pcm == null) {
+                invokeCallbackError(callback, "WAV 音频缺少 data 块");
+                return;
+            }
+            if (wavChannels == 2 && pcm.length >= 4) {
+                pcm = stereoToMonoPcm16(pcm);
+            }
+        } else {
+            if (context == null) {
+                invokeCallbackError(callback, "缺少上下文，无法解码压缩音频");
+                return;
+            }
+            int[] decodedRate = new int[] { sampleRate };
+            byte[] decodedPcm = decodeCompressedAudioToPcm(context, wavOrPcm, decodedRate);
+            if (decodedPcm == null || decodedPcm.length == 0) {
+                invokeCallbackError(callback, "云端音频解码失败");
+                return;
+            }
+            pcm = decodedPcm;
+            sampleRate = decodedRate[0];
         }
-        if (wavChannels == 2 && pcm.length >= 4) {
-            pcm = stereoToMonoPcm16(pcm);
+
+        if (isCancelled(epoch)) return;
+        int evenLen = pcm.length & ~1;
+        if (evenLen <= 0) {
+            if (finishStream && !isCancelled(epoch)) finishAudioCallback(callback);
+            return;
         }
-        return new WavData(pcm, sampleRate);
+        if (evenLen != pcm.length) {
+            pcm = Arrays.copyOf(pcm, evenLen);
+        }
+
+        int targetRate = resolveTargetSampleRate(callback);
+        if (sampleRate != targetRate && pcm.length >= 4) {
+            pcm = resamplePcm16Mono(pcm, sampleRate, targetRate);
+        }
+        if (speaker != null && speaker.sampleRate != targetRate) {
+            speaker.sampleRate = targetRate;
+        }
+
+        try {
+            if (isCancelled(epoch)) return;
+            Method writeMethod = callback.getClass().getMethod("w", int.class, byte[].class);
+            writeMethod.invoke(callback, pcm.length, pcm);
+            if (finishStream && !isCancelled(epoch)) {
+                Method finishMethod = callback.getClass().getMethod("t");
+                finishMethod.invoke(callback);
+            }
+        } catch (Throwable t) {
+            if (!isCancelled(epoch)) {
+                invokeCallbackError(callback, "Audio delivery failed: " + t.getMessage());
+            }
+        }
     }
 
 
@@ -2056,44 +1427,6 @@ public class CloudAiTtsEngine implements h {
         return 24000;
     }
 
-    static boolean isAllZeroPcm16(byte[] pcm) {
-        if (pcm == null || pcm.length < 2) return true;
-        int samples = pcm.length / 2;
-        double sumSq = 0.0;
-        int loudCount = 0;
-        for (int i = 0; i + 1 < pcm.length; i += 2) {
-            int s = (short) ((pcm[i] & 0xFF) | ((pcm[i + 1] & 0xFF) << 8));
-            int abs = s < 0 ? -s : s;
-            sumSq += (double) s * (double) s;
-            if (abs > 96) {
-                loudCount++;
-            }
-        }
-        double rms = Math.sqrt(sumSq / samples);
-        // Normal speech RMS is 1000-6000+; < 48 (-57 dBFS) or < 0.5% samples above 96 is digital silence
-        return rms < 48.0 || loudCount * 200 < samples;
-    }
-
-    static void applyEdgeFadePcm16Mono(byte[] pcm, int sampleRate, boolean fadeIn, boolean fadeOut) {
-        if ((!fadeIn && !fadeOut) || pcm == null || pcm.length < 64) return;
-        int totalSamples = pcm.length / 2;
-        int fadeSamples = Math.min(totalSamples / 4, Math.max(16, (sampleRate * 4) / 1000));
-        if (fadeSamples <= 1) return;
-        ByteBuffer bb = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
-        for (int i = 0; i < fadeSamples; i++) {
-            float gain = (float) i / (float) fadeSamples;
-            if (fadeIn) {
-                int sIn = bb.getShort(i * 2);
-                bb.putShort(i * 2, (short) Math.round(sIn * gain));
-            }
-            if (fadeOut) {
-                int tailIdx = totalSamples - 1 - i;
-                int sOut = bb.getShort(tailIdx * 2);
-                bb.putShort(tailIdx * 2, (short) Math.round(sOut * gain));
-            }
-        }
-    }
-
     private static byte[] stereoToMonoPcm16(byte[] stereo) {
         int frames = stereo.length / 4;
         byte[] mono = new byte[frames * 2];
@@ -2107,7 +1440,7 @@ public class CloudAiTtsEngine implements h {
         return mono;
     }
 
-    public static byte[] resamplePcm16Mono(byte[] src, int srcRate, int dstRate) {
+    private static byte[] resamplePcm16Mono(byte[] src, int srcRate, int dstRate) {
         if (src == null || src.length < 4 || srcRate <= 0 || dstRate <= 0 || srcRate == dstRate) {
             return src;
         }
@@ -2131,6 +1464,7 @@ public class CloudAiTtsEngine implements h {
         return dst;
     }
 
+
     public static byte[] ensureWavForPreview(Context ctx, byte[] wavOrCompressed) {
         if (wavOrCompressed == null || wavOrCompressed.length == 0) {
             return wavOrCompressed;
@@ -2153,7 +1487,7 @@ public class CloudAiTtsEngine implements h {
 
     private static final Object DECODER_LOCK = new Object();
 
-    public static byte[] decodeCompressedAudioToPcm(Context ctx, byte[] encoded, int[] outSampleRate) {
+    private static byte[] decodeCompressedAudioToPcm(Context ctx, byte[] encoded, int[] outSampleRate) {
         synchronized (DECODER_LOCK) {
             return decodeCompressedAudioToPcmLocked(ctx, encoded, outSampleRate);
         }
@@ -2276,4 +1610,3 @@ public class CloudAiTtsEngine implements h {
         }
     }
 }
-
