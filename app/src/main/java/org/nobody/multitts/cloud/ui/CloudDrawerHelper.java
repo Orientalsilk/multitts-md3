@@ -12,21 +12,18 @@ import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Toast;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.nobody.multitts.cloud.AudioPostProcessCallback;
 import org.nobody.multitts.cloud.PolyphonicDictHelper;
 
 /**
  * 主界面侧边抽屉增强与统一拦截器 + 日志页浅色图标修复：
- * 1. 克制新增 3 个高频入口并就近归组：
- *    - 「AI 多音字纠错」紧邻「替换规则」
- *    - 「智能人物分析」紧邻「声音の池」
- *    - 「听书音质增强」紧邻「查看日志」
- * 2. 拦截「使用帮助」跳转至新版 MD3 CloudHelpActivity。
- * 3. 拦截「更新频道」跳转至 https://t.me/multitts_updates。
- * 4. 全局监听 LogsActivity 浅色模式顶栏图标着深色，解决白色图标看不清问题。
+ * - 将「AI 多音字纠错」「智能人物分析」「听书音质增强」放入主工具分组（引擎管理下方、使用帮助上方）。
+ * - 使用 MenuItem.setOnMenuItemClickListener 绑定新增与覆盖项，不替换 NavigationView 原始监听器。
+ * - 拦截「使用帮助」跳转至新版 MD3 CloudHelpActivity；「更新频道」跳转至 https://t.me/multitts_updates。
  */
 public final class CloudDrawerHelper {
 
@@ -38,7 +35,7 @@ public final class CloudDrawerHelper {
 
     private CloudDrawerHelper() {}
 
-    public static void setupDrawer(final Activity activity, final Object navView, final Object originalListener) {
+    public static void setupDrawer(final Activity activity, final Object navView) {
         if (activity == null || navView == null) return;
         hookLifecycleOnce(activity);
 
@@ -46,71 +43,128 @@ public final class CloudDrawerHelper {
             Method getMenu = navView.getClass().getMethod("getMenu");
             Menu menu = (Menu) getMenu.invoke(navView);
             if (menu != null) {
-                injectDrawerItems(activity, menu);
-            }
-        } catch (Throwable ignored) {}
-
-        try {
-            Class<?> listenerCls = null;
-            Method setListenerMethod = null;
-            for (Method m : navView.getClass().getMethods()) {
-                if ("setNavigationItemSelectedListener".equals(m.getName()) && m.getParameterTypes().length == 1) {
-                    setListenerMethod = m;
-                    listenerCls = m.getParameterTypes()[0];
-                    break;
-                }
-            }
-            if (setListenerMethod != null && listenerCls != null) {
-                Object proxy = Proxy.newProxyInstance(
-                        listenerCls.getClassLoader(),
-                        new Class<?>[] { listenerCls },
-                        (p, method, args) -> {
-                            if (args != null && args.length == 1 && args[0] instanceof MenuItem) {
-                                MenuItem item = (MenuItem) args[0];
-                                if (handleCustomItem(activity, navView, item)) {
-                                    return Boolean.TRUE;
-                                }
-                            }
-                            if (originalListener != null) {
-                                return method.invoke(originalListener, args);
-                            }
-                            return Boolean.FALSE;
-                        });
-                setListenerMethod.invoke(navView, proxy);
+                injectAndBindDrawerItems(activity, navView, menu);
             }
         } catch (Throwable ignored) {}
     }
 
-    private static void injectDrawerItems(Activity activity, Menu menu) {
-        if (menu.findItem(ID_POLYPHONIC) != null) return;
-
-        int replaceGroup = 0, replaceOrder = 0;
-        int poolGroup = 0, poolOrder = 0;
-        int logGroup = 0, logOrder = 0;
+    private static void injectAndBindDrawerItems(final Activity activity, final Object navView, Menu menu) {
+        int toolsGroup = 0;
+        int insertAnchorIdx = -1;
 
         for (int i = 0; i < menu.size(); i++) {
             MenuItem mi = menu.getItem(i);
             String t = mi.getTitle() != null ? mi.getTitle().toString() : "";
-            if (t.contains("替换规则")) {
-                replaceGroup = mi.getGroupId();
-                replaceOrder = mi.getOrder();
-            } else if (t.contains("声音") && t.contains("池")) {
-                poolGroup = mi.getGroupId();
-                poolOrder = mi.getOrder();
-            } else if (t.contains("查看日志") || t.contains("使用帮助")) {
-                logGroup = mi.getGroupId();
-                logOrder = mi.getOrder();
+            if (t.contains("引擎管理") || t.contains("替换规则")) {
+                toolsGroup = mi.getGroupId();
+            }
+            if (insertAnchorIdx < 0 && t.contains("使用帮助")) {
+                insertAnchorIdx = i;
+            }
+
+            if (t.contains("使用帮助")) {
+                mi.setOnMenuItemClickListener(item -> {
+                    closeDrawers(navView);
+                    CloudHelpActivity.show(activity);
+                    return true;
+                });
+            } else if (t.contains("更新频道")) {
+                mi.setOnMenuItemClickListener(item -> {
+                    closeDrawers(navView);
+                    try {
+                        activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(UPDATE_CHANNEL_URL)));
+                    } catch (Throwable err) {
+                        Toast.makeText(activity, "无法打开链接: " + UPDATE_CHANNEL_URL, Toast.LENGTH_SHORT).show();
+                    }
+                    return true;
+                });
             }
         }
 
-        MenuItem mPoly = menu.add(replaceGroup, ID_POLYPHONIC, replaceOrder + 1, "AI 多音字纠错");
-        setDrawableByName(activity, mPoly, "ic_text_analyze");
+        MenuItem mPoly = menu.findItem(ID_POLYPHONIC);
+        if (mPoly == null) {
+            mPoly = menu.add(toolsGroup, ID_POLYPHONIC, 0, "AI 多音字纠错");
+            setDrawableByName(activity, mPoly, "ic_text_analyze");
+            mPoly.setOnMenuItemClickListener(item -> {
+                closeDrawers(navView);
+                PolyphonicDictHelper.showDialog(activity);
+                return true;
+            });
+        }
 
-        MenuItem mRole = menu.add(poolGroup, ID_ROLE_ANALYZER, poolOrder + 1, "智能人物分析");
-        setDrawableByName(activity, mRole, "ic_person");
+        MenuItem mRole = menu.findItem(ID_ROLE_ANALYZER);
+        if (mRole == null) {
+            mRole = menu.add(toolsGroup, ID_ROLE_ANALYZER, 0, "智能人物分析");
+            setDrawableByName(activity, mRole, "ic_person");
+            mRole.setOnMenuItemClickListener(item -> {
+                closeDrawers(navView);
+                activity.startActivity(new Intent(activity, AiRoleAnalyzerActivity.class));
+                return true;
+            });
+        }
 
-        MenuItem mAudio = menu.add(logGroup, ID_AUDIO_ENHANCE, logOrder + 1, "听书音质增强");
-        setDrawableByName(activity, mAudio, "ic_volume_1");
+        MenuItem mAudio = menu.findItem(ID_AUDIO_ENHANCE);
+        if (mAudio == null) {
+            mAudio = menu.add(toolsGroup, ID_AUDIO_ENHANCE, 0, "听书音质增强");
+            setDrawableByName(activity, mAudio, "ic_volume_1");
+            mAudio.setOnMenuItemClickListener(item -> {
+                closeDrawers(navView);
+                AudioPostProcessCallback.showSettingsDialog(activity);
+                return true;
+            });
+        }
+
+        if (insertAnchorIdx >= 0) {
+            moveItemsBeforeAnchor(menu, insertAnchorIdx, mPoly, mRole, mAudio);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void moveItemsBeforeAnchor(Menu menu, int anchorIdx, MenuItem... targets) {
+        try {
+            ArrayList<MenuItem> itemsList = null;
+            for (Class<?> c = menu.getClass(); c != null && itemsList == null; c = c.getSuperclass()) {
+                for (Field f : c.getDeclaredFields()) {
+                    if (ArrayList.class.isAssignableFrom(f.getType())) {
+                        f.setAccessible(true);
+                        Object val = f.get(menu);
+                        if (val instanceof ArrayList) {
+                            ArrayList<?> list = (ArrayList<?>) val;
+                            if (list.size() == menu.size() && !list.isEmpty() && list.get(0) instanceof MenuItem) {
+                                itemsList = (ArrayList<MenuItem>) list;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (itemsList == null || anchorIdx < 0 || anchorIdx >= itemsList.size()) return;
+            MenuItem anchorItem = itemsList.get(anchorIdx);
+            for (MenuItem t : targets) {
+                if (t != null) itemsList.remove(t);
+            }
+            int pos = itemsList.indexOf(anchorItem);
+            if (pos < 0) pos = anchorIdx;
+            for (int i = 0; i < targets.length; i++) {
+                if (targets[i] != null) {
+                    itemsList.add(pos + i, targets[i]);
+                }
+            }
+            for (Class<?> c = menu.getClass(); c != null; c = c.getSuperclass()) {
+                try {
+                    Method m = c.getDeclaredMethod("p", boolean.class);
+                    m.setAccessible(true);
+                    m.invoke(menu, true);
+                    return;
+                } catch (Throwable ignored) {}
+                try {
+                    Method m = c.getDeclaredMethod("onItemsChanged", boolean.class);
+                    m.setAccessible(true);
+                    m.invoke(menu, true);
+                    return;
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
     }
 
     private static void setDrawableByName(Activity activity, MenuItem item, String name) {
@@ -118,42 +172,6 @@ public final class CloudDrawerHelper {
             int resId = activity.getResources().getIdentifier(name, "drawable", activity.getPackageName());
             if (resId != 0) item.setIcon(resId);
         } catch (Throwable ignored) {}
-    }
-
-    private static boolean handleCustomItem(Activity activity, Object navView, MenuItem item) {
-        int id = item.getItemId();
-        String title = item.getTitle() != null ? item.getTitle().toString() : "";
-        if (id == ID_POLYPHONIC) {
-            closeDrawers(navView);
-            PolyphonicDictHelper.showDialog(activity);
-            return true;
-        }
-        if (id == ID_ROLE_ANALYZER) {
-            closeDrawers(navView);
-            activity.startActivity(new Intent(activity, AiRoleAnalyzerActivity.class));
-            return true;
-        }
-        if (id == ID_AUDIO_ENHANCE) {
-            closeDrawers(navView);
-            AudioPostProcessCallback.showSettingsDialog(activity);
-            return true;
-        }
-        if (title.contains("使用帮助")) {
-            closeDrawers(navView);
-            CloudHelpActivity.show(activity);
-            return true;
-        }
-        if (title.contains("更新频道")) {
-            closeDrawers(navView);
-            try {
-                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(UPDATE_CHANNEL_URL));
-                activity.startActivity(i);
-            } catch (Throwable t) {
-                Toast.makeText(activity, "无法打开链接: " + UPDATE_CHANNEL_URL, Toast.LENGTH_SHORT).show();
-            }
-            return true;
-        }
-        return false;
     }
 
     private static void closeDrawers(Object navView) {
@@ -178,7 +196,7 @@ public final class CloudDrawerHelper {
                 if (a != null && a.getClass().getSimpleName().contains("LogsActivity")) {
                     View root = a.getWindow() != null ? a.getWindow().getDecorView() : null;
                     if (root != null) {
-                        root.post(() -> tintToolbarIcons(a, root, CloudThemeHelper.onTopBar(a)));
+                        root.post(() -> tintToolbarIcons(root, CloudThemeHelper.onTopBar(a)));
                     }
                 }
             }
@@ -189,7 +207,7 @@ public final class CloudDrawerHelper {
         });
     }
 
-    private static void tintToolbarIcons(Activity act, View v, int color) {
+    private static void tintToolbarIcons(View v, int color) {
         if (v instanceof androidx.appcompat.widget.Toolbar) {
             androidx.appcompat.widget.Toolbar tb = (androidx.appcompat.widget.Toolbar) v;
             tintDrawable(tb.getNavigationIcon(), color);
@@ -206,7 +224,7 @@ public final class CloudDrawerHelper {
         if (v instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) v;
             for (int i = 0; i < vg.getChildCount(); i++) {
-                tintToolbarIcons(act, vg.getChildAt(i), color);
+                tintToolbarIcons(vg.getChildAt(i), color);
             }
         }
     }
