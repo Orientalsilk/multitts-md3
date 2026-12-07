@@ -32,6 +32,7 @@ public final class DialogueContextTracker {
     private static String sSpeakerA = null;
     private static String sSpeakerB = null;
     private static String sLastDialogueSpeaker = null;
+    private static String sLastNarrationText = null;
     private static long sLastTimeMs = 0L;
     private static final List<String> RECENT_SPEAKERS = new ArrayList<>();
 
@@ -41,6 +42,7 @@ public final class DialogueContextTracker {
         sSpeakerA = null;
         sSpeakerB = null;
         sLastDialogueSpeaker = null;
+        sLastNarrationText = null;
         sLastTimeMs = 0L;
         RECENT_SPEAKERS.clear();
     }
@@ -194,12 +196,18 @@ public final class DialogueContextTracker {
                         reset();
                         sLastTimeMs = now;
                     }
+                    if (!trimmed.isEmpty()) {
+                        sLastNarrationText = trimmed;
+                    }
                     continue;
                 }
 
                 String prevText = getSegText(segments, i - 1);
+                if (TextUtils.isEmpty(prevText) && i == 0 && !TextUtils.isEmpty(sLastNarrationText)) {
+                    prevText = sLastNarrationText;
+                }
                 String nextText = getSegText(segments, i + 1);
-                boolean prevWasNarration = i > 0 && isSegNarration(segments, i - 1);
+                boolean prevWasNarration = (i == 0 && !TextUtils.isEmpty(sLastNarrationText)) || (i > 0 && isSegNarration(segments, i - 1));
 
                 if (filterEmphasis && isLikelyEmphasisQuote(segText, prevText, nextText, prevWasNarration)) {
                     fB.setBoolean(seg, true);
@@ -212,28 +220,38 @@ public final class DialogueContextTracker {
                 boolean ignoreExplicit = fC.getBoolean(seg);
                 String explicitSpk = (String) fE.get(seg);
 
+                if (isInnerThoughtCue(prevText) && TextUtils.isEmpty(explicitSpk)) {
+                    fB.setBoolean(seg, true);
+                    fC.setBoolean(seg, true);
+                    fE.set(seg, null);
+                    continue;
+                }
+
+                // 优先从前文“XXX说道：”提取说话人并反查分配表（覆盖通用随机池）
+                String prevCandidate = extractSpeakerNameFromPrev(prevText);
+                String mappedVoice = resolveMappedVoiceForRole(prevCandidate);
+                if (!TextUtils.isEmpty(mappedVoice)) {
+                    fE.set(seg, mappedVoice);
+                    fC.setBoolean(seg, false);
+                    recordActiveSpeaker(mappedVoice);
+                    continue;
+                }
+
                 if (!ignoreExplicit && !TextUtils.isEmpty(explicitSpk)) {
-                    recordActiveSpeaker(explicitSpk);
-                } else if (TextUtils.isEmpty(explicitSpk)) {
-                    if (isInnerThoughtCue(prevText)) {
-                        fB.setBoolean(seg, true);
-                        fC.setBoolean(seg, true);
-                        fE.set(seg, null);
-                        continue;
-                    }
-                    String prevCandidate = extractSpeakerNameFromPrev(prevText);
-                    String mappedVoice = resolveMappedVoiceForRole(prevCandidate);
-                    if (!TextUtils.isEmpty(mappedVoice)) {
-                        fE.set(seg, mappedVoice);
+                    String directMapped = resolveMappedVoiceForRole(explicitSpk);
+                    if (!TextUtils.isEmpty(directMapped)) {
+                        fE.set(seg, directMapped);
                         fC.setBoolean(seg, false);
-                        recordActiveSpeaker(mappedVoice);
-                    } else if (!PREV_SPEECH_CUE.matcher(prevText).matches()) {
-                        String inferred = inferNextSpeaker();
-                        if (!TextUtils.isEmpty(inferred)) {
-                            fE.set(seg, inferred);
-                            fC.setBoolean(seg, false);
-                            sLastDialogueSpeaker = inferred;
-                        }
+                        recordActiveSpeaker(directMapped);
+                    } else {
+                        recordActiveSpeaker(explicitSpk);
+                    }
+                } else if (TextUtils.isEmpty(explicitSpk) && !PREV_SPEECH_CUE.matcher(prevText).matches()) {
+                    String inferred = inferNextSpeaker();
+                    if (!TextUtils.isEmpty(inferred)) {
+                        fE.set(seg, inferred);
+                        fC.setBoolean(seg, false);
+                        sLastDialogueSpeaker = inferred;
                     }
                 }
             } catch (Throwable ignored) {}

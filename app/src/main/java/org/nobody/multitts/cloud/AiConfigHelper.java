@@ -368,6 +368,66 @@ public final class AiConfigHelper {
         return "";
     }
 
+
+    public static final class SwitchProfile {
+        public final String label;
+        public final String baseUrl;
+        public final String model;
+        public final String apiKeysRaw;
+        public final String refEngineCode;
+        SwitchProfile(String label, String baseUrl, String model, String apiKeysRaw, String refEngineCode) {
+            this.label = label;
+            this.baseUrl = baseUrl;
+            this.model = model;
+            this.apiKeysRaw = apiKeysRaw;
+            this.refEngineCode = refEngineCode;
+        }
+    }
+
+    public static List<SwitchProfile> getSwitchableProfiles(Context ctx) {
+        List<SwitchProfile> out = new ArrayList<>();
+        if (ctx == null) return out;
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        java.util.Set<String> seenKeys = new java.util.LinkedHashSet<>();
+
+        String[][] presets = {
+                {"智谱 AI (glm-4.7-flash)", "https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash"},
+                {"Google Gemini (gemini-3.5-flash-lite)", "https://generativelanguage.googleapis.com/v1beta", "gemini-3.5-flash-lite"},
+                {"DeepSeek (deepseek-chat)", "https://api.deepseek.com/v1", "deepseek-chat"},
+                {"通义千问 (qwen-turbo)", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-turbo"},
+                {"硅基流动 (Qwen2.5-7B)", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct"}
+        };
+        for (String[] p : presets) {
+            String bucket = hostBucket(p[1]);
+            String savedKey = sp.getString(KEY_BUCKET_PREFIX + bucket, "");
+            if (!TextUtils.isEmpty(savedKey)) {
+                out.add(new SwitchProfile(p[0] + " · 已存独立 Key", p[1], p[2], savedKey, ""));
+                seenKeys.add(bucket);
+            }
+        }
+        for (DetectedCloudLlm d : detectCloudLlmEngines()) {
+            String tag = d.baseUrl + "|" + d.engineCode;
+            if (!seenKeys.contains(tag)) {
+                out.add(new SwitchProfile("引用云端: " + d.label + " [" + d.model + "]", d.baseUrl, d.model, TextUtils.join("\n", d.apiKeys), d.engineCode));
+                seenKeys.add(tag);
+            }
+        }
+        return out;
+    }
+
+    public static void applySwitchProfile(Context ctx, SwitchProfile p) {
+        if (ctx == null || p == null) return;
+        if (!TextUtils.isEmpty(p.refEngineCode)) {
+            for (DetectedCloudLlm d : detectCloudLlmEngines()) {
+                if (p.refEngineCode.equals(d.engineCode)) {
+                    setReferencedEngine(ctx, d);
+                    return;
+                }
+            }
+        }
+        save(ctx, p.baseUrl, p.apiKeysRaw, p.model);
+    }
+
     public static void showConfigDialog(final Activity activity, final Runnable onSaved) {
         if (activity == null || activity.isFinishing()) return;
 

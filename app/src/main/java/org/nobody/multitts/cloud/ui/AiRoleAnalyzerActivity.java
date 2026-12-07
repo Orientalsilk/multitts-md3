@@ -186,8 +186,14 @@ public class AiRoleAnalyzerActivity extends Activity {
 
         // Card 2: Strategy & Run
         LinearLayout actionCard = makeCard();
+        LinearLayout h2Row = new LinearLayout(this);
+        h2Row.setOrientation(LinearLayout.HORIZONTAL);
+        h2Row.setGravity(Gravity.CENTER_VERTICAL);
         TextView h2 = makeSectionTitle("2. 声音池分配策略与分析");
-        actionCard.addView(h2);
+        h2Row.addView(h2, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView switchAiBtn = makePillBtn("切换 AI 模型", v -> showQuickAiSwitcher());
+        h2Row.addView(switchAiBtn);
+        actionCard.addView(h2Row);
 
         spStrategy = new Spinner(this);
         String[] strategies = {
@@ -262,12 +268,34 @@ public class AiRoleAnalyzerActivity extends Activity {
 
     private void reloadPoolAndRoles() {
         loadVoicePoolFromDb();
-        loadExistingRolesFromDb();
+        org.nobody.multitts.cloud.DialogueContextTracker.invalidateVoicePairCache();
+                    loadExistingRolesFromDb();
         if (!analyzedRoles.isEmpty()) {
             assignVoicesFromPool(analyzedRoles);
             renderRoles();
         }
         refreshStatus();
+    }
+
+    private void showQuickAiSwitcher() {
+        final java.util.List<AiConfigHelper.SwitchProfile> profiles = AiConfigHelper.getSwitchableProfiles(this);
+        String[] items = new String[profiles.size() + 1];
+        for (int i = 0; i < profiles.size(); i++) {
+            items[i] = profiles.get(i).label;
+        }
+        items[profiles.size()] = "打开完整 AI 服务配置...";
+        new AlertDialog.Builder(this)
+                .setTitle("快速切换分析用 AI 模型")
+                .setItems(items, (d, idx) -> {
+                    if (idx < profiles.size()) {
+                        AiConfigHelper.applySwitchProfile(this, profiles.get(idx));
+                        refreshStatus();
+                        Toast.makeText(this, "已切换: " + profiles.get(idx).label, Toast.LENGTH_SHORT).show();
+                    } else {
+                        AiConfigHelper.showConfigDialog(this, this::refreshStatus);
+                    }
+                })
+                .show();
     }
 
     private void refreshStatus() {

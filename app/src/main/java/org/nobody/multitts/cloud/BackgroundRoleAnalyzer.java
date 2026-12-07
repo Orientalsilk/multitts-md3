@@ -177,6 +177,7 @@ public final class BackgroundRoleAnalyzer {
                     }
                 }
             }
+            DialogueContextTracker.invalidateVoicePairCache();
         } catch (Throwable ignored) {}
     }
 
