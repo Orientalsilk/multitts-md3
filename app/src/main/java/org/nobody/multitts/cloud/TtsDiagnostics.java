@@ -1,0 +1,243 @@
+package org.nobody.multitts.cloud;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.view.ViewGroup;
+import android.widget.Button;
+import org.nobody.multitts.cloud.ui.CloudThemeHelper;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.graphics.Typeface;
+import android.text.TextUtils;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * 实时 TTS 合成与角色分配诊断日志（内存环形缓冲，零磁盘开销）：
+ * 方便排查外部阅读器（如 Legado）传入的原文、命中角色、实际音色、降级兜底与合成耗时。
+ */
+public final class TtsDiagnostics {
+
+    private static final int MAX_ENTRIES = 50;
+    private static final ArrayDeque<Entry> ENTRIES = new ArrayDeque<>(MAX_ENTRIES);
+
+    public static final class Entry {
+        public final long timeMs;
+        public final String mode;
+        public final String textPreview;
+        public final String roleAndSpeaker;
+        public final String enginePath;
+        public final long latencyMs;
+        public final boolean ok;
+        public final String note;
+
+        Entry(long timeMs, String mode, String textPreview, String roleAndSpeaker,
+              String enginePath, long latencyMs, boolean ok, String note) {
+            this.timeMs = timeMs;
+            this.mode = mode;
+            this.textPreview = textPreview;
+            this.roleAndSpeaker = roleAndSpeaker;
+            this.enginePath = enginePath;
+            this.latencyMs = latencyMs;
+            this.ok = ok;
+            this.note = note;
+        }
+    }
+
+    private TtsDiagnostics() {}
+
+    public static void record(String mode, String text, String roleAndSpeaker,
+                              String enginePath, long latencyMs, boolean ok, String note) {
+        String preview = text == null ? "" : text.replace('\n', ' ').replace('\r', ' ').trim();
+        if (preview.length() > 38) {
+            preview = preview.substring(0, 38) + "…";
+        }
+        Entry e = new Entry(
+                System.currentTimeMillis(),
+                (mode == null || mode.isEmpty()) ? "单音色" : mode,
+                preview,
+                (roleAndSpeaker == null || roleAndSpeaker.isEmpty()) ? "-" : roleAndSpeaker,
+                (enginePath == null || enginePath.isEmpty()) ? "-" : enginePath,
+                Math.max(0L, latencyMs),
+                ok,
+                note != null ? note : ""
+        );
+        synchronized (ENTRIES) {
+            if (ENTRIES.size() >= MAX_ENTRIES) {
+                ENTRIES.removeFirst();
+            }
+            ENTRIES.addLast(e);
+        }
+    }
+
+    public static void clear() {
+        synchronized (ENTRIES) {
+            ENTRIES.clear();
+        }
+    }
+
+    public static int size() {
+        synchronized (ENTRIES) {
+            return ENTRIES.size();
+        }
+    }
+
+    public static String buildReport() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("【引擎健康与熔断】\n");
+        sb.append(EngineHealthMonitor.buildSummaryReport()).append("\n\n");
+        sb.append("【跨句对话记忆状态】\n");
+        sb.append(DialogueContextTracker.getTrackerSummary()).append("\n\n");
+
+        List<Entry> copy;
+        synchronized (ENTRIES) {
+            copy = new ArrayList<>(ENTRIES);
+        }
+        sb.append("【最近合成记录（共 ").append(copy.size()).append(" 条，最新在前）】\n");
+        if (copy.isEmpty()) {
+            sb.append("暂无记录，开始在阅读器中听书或点击试听后将自动采集。");
+            return sb.toString();
+        }
+        SimpleDateFormat sdf = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
+        for (int i = copy.size() - 1; i >= 0; i--) {
+            Entry e = copy.get(i);
+            sb.append("[").append(sdf.format(new Date(e.timeMs))).append("] ")
+                    .append(e.ok ? "OK" : "ERR").append(" · ")
+                    .append(e.latencyMs).append("ms · ")
+                    .append(e.mode).append("\n")
+                    .append("  角色/音色: ").append(e.roleAndSpeaker)
+                    .append(" | 引擎: ").append(e.enginePath).append("\n")
+                    .append("  原文: ").append(e.textPreview);
+            if ((e.note != null && !e.note.isEmpty())) {
+                sb.append("\n  备注: ").append(e.note);
+            }
+            sb.append("\n");
+        }
+        return sb.toString().trim();
+    }
+
+    private static String buildRecentEntriesText() {
+        List<Entry> copy;
+        synchronized (ENTRIES) {
+            copy = new ArrayList<>(ENTRIES);
+        }
+        if (copy.isEmpty()) {
+            return "暂无记录，开始在阅读器中听书或点击试听后将自动采集。";
+        }
+        StringBuilder sb = new StringBuilder();
+        SimpleDateFormat sdf = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
+        for (int i = copy.size() - 1; i >= 0; i--) {
+            Entry e = copy.get(i);
+            sb.append("[").append(sdf.format(new Date(e.timeMs))).append("] ")
+                    .append(e.ok ? "OK" : "ERR").append(" · ")
+                    .append(e.latencyMs).append("ms · ")
+                    .append(e.mode).append("\n")
+                    .append("  角色/音色: ").append(e.roleAndSpeaker)
+                    .append(" | 引擎: ").append(e.enginePath).append("\n")
+                    .append("  原文: ").append(e.textPreview);
+            if (e.note != null && !e.note.isEmpty()) {
+                sb.append("\n  备注: ").append(e.note);
+            }
+            sb.append("\n");
+        }
+        return sb.toString().trim();
+    }
+
+    public static void showDialog(final Activity activity) {
+        if (activity == null || activity.isFinishing()) return;
+
+        Button btnRefresh = CloudThemeHelper.createPillButton(activity, "刷新", false);
+        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "实时合成诊断与日志", btnRefresh);
+
+        ScrollView outerScroll = new ScrollView(activity);
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        outerScroll.addView(body);
+        outer.addView(outerScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        // 卡片 1：引擎健康与对话记忆总览
+        LinearLayout metaCard = CloudThemeHelper.createCard(activity);
+        metaCard.addView(CloudThemeHelper.createSectionTitle(activity, "引擎健康与对话记忆"));
+        final TextView tvMeta = new TextView(activity);
+        tvMeta.setTextSize(12.5f);
+        tvMeta.setTextColor(CloudThemeHelper.textPrimary(activity));
+        tvMeta.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        metaCard.addView(tvMeta);
+        body.addView(metaCard);
+
+        // 卡片 2：最近 50 条合成流水
+        LinearLayout logCard = CloudThemeHelper.createCard(activity);
+        final TextView tvLogTitle = CloudThemeHelper.createSectionTitle(activity, "最近合成流水");
+        logCard.addView(tvLogTitle);
+
+        ScrollView scroll = new ScrollView(activity);
+        final TextView tvLog = new TextView(activity);
+        tvLog.setTextSize(11.5f);
+        tvLog.setTypeface(Typeface.MONOSPACE);
+        tvLog.setTextColor(CloudThemeHelper.textPrimary(activity));
+        tvLog.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        scroll.addView(tvLog);
+        int maxH = Math.round(activity.getResources().getDisplayMetrics().heightPixels * 0.38f);
+        logCard.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+        body.addView(logCard);
+
+        final Runnable refreshUi = () -> {
+            tvMeta.setText(EngineHealthMonitor.buildSummaryReport()
+                    + "\n\n" + DialogueContextTracker.getTrackerSummary());
+            tvLogTitle.setText("最近合成流水（共 " + size() + " 条，最新在前）");
+            tvLog.setText(buildRecentEntriesText());
+        };
+        refreshUi.run();
+
+        LinearLayout btnRow = new LinearLayout(activity);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button btnReset = CloudThemeHelper.createPillButton(activity, "重置日志", false);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rLp.rightMargin = CloudThemeHelper.dp(activity, 6);
+        btnRow.addView(btnReset, rLp);
+
+        Button btnClose = CloudThemeHelper.createPillButton(activity, "关闭", false);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cLp.rightMargin = CloudThemeHelper.dp(activity, 6);
+        btnRow.addView(btnClose, cLp);
+
+        Button btnCopy = CloudThemeHelper.createPillButton(activity, "复制报告", true);
+        btnRow.addView(btnCopy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
+        outer.addView(btnRow);
+
+        final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
+        btnRefresh.setOnClickListener(v -> {
+            refreshUi.run();
+            Toast.makeText(activity, "已刷新最新状态", Toast.LENGTH_SHORT).show();
+        });
+        btnReset.setOnClickListener(v -> {
+            DialogueContextTracker.reset();
+            clear();
+            refreshUi.run();
+            Toast.makeText(activity, "已重置跨句对话记忆并清空日志", Toast.LENGTH_SHORT).show();
+        });
+        btnCopy.setOnClickListener(v -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("MultiTTS_Diagnostics", buildReport()));
+                    Toast.makeText(activity, "已复制最新诊断报告到剪贴板", Toast.LENGTH_SHORT).show();
+                }
+            } catch (Throwable ignored) {}
+        });
+        btnClose.setOnClickListener(v -> dialog.dismiss());
+        dialog.show();
+    }
+}

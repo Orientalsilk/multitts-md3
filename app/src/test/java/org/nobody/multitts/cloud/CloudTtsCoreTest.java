@@ -159,4 +159,53 @@ public class CloudTtsCoreTest {
         assertFalse(AppUpdateChecker.isRemotePatchNewer("v54", 58));
         assertFalse(AppUpdateChecker.isRemotePatchNewer("MultiTTS-v1.8.4-V1.9", 58));
     }
+
+    @Test
+    public void testDialogueTrackerCuesAndChapterReset() {
+        assertTrue(DialogueContextTracker.isChapterBreak("第一百二十章 决战"));
+        assertTrue(DialogueContextTracker.isChapterBreak("***"));
+        assertFalse(DialogueContextTracker.isChapterBreak("萧炎冷笑一声，挥手向前斩去。"));
+
+        assertTrue(DialogueContextTracker.isInnerThoughtCue("他心中暗道："));
+        assertTrue(DialogueContextTracker.isInnerThoughtCue("林动心想，"));
+        assertFalse(DialogueContextTracker.isInnerThoughtCue("林动说道："));
+
+        assertEquals("萧炎", DialogueContextTracker.extractSpeakerNameFromPrev("萧炎冷笑说道："));
+        assertEquals("青檀", DialogueContextTracker.extractSpeakerNameFromPrev("青檀轻声问道，"));
+    }
+
+    @Test
+    public void testTtsDiagnosticsRingBuffer() {
+        TtsDiagnostics.clear();
+        for (int i = 0; i < 60; i++) {
+            TtsDiagnostics.record("单音色", "测试文本 " + i, "旁白 → 晓晓", "EdgeV2", 120L, true, "");
+        }
+        assertEquals(50, TtsDiagnostics.size());
+        String report = TtsDiagnostics.buildReport();
+        assertTrue(report.contains("测试文本 59"));
+        assertFalse(report.contains("测试文本 0\n"));
+    }
+
+    @Test
+    public void testZhipuProviderTypeAndConfig() {
+        assertEquals(CloudTtsProviderType.ZHIPU, CloudTtsProviderType.fromEngineType("cloud_zhipu"));
+        assertEquals("https://open.bigmodel.cn/api/paas/v4", CloudTtsProviderType.ZHIPU.defaultBaseUrl);
+        assertEquals("glm-tts", CloudTtsProviderType.ZHIPU.defaultModel);
+        assertEquals("tongtong", CloudTtsProviderType.ZHIPU.defaultVoice);
+    }
+
+    @Test
+    public void testContextProsodyAnalyzer() {
+        ContextProsodyAnalyzer.EmotionProfile tense = ContextProsodyAnalyzer.analyze("快跑，来不及了！", "他怒吼一声：", false);
+        assertEquals("紧张", tense.label);
+        assertTrue(tense.speedDelta > 0);
+
+        ContextProsodyAnalyzer.EmotionProfile whisper = ContextProsodyAnalyzer.analyze("千万别出声。", "她压低声音轻声道：", false);
+        assertEquals("轻声", whisper.label);
+        assertTrue(whisper.speedDelta < 0);
+
+        ContextProsodyAnalyzer.EmotionProfile sad = ContextProsodyAnalyzer.analyze("一切都结束了……", "他叹了口气：", false);
+        assertEquals("悲伤", sad.label);
+        assertTrue(sad.speedDelta < 0);
+    }
 }

@@ -2,6 +2,9 @@ package org.nobody.multitts.cloud;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
+import android.view.ViewGroup;
+import org.nobody.multitts.cloud.ui.CloudThemeHelper;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.text.TextUtils;
@@ -80,6 +83,8 @@ public final class AiConfigHelper {
                     out.add(new DetectedCloudLlm(code, name + " (Gemini·" + keys.size() + " Key)", "https://generativelanguage.googleapis.com/v1beta/openai", keys, "gemini-3.5-flash-lite"));
                 } else if (cfg.providerType == CloudTtsProviderType.MIMO) {
                     out.add(new DetectedCloudLlm(code, name + " (MiMo·" + keys.size() + " Key)", "https://api.xiaomimimo.com/v1", keys, "mimo-v2-flash"));
+                } else if (cfg.providerType == CloudTtsProviderType.ZHIPU) {
+                    out.add(new DetectedCloudLlm(code, name + " (智谱·" + keys.size() + " Key)", "https://open.bigmodel.cn/api/paas/v4", keys, "glm-4.7-flash"));
                 } else if (cfg.providerType == CloudTtsProviderType.OPENAI || cfg.providerType == CloudTtsProviderType.OPENAI_COMPAT) {
                     String u = cfg.effectiveBaseUrl();
                     if (u.endsWith("/audio/speech")) u = u.substring(0, u.length() - "/audio/speech".length());
@@ -274,47 +279,48 @@ public final class AiConfigHelper {
     }
 
     public static void showConfigDialog(final Activity activity, final Runnable onSaved) {
-        if (activity == null) return;
-        int pad = Math.round(16 * activity.getResources().getDisplayMetrics().density);
+        if (activity == null || activity.isFinishing()) return;
+
+        Button testBtn = CloudThemeHelper.createPillButton(activity, "测试连接", false);
+        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "AI 模型与服务配置", testBtn);
+
         ScrollView sv = new ScrollView(activity);
-        LinearLayout root = new LinearLayout(activity);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(pad, pad / 2, pad, pad / 2);
-        sv.addView(root);
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(body);
+        outer.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        // 卡片 1：快速绑定（引用云端引擎 / 预设服务商）
+        LinearLayout quickCard = CloudThemeHelper.createCard(activity);
+        quickCard.addView(CloudThemeHelper.createSectionTitle(activity, "1. 一键绑定（人物分析 / 多音字 / 云端三方共用）"));
 
         TextView tip = new TextView(activity);
-        tip.setText("支持直接「引用云端引擎」（自动同步其全部多 Key 并轮换），也支持手动填写多行 Key（一行一个轮换）。推荐免费/高速文本模型：");
+        tip.setText("支持直接引用已配云端引擎（同步全部多 Key 自动轮换），或选用常用预设：");
         tip.setTextSize(12.5f);
-        tip.setPadding(0, 0, 0, pad / 2);
-        root.addView(tip);
+        tip.setTextColor(CloudThemeHelper.textSecondary(activity));
+        tip.setPadding(0, 0, 0, CloudThemeHelper.dp(activity, 8));
+        quickCard.addView(tip);
 
-        final EditText etUrl = new EditText(activity);
-        etUrl.setHint("API Base URL (如 https://api.deepseek.com/v1)");
-        etUrl.setText(getBaseUrl(activity));
-        etUrl.setSingleLine(true);
-
-        final EditText etModel = new EditText(activity);
-        etModel.setHint("模型名称 (如 glm-4-flash / gemini-3.5-flash-lite)");
-        etModel.setText(getModel(activity));
-        etModel.setSingleLine(true);
-
-        final EditText etKey = new EditText(activity);
-        etKey.setHint("API Key（支持每行一个 Key 自动轮换）");
-        etKey.setText(getApiKey(activity));
-        etKey.setMinLines(1);
+        final EditText etUrl = CloudThemeHelper.createInput(activity, "API Base URL (如 https://api.deepseek.com/v1)", getBaseUrl(activity), 1);
+        final EditText etModel = CloudThemeHelper.createInput(activity, "模型名称 (如 glm-4.7-flash / gemini-3.5-flash-lite)", getModel(activity), 1);
+        final EditText etKey = CloudThemeHelper.createInput(activity, "API Key（支持每行一个 Key 自动轮换）", getApiKey(activity), 2);
         etKey.setMaxLines(4);
 
         final List<DetectedCloudLlm> cloudLlms = detectCloudLlmEngines();
         if (!cloudLlms.isEmpty()) {
-            Button refCloudBtn = new Button(activity);
-            refCloudBtn.setText("引用已配云端引擎（" + cloudLlms.size() + " 个，自动多 Key 轮换）");
+            Button refCloudBtn = CloudThemeHelper.createPillButton(
+                    activity, "引用已配云端引擎（" + cloudLlms.size() + " 个，自动多 Key 轮换）", false);
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.bottomMargin = CloudThemeHelper.dp(activity, 8);
             refCloudBtn.setOnClickListener(v -> {
                 String[] labels = new String[cloudLlms.size()];
                 for (int i = 0; i < cloudLlms.size(); i++) labels[i] = cloudLlms.get(i).label;
                 new AlertDialog.Builder(activity)
                         .setTitle("选择要引用的云端引擎")
-                        .setItems(labels, (d, idx) -> {
-                            DetectedCloudLlm item = cloudLlms.get(idx);
+                        .setItems(labels, (d, idxItem) -> {
+                            DetectedCloudLlm item = cloudLlms.get(idxItem);
                             setReferencedEngine(activity, item);
                             etUrl.setText(item.baseUrl);
                             etModel.setText(item.model);
@@ -323,14 +329,13 @@ public final class AiConfigHelper {
                         })
                         .show();
             });
-            root.addView(refCloudBtn);
+            quickCard.addView(refCloudBtn, rLp);
         }
 
-        Button presetBtn = new Button(activity);
-        presetBtn.setText("选择常用服务商预设（含免费模型与用途说明）");
+        Button presetBtn = CloudThemeHelper.createPillButton(activity, "选择常用服务商预设（含免费模型）", false);
         presetBtn.setOnClickListener(v -> {
             final String[] names = {
-                    "智谱 AI · glm-4-flash【完全免费 · 人物/多音字够用】",
+                    "智谱 AI · glm-4.7-flash【完全免费 · 200K 上下文】",
                     "Google Gemini · gemini-3.5-flash-lite【免费额度 · 长文本最准】",
                     "DeepSeek · deepseek-chat【中文小说理解最强 · 极低价】",
                     "通义千问 · qwen-turbo【阿里云 · 与 qwen-tts 共用 Key】",
@@ -344,7 +349,7 @@ public final class AiConfigHelper {
                     "https://api.siliconflow.cn/v1"
             };
             final String[] models = {
-                    "glm-4-flash",
+                    "glm-4.7-flash",
                     "gemini-3.5-flash-lite",
                     "deepseek-chat",
                     "qwen-turbo",
@@ -352,49 +357,75 @@ public final class AiConfigHelper {
             };
             new AlertDialog.Builder(activity)
                     .setTitle("选择文本分析 AI 预设")
-                    .setItems(names, (d, idx) -> {
-                        etUrl.setText(urls[idx]);
-                        etModel.setText(models[idx]);
+                    .setItems(names, (d, idxItem) -> {
+                        etUrl.setText(urls[idxItem]);
+                        etModel.setText(models[idxItem]);
                     })
                     .show();
         });
-        root.addView(presetBtn);
-        root.addView(etUrl);
-        root.addView(etModel);
-        root.addView(etKey);
+        quickCard.addView(presetBtn);
+        body.addView(quickCard);
+
+        // 卡片 2：接口参数与多 Key
+        LinearLayout paramCard = CloudThemeHelper.createCard(activity);
+        paramCard.addView(CloudThemeHelper.createSectionTitle(activity, "2. 接口参数与多 Key 轮换"));
+        paramCard.addView(etUrl);
+        paramCard.addView(etModel);
+        paramCard.addView(etKey);
 
         final TextView tvStatus = new TextView(activity);
         tvStatus.setTextSize(12f);
-        tvStatus.setPadding(0, pad / 3, 0, 0);
+        tvStatus.setTextColor(CloudThemeHelper.textSecondary(activity));
+        tvStatus.setText("提示：多行 Key 会在触发 429/401/超时时自动顺延轮换。");
+        paramCard.addView(tvStatus);
+        body.addView(paramCard);
 
-        Button testBtn = new Button(activity);
-        testBtn.setText("测试连通性（自动轮换校验）");
+        // 底部操作栏
+        LinearLayout btnRow = new LinearLayout(activity);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brLp.topMargin = CloudThemeHelper.dp(activity, 6);
+        btnRow.setLayoutParams(brLp);
+
+        Button btnCancel = CloudThemeHelper.createPillButton(activity, "取消", false);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cLp.rightMargin = CloudThemeHelper.dp(activity, 8);
+        btnRow.addView(btnCancel, cLp);
+
+        Button btnSave = CloudThemeHelper.createPillButton(activity, "保存配置", true);
+        btnRow.addView(btnSave, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
+        outer.addView(btnRow);
+
+        final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
         testBtn.setOnClickListener(v -> {
             save(activity, etUrl.getText().toString(), etKey.getText().toString(), etModel.getText().toString());
-            tvStatus.setText("正在测试连接...");
+            tvStatus.setTextColor(CloudThemeHelper.primary(activity));
+            tvStatus.setText("正在测试连接（自动轮换校验）...");
             new Thread(() -> {
                 long t0 = System.currentTimeMillis();
                 try {
                     String out = chatCompletion(activity, "Reply OK only.", "ping", 16);
                     long ms = System.currentTimeMillis() - t0;
-                    activity.runOnUiThread(() -> tvStatus.setText("连接成功 (" + ms + "ms): " + out.trim()));
+                    activity.runOnUiThread(() -> {
+                        tvStatus.setTextColor(CloudThemeHelper.primary(activity));
+                        tvStatus.setText("连接成功 (" + ms + "ms): " + out.trim());
+                    });
                 } catch (Throwable e) {
-                    activity.runOnUiThread(() -> tvStatus.setText("连接失败: " + e.getMessage()));
+                    activity.runOnUiThread(() -> {
+                        tvStatus.setTextColor(CloudThemeHelper.onErrorContainer(activity));
+                        tvStatus.setText("连接失败: " + e.getMessage());
+                    });
                 }
             }).start();
         });
-        root.addView(testBtn);
-        root.addView(tvStatus);
-
-        new AlertDialog.Builder(activity)
-                .setTitle("AI 模型与服务配置")
-                .setView(sv)
-                .setPositiveButton("保存", (d, w) -> {
-                    save(activity, etUrl.getText().toString(), etKey.getText().toString(), etModel.getText().toString());
-                    Toast.makeText(activity, "AI 配置已保存（三方共用 · 支持多 Key 轮换）", Toast.LENGTH_SHORT).show();
-                    if (onSaved != null) onSaved.run();
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        btnCancel.setOnClickListener(v -> dialog.dismiss());
+        btnSave.setOnClickListener(v -> {
+            save(activity, etUrl.getText().toString(), etKey.getText().toString(), etModel.getText().toString());
+            Toast.makeText(activity, "AI 配置已保存（三方共用 · 支持多 Key 轮换）", Toast.LENGTH_SHORT).show();
+            dialog.dismiss();
+            if (onSaved != null) onSaved.run();
+        });
+        dialog.show();
     }
 }

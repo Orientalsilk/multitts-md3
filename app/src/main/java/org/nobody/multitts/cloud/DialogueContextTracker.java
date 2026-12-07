@@ -3,27 +3,38 @@ package org.nobody.multitts.cloud;
 import android.content.Context;
 import android.text.TextUtils;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 跨句对话状态机 + 表强调双引号过滤（纯本地、零延迟，同时增强离线与在线多角色）：
+ * 跨句对话状态机 + 表强调双引号过滤 + 内心独白过滤（纯本地、零延迟，同时增强离线与在线多角色）：
  * 1. 自动识别小说中表强调/专有名词/称谓的双引号（如 “九转金身诀”、“废物”），还原为旁白朗读，不乱切配角。
- * 2. 维护同一场景近 25 秒内活跃的双人对话角色 [A, B]；遇到长旁白（>80字）或前文出现其他说话线索时主动清空，防止跨场景串台。
+ * 2. 识别心理活动/内心独白线索（如 “心想：”“暗道：”），未显式绑定角色时不盲目交替切配角。
+ * 3. 维护近 25 秒内活跃对话对 [A, B] 与最近 4 位出场说话人；遇到章节分隔或长旁白（>80字）主动清空，防止跨场景/跨章串台。
+ * 4. 当某段未显式标出说话人时，自动从前文提取 “XXX说道：” 中的人名并核验原生角色表，命中即精准绑定。
  */
 public final class DialogueContextTracker {
 
     private static final long SESSION_TIMEOUT_MS = 25_000L;
     private static final int SCENE_BREAK_NARRATION_LEN = 80;
+    private static final int MAX_RECENT_SPEAKERS = 4;
+
     private static final Pattern END_SPEECH_PUNC = Pattern.compile(".*[。！？…?!~]$");
     private static final Pattern PREV_SPEECH_CUE = Pattern.compile(".*(?:说|道|问|喊|叫|笑|骂|答|回|哼|叹|喝|吟|念|嚷|哭|喃|低声|冷声|轻声|大声|怒|笑|问)[：:，,]?$");
+    private static final Pattern PREV_THOUGHT_CUE = Pattern.compile(".*(?:心想|暗想|暗道|暗忖|心道|思忖|默念|嘀咕|心下|心中|脑中|心头|暗自|不禁想)(?:道)?[：:，,]?$");
     private static final Pattern PREV_EMPHASIS_CUE = Pattern.compile(".*(?:的|这|那|所谓|称为|叫做|名叫|号称|号|一句|二字|两字|一词|之为|是为|视为|当作|当成|成为|变成|仿佛|犹如|宛如|像是|像)$");
     private static final Pattern NEXT_EMPHASIS_CUE = Pattern.compile("^(?:的|二字|两字|一词|这|之|等|般|似的|一样|一般|名号|功法|神通|称号|境界).*");
+    private static final Pattern EXTRACT_PREV_SPEAKER = Pattern.compile("([\\u4e00-\\u9fa5]{2,4})(?:笑着|冷笑|轻声|低声|大声|怒|叹|微)?(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|道|说|问|喊|叫|叹)[：:，,]?$");
+    private static final Pattern CHAPTER_BREAK = Pattern.compile("^(?:第[一二三四五六七八九十百千万零0-9]+[章节回卷集篇].*|[*=\\-—]{3,})$");
 
     private static String sSpeakerA = null;
     private static String sSpeakerB = null;
     private static String sLastDialogueSpeaker = null;
     private static long sLastTimeMs = 0L;
+    private static final List<String> RECENT_SPEAKERS = new ArrayList<>();
 
     private DialogueContextTracker() {}
 
@@ -32,6 +43,81 @@ public final class DialogueContextTracker {
         sSpeakerB = null;
         sLastDialogueSpeaker = null;
         sLastTimeMs = 0L;
+        RECENT_SPEAKERS.clear();
+    }
+
+    public static synchronized String getTrackerSummary() {
+        if (sSpeakerA == null && sSpeakerB == null && RECENT_SPEAKERS.isEmpty()) {
+            return "当前无活跃对话记忆（旁白/新场景状态）";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("当前双人交替对: [")
+                .append(sSpeakerA != null ? sSpeakerA : "-")
+                .append(" ↔ ")
+                .append(sSpeakerB != null ? sSpeakerB : "-")
+                .append("]");
+        if (sLastDialogueSpeaker != null) {
+            sb.append(" | 上句说话人: ").append(sLastDialogueSpeaker);
+        }
+        if (!RECENT_SPEAKERS.isEmpty()) {
+            sb.append("\n最近活跃角色: ");
+            for (int i = 0; i < RECENT_SPEAKERS.size(); i++) {
+                if (i > 0) sb.append("、");
+                sb.append(RECENT_SPEAKERS.get(i));
+            }
+        }
+        return sb.toString();
+    }
+
+    public static boolean isChapterBreak(String text) {
+        if (text == null) return false;
+        String t = text.trim();
+        return !t.isEmpty() && t.length() <= 45 && CHAPTER_BREAK.matcher(t).matches();
+    }
+
+    public static boolean isInnerThoughtCue(String prevText) {
+        if (prevText == null) return false;
+        String t = prevText.trim();
+        return !t.isEmpty() && PREV_THOUGHT_CUE.matcher(t).matches();
+    }
+
+    public static String extractSpeakerNameFromPrev(String prevText) {
+        if (prevText == null) return null;
+        String t = prevText.trim();
+        if (t.isEmpty()) return null;
+        Matcher m = EXTRACT_PREV_SPEAKER.matcher(t);
+        if (m.find()) {
+            return m.group(1);
+        }
+        return null;
+    }
+
+    private static String resolveMappedVoiceForRole(String roleName) {
+        if (TextUtils.isEmpty(roleName)) return null;
+        try {
+            Class<?> oj = Class.forName("O6.j");
+            String voice = null;
+            try {
+                Object gRes = oj.getMethod("g", String.class, String.class).invoke(null, roleName, "");
+                if (gRes instanceof String && !TextUtils.isEmpty((String) gRes)) {
+                    voice = (String) gRes;
+                }
+            } catch (Throwable ignored) {}
+            if (TextUtils.isEmpty(voice)) {
+                try {
+                    Object iRes = oj.getMethod("i", String.class).invoke(null, roleName);
+                    if (iRes instanceof String && !TextUtils.isEmpty((String) iRes)) {
+                        voice = (String) iRes;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            if (TextUtils.isEmpty(voice)) return null;
+            Class<?> qb = Class.forName("Q6.b");
+            Object spk = qb.getMethod("b", String.class).invoke(null, voice);
+            return spk != null ? voice : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     public static synchronized void enhanceSegments(Context ctx, List<?> segments) {
@@ -60,8 +146,9 @@ public final class DialogueContextTracker {
                 String segText = (String) fD.get(seg);
 
                 if (isNarration) {
-                    // Long narration usually means scene/action shift; clear stale dialogue pair
-                    if (segText != null && segText.trim().length() > SCENE_BREAK_NARRATION_LEN) {
+                    String trimmed = segText != null ? segText.trim() : "";
+                    // 章节标题或长旁白意味着场景切换，主动清空对话记忆防串音
+                    if (isChapterBreak(trimmed) || trimmed.length() > SCENE_BREAK_NARRATION_LEN) {
                         reset();
                         sLastTimeMs = now;
                     }
@@ -85,8 +172,21 @@ public final class DialogueContextTracker {
                 if (!ignoreExplicit && !TextUtils.isEmpty(explicitSpk)) {
                     recordActiveSpeaker(explicitSpk);
                 } else if (TextUtils.isEmpty(explicitSpk)) {
-                    // Only infer A <-> B when the quote is truly unattributed (no speech cue in prevText)
-                    if (!PREV_SPEECH_CUE.matcher(prevText).matches()) {
+                    // 若前文是内心独白（心想/暗道），保留旁白视角，不强行交替切配角
+                    if (isInnerThoughtCue(prevText)) {
+                        fB.setBoolean(seg, true);
+                        fC.setBoolean(seg, true);
+                        fE.set(seg, null);
+                        continue;
+                    }
+                    // 尝试从前文“XXX说道：”通过 O6.j.g/i 反查角色分配表中的对应音色
+                    String prevCandidate = extractSpeakerNameFromPrev(prevText);
+                    String mappedVoice = resolveMappedVoiceForRole(prevCandidate);
+                    if (!TextUtils.isEmpty(mappedVoice)) {
+                        fE.set(seg, mappedVoice);
+                        fC.setBoolean(seg, false);
+                        recordActiveSpeaker(mappedVoice);
+                    } else if (!PREV_SPEECH_CUE.matcher(prevText).matches()) {
                         String inferred = inferNextSpeaker();
                         if (!TextUtils.isEmpty(inferred)) {
                             fE.set(seg, inferred);
@@ -128,7 +228,15 @@ public final class DialogueContextTracker {
 
     private static void recordActiveSpeaker(String spk) {
         if (TextUtils.isEmpty(spk)) return;
+        RECENT_SPEAKERS.remove(spk);
+        RECENT_SPEAKERS.add(0, spk);
+        while (RECENT_SPEAKERS.size() > MAX_RECENT_SPEAKERS) {
+            RECENT_SPEAKERS.remove(RECENT_SPEAKERS.size() - 1);
+        }
         if (!spk.equals(sSpeakerA) && !spk.equals(sSpeakerB)) {
+            sSpeakerB = sSpeakerA;
+            sSpeakerA = spk;
+        } else if (spk.equals(sSpeakerB)) {
             sSpeakerB = sSpeakerA;
             sSpeakerA = spk;
         }

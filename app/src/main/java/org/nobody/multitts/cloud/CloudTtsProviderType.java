@@ -12,7 +12,8 @@ public enum CloudTtsProviderType {
     AZURE("cloud_azure", "Microsoft Azure Speech", "https://eastasia.tts.speech.microsoft.com", "neural", "zh-CN-XiaoxiaoNeural", false),
     ALIBABA("cloud_dashscope", "Alibaba Cloud Model Studio", "https://dashscope.aliyuncs.com/api/v1", "qwen3-tts-flash", "Cherry", true),
     POLLY("cloud_polly", "Amazon Polly", "https://polly.us-east-1.amazonaws.com", "neural", "Zhiyu", false),
-    VOLCENGINE("cloud_volcengine", "Volcengine Speech", "https://openspeech.bytedance.com/api/v1/tts", "volcano_tts", "BV001_streaming", false);
+    VOLCENGINE("cloud_volcengine", "Volcengine Speech", "https://openspeech.bytedance.com/api/v1/tts", "volcano_tts", "BV001_streaming", false),
+    ZHIPU("cloud_zhipu", "智谱 GLM-TTS", "https://open.bigmodel.cn/api/paas/v4", "glm-tts", "tongtong", false);
 
     public final String engineType;
     public final String displayName;

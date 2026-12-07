@@ -1,7 +1,11 @@
 package org.nobody.multitts.cloud;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
+import android.text.InputType;
+import android.view.ViewGroup;
+import android.widget.Button;
+import org.nobody.multitts.cloud.ui.CloudThemeHelper;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -43,47 +47,59 @@ public final class CloudBackupManager {
         if (activity == null || activity.isFinishing()) return;
         SharedPreferences sp = activity.getSharedPreferences(PREF_WEBDAV, Context.MODE_PRIVATE);
 
-        LinearLayout root = new LinearLayout(activity);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int p = dp(activity, 16);
-        root.setPadding(p, dp(activity, 10), p, dp(activity, 8));
+        Button btnClip = CloudThemeHelper.createPillButton(activity, "导出剪贴板", false);
+        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "WebDAV 与全量备份", btnClip);
 
+        LinearLayout card = CloudThemeHelper.createCard(activity);
+        card.addView(CloudThemeHelper.createSectionTitle(activity, "云端同步配置（坚果云 / Alist 等）"));
         TextView tip = new TextView(activity);
         tip.setText("备份包含：云端引擎/Key/音色、顶栏排序、EdgeV2 版本缓存及 replaces.yaml 替换规则。");
         tip.setTextSize(12.5f);
-        tip.setPadding(0, 0, 0, dp(activity, 10));
-        root.addView(tip);
+        tip.setTextColor(CloudThemeHelper.textSecondary(activity));
+        tip.setPadding(0, 0, 0, CloudThemeHelper.dp(activity, 8));
+        card.addView(tip);
 
-        final EditText etUrl = new EditText(activity);
-        etUrl.setHint("WebDAV 地址 (如 https://dav.jianguoyun.com/dav/MultiTTS/backup.json)");
-        etUrl.setText(sp.getString(KEY_URL, ""));
-        root.addView(etUrl);
+        final EditText etUrl = CloudThemeHelper.createInput(activity, "WebDAV 地址 (如 https://dav.jianguoyun.com/dav/MultiTTS/backup.json)", sp.getString(KEY_URL, ""), 1);
+        final EditText etUser = CloudThemeHelper.createInput(activity, "WebDAV 账号", sp.getString(KEY_USER, ""), 1);
+        final EditText etPass = CloudThemeHelper.createInput(activity, "WebDAV 应用密码", sp.getString(KEY_PASS, ""), 1);
+        etPass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        card.addView(etUrl);
+        card.addView(etUser);
+        card.addView(etPass);
+        outer.addView(card);
 
-        final EditText etUser = new EditText(activity);
-        etUser.setHint("WebDAV 账号");
-        etUser.setText(sp.getString(KEY_USER, ""));
-        root.addView(etUser);
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        Button btnClose = CloudThemeHelper.createPillButton(activity, "关闭", false);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f);
+        cLp.rightMargin = CloudThemeHelper.dp(activity, 6);
+        row.addView(btnClose, cLp);
 
-        final EditText etPass = new EditText(activity);
-        etPass.setHint("WebDAV 应用密码");
-        etPass.setText(sp.getString(KEY_PASS, ""));
-        root.addView(etPass);
+        Button btnRestore = CloudThemeHelper.createPillButton(activity, "从云端恢复", false);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f);
+        rLp.rightMargin = CloudThemeHelper.dp(activity, 6);
+        row.addView(btnRestore, rLp);
 
-        new AlertDialog.Builder(activity)
-                .setTitle("WebDAV 与全量备份")
-                .setView(root)
-                .setPositiveButton("上传备份到 WebDAV", (d, w) -> {
-                    saveWebDavPrefs(activity, etUrl, etUser, etPass);
-                    uploadWebDav(activity, etUrl.getText().toString().trim(),
-                            etUser.getText().toString().trim(), etPass.getText().toString().trim());
-                })
-                .setNeutralButton("从 WebDAV 恢复", (d, w) -> {
-                    saveWebDavPrefs(activity, etUrl, etUser, etPass);
-                    restoreWebDav(activity, etUrl.getText().toString().trim(),
-                            etUser.getText().toString().trim(), etPass.getText().toString().trim(), onRestored);
-                })
-                .setNegativeButton("导出到剪贴板", (d, w) -> exportToClipboard(activity))
-                .show();
+        Button btnUpload = CloudThemeHelper.createPillButton(activity, "上传备份", true);
+        row.addView(btnUpload, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f));
+        outer.addView(row);
+
+        final Dialog dlg = CloudThemeHelper.createMd3Dialog(activity, outer);
+        btnClip.setOnClickListener(v -> exportToClipboard(activity));
+        btnClose.setOnClickListener(v -> dlg.dismiss());
+        btnRestore.setOnClickListener(v -> {
+            saveWebDavPrefs(activity, etUrl, etUser, etPass);
+            dlg.dismiss();
+            restoreWebDav(activity, etUrl.getText().toString().trim(),
+                    etUser.getText().toString().trim(), etPass.getText().toString().trim(), onRestored);
+        });
+        btnUpload.setOnClickListener(v -> {
+            saveWebDavPrefs(activity, etUrl, etUser, etPass);
+            dlg.dismiss();
+            uploadWebDav(activity, etUrl.getText().toString().trim(),
+                    etUser.getText().toString().trim(), etPass.getText().toString().trim());
+        });
+        dlg.show();
     }
 
     private static void saveWebDavPrefs(Context ctx, EditText url, EditText user, EditText pass) {

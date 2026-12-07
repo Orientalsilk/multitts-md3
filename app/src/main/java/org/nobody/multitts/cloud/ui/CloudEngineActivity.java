@@ -303,23 +303,17 @@ public class CloudEngineActivity extends Activity {
         pm.getMenu().add(0, 1, 1, "引擎健康与熔断");
         pm.getMenu().add(0, 2, 2, "顶栏引擎排序");
         pm.getMenu().add(0, 3, 3, "云端配置导入/导出");
+        pm.getMenu().add(0, 4, 4, "音质微调与诊断");
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 0) {
                 showStatsAndCacheDialog();
             } else if (id == 1) {
-                new AlertDialog.Builder(this)
-                        .setTitle("引擎健康度与熔断状态")
-                        .setMessage(org.nobody.multitts.cloud.EngineHealthMonitor.buildSummaryReport())
-                        .setPositiveButton("重置全部熔断", (d, w) -> {
-                            org.nobody.multitts.cloud.EngineHealthMonitor.resetAll();
-                            reloadContent();
-                            Toast.makeText(this, "已重置所有引擎熔断状态", Toast.LENGTH_SHORT).show();
-                        })
-                        .setNegativeButton("关闭", null)
-                        .show();
+                showEngineHealthMd3Dialog();
             } else if (id == 2) {
                 showTopBarSortDialog();
+            } else if (id == 4) {
+                org.nobody.multitts.cloud.AudioPostProcessCallback.showSettingsDialog(this);
             } else {
                 new AlertDialog.Builder(this)
                         .setTitle("云端配置导入/导出")
@@ -1774,4 +1768,44 @@ public class CloudEngineActivity extends Activity {
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
+
+    private void showEngineHealthMd3Dialog() {
+        Button btnDiag = CloudThemeHelper.createPillButton(this, "实时诊断日志", false);
+        LinearLayout outer = CloudThemeHelper.createDialogShell(this, "引擎健康度与熔断状态", btnDiag);
+        ScrollView sv = new ScrollView(this);
+        LinearLayout card = CloudThemeHelper.createCard(this);
+        TextView tv = new TextView(this);
+        tv.setText(org.nobody.multitts.cloud.EngineHealthMonitor.buildSummaryReport());
+        tv.setTextSize(13f);
+        tv.setTextColor(CloudThemeHelper.textPrimary(this));
+        card.addView(tv);
+        sv.addView(card);
+        outer.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        Button btnClose = CloudThemeHelper.createPillButton(this, "关闭", false);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cLp.rightMargin = dp(8);
+        row.addView(btnClose, cLp);
+        Button btnReset = CloudThemeHelper.createPillButton(this, "重置全部熔断", true);
+        row.addView(btnReset, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
+        outer.addView(row);
+
+        final android.app.Dialog dlg = CloudThemeHelper.createMd3Dialog(this, outer);
+        btnDiag.setOnClickListener(v -> {
+            dlg.dismiss();
+            org.nobody.multitts.cloud.TtsDiagnostics.showDialog(this);
+        });
+        btnReset.setOnClickListener(v -> {
+            org.nobody.multitts.cloud.EngineHealthMonitor.resetAll();
+            reloadContent();
+            dlg.dismiss();
+            Toast.makeText(this, "已重置所有引擎熔断状态", Toast.LENGTH_SHORT).show();
+        });
+        btnClose.setOnClickListener(v -> dlg.dismiss());
+        dlg.show();
+    }
+
 }

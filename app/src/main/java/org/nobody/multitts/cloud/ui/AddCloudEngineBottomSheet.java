@@ -234,6 +234,8 @@ public class AddCloudEngineBottomSheet {
                 return "填 AWS Access Key、Secret Key 与 Region（如 us-east-1），支持 neural / generative。";
             case VOLCENGINE:
                 return "填火山引擎 Access Token 与 App ID；默认集群 volcano_tts，支持情感 style 字段。";
+            case ZHIPU:
+                return "填智谱开放平台 API Key；官方端点 open.bigmodel.cn/api/paas/v4，支持 glm-tts 及彤彤/小陈/锤锤等超拟人音色（兼可用于 AI 人物/多音字分析）。";
             default:
                 return "";
         }
@@ -303,6 +305,8 @@ public class AddCloudEngineBottomSheet {
                 return new String[] { "neural", "generative", "long-form", "standard" };
             case VOLCENGINE:
                 return new String[] { "volcano_tts", "volcano_mega" };
+            case ZHIPU:
+                return new String[] { "glm-tts" };
             default:
                 return new String[0];
         }
@@ -341,6 +345,8 @@ public class AddCloudEngineBottomSheet {
                 return new String[] { "zh-CN-XiaoxiaoNeural", "zh-CN-YunxiNeural", "zh-CN-YunjianNeural", "zh-CN-XiaoyiNeural" };
             case POLLY:
                 return new String[] { "Zhiyu", "Joanna", "Matthew", "Ivy" };
+            case ZHIPU:
+                return new String[] { "tongtong", "xiaochen", "chuichui", "jam", "kazi", "douji", "luodo", "female", "male" };
             default:
                 return new String[0];
         }

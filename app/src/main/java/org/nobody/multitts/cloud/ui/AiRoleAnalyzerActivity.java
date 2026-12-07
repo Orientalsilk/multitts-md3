@@ -238,10 +238,15 @@ public class AiRoleAnalyzerActivity extends Activity {
         LinearLayout resHeader = new LinearLayout(this);
         resHeader.setOrientation(LinearLayout.HORIZONTAL);
         resHeader.setGravity(Gravity.CENTER_VERTICAL);
-        TextView h3 = makeSectionTitle("3. 识别结果与配音预览");
+        TextView h3 = makeSectionTitle("3. 识别与配音");
         resHeader.addView(h3, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView applyBtn = makePillBtn("写入原生角色表", v -> applyToDatabase());
+        TextView prosodyBtn = makePillBtn("微调", v -> org.nobody.multitts.cloud.RoleProsodyManager.showManageDialog(this));
+        LinearLayout.LayoutParams pBtnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pBtnLp.rightMargin = dp(6);
+        resHeader.addView(prosodyBtn, pBtnLp);
+
+        TextView applyBtn = makePillBtn("写入角色表", v -> applyToDatabase());
         resHeader.addView(applyBtn);
         resCard.addView(resHeader);
 

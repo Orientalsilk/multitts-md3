@@ -2,145 +2,262 @@ package org.nobody.multitts.cloud;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
-import android.content.SharedPreferences;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
-import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
-import org.json.JSONArray;
 import org.json.JSONObject;
+import org.nobody.multitts.cloud.ui.CloudThemeHelper;
 
 /**
- * AI 多音字纠错词库生成器：
- * 离线预先扫描小说文本中的高风险多音词/生僻人名地名，生成同音常用字映射写入 replaces.yaml 或剪贴板，
- * 朗读时本地内存零延迟替换，不拖慢逐句合成速度。
+ * AI 多音字纠错词库生成器（v69 MD3 统一版 + 全 AI 通用复用）：
+ * - 统一复用 AiConfigHelper（自动支持智谱 / DeepSeek / Gemini / 通义千问 / MiMo / OpenAI 兼容 / 多 Key 轮换）
+ * - 视觉样式与引擎页、AI 角色分析页 1:1 统一（日/夜间护眼灰底 + 1dp 描边纯白/深炭卡片 + 矿石青主按钮）
  */
 public final class PolyphonicDictHelper {
 
-    private static final String PREF = "cloud_poly_ai";
-    private static final String KEY_API = "api_url";
-    private static final String KEY_KEY = "api_key";
-    private static final String KEY_MODEL = "model";
-
     private PolyphonicDictHelper() {}
+
+    private static int dp(Context ctx, int v) {
+        return Math.round(v * ctx.getResources().getDisplayMetrics().density);
+    }
+
+    private static LinearLayout makeCard(Context ctx) {
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        int p = dp(ctx, 14);
+        card.setPadding(p, p, p, p);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(CloudThemeHelper.card(ctx));
+        bg.setCornerRadius(dp(ctx, 14));
+        bg.setStroke(dp(ctx, 1), CloudThemeHelper.divider(ctx));
+        card.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(ctx, 10);
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    private static Button makePillBtn(Context ctx, String text, boolean primary) {
+        Button b = new Button(ctx);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(13f);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        b.setTextColor(primary ? (CloudThemeHelper.isNight(ctx) ? 0xFF003738 : 0xFFFFFFFF)
+                : CloudThemeHelper.onPrimaryContainer(ctx));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(primary ? CloudThemeHelper.primary(ctx) : CloudThemeHelper.primaryContainer(ctx));
+        bg.setCornerRadius(dp(ctx, 20));
+        b.setBackground(bg);
+        b.setPadding(dp(ctx, 14), dp(ctx, 8), dp(ctx, 14), dp(ctx, 8));
+        return b;
+    }
+
+    private static int countReplacesYamlRules(Context ctx) {
+        try {
+            File f = new File(ctx.getFilesDir(), "replaces.yaml");
+            if (!f.isFile()) return 0;
+            byte[] buf = new byte[(int) Math.min(f.length(), 1024 * 1024)];
+            try (FileInputStream fis = new FileInputStream(f)) {
+                int n = fis.read(buf);
+                if (n <= 0) return 0;
+                String s = new String(buf, 0, n, StandardCharsets.UTF_8);
+                int cnt = 0;
+                for (String line : s.split("\\r?\\n")) {
+                    if (line.trim().startsWith("- name:")) cnt++;
+                }
+                return cnt;
+            }
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
 
     public static void showDialog(final Activity activity) {
         if (activity == null || activity.isFinishing()) return;
-        SharedPreferences sp = activity.getSharedPreferences(PREF, Context.MODE_PRIVATE);
 
-        LinearLayout root = new LinearLayout(activity);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int p = Math.round(16 * activity.getResources().getDisplayMetrics().density);
-        root.setPadding(p, p / 2, p, p / 2);
+        final Dialog dialog = new Dialog(activity);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
-        TextView hint = new TextView(activity);
-        hint.setText("粘贴小说片段或生僻人名地名，由 OpenAI 兼容模型一次性提取易错多音词同音替换表（零朗读延迟）。");
-        hint.setTextSize(12.5f);
-        hint.setPadding(0, 0, 0, p / 2);
-        root.addView(hint);
+        LinearLayout outer = new LinearLayout(activity);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackgroundColor(CloudThemeHelper.surface(activity));
+        int outerPad = dp(activity, 14);
+        outer.setPadding(outerPad, outerPad, outerPad, outerPad);
 
-        final EditText etApi = new EditText(activity);
-        etApi.setHint("Chat API URL (如 https://api.openai.com/v1/chat/completions)");
-        String sharedBase = AiConfigHelper.getBaseUrl(activity);
-        String sharedChat = sharedBase.endsWith("/chat/completions") ? sharedBase : (sharedBase + "/chat/completions");
-        etApi.setText(sp.getString(KEY_API, sharedChat));
-        root.addView(etApi);
+        // 顶栏（与引擎页 / AI 角色分析页风格一致）
+        LinearLayout topRow = new LinearLayout(activity);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams topLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        topLp.bottomMargin = dp(activity, 10);
+        topRow.setLayoutParams(topLp);
 
-        final EditText etKey = new EditText(activity);
-        etKey.setHint("API Key (Bearer Token)");
-        String savedPolyKey = sp.getString(KEY_KEY, "");
-        etKey.setText(TextUtils.isEmpty(savedPolyKey) ? AiConfigHelper.getApiKey(activity) : savedPolyKey);
-        root.addView(etKey);
+        TextView titleTv = new TextView(activity);
+        titleTv.setText("AI 多音字纠错词库");
+        titleTv.setTextSize(18f);
+        titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        titleTv.setTextColor(CloudThemeHelper.textPrimary(activity));
+        topRow.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        final EditText etModel = new EditText(activity);
-        etModel.setHint("模型名 (如 gpt-4o-mini / deepseek-chat / qwen-plus)");
-        String savedPolyModel = sp.getString(KEY_MODEL, "");
-        etModel.setText(TextUtils.isEmpty(savedPolyModel) ? AiConfigHelper.getModel(activity) : savedPolyModel);
-        root.addView(etModel);
+        Button btnAiCfg = makePillBtn(activity, "引用引擎 / AI", false);
+        topRow.addView(btnAiCfg);
+        outer.addView(topRow);
+
+        ScrollView scroll = new ScrollView(activity);
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(body);
+        outer.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        // 卡片 1：当前 AI 来源与词库状态
+        LinearLayout statusCard = makeCard(activity);
+        final TextView tvAiSource = new TextView(activity);
+        tvAiSource.setTextSize(13f);
+        tvAiSource.setTextColor(CloudThemeHelper.primary(activity));
+        tvAiSource.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        statusCard.addView(tvAiSource);
+
+        final TextView tvDictStat = new TextView(activity);
+        tvDictStat.setTextSize(12.5f);
+        tvDictStat.setTextColor(CloudThemeHelper.textSecondary(activity));
+        tvDictStat.setPadding(0, dp(activity, 4), 0, 0);
+        statusCard.addView(tvDictStat);
+        body.addView(statusCard);
+
+        final Runnable refreshMeta = () -> {
+            String label = AiConfigHelper.getActiveSourceLabel(activity);
+            tvAiSource.setText(TextUtils.isEmpty(label)
+                    ? "当前未配置 AI（点右上角「引用引擎 / AI」一键绑定）"
+                    : ("当前 AI：" + label));
+            int rules = countReplacesYamlRules(activity);
+            tvDictStat.setText("当前 replaces.yaml 已生效规则：" + rules + " 条 · 朗读时零延迟本地替换");
+        };
+        refreshMeta.run();
+
+        btnAiCfg.setOnClickListener(v -> AiConfigHelper.showConfigDialog(activity, refreshMeta));
+
+        // 卡片 2：待扫描文本输入
+        LinearLayout inputCard = makeCard(activity);
+        TextView secTitle = new TextView(activity);
+        secTitle.setText("1. 粘贴小说片段或专有名词（人名 / 地名 / 多音词）");
+        secTitle.setTextSize(14f);
+        secTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        secTitle.setTextColor(CloudThemeHelper.textPrimary(activity));
+        secTitle.setPadding(0, 0, 0, dp(activity, 8));
+        inputCard.addView(secTitle);
 
         final EditText etSample = new EditText(activity);
-        etSample.setHint("粘贴要扫描的小说片段或专有名词列表…");
-        etSample.setMinLines(3);
-        root.addView(etSample);
+        etSample.setHint("例如：尉迟恭、单雄信、大宛、龟兹、长孙无忌、一行人重重围住…");
+        etSample.setTextColor(CloudThemeHelper.textPrimary(activity));
+        etSample.setHintTextColor(CloudThemeHelper.textSecondary(activity));
+        etSample.setTextSize(13.5f);
+        etSample.setMinLines(4);
+        etSample.setGravity(Gravity.TOP | Gravity.START);
+        GradientDrawable editBg = new GradientDrawable();
+        editBg.setColor(CloudThemeHelper.surface(activity));
+        editBg.setCornerRadius(dp(activity, 10));
+        editBg.setStroke(dp(activity, 1), CloudThemeHelper.divider(activity));
+        etSample.setBackground(editBg);
+        etSample.setPadding(dp(activity, 10), dp(activity, 10), dp(activity, 10), dp(activity, 10));
+        inputCard.addView(etSample);
 
-        new AlertDialog.Builder(activity)
-                .setTitle("AI 多音字纠错词库")
-                .setView(root)
-                .setPositiveButton("生成并写入词库", (d, w) -> {
-                    String api = etApi.getText().toString().trim();
-                    String key = etKey.getText().toString().trim();
-                    String model = etModel.getText().toString().trim();
-                    String sample = etSample.getText().toString().trim();
-                    sp.edit().putString(KEY_API, api).putString(KEY_KEY, key).putString(KEY_MODEL, model).apply();
-                    String normBase = api.endsWith("/chat/completions") ? api.substring(0, api.length() - "/chat/completions".length()) : api;
-                    AiConfigHelper.save(activity, normBase, key, model);
-                    if (TextUtils.isEmpty(key) || TextUtils.isEmpty(sample)) {
-                        Toast.makeText(activity, "请填写 API Key 和待扫描文本", Toast.LENGTH_SHORT).show();
+        LinearLayout actionRow = new LinearLayout(activity);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        arLp.topMargin = dp(activity, 10);
+        actionRow.setLayoutParams(arLp);
+
+        Button btnPaste = makePillBtn(activity, "读取剪贴板", false);
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        pLp.rightMargin = dp(activity, 8);
+        actionRow.addView(btnPaste, pLp);
+
+        Button btnRun = makePillBtn(activity, "AI 提取多音词", true);
+        actionRow.addView(btnRun, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
+        inputCard.addView(actionRow);
+        body.addView(inputCard);
+
+        btnPaste.setOnClickListener(v -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
+                    CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(activity);
+                    if (!TextUtils.isEmpty(cs)) {
+                        etSample.setText(cs.toString());
+                        Toast.makeText(activity, "已从剪贴板导入 " + cs.length() + " 字", Toast.LENGTH_SHORT).show();
                         return;
                     }
-                    runExtraction(activity, api, key, model, sample);
-                })
-                .setNegativeButton("关闭", null)
-                .show();
+                }
+                Toast.makeText(activity, "剪贴板为空", Toast.LENGTH_SHORT).show();
+            } catch (Throwable t) {
+                Toast.makeText(activity, "读取剪贴板失败", Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        btnRun.setOnClickListener(v -> {
+            String sample = etSample.getText().toString().trim();
+            if (TextUtils.isEmpty(sample)) {
+                Toast.makeText(activity, "请先粘贴或读取要扫描的文本", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (!AiConfigHelper.isConfigured(activity)) {
+                Toast.makeText(activity, "请先配置或引用任意 AI 服务", Toast.LENGTH_SHORT).show();
+                AiConfigHelper.showConfigDialog(activity, refreshMeta);
+                return;
+            }
+            runExtraction(activity, sample, refreshMeta);
+        });
+
+        Button btnClose = makePillBtn(activity, "关闭", false);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cLp.topMargin = dp(activity, 8);
+        outer.addView(btnClose, cLp);
+        btnClose.setOnClickListener(v -> dialog.dismiss());
+
+        dialog.setContentView(outer);
+        Window win = dialog.getWindow();
+        if (win != null) {
+            win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        dialog.show();
     }
 
-    private static void runExtraction(final Activity act, final String apiUrl, final String key, final String model, final String sample) {
-        Toast.makeText(act, "AI 正在分析易错多音词…", Toast.LENGTH_SHORT).show();
+    private static void runExtraction(final Activity act, final String sample, final Runnable onSaved) {
+        Toast.makeText(act, "AI 正在分析易错多音词（支持多 Key 自动轮询）…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             try {
-                JSONObject req = new JSONObject();
-                req.put("model", TextUtils.isEmpty(model) ? "gpt-4o-mini" : model);
-                req.put("temperature", 0.1);
-                JSONArray msgs = new JSONArray();
-                JSONObject sys = new JSONObject();
-                sys.put("role", "system");
-                sys.put("content", "你是中文语音合成校对助手。从用户提供的文本中找出TTS容易读错的多音词、古词、生僻人名地名，仅返回一个JSON对象，键为原词，值为同音常见汉字替换词（如 {\"尉迟\":\"玉迟\",\"单雄信\":\"善雄信\"}）。不要输出Markdown或多余解释。如果没有易错词返回 {}。");
-                msgs.put(sys);
-                JSONObject usr = new JSONObject();
-                usr.put("role", "user");
-                usr.put("content", sample);
-                msgs.put(usr);
-                req.put("messages", msgs);
-
-                HttpURLConnection conn = (HttpURLConnection) new URL(apiUrl).openConnection();
-                conn.setRequestMethod("POST");
-                conn.setDoOutput(true);
-                conn.setConnectTimeout(12000);
-                conn.setReadTimeout(25000);
-                conn.setRequestProperty("Authorization", "Bearer " + key);
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(req.toString().getBytes(StandardCharsets.UTF_8));
-                }
-                int code = conn.getResponseCode();
-                BufferedReader br = new BufferedReader(new InputStreamReader(
-                        code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream(),
-                        StandardCharsets.UTF_8));
-                StringBuilder sb = new StringBuilder();
-                String line;
-                while ((line = br.readLine()) != null) sb.append(line);
-                br.close();
-                if (code < 200 || code >= 300) {
-                    act.runOnUiThread(() -> Toast.makeText(act, "AI 请求失败 HTTP " + code, Toast.LENGTH_SHORT).show());
+                String sys = "你是中文语音合成校对助手。从用户提供的文本中找出TTS容易读错的多音词、古词、生僻人名地名，"
+                        + "仅返回一个纯JSON对象，键为原词，值为同音常见汉字替换词（如 {\"尉迟\":\"玉迟\",\"单雄信\":\"善雄信\"}）。"
+                        + "不要输出Markdown或多余解释。如果没有易错词返回 {}。";
+                String content = AiConfigHelper.chatCompletion(act, sys, sample, 1000);
+                if (TextUtils.isEmpty(content)) {
+                    act.runOnUiThread(() -> Toast.makeText(act, "AI 返回为空", Toast.LENGTH_SHORT).show());
                     return;
                 }
-
-                JSONObject resp = new JSONObject(sb.toString());
-                String content = resp.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content").trim();
                 int sIdx = content.indexOf('{');
                 int eIdx = content.lastIndexOf('}');
                 if (sIdx >= 0 && eIdx > sIdx) {
@@ -173,6 +290,7 @@ public final class PolyphonicDictHelper {
                             .setMessage(preview.toString().trim())
                             .setPositiveButton("写入 MultiTTS 词库", (d, w) -> {
                                 appendToReplacesYaml(act, yamlAppend.toString());
+                                if (onSaved != null) onSaved.run();
                                 Toast.makeText(act, "已写入 replaces.yaml 并重载", Toast.LENGTH_SHORT).show();
                             })
                             .setNeutralButton("复制给 Legado", (d, w) -> {

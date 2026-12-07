@@ -68,6 +68,9 @@ public class CloudTtsConfig {
         if (combined.contains("openspeech.bytedance") || combined.contains("volcengine") || combined.contains("volcano")) {
             return CloudTtsProviderType.VOLCENGINE;
         }
+        if (combined.contains("bigmodel.cn") || combined.contains("zhipu") || combined.contains("glm-tts") || combined.contains("智谱")) {
+            return CloudTtsProviderType.ZHIPU;
+        }
         return null;
     }
 

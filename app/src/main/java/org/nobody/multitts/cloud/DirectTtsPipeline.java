@@ -1,12 +1,17 @@
 package org.nobody.multitts.cloud;
 
 import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
 import android.media.AudioFormat;
 import android.speech.tts.SynthesisCallback;
 import android.speech.tts.TextToSpeech;
 import android.text.TextUtils;
+import java.io.File;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -17,10 +22,11 @@ import org.nobody.multitts.tts.engine.Engine;
 import org.nobody.multitts.tts.speaker.Speaker;
 
 /**
- * 直通合成管线：对于云端 AI、OpenAI 兼容及普通 HTTP 引擎，
- * 绕过原版宿主 R6/p 状态机与 c2/a 反射，直接向 Android SynthesisCallback 输出 PCM。
- * 支持单音色 (R6/i.g) 与多音色对话分段 (R6/i.b)；
- * 闭源离线 .so 引擎与复杂 <js>/POST 规则自动回退原版路径，保证 100% 兼容。
+ * 直通合成管线（v69 增强版）：
+ * 1. 对云端 AI、OpenAI 兼容、普通 HTTP 及内置 EdgeV2 引擎直通输出 PCM。
+ * 2. 支持分角色语速/音调/句尾停顿独立微调（RoleProsodyManager）。
+ * 3. 支持弱网/限流/熔断自动无缝降级至本地离线 .so 兜底音色，保证听书不断流。
+ * 4. 全量记录实时诊断信息（TtsDiagnostics），方便排查角色与引擎耗时问题。
  */
 public final class DirectTtsPipeline {
 
@@ -108,10 +114,17 @@ public final class DirectTtsPipeline {
         final String text;
         final Speaker speaker;
         final Engine engine;
-        SegmentPlan(String text, Speaker speaker, Engine engine) {
+        final String roleName;
+        final String modeLabel;
+        final boolean isNarration;
+
+        SegmentPlan(String text, Speaker speaker, Engine engine, String roleName, String modeLabel, boolean isNarration) {
             this.text = text;
             this.speaker = speaker;
             this.engine = engine;
+            this.roleName = roleName;
+            this.modeLabel = modeLabel;
+            this.isNarration = isNarration;
         }
     }
 
@@ -121,14 +134,16 @@ public final class DirectTtsPipeline {
         }
         Engine engine = resolveEngine(speaker);
         if (!CloudAiTtsEngine.shouldUseCloudEngine(engine) && !EdgeFreeTtsClient.isBuiltInEdgeEngine(engine, speaker)) {
+            TtsDiagnostics.record("原生/离线", "", speaker.name,
+                    engine != null ? engine.name : speaker.group, 0L, true, "交由宿主原生离线管线合成");
             return UNHANDLED;
         }
         HostParams host = readHostParams(riObj);
         if (host == null) return UNHANDLED;
 
         List<SegmentPlan> single = new ArrayList<>(1);
-        single.add(new SegmentPlan(host.text, speaker, engine));
-        return executePlans(host, single, callback);
+        single.add(new SegmentPlan(host.text, speaker, engine, speaker.name, "单音色", true));
+        return executePlans(riObj, host, single, callback);
     }
 
     public static String tryHandleSegments(Object riObj, List<?> segments, final SynthesisCallback callback) {
@@ -154,11 +169,14 @@ public final class DirectTtsPipeline {
                 String explicitSpk = (String) sc.getField("e").get(seg);
 
                 String spkName = null;
+                String roleLabel = flagB ? "旁白" : "对话";
                 if (!flagC && !TextUtils.isEmpty(explicitSpk)) {
                     spkName = explicitSpk;
+                    roleLabel = explicitSpk;
                 } else if (flagB) {
                     if (!TextUtils.isEmpty(explicitSpk)) {
                         spkName = explicitSpk;
+                        roleLabel = explicitSpk;
                     } else if (host.narrators != null && host.narrators.length > 0) {
                         if (!flagA && curK >= 0 && curK < host.narrators.length) {
                             spkName = host.narrators[curK];
@@ -177,9 +195,12 @@ public final class DirectTtsPipeline {
                 Speaker spk = resolveSpeakerByName(spkName);
                 Engine eng = resolveEngine(spk);
                 if (!CloudAiTtsEngine.shouldUseCloudEngine(eng) && !EdgeFreeTtsClient.isBuiltInEdgeEngine(eng, spk)) {
+                    TtsDiagnostics.record("多角色分段(原生)", segText,
+                            roleLabel + " → " + (spk != null ? spk.name : String.valueOf(spkName)),
+                            eng != null ? eng.name : "-", 0L, true, "含离线/JS段落，交由宿主原生管线");
                     return UNHANDLED;
                 }
-                plans.add(new SegmentPlan(segText != null ? segText : "", spk, eng));
+                plans.add(new SegmentPlan(segText != null ? segText : "", spk, eng, roleLabel, "多角色分段", flagB));
             }
             Class<?> riCls = riObj.getClass();
             riCls.getField("k").setInt(riObj, curK);
@@ -188,10 +209,10 @@ public final class DirectTtsPipeline {
             return UNHANDLED;
         }
 
-        return executePlans(host, plans, callback);
+        return executePlans(riObj, host, plans, callback);
     }
 
-    private static String executePlans(HostParams host, List<SegmentPlan> plans, final SynthesisCallback callback) {
+    private static String executePlans(Object riObj, HostParams host, List<SegmentPlan> plans, final SynthesisCallback callback) {
         final long myEpoch = PIPELINE_EPOCH.get();
         final int targetRate = host.sampleRate;
         final AtomicBoolean started = new AtomicBoolean(false);
@@ -206,12 +227,31 @@ public final class DirectTtsPipeline {
             }
             final boolean isLast = (idx == total - 1);
             final SegmentPlan plan = plans.get(idx);
+            final long segStartMs = System.currentTimeMillis();
+            String prevSegText = idx > 0 ? plans.get(idx - 1).text : "";
+            ContextProsodyAnalyzer.EmotionProfile emo = AudioPostProcessCallback.isContextEmotionEnabled(host.ctx)
+                    ? ContextProsodyAnalyzer.analyze(plan.text, prevSegText, plan.isNarration)
+                    : ContextProsodyAnalyzer.NEUTRAL;
+            final float effSpeed = Math.max(5.0f, Math.min(100.0f,
+                    RoleProsodyManager.getEffectiveSpeed(host.ctx, plan.roleName, plan.speaker.name, host.speed) + emo.speedDelta));
+            final float effPitch = Math.max(0.0f, Math.min(100.0f,
+                    RoleProsodyManager.getEffectivePitch(host.ctx, plan.roleName, plan.speaker.name, host.pitch) + emo.pitchDelta));
+            final int extraPauseMs = RoleProsodyManager.getExtraPauseMs(host.ctx, plan.roleName, plan.speaker.name);
+
             final boolean useEdgeV2 = !CloudAiTtsEngine.shouldUseCloudEngine(plan.engine)
                     && EdgeFreeTtsClient.isBuiltInEdgeEngine(plan.engine, plan.speaker);
             final CloudAiTtsEngine ttsEngine = useEdgeV2 ? null : new CloudAiTtsEngine(host.ctx, plan.engine, plan.speaker);
             final EdgeFreeTtsClient edgeClient = useEdgeV2 ? new EdgeFreeTtsClient() : null;
-            if (ttsEngine != null) ACTIVE_ENGINES.add(ttsEngine);
+            if (ttsEngine != null) {
+                ttsEngine.applyContextEmotionHint(emo.styleHint, emo.instructionHint);
+                ACTIVE_ENGINES.add(ttsEngine);
+            }
             if (edgeClient != null) ACTIVE_EDGE_CLIENTS.add(edgeClient);
+
+            final AtomicBoolean segAudioWritten = new AtomicBoolean(false);
+            final AtomicBoolean segFailed = new AtomicBoolean(false);
+            final AtomicReference<String> segErrMsg = new AtomicReference<>(null);
+
             try {
                 if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
                     break;
@@ -229,7 +269,8 @@ public final class DirectTtsPipeline {
                             int ret = callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1);
                             if (ret != TextToSpeech.SUCCESS) {
                                 clientStopped.set(true);
-                                if (ttsEngine != null) ttsEngine.cancel(); if (edgeClient != null) edgeClient.cancel();
+                                if (ttsEngine != null) ttsEngine.cancel();
+                                if (edgeClient != null) edgeClient.cancel();
                             }
                         }
                     }
@@ -241,51 +282,86 @@ public final class DirectTtsPipeline {
                             onStart(targetRate);
                             if (clientStopped.get()) return;
                         }
-                        int maxBuf = Math.max(2048, Math.min(8192, callback.getMaxBufferSize()));
-                        int pos = offset;
-                        int end = offset + length;
-                        while (pos < end && PIPELINE_EPOCH.get() == myEpoch && !errored.get() && !clientStopped.get()) {
-                            int n = Math.min(maxBuf, end - pos);
-                            int ret = callback.audioAvailable(pcm, pos, n);
-                            if (ret != TextToSpeech.SUCCESS) {
-                                clientStopped.set(true);
-                                if (ttsEngine != null) ttsEngine.cancel(); if (edgeClient != null) edgeClient.cancel();
-                                break;
-                            }
-                            pos += n;
-                        }
+                        if (length > 0) segAudioWritten.set(true);
+                        writePcmChunked(callback, pcm, offset, length, myEpoch, errored, clientStopped, ttsEngine, edgeClient);
                     }
 
                     @Override
                     public void onDone() {
-                        if (!isLast) return;
-                        if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) return;
-                        if (started.get()) {
+                        if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) return;
+                        if (!segAudioWritten.get()) {
+                            segFailed.set(true);
+                            segErrMsg.compareAndSet(null, "Cloud TTS returned empty audio");
+                            return;
+                        }
+                        if (extraPauseMs > 0) {
+                            writeSilencePause(callback, targetRate, extraPauseMs, myEpoch, errored, clientStopped);
+                        }
+                        if (isLast && started.get() && !errored.get() && !clientStopped.get()) {
                             callback.done();
-                        } else {
-                            errored.set(true);
-                            errorMsg.compareAndSet(null, "Cloud TTS returned empty audio");
-                            callback.error(TextToSpeech.ERROR_OUTPUT);
                         }
                     }
 
                     @Override
                     public void onError(String message) {
                         if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) return;
-                        if (errored.compareAndSet(false, true)) {
-                            errorMsg.set(message != null ? message : "Cloud TTS Error");
-                            callback.error(TextToSpeech.ERROR_NETWORK);
-                        }
+                        segFailed.set(true);
+                        segErrMsg.set(message != null ? message : "Cloud TTS Error");
                     }
                 };
                 if (edgeClient != null) {
-                    edgeClient.synthesizeToSink(host.ctx, plan.speaker, host.speed, host.pitch, plan.text, sink);
+                    edgeClient.synthesizeToSink(host.ctx, plan.speaker, effSpeed, effPitch, plan.text, sink);
                 } else {
-                    ttsEngine.synthesizeToSink(host.speed, host.pitch, plan.text, sink);
+                    ttsEngine.synthesizeToSink(effSpeed, effPitch, plan.text, sink);
                 }
             } finally {
                 if (ttsEngine != null) ACTIVE_ENGINES.remove(ttsEngine);
                 if (edgeClient != null) ACTIVE_EDGE_CLIENTS.remove(edgeClient);
+            }
+
+            String engineLabel = useEdgeV2 ? "EdgeV2" : (plan.engine != null ? plan.engine.name : "CloudAI");
+            String roleSpkLabel = plan.roleName + " → " + plan.speaker.name;
+            long elapsed = System.currentTimeMillis() - segStartMs;
+
+            if (!segFailed.get() && segAudioWritten.get()) {
+                TtsDiagnostics.record(plan.modeLabel, plan.text, roleSpkLabel, engineLabel, elapsed, true,
+                        ("平稳".equals(emo.label) ? "" : ("情绪:" + emo.label + " ")) + (extraPauseMs > 0 ? ("停顿 +" + extraPauseMs + "ms") : ""));
+                continue;
+            }
+
+            if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) {
+                break;
+            }
+
+            // 主引擎失败且尚未写入音频：尝试自动无缝降级到本地离线/备用健康音色
+            boolean recovered = false;
+            String fallbackNote = "";
+            if (!segAudioWritten.get() && AudioPostProcessCallback.isAutoFallbackEnabled(host.ctx)) {
+                Speaker fbSpeaker = findFallbackSpeaker(host.ctx, plan.speaker, plan.engine, host.narrators);
+                if (fbSpeaker != null) {
+                    String fbErr = runFallbackSegment(riObj, host, plan.text, fbSpeaker, effSpeed, effPitch,
+                            targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs);
+                    if (fbErr == null && !clientStopped.get()) {
+                        recovered = true;
+                        fallbackNote = "主引擎失败(" + safeMsg(segErrMsg.get()) + ")，已无缝降级至【" + fbSpeaker.name + "】";
+                        TtsDiagnostics.record(plan.modeLabel, plan.text, roleSpkLabel,
+                                engineLabel + " ↳ " + fbSpeaker.name,
+                                System.currentTimeMillis() - segStartMs, true, fallbackNote);
+                    } else {
+                        fallbackNote = "降级【" + fbSpeaker.name + "】亦失败: " + safeMsg(fbErr);
+                    }
+                }
+            }
+
+            if (!recovered) {
+                String finalErr = segErrMsg.get() != null ? segErrMsg.get() : "Cloud TTS Error";
+                TtsDiagnostics.record(plan.modeLabel, plan.text, roleSpkLabel, engineLabel, elapsed, false,
+                        !TextUtils.isEmpty(fallbackNote) ? fallbackNote : finalErr);
+                if (errored.compareAndSet(false, true)) {
+                    errorMsg.set(finalErr);
+                    callback.error(TextToSpeech.ERROR_NETWORK);
+                }
+                break;
             }
         }
 
@@ -293,5 +369,227 @@ public final class DirectTtsPipeline {
             return errorMsg.get() != null ? errorMsg.get() : "Cloud TTS Error";
         }
         return null;
+    }
+
+    private static String safeMsg(String m) {
+        if (TextUtils.isEmpty(m)) return "error";
+        return m.length() > 48 ? m.substring(0, 48) + "…" : m;
+    }
+
+    private static void writePcmChunked(SynthesisCallback callback, byte[] pcm, int offset, int length,
+                                        long myEpoch, AtomicBoolean errored, AtomicBoolean clientStopped,
+                                        CloudAiTtsEngine ttsEngine, EdgeFreeTtsClient edgeClient) {
+        int maxBuf = Math.max(2048, Math.min(8192, callback.getMaxBufferSize()));
+        int pos = offset;
+        int end = offset + length;
+        while (pos < end && PIPELINE_EPOCH.get() == myEpoch && !errored.get() && !clientStopped.get()) {
+            int n = Math.min(maxBuf, end - pos);
+            int ret = callback.audioAvailable(pcm, pos, n);
+            if (ret != TextToSpeech.SUCCESS) {
+                clientStopped.set(true);
+                if (ttsEngine != null) ttsEngine.cancel();
+                if (edgeClient != null) edgeClient.cancel();
+                break;
+            }
+            pos += n;
+        }
+    }
+
+    private static void writeSilencePause(SynthesisCallback callback, int sampleRate, int pauseMs,
+                                          long myEpoch, AtomicBoolean errored, AtomicBoolean clientStopped) {
+        if (pauseMs <= 0 || sampleRate <= 0) return;
+        int totalBytes = ((sampleRate * pauseMs) / 1000) * 2;
+        if (totalBytes <= 0) return;
+        int maxChunk = Math.max(1024, Math.min(8192, callback.getMaxBufferSize()));
+        byte[] silence = new byte[Math.min(maxChunk, totalBytes)];
+        int rem = totalBytes;
+        while (rem > 0 && PIPELINE_EPOCH.get() == myEpoch && !errored.get() && !clientStopped.get()) {
+            int n = Math.min(rem, silence.length);
+            int ret = callback.audioAvailable(silence, 0, n);
+            if (ret != TextToSpeech.SUCCESS) {
+                clientStopped.set(true);
+                break;
+            }
+            rem -= n;
+        }
+    }
+
+    private static Speaker findFallbackSpeaker(Context ctx, Speaker primary, Engine primaryEngine, String[] narrators) {
+        // 1. 优先从 SQLite 查找同性别的已安装离线 .so 音色 (type == 0)
+        if (ctx != null) {
+            Speaker offlineMatch = findOfflineSpeakerFromDb(ctx, primary != null ? primary.gender : 0,
+                    primary != null ? primary.name : "");
+            if (offlineMatch != null) return offlineMatch;
+        }
+        // 2. 尝试旁白池中的健康音色
+        if (narrators != null) {
+            for (String n : narrators) {
+                Speaker cand = resolveSpeakerByName(n);
+                if (cand == null || (primary != null && cand.name.equals(primary.name))) continue;
+                Engine eng = resolveEngine(cand);
+                if (!CloudAiTtsEngine.shouldUseCloudEngine(eng) && !EdgeFreeTtsClient.isBuiltInEdgeEngine(eng, cand)) {
+                    return cand;
+                }
+                String hk = EdgeFreeTtsClient.isBuiltInEdgeEngine(eng, cand) ? "EdgeTTS" : (eng != null ? eng.name : "");
+                if (!TextUtils.isEmpty(hk) && !EngineHealthMonitor.isCircuitOpen(hk)
+                        && (primaryEngine == null || !hk.equals(primaryEngine.name))) {
+                    return cand;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Speaker findOfflineSpeakerFromDb(Context ctx, short targetGender, String excludeName) {
+        String[] dbNames = ctx.databaseList();
+        if (dbNames == null) return null;
+        String firstAnyName = null;
+        for (String dbName : dbNames) {
+            if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
+            File dbFile = ctx.getDatabasePath(dbName);
+            if (dbFile == null || !dbFile.exists()) continue;
+            try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
+                String tbl = findTableWithColumns(db, "id", "name", "type");
+                if (tbl == null) continue;
+                try (Cursor c = db.rawQuery("SELECT `name`, `gender` FROM `" + tbl + "` WHERE `type` = 0", null)) {
+                    while (c.moveToNext()) {
+                        String name = c.getString(0);
+                        int g = c.getInt(1);
+                        if (TextUtils.isEmpty(name) || name.equals(excludeName)) continue;
+                        if (firstAnyName == null) firstAnyName = name;
+                        if (targetGender != 0 && g == targetGender) {
+                            Speaker s = resolveSpeakerByName(name);
+                            if (s != null) return s;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {}
+        }
+        return firstAnyName != null ? resolveSpeakerByName(firstAnyName) : null;
+    }
+
+    private static String findTableWithColumns(SQLiteDatabase db, String c1, String c2, String c3) {
+        try (Cursor c = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null)) {
+            while (c.moveToNext()) {
+                String t = c.getString(0);
+                if (t == null || t.startsWith("sqlite_") || t.startsWith("android_")) continue;
+                boolean h1 = false, h2 = false, h3 = false;
+                try (Cursor cols = db.rawQuery("PRAGMA table_info(`" + t + "`)", null)) {
+                    while (cols.moveToNext()) {
+                        String col = cols.getString(1);
+                        if (c1.equals(col)) h1 = true;
+                        else if (c2.equals(col)) h2 = true;
+                        else if (c3.equals(col)) h3 = true;
+                    }
+                } catch (Throwable ignored) {}
+                if (h1 && h2 && h3) return t;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static String runFallbackSegment(Object riObj, HostParams host, String text, Speaker fbSpeaker,
+                                             float effSpeed, float effPitch, int targetRate,
+                                             final SynthesisCallback mainCallback, final AtomicBoolean started,
+                                             final AtomicBoolean clientStopped, final long myEpoch,
+                                             final boolean isLast, final int extraPauseMs) {
+        Engine fbEng = resolveEngine(fbSpeaker);
+        boolean isCloudOrEdge = CloudAiTtsEngine.shouldUseCloudEngine(fbEng)
+                || EdgeFreeTtsClient.isBuiltInEdgeEngine(fbEng, fbSpeaker);
+
+        if (isCloudOrEdge) {
+            final AtomicBoolean ok = new AtomicBoolean(false);
+            final AtomicReference<String> err = new AtomicReference<>(null);
+            final boolean useEdge = !CloudAiTtsEngine.shouldUseCloudEngine(fbEng)
+                    && EdgeFreeTtsClient.isBuiltInEdgeEngine(fbEng, fbSpeaker);
+            final CloudAiTtsEngine eng = useEdge ? null : new CloudAiTtsEngine(host.ctx, fbEng, fbSpeaker);
+            final EdgeFreeTtsClient ec = useEdge ? new EdgeFreeTtsClient() : null;
+            if (eng != null) ACTIVE_ENGINES.add(eng);
+            if (ec != null) ACTIVE_EDGE_CLIENTS.add(ec);
+            try {
+                CloudAiTtsEngine.DirectSink sink = new CloudAiTtsEngine.DirectSink() {
+                    @Override public int getTargetSampleRate(int detectedRate) { return targetRate; }
+                    @Override public void onStart(int sampleRate) {
+                        if (started.compareAndSet(false, true)) {
+                            if (mainCallback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
+                                clientStopped.set(true);
+                            }
+                        }
+                    }
+                    @Override public void onPcmAvailable(byte[] pcm, int offset, int length) {
+                        if (clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch) return;
+                        if (!started.get()) onStart(targetRate);
+                        if (length > 0) ok.set(true);
+                        writePcmChunked(mainCallback, pcm, offset, length, myEpoch, new AtomicBoolean(false), clientStopped, eng, ec);
+                    }
+                    @Override public void onDone() {
+                        if (ok.get() && extraPauseMs > 0) {
+                            writeSilencePause(mainCallback, targetRate, extraPauseMs, myEpoch, new AtomicBoolean(false), clientStopped);
+                        }
+                        if (isLast && ok.get() && started.get() && !clientStopped.get()) {
+                            mainCallback.done();
+                        }
+                    }
+                    @Override public void onError(String message) {
+                        err.set(message);
+                    }
+                };
+                if (ec != null) ec.synthesizeToSink(host.ctx, fbSpeaker, effSpeed, effPitch, text, sink);
+                else eng.synthesizeToSink(effSpeed, effPitch, text, sink);
+            } finally {
+                if (eng != null) ACTIVE_ENGINES.remove(eng);
+                if (ec != null) ACTIVE_EDGE_CLIENTS.remove(ec);
+            }
+            return ok.get() ? null : (err.get() != null ? err.get() : "Fallback cloud failed");
+        }
+
+        // 离线 .so 兜底：同步 riObj.f 为 targetRate 后反射调用宿主 R6/i.c(new R6/p(...), bridge)
+        // 注：R6/p 内部已按 riObj.f 重采样输出，桥接回调直接透传 PCM 避免二次重采样变调
+        try {
+            final AtomicBoolean ok = new AtomicBoolean(false);
+            final AtomicReference<String> err = new AtomicReference<>(null);
+            SynthesisCallback bridge = new SynthesisCallback() {
+                @Override public int getMaxBufferSize() { return mainCallback.getMaxBufferSize(); }
+                @Override public int start(int sampleRateInHz, int audioFormat, int channelCount) {
+                    if (started.compareAndSet(false, true)) {
+                        int r = mainCallback.start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1);
+                        if (r != TextToSpeech.SUCCESS) clientStopped.set(true);
+                        return r;
+                    }
+                    return TextToSpeech.SUCCESS;
+                }
+                @Override public int audioAvailable(byte[] buffer, int offset, int length) {
+                    if (clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch) return TextToSpeech.ERROR;
+                    if (!started.get()) start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1);
+                    if (length > 0) ok.set(true);
+                    writePcmChunked(mainCallback, buffer, offset, length, myEpoch, new AtomicBoolean(false), clientStopped, null, null);
+                    return clientStopped.get() ? TextToSpeech.ERROR : TextToSpeech.SUCCESS;
+                }
+                @Override public int done() {
+                    if (ok.get() && extraPauseMs > 0) {
+                        writeSilencePause(mainCallback, targetRate, extraPauseMs, myEpoch, new AtomicBoolean(false), clientStopped);
+                    }
+                    if (isLast && ok.get() && started.get() && !clientStopped.get()) {
+                        return mainCallback.done();
+                    }
+                    return TextToSpeech.SUCCESS;
+                }
+                @Override public void error() { err.set("Offline fallback error"); }
+                @Override public void error(int errorCode) { err.set("Offline fallback error " + errorCode); }
+                @Override public boolean hasStarted() { return started.get(); }
+                @Override public boolean hasFinished() { return mainCallback.hasFinished(); }
+            };
+
+            Class<?> rpCls = Class.forName("R6.p");
+            Class<?> riCls = riObj.getClass();
+            try { riCls.getField("f").setInt(riObj, targetRate); } catch (Throwable ignored) {}
+            Constructor<?> rpCtor = rpCls.getConstructor(List.class, SynthesisCallback.class, int.class, Speaker.class, riCls);
+            Object rpInstance = rpCtor.newInstance(Collections.singletonList(text), bridge, 1, fbSpeaker, riObj);
+            Method cMethod = riCls.getMethod("c", rpCls, SynthesisCallback.class);
+            cMethod.invoke(riObj, rpInstance, bridge);
+            return ok.get() ? null : (err.get() != null ? err.get() : "Offline fallback returned empty");
+        } catch (Throwable t) {
+            return t.getMessage();
+        }
     }
 }

@@ -125,6 +125,16 @@ public class CloudAiTtsEngine implements h {
     }
 
     @Override
+    public void applyContextEmotionHint(String styleHint, String instructionHint) {
+        if (config == null) return;
+        if (TextUtils.isEmpty(config.style) && !TextUtils.isEmpty(styleHint)) {
+            config.style = styleHint;
+        }
+        if (TextUtils.isEmpty(config.instructions) && !TextUtils.isEmpty(instructionHint)) {
+            config.instructions = instructionHint;
+        }
+    }
+
     public void cancel() {
         cancelled = true;
         runEpoch.incrementAndGet();
@@ -1042,6 +1052,8 @@ public class CloudAiTtsEngine implements h {
                     return callAlibabaDashScope(text, epoch);
                 case POLLY:
                     return callAwsPolly(text);
+                case ZHIPU:
+                    return callZhipu(speed, text);
                 default:
                     return callOpenAi(speed, text);
             }
@@ -1222,6 +1234,35 @@ public class CloudAiTtsEngine implements h {
         if (!TextUtils.isEmpty(activeApiKey())) {
             headers.put("Authorization", "Bearer " + activeApiKey());
         }
+        headers.put("Content-Type", "application/json; charset=utf-8");
+        return executeBytes("POST", url, headers, body.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    // 智谱 GLM-TTS (https://open.bigmodel.cn/api/paas/v4/audio/speech)
+    private byte[] callZhipu(float speed, String text) throws Exception {
+        String key = requireApiKey();
+        String base = cleanBaseUrl(config.effectiveBaseUrl());
+        if (TextUtils.isEmpty(base)) {
+            base = CloudTtsProviderType.ZHIPU.defaultBaseUrl;
+        }
+        String url = base.endsWith("/audio/speech") ? base : (base + "/audio/speech");
+        float clampedSpeed = Math.max(0.5f, Math.min(2.0f, normalizeHttpSpeed(speed)));
+        String voice = resolveVoice(CloudTtsProviderType.ZHIPU);
+        String model = config.model != null ? config.model.trim() : "";
+        if (TextUtils.isEmpty(model)) {
+            model = CloudTtsProviderType.ZHIPU.defaultModel;
+        }
+
+        JSONObject body = new JSONObject();
+        body.put("model", model);
+        body.put("input", text);
+        body.put("voice", !TextUtils.isEmpty(voice) ? voice : CloudTtsProviderType.ZHIPU.defaultVoice);
+        body.put("speed", clampedSpeed);
+        body.put("volume", 1.0);
+        body.put("response_format", "wav");
+
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Authorization", "Bearer " + key);
         headers.put("Content-Type", "application/json; charset=utf-8");
         return executeBytes("POST", url, headers, body.toString().getBytes(StandardCharsets.UTF_8));
     }
