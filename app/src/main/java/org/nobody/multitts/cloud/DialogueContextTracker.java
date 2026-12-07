@@ -2,6 +2,7 @@ package org.nobody.multitts.cloud;
 
 import android.content.Context;
 import android.text.TextUtils;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
@@ -9,11 +10,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 跨句对话状态机 + 表强调双引号过滤 + 内心独白过滤（纯本地、零延迟，同时增强离线与在线多角色）：
- * 1. 精准识别表强调/专有名词/称谓的双引号，避免把无标点短对话（如 "回家"）误吞回旁白。
- * 2. 识别心理活动/内心独白线索（如 “心想：”“暗道：”），未显式绑定角色时不盲目交替切配角。
- * 3. 维护近 25 秒内活跃对话对 [A, B] 与最近 4 位出场说话人；遇到章节分隔或长旁白（>80字）主动清空。
- * 4. 提取前文说话人时过滤动词/代词碎片，避免错抓 “着他” 等非人名。
+ * 跨句对话状态机 + 表强调双引号过滤 + 内心独白过滤 + 无引号“XXX道：…”自动拆分：
+ * 注意宿主 S6/c 字段约定：b = true 表示对话，b = false 表示旁白。
  */
 public final class DialogueContextTracker {
 
@@ -27,6 +25,7 @@ public final class DialogueContextTracker {
     private static final Pattern PREV_EMPHASIS_CUE = Pattern.compile(".*(?:的|这|那|所谓|称为|叫做|名叫|号称|号|一句|二字|两字|一词|之为|是为|视为|当作|当成|成为|变成|仿佛|犹如|宛如|像是|像)$");
     private static final Pattern NEXT_EMPHASIS_CUE = Pattern.compile("^(?:的|二字|两字|一词|这|之|等|般|似的|一样|一般|名号|功法|神通|称号|境界).*");
     private static final Pattern EXTRACT_PREV_SPEAKER = Pattern.compile("(?:^|[，。！？；：\\s])(?:轻声|低声|大声|冷声|沉声|笑着|冷笑|淡淡|缓缓|微)?([\\u4e00-\\u9fa5]{2,4}?)(?:笑着|冷笑|沉声|轻声|低声|大声|冷声|怒|叹|微|淡淡|缓缓)?(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|道|说|问|喊|叫|叹)[：:，,]?$");
+    private static final Pattern UNQUOTED_DIALOGUE_SPLIT = Pattern.compile("^(.{2,40}?(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|低声道|大声道|怒道|道|说|问|喊|叫|叹)[：:])\\s*(.+)$", Pattern.DOTALL);
     private static final Pattern CHAPTER_BREAK = Pattern.compile("^(?:第[一二三四五六七八九十百千万零0-9]+[章节回卷集篇].*|序章.*|楔子.*|尾声.*|番外.*|(?i)Chapter\\s*\\d+.*|[*=\\-—]{3,})$");
 
     private static String sSpeakerA = null;
@@ -36,7 +35,14 @@ public final class DialogueContextTracker {
     private static long sLastTimeMs = 0L;
     private static final List<String> RECENT_SPEAKERS = new ArrayList<>();
 
+    private static volatile java.util.Map<String, String> sVoicePairByPureName = new java.util.HashMap<>();
+    private static volatile long sVoicePairLoadMs = 0L;
+
     private DialogueContextTracker() {}
+
+    public static void invalidateVoicePairCache() {
+        sVoicePairLoadMs = 0L;
+    }
 
     public static synchronized void reset() {
         sSpeakerA = null;
@@ -94,13 +100,6 @@ public final class DialogueContextTracker {
             }
         }
         return null;
-    }
-
-    private static volatile java.util.Map<String, String> sVoicePairByPureName = new java.util.HashMap<>();
-    private static volatile long sVoicePairLoadMs = 0L;
-
-    public static void invalidateVoicePairCache() {
-        sVoicePairLoadMs = 0L;
     }
 
     private static java.util.Map<String, String> getVoicePairByPureName() {
@@ -165,6 +164,37 @@ public final class DialogueContextTracker {
         }
     }
 
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void splitUnquotedDialogues(List rawList) {
+        if (rawList == null || rawList.isEmpty()) return;
+        try {
+            Class<?> sc = rawList.get(0).getClass();
+            Constructor<?> ctor = sc.getConstructor(StringBuilder.class, boolean.class, boolean.class);
+            Field fB = sc.getField("b");
+            Field fD = sc.getField("d");
+            for (int i = 0; i < rawList.size(); i++) {
+                Object seg = rawList.get(i);
+                if (seg == null) continue;
+                boolean isDialogue = fB.getBoolean(seg);
+                if (isDialogue) continue;
+                String text = (String) fD.get(seg);
+                if (TextUtils.isEmpty(text)) continue;
+                Matcher m = UNQUOTED_DIALOGUE_SPLIT.matcher(text.trim());
+                if (m.matches()) {
+                    String prefixNarration = m.group(1);
+                    String spokenBody = m.group(2);
+                    if (!TextUtils.isEmpty(prefixNarration) && !TextUtils.isEmpty(spokenBody)
+                            && !isInnerThoughtCue(prefixNarration)) {
+                        fD.set(seg, prefixNarration);
+                        Object dlgSeg = ctor.newInstance(new StringBuilder(spokenBody), true, true);
+                        rawList.add(i + 1, dlgSeg);
+                        i++;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
     public static synchronized void enhanceSegments(Context ctx, List<?> segments) {
         if (segments == null || segments.isEmpty()) return;
         boolean filterEmphasis = ctx == null || AudioPostProcessCallback.isFilterEmphasisQuotesEnabled(ctx);
@@ -177,20 +207,24 @@ public final class DialogueContextTracker {
         }
         sLastTimeMs = now;
 
+        if (trackDialogue) {
+            splitUnquotedDialogues(segments);
+        }
+
         int n = segments.size();
         for (int i = 0; i < n; i++) {
             Object seg = segments.get(i);
             if (seg == null) continue;
             try {
                 Class<?> sc = seg.getClass();
-                Field fB = sc.getField("b"); // true = narration, false = dialogue
+                Field fB = sc.getField("b"); // true = dialogue, false = narration
                 Field fC = sc.getField("c"); // true = ignore explicitSpk
                 Field fD = sc.getField("d"); // segText
                 Field fE = sc.getField("e"); // explicitSpk name
-                boolean isNarration = fB.getBoolean(seg);
+                boolean isDialogue = fB.getBoolean(seg);
                 String segText = (String) fD.get(seg);
 
-                if (isNarration) {
+                if (!isDialogue) {
                     String trimmed = segText != null ? segText.trim() : "";
                     if (isChapterBreak(trimmed) || trimmed.length() > SCENE_BREAK_NARRATION_LEN) {
                         reset();
@@ -207,10 +241,10 @@ public final class DialogueContextTracker {
                     prevText = sLastNarrationText;
                 }
                 String nextText = getSegText(segments, i + 1);
-                boolean prevWasNarration = (i == 0 && !TextUtils.isEmpty(sLastNarrationText)) || (i > 0 && isSegNarration(segments, i - 1));
+                boolean prevWasNarration = (i == 0 && !TextUtils.isEmpty(sLastNarrationText)) || (i > 0 && !isSegDialogue(segments, i - 1));
 
                 if (filterEmphasis && isLikelyEmphasisQuote(segText, prevText, nextText, prevWasNarration)) {
-                    fB.setBoolean(seg, true);
+                    fB.setBoolean(seg, false); // back to narration
                     fC.setBoolean(seg, true);
                     fE.set(seg, null);
                     continue;
@@ -221,16 +255,16 @@ public final class DialogueContextTracker {
                 String explicitSpk = (String) fE.get(seg);
 
                 if (isInnerThoughtCue(prevText) && TextUtils.isEmpty(explicitSpk)) {
-                    fB.setBoolean(seg, true);
+                    fB.setBoolean(seg, false); // back to narration
                     fC.setBoolean(seg, true);
                     fE.set(seg, null);
                     continue;
                 }
 
-                // 优先从前文“XXX说道：”提取说话人并反查分配表（覆盖通用随机池）
                 String prevCandidate = extractSpeakerNameFromPrev(prevText);
                 String mappedVoice = resolveMappedVoiceForRole(prevCandidate);
                 if (!TextUtils.isEmpty(mappedVoice)) {
+                    fB.setBoolean(seg, true);
                     fE.set(seg, mappedVoice);
                     fC.setBoolean(seg, false);
                     recordActiveSpeaker(mappedVoice);
@@ -240,6 +274,7 @@ public final class DialogueContextTracker {
                 if (!ignoreExplicit && !TextUtils.isEmpty(explicitSpk)) {
                     String directMapped = resolveMappedVoiceForRole(explicitSpk);
                     if (!TextUtils.isEmpty(directMapped)) {
+                        fB.setBoolean(seg, true);
                         fE.set(seg, directMapped);
                         fC.setBoolean(seg, false);
                         recordActiveSpeaker(directMapped);
@@ -249,6 +284,7 @@ public final class DialogueContextTracker {
                 } else if (TextUtils.isEmpty(explicitSpk) && !PREV_SPEECH_CUE.matcher(prevText).matches()) {
                     String inferred = inferNextSpeaker();
                     if (!TextUtils.isEmpty(inferred)) {
+                        fB.setBoolean(seg, true);
                         fE.set(seg, inferred);
                         fC.setBoolean(seg, false);
                         sLastDialogueSpeaker = inferred;
@@ -258,14 +294,14 @@ public final class DialogueContextTracker {
         }
     }
 
-    private static boolean isSegNarration(List<?> segments, int idx) {
-        if (idx < 0 || idx >= segments.size()) return true;
+    private static boolean isSegDialogue(List<?> segments, int idx) {
+        if (idx < 0 || idx >= segments.size()) return false;
         Object seg = segments.get(idx);
-        if (seg == null) return true;
+        if (seg == null) return false;
         try {
             return seg.getClass().getField("b").getBoolean(seg);
         } catch (Throwable ignored) {
-            return true;
+            return false;
         }
     }
 
