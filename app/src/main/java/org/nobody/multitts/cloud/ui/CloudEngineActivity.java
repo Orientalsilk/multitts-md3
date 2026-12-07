@@ -302,19 +302,13 @@ public class CloudEngineActivity extends Activity {
         PopupMenu pm = new PopupMenu(this, anchor);
         pm.getMenu().add(0, 0, 0, "运行统计与缓存");
         pm.getMenu().add(0, 1, 1, "引擎健康与熔断");
-        pm.getMenu().add(0, 2, 2, "顶栏引擎排序");
         pm.getMenu().add(0, 3, 3, "云端配置导入/导出");
-        pm.getMenu().add(0, 4, 4, "音质微调与诊断");
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 0) {
                 showStatsAndCacheDialog();
             } else if (id == 1) {
                 showEngineHealthMd3Dialog();
-            } else if (id == 2) {
-                showTopBarSortDialog();
-            } else if (id == 4) {
-                org.nobody.multitts.cloud.AudioPostProcessCallback.showSettingsDialog(this);
             } else {
                 new AlertDialog.Builder(this)
                         .setTitle("云端配置导入/导出")

@@ -120,8 +120,6 @@ public final class PolyphonicDictHelper {
         titleTv.setTextColor(CloudThemeHelper.textPrimary(activity));
         topRow.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button btnAiCfg = makePillBtn(activity, "引用引擎 / AI", false);
-        topRow.addView(btnAiCfg);
         outer.addView(topRow);
 
         ScrollView scroll = new ScrollView(activity);
@@ -148,15 +146,17 @@ public final class PolyphonicDictHelper {
 
         final Runnable refreshMeta = () -> {
             String label = AiConfigHelper.getActiveSourceLabel(activity);
-            tvAiSource.setText(TextUtils.isEmpty(label)
-                    ? "当前未配置 AI（点右上角「引用引擎 / AI」一键绑定）"
-                    : ("当前 AI：" + label));
+            if (TextUtils.isEmpty(label)) {
+                tvAiSource.setText("当前未配置 AI（点此前往配置，或在「软件设置」中统一配置）");
+                tvAiSource.setOnClickListener(v -> AiConfigHelper.showConfigDialog(activity, null));
+            } else {
+                tvAiSource.setText("当前 AI：" + label);
+                tvAiSource.setOnClickListener(null);
+            }
             int rules = countReplacesYamlRules(activity);
             tvDictStat.setText("当前 replaces.yaml 已生效规则：" + rules + " 条 · 朗读时零延迟本地替换");
         };
         refreshMeta.run();
-
-        btnAiCfg.setOnClickListener(v -> AiConfigHelper.showConfigDialog(activity, refreshMeta));
 
         // 卡片 2：待扫描文本输入
         LinearLayout inputCard = makeCard(activity);

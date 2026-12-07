@@ -3,7 +3,6 @@ package org.nobody.multitts.cloud;
 import android.content.Context;
 import android.text.TextUtils;
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
@@ -11,10 +10,10 @@ import java.util.regex.Pattern;
 
 /**
  * 跨句对话状态机 + 表强调双引号过滤 + 内心独白过滤（纯本地、零延迟，同时增强离线与在线多角色）：
- * 1. 自动识别小说中表强调/专有名词/称谓的双引号（如 “九转金身诀”、“废物”），还原为旁白朗读，不乱切配角。
+ * 1. 精准识别表强调/专有名词/称谓的双引号，避免把无标点短对话（如 "回家"）误吞回旁白。
  * 2. 识别心理活动/内心独白线索（如 “心想：”“暗道：”），未显式绑定角色时不盲目交替切配角。
- * 3. 维护近 25 秒内活跃对话对 [A, B] 与最近 4 位出场说话人；遇到章节分隔或长旁白（>80字）主动清空，防止跨场景/跨章串台。
- * 4. 当某段未显式标出说话人时，自动从前文提取 “XXX说道：” 中的人名并核验原生角色表，命中即精准绑定。
+ * 3. 维护近 25 秒内活跃对话对 [A, B] 与最近 4 位出场说话人；遇到章节分隔或长旁白（>80字）主动清空。
+ * 4. 提取前文说话人时过滤动词/代词碎片，避免错抓 “着他” 等非人名。
  */
 public final class DialogueContextTracker {
 
@@ -23,12 +22,12 @@ public final class DialogueContextTracker {
     private static final int MAX_RECENT_SPEAKERS = 4;
 
     private static final Pattern END_SPEECH_PUNC = Pattern.compile(".*[。！？…?!~]$");
-    private static final Pattern PREV_SPEECH_CUE = Pattern.compile(".*(?:说|道|问|喊|叫|笑|骂|答|回|哼|叹|喝|吟|念|嚷|哭|喃|低声|冷声|轻声|大声|怒|笑|问)[：:，,]?$");
+    private static final Pattern PREV_SPEECH_CUE = Pattern.compile(".*(?:说|道|问|喊|叫|笑|骂|答|回|哼|叹|喝|吟|念|嚷|哭|喃|低声|冷声|轻声|大声|怒)[：:，,]?$");
     private static final Pattern PREV_THOUGHT_CUE = Pattern.compile(".*(?:心想|暗想|暗道|暗忖|心道|思忖|默念|嘀咕|心下|心中|脑中|心头|暗自|不禁想)(?:道)?[：:，,]?$");
     private static final Pattern PREV_EMPHASIS_CUE = Pattern.compile(".*(?:的|这|那|所谓|称为|叫做|名叫|号称|号|一句|二字|两字|一词|之为|是为|视为|当作|当成|成为|变成|仿佛|犹如|宛如|像是|像)$");
     private static final Pattern NEXT_EMPHASIS_CUE = Pattern.compile("^(?:的|二字|两字|一词|这|之|等|般|似的|一样|一般|名号|功法|神通|称号|境界).*");
-    private static final Pattern EXTRACT_PREV_SPEAKER = Pattern.compile("([\\u4e00-\\u9fa5]{2,4}?)(?:笑着|冷笑|沉声|轻声|低声|大声|冷声|怒|叹|微|淡淡|缓缓)?(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|道|说|问|喊|叫|叹)[：:，,]?$");
-    private static final Pattern CHAPTER_BREAK = Pattern.compile("^(?:第[一二三四五六七八九十百千万零0-9]+[章节回卷集篇].*|[*=\\-—]{3,})$");
+    private static final Pattern EXTRACT_PREV_SPEAKER = Pattern.compile("(?:^|[，。！？；：\\s])(?:轻声|低声|大声|冷声|沉声|笑着|冷笑|淡淡|缓缓|微)?([\\u4e00-\\u9fa5]{2,4}?)(?:笑着|冷笑|沉声|轻声|低声|大声|冷声|怒|叹|微|淡淡|缓缓)?(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|道|说|问|喊|叫|叹)[：:，,]?$");
+    private static final Pattern CHAPTER_BREAK = Pattern.compile("^(?:第[一二三四五六七八九十百千万零0-9]+[章节回卷集篇].*|序章.*|楔子.*|尾声.*|番外.*|(?i)Chapter\\s*\\d+.*|[*=\\-—]{3,})$");
 
     private static String sSpeakerA = null;
     private static String sSpeakerB = null;
@@ -87,7 +86,10 @@ public final class DialogueContextTracker {
         if (t.isEmpty()) return null;
         Matcher m = EXTRACT_PREV_SPEAKER.matcher(t);
         if (m.find()) {
-            return m.group(1);
+            String cand = m.group(1);
+            if (BackgroundRoleAnalyzer.isValidRoleName(cand)) {
+                return cand;
+            }
         }
         return null;
     }
@@ -147,7 +149,6 @@ public final class DialogueContextTracker {
 
                 if (isNarration) {
                     String trimmed = segText != null ? segText.trim() : "";
-                    // 章节标题或长旁白意味着场景切换，主动清空对话记忆防串音
                     if (isChapterBreak(trimmed) || trimmed.length() > SCENE_BREAK_NARRATION_LEN) {
                         reset();
                         sLastTimeMs = now;
@@ -157,8 +158,9 @@ public final class DialogueContextTracker {
 
                 String prevText = getSegText(segments, i - 1);
                 String nextText = getSegText(segments, i + 1);
+                boolean prevWasNarration = i > 0 && isSegNarration(segments, i - 1);
 
-                if (filterEmphasis && isLikelyEmphasisQuote(segText, prevText, nextText)) {
+                if (filterEmphasis && isLikelyEmphasisQuote(segText, prevText, nextText, prevWasNarration)) {
                     fB.setBoolean(seg, true);
                     fC.setBoolean(seg, true);
                     fE.set(seg, null);
@@ -172,14 +174,12 @@ public final class DialogueContextTracker {
                 if (!ignoreExplicit && !TextUtils.isEmpty(explicitSpk)) {
                     recordActiveSpeaker(explicitSpk);
                 } else if (TextUtils.isEmpty(explicitSpk)) {
-                    // 若前文是内心独白（心想/暗道），保留旁白视角，不强行交替切配角
                     if (isInnerThoughtCue(prevText)) {
                         fB.setBoolean(seg, true);
                         fC.setBoolean(seg, true);
                         fE.set(seg, null);
                         continue;
                     }
-                    // 尝试从前文“XXX说道：”通过 O6.j.g/i 反查角色分配表中的对应音色
                     String prevCandidate = extractSpeakerNameFromPrev(prevText);
                     String mappedVoice = resolveMappedVoiceForRole(prevCandidate);
                     if (!TextUtils.isEmpty(mappedVoice)) {
@@ -199,6 +199,17 @@ public final class DialogueContextTracker {
         }
     }
 
+    private static boolean isSegNarration(List<?> segments, int idx) {
+        if (idx < 0 || idx >= segments.size()) return true;
+        Object seg = segments.get(idx);
+        if (seg == null) return true;
+        try {
+            return seg.getClass().getField("b").getBoolean(seg);
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
     private static String getSegText(List<?> segments, int idx) {
         if (idx < 0 || idx >= segments.size()) return "";
         Object seg = segments.get(idx);
@@ -211,7 +222,7 @@ public final class DialogueContextTracker {
         }
     }
 
-    private static boolean isLikelyEmphasisQuote(String segText, String prevText, String nextText) {
+    private static boolean isLikelyEmphasisQuote(String segText, String prevText, String nextText, boolean prevWasNarration) {
         if (TextUtils.isEmpty(segText)) return false;
         String t = segText.trim();
         if (END_SPEECH_PUNC.matcher(t).matches()) return false;
@@ -223,7 +234,7 @@ public final class DialogueContextTracker {
         if (!TextUtils.isEmpty(nextText) && NEXT_EMPHASIS_CUE.matcher(nextText).matches() && t.length() <= 12) {
             return true;
         }
-        return t.length() <= 8 && !t.contains("，") && !t.contains(",");
+        return prevWasNarration && t.length() <= 4 && !t.contains("，") && !t.contains(",");
     }
 
     private static void recordActiveSpeaker(String spk) {
@@ -248,6 +259,6 @@ public final class DialogueContextTracker {
             if (sSpeakerA.equals(sLastDialogueSpeaker)) return sSpeakerB;
             return sSpeakerA;
         }
-        return null; // Do NOT force single speaker onto unknown lines
+        return null;
     }
 }

@@ -1,7 +1,6 @@
 package org.nobody.multitts.cloud;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.text.TextUtils;
@@ -9,6 +8,7 @@ import java.io.File;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -24,14 +24,13 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * 后台边读边静默自动分析器（可选开关，默认关闭）：
- * - 在 TTSService.onSynthesizeText 触发时以零阻塞方式将朗读文本追加进滑动窗口（最多保留 3500 字）。
- * - 累积足够新文本且超过冷却时间后，在单线程后台线程池中静默识别未入表的新出场角色（有 AI Key 时优先 AI，否则纯本地规则）。
- * - 自动按性别与声音池均衡选音，写入原生 VoicePair 表并同步更新内存缓存 O6.j.d，后续章节立即生效。
+ * 后台边读边静默自动分析器（固定使用「自动+」前缀，与手动按书名分析彻底隔离）：
+ * - 在 TTSService.onSynthesizeText 触发时零阻塞追加滑动窗口（最多 3500 字）。
+ * - 优先 AI 提取（有 Key 时），无 Key 或超时时使用严格本地规则（宁缺毋滥，过滤动作/修饰短语）。
  */
 public final class BackgroundRoleAnalyzer {
 
-    public static final String KEY_AUTO_BOOK_PREFIX = "ai_auto_book_prefix";
+    public static final String AUTO_PREFIX = "自动";
     private static final int MAX_BUFFER_CHARS = 3500;
     private static final int MIN_TRIGGER_LEN = 300;
     private static final int STEP_CHARS_NORMAL = 700;
@@ -44,15 +43,23 @@ public final class BackgroundRoleAnalyzer {
     private static int sCharsSinceLast = 0;
     private static long sLastRunMs = 0L;
 
+    private static final String LEADING_MODIFIERS =
+            "(?:轻声|低声|大声|冷声|沉声|笑着|冷笑|苦笑|微笑|怒|叹|急忙|连忙|赶忙|突然|忽然|回身|转身|起身|低头|抬头|摇头|点头|满脸|满心|惊奇地|愤怒地|无奈地|淡淡地|缓缓地|冷冷地|轻轻地|默默地)?";
+    private static final String SPEECH_VERBS =
+            "(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|低声道|大声道|怒道|骂道|哭道|乐道|道|说|问|喊|叫|叹|喝)";
+
     private static final Pattern DIALOGUE_CUE_BEFORE = Pattern.compile(
-            "([\\u4e00-\\u9fa5]{2,4})(?:笑着|冷笑|轻声|低声|大声|怒|叹|微)?(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|道|说|问|喊|叫|叹)[：:，,]?[“\"「]"
+            "(?:^|[，。！？；：\\s”\"」])" + LEADING_MODIFIERS + "([\\u4e00-\\u9fa5]{2,4}?)" + LEADING_MODIFIERS + SPEECH_VERBS + "[：:，,]?[“\"「]"
     );
     private static final Pattern DIALOGUE_CUE_AFTER = Pattern.compile(
-            "[”\"」][，,]?([\\u4e00-\\u9fa5]{2,4})(?:说道|问道|笑道|答道|回道|喊道|叫道|冷声道|沉声道|道|说|问)"
+            "[”\"」][，,]?" + LEADING_MODIFIERS + "([\\u4e00-\\u9fa5]{2,4}?)" + LEADING_MODIFIERS + SPEECH_VERBS
     );
     private static final Pattern STOP_NAMES = Pattern.compile(
-            "^(?:他们|她们|我们|你们|自己|众人|大家|别人|有人|无人|此时|这时|那人|此人|什么|怎么|为什么|因为|所以|但是|可是|不过|然而|如果|虽然|已经|正在|忽然|突然|连忙|立刻|马上|顿时|只见|听见|看见|说道|问道|笑道|冷笑|一声|片刻|随后|接着)$"
+            "^(?:他们|她们|我们|你们|自己|众人|大家|别人|有人|无人|此时|这时|那人|此人|对方|什么|怎么|为什么|因为|所以|但是|可是|不过|然而|如果|虽然|已经|正在|忽然|突然|连忙|立刻|马上|顿时|只见|听见|看见|说道|问道|笑道|冷笑|一声|片刻|随后|接着|低声|大声|轻声|冷声|沉声|回身|转身|满心|抱怨|招呼|招乎|的人|自圆自说|骂骂咧咧|头盖脸地|劈头盖脸|存心逗|见状乐|惊奇的反)$"
     );
+    private static final Pattern BAD_PARTICLES = Pattern.compile(".*[的得地着了过么呢吧啊呀哦吗].*");
+    private static final Pattern BAD_SUFFIXES = Pattern.compile(".*(?:笑|问|喊|叫|骂|说|道|反|逗|乐|叹|喝|哭|嚷|喃|语|言|声|气|意|味)$");
+    private static final Pattern BAD_PREFIXES = Pattern.compile("^(?:他|她|它|我|你|您|这|那|每|某|众|诸|各|有|无|不|没|别|再|又|还|也|都|就|才|却|把|将|被|朝|向|对|给|跟|和|与).*");
 
     private static final class PoolVoice {
         String id;
@@ -123,11 +130,7 @@ public final class BackgroundRoleAnalyzer {
         }
         if (candidates == null || candidates.isEmpty()) return;
 
-        SharedPreferences sp = ctx.getSharedPreferences(AudioPostProcessCallback.PREFS_NAME, Context.MODE_PRIVATE);
-        String prefix = sp.getString(KEY_AUTO_BOOK_PREFIX, "自动");
-        if (TextUtils.isEmpty(prefix)) prefix = "自动";
-        prefix = prefix.replace("+", "").trim();
-        if (TextUtils.isEmpty(prefix)) prefix = "自动";
+        final String prefix = AUTO_PREFIX;
 
         Set<String> usedVoices = new LinkedHashSet<>(existing.values());
         List<FoundRole> toSave = new ArrayList<>();
@@ -228,8 +231,9 @@ public final class BackgroundRoleAnalyzer {
         return out;
     }
 
-    private static List<FoundRole> analyzeLocally(String sample) {
+    public static List<Map.Entry<String, Integer>> extractLocalRoleCounts(String sample) {
         Map<String, Integer> counts = new LinkedHashMap<>();
+        if (TextUtils.isEmpty(sample)) return new ArrayList<>();
         Matcher m1 = DIALOGUE_CUE_BEFORE.matcher(sample);
         while (m1.find()) {
             String n = m1.group(1);
@@ -240,8 +244,22 @@ public final class BackgroundRoleAnalyzer {
             String n = m2.group(1);
             if (isValidRoleName(n)) counts.put(n, counts.getOrDefault(n, 0) + 1);
         }
-        List<FoundRole> out = new ArrayList<>();
+        List<Map.Entry<String, Integer>> sorted = new ArrayList<>();
         for (Map.Entry<String, Integer> e : counts.entrySet()) {
+            String name = e.getKey();
+            int freq = e.getValue();
+            // 3-4 字候选要求至少出现 2 次，宁缺毋滥，杜绝动作成语误入表
+            if (name.length() >= 3 && freq < 2) continue;
+            sorted.add(e);
+        }
+        Collections.sort(sorted, (a, b) -> b.getValue().compareTo(a.getValue()));
+        return sorted;
+    }
+
+    private static List<FoundRole> analyzeLocally(String sample) {
+        List<Map.Entry<String, Integer>> sorted = extractLocalRoleCounts(sample);
+        List<FoundRole> out = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : sorted) {
             FoundRole r = new FoundRole();
             r.name = e.getKey();
             r.gender = inferRoleGenderFromContext(sample, r.name);
@@ -251,9 +269,13 @@ public final class BackgroundRoleAnalyzer {
         return out;
     }
 
-    private static boolean isValidRoleName(String n) {
+    public static boolean isValidRoleName(String n) {
         if (TextUtils.isEmpty(n) || n.length() < 2 || n.length() > 4) return false;
-        return !STOP_NAMES.matcher(n).matches();
+        if (STOP_NAMES.matcher(n).matches()) return false;
+        if (BAD_PARTICLES.matcher(n).matches()) return false;
+        if (BAD_SUFFIXES.matcher(n).matches()) return false;
+        if (BAD_PREFIXES.matcher(n).matches()) return false;
+        return true;
     }
 
     private static String inferRoleGenderFromContext(String sample, String name) {
@@ -386,26 +408,6 @@ public final class BackgroundRoleAnalyzer {
         if (low.matches(".*(xiaoxiao|xiaoyi|xiaochen|xiaohan|xiaomo|xiaorui|xiaoshuang|xiaoxuan|xiaoyan|xiaoyou|xiaozhen|晓|丽|欣|灵|琴|璃|雯|婷|娜|静|敏|雪|梦|瑶|蕾|婉|娇|甜|女|姐|妹|姑|娘|婆).*")) return "female";
         if (low.matches(".*(yunxi|yunyang|yunyi|yunjian|yunze|yunfeng|yunhao|云希|云扬|云健|阿龙|忠祥|逍遥|男|叔|爷|哥|少|老|道|博|宇|杰|强|磊|刚|伟).*")) return "male";
         return "unknown";
-    }
-
-    private static File findAppDbFile(Context ctx) {
-        String[] names = ctx.databaseList();
-        if (names == null) return null;
-        for (String n : names) {
-            if (n != null && !n.endsWith("-wal") && !n.endsWith("-shm") && !n.endsWith("-journal")) {
-                File f = ctx.getDatabasePath(n);
-                if (f != null && f.exists()) {
-                    try (SQLiteDatabase db = SQLiteDatabase.openDatabase(f.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
-                         Cursor c = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null)) {
-                        while (c.moveToNext()) {
-                            String tbl = c.getString(0);
-                            if (tableHasColumns(db, tbl, "person", "voice")) return f;
-                        }
-                    } catch (Throwable ignored) {}
-                }
-            }
-        }
-        return null;
     }
 
     private static String findTableWithColumns(SQLiteDatabase db, String... cols) {

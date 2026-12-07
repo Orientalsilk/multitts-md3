@@ -1,10 +1,10 @@
-# MultiTTS MD3 增强版 (v1.8.4 / build 85 · v69)
+# MultiTTS MD3 增强版 (v1.8.4 / build 85 · v70)
 
 在 MultiTTS 原版基础上，重构了全局 **Material Design 3** 护眼高对比界面（日/夜间双色同步），接入 **9 家云端 AI 语音引擎 + OpenAI 兼容协议 + 本地/第三方 HTTP 直连**，并补全了 **AI 文本人物分析、静默后台入表、多音字纠错词库、上下文情绪调速、广播级音质美化与弱网本地兜底** 完整闭环。
 
 **Telegram 群组：** [multitts-md](https://t.me/+8dfq3TzJLSMzM2Q1)
 
-## 核心特性（v69）
+## 核心特性（v70）
 
 ### 1. 全局 Material Design 3 统一界面
 
@@ -79,7 +79,5 @@
 ## 编译与构建说明
 
 1. 本仓库仅托管云端 AI 语音引擎与 Material Design 3 界面扩展模块的开源源码。
-
 2. 推送代码后可通过 GitHub Actions（`gradle testReleaseUnitTest assembleRelease`）自动完成扩展模块的单元测试与编译构建。
-
 3. 完整客户端集成与签名仅用于个人自用环境，闭源基础组件及本地合包脚本不随本仓库分发。

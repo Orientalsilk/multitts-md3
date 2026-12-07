@@ -138,8 +138,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         title.setTextColor(CloudThemeHelper.onTopBar(this));
         topBar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView aiCfgBtn = makePillBtn("引用引擎 / AI", v -> AiConfigHelper.showConfigDialog(this, this::refreshStatus));
-        topBar.addView(aiCfgBtn);
+
         root.addView(topBar);
 
         ScrollView scroll = new ScrollView(this);
@@ -241,11 +240,6 @@ public class AiRoleAnalyzerActivity extends Activity {
         TextView h3 = makeSectionTitle("3. 识别与配音");
         resHeader.addView(h3, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView prosodyBtn = makePillBtn("微调", v -> org.nobody.multitts.cloud.RoleProsodyManager.showManageDialog(this));
-        LinearLayout.LayoutParams pBtnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pBtnLp.rightMargin = dp(6);
-        resHeader.addView(prosodyBtn, pBtnLp);
-
         TextView applyBtn = makePillBtn("写入角色表", v -> applyToDatabase());
         resHeader.addView(applyBtn);
         resCard.addView(resHeader);
@@ -278,10 +272,13 @@ public class AiRoleAnalyzerActivity extends Activity {
 
     private void refreshStatus() {
         String srcLabel = AiConfigHelper.getActiveSourceLabel(this);
-        String aiState = !TextUtils.isEmpty(srcLabel)
-                ? ("AI 已就绪 · " + srcLabel)
-                : "未配置 AI Key（点右上角「AI 配置」，或直接用本地规则）";
-        tvStatus.setText(aiState + " · 声音池 " + poolVoices.size() + " 个 · 已有角色 " + existingRoles.size() + " 条");
+        if (!TextUtils.isEmpty(srcLabel)) {
+            tvStatus.setText("当前 AI：" + srcLabel + " · 声音池 " + poolVoices.size() + " 个 · 已有角色 " + existingRoles.size() + " 条");
+            tvStatus.setOnClickListener(null);
+        } else {
+            tvStatus.setText("未配置 AI（点此前往配置，或直接用本地规则） · 声音池 " + poolVoices.size() + " 个 · 已有角色 " + existingRoles.size() + " 条");
+            tvStatus.setOnClickListener(v -> AiConfigHelper.showConfigDialog(this, this::refreshStatus));
+        }
     }
 
     private void launchFilePicker() {
@@ -471,7 +468,7 @@ public class AiRoleAnalyzerActivity extends Activity {
     }
 
     private List<AnalyzedRole> analyzeWithAi(String text) throws Exception {
-        String sample = text.length() > 9000 ? text.substring(0, 9000) : text;
+        String sample = text.length() > 5500 ? text.substring(0, 5500) : text;
         String sys = "你是专业有声书配音导演。请从小说正文中提取实际剧情里出场说话的角色（忽略作者名、版权页、目录），合并同一人的别名/昵称/称谓，返回纯 JSON 数组（不要 markdown 代码块），每项字段："
                 + "name(规范姓名), aliases(字符串数组,可空), gender(male/female/unknown), age(child/young/middle/elder), importance(protagonist/supporting/minor)。最多返回25个主要角色。";
         String raw = AiConfigHelper.chatCompletion(this, sys, sample, 1800);
@@ -499,29 +496,16 @@ public class AiRoleAnalyzerActivity extends Activity {
             r.importance = o.optString("importance", "supporting");
             out.add(r);
         }
+        Collections.sort(out, (a, b) -> {
+            int pa = "protagonist".equalsIgnoreCase(a.importance) ? 0 : ("supporting".equalsIgnoreCase(a.importance) ? 1 : 2);
+            int pb = "protagonist".equalsIgnoreCase(b.importance) ? 0 : ("supporting".equalsIgnoreCase(b.importance) ? 1 : 2);
+            return Integer.compare(pa, pb);
+        });
         return out;
     }
 
     private List<AnalyzedRole> analyzeLocally(String text) {
-        Map<String, Integer> freq = new LinkedHashMap<>();
-        Pattern p = Pattern.compile("([\\u4e00-\\u9fa5]{2,4})(?:说道|笑道|问道|喊道|叹道|冷声道|低声道|道|说|问|喊|喝)[：:，,]?[“\"「]");
-        Matcher m = p.matcher(text);
-        while (m.find()) {
-            String n = m.group(1);
-            if (n.length() >= 2 && !n.matches("^(他|她|它|自己|众人|大家|有人|那人|对方|此时|随后|对着|朝|向|把|将|被|满心|抱怨|招呼|招乎).*") && !n.matches(".*(着|了|过|地|得|吃味|歉意|愤怒)$")) {
-                freq.put(n, freq.containsKey(n) ? freq.get(n) + 1 : 1);
-            }
-        }
-        Pattern pPost = Pattern.compile("[”\"」]([\\u4e00-\\u9fa5]{2,4})(?:说道|笑道|问道|喊道|叹道|道|说|问|喊)");
-        Matcher m2 = pPost.matcher(text);
-        while (m2.find()) {
-            String n = m2.group(1);
-            if (n.length() >= 2 && !n.matches("^(他|她|它|自己|众人|大家).*")) {
-                freq.put(n, freq.containsKey(n) ? freq.get(n) + 1 : 1);
-            }
-        }
-        List<Map.Entry<String, Integer>> list = new ArrayList<>(freq.entrySet());
-        Collections.sort(list, (a, b) -> b.getValue().compareTo(a.getValue()));
+        List<Map.Entry<String, Integer>> list = org.nobody.multitts.cloud.BackgroundRoleAnalyzer.extractLocalRoleCounts(text);
         List<AnalyzedRole> out = new ArrayList<>();
         for (int i = 0; i < Math.min(20, list.size()); i++) {
             AnalyzedRole r = new AnalyzedRole();
@@ -649,7 +633,8 @@ public class AiRoleAnalyzerActivity extends Activity {
             info.setOrientation(LinearLayout.VERTICAL);
             TextView tvName = new TextView(this);
             String aliasTxt = r.aliases.isEmpty() ? "" : ("（别名: " + TextUtils.join("/", r.aliases) + "）");
-            tvName.setText(r.name + aliasTxt);
+            String starBadge = "protagonist".equalsIgnoreCase(r.importance) ? "★ 主角 · " : "";
+            tvName.setText(starBadge + r.name + aliasTxt);
             tvName.setTextSize(14f);
             tvName.setTypeface(Typeface.DEFAULT_BOLD);
             tvName.setTextColor(CloudThemeHelper.textPrimary(this));
@@ -886,10 +871,6 @@ public class AiRoleAnalyzerActivity extends Activity {
             return;
         }
         final String bookPrefix = resolveBookPrefix();
-        getSharedPreferences(org.nobody.multitts.cloud.AudioPostProcessCallback.PREFS_NAME, MODE_PRIVATE)
-                .edit()
-                .putString(org.nobody.multitts.cloud.BackgroundRoleAnalyzer.KEY_AUTO_BOOK_PREFIX, bookPrefix)
-                .apply();
         tvStatus.setText("正在写入原生声音池分配表（" + bookPrefix + "）...");
         final List<AnalyzedRole> snapshot = new ArrayList<>(analyzedRoles);
         new Thread(() -> {

@@ -36,8 +36,8 @@ import org.json.JSONObject;
  */
 public final class AppUpdateChecker {
 
-    public static final int PATCH_VERSION = 70;
-    public static final String PATCH_LABEL = "v70";
+    public static final int PATCH_VERSION = 71;
+    public static final String PATCH_LABEL = "v71";
     public static final String REPO_OWNER = "Orientalsilk";
     public static final String REPO_NAME = "multitts-md3";
     public static final String LATEST_RELEASE_API =
@@ -427,7 +427,6 @@ public final class AppUpdateChecker {
             @Override
             public void run() {
                 try {
-                    File outFile = pickWritableApkFile(activity, fileName);
                     HttpURLConnection conn = (HttpURLConnection) new URL(apkUrl).openConnection();
                     conn.setConnectTimeout(15000);
                     conn.setReadTimeout(30000);
@@ -438,26 +437,58 @@ public final class AppUpdateChecker {
                     }
                     final int total = conn.getContentLength();
                     InputStream is = conn.getInputStream();
-                    FileOutputStream fos = new FileOutputStream(outFile);
+
+                    Uri mediaUri = null;
+                    File outFile = null;
+                    java.io.OutputStream outStream;
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        android.content.ContentValues cv = new android.content.ContentValues();
+                        cv.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName);
+                        cv.put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive");
+                        cv.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/MultiTTS");
+                        mediaUri = activity.getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                        if (mediaUri == null) throw new IllegalStateException("无法创建系统下载目录文件");
+                        outStream = activity.getContentResolver().openOutputStream(mediaUri);
+                        if (outStream == null) throw new IllegalStateException("无法写入系统下载目录");
+                    } else {
+                        outFile = pickWritableApkFile(activity, fileName);
+                        outStream = new FileOutputStream(outFile);
+                    }
+
                     byte[] buf = new byte[16384];
                     long downloaded = 0;
+                    byte[] header = new byte[2];
+                    int headerLen = 0;
                     int n;
                     while ((n = is.read(buf)) != -1) {
-                        fos.write(buf, 0, n);
+                        if (headerLen < 2) {
+                            int copy = Math.min(2 - headerLen, n);
+                            System.arraycopy(buf, 0, header, headerLen, copy);
+                            headerLen += copy;
+                        }
+                        outStream.write(buf, 0, n);
                         downloaded += n;
                         if (total > 0) {
                             final int pct = (int) ((downloaded * 100L) / total);
                             activity.runOnUiThread(() -> { if (pd.isShowing()) pd.setProgress(pct); });
                         }
                     }
-                    fos.flush();
-                    fos.close();
+                    outStream.flush();
+                    outStream.close();
                     is.close();
 
+                    if (headerLen < 2 || header[0] != 'P' || header[1] != 'K') {
+                        throw new IllegalStateException("下载内容非有效 APK 安装包");
+                    }
+                    if (total > 0 && downloaded != total) {
+                        throw new IllegalStateException("安装包下载不完整 (" + downloaded + "/" + total + ")");
+                    }
+
+                    final Uri finalMediaUri = mediaUri;
                     final File finalApk = outFile;
                     activity.runOnUiThread(() -> {
                         if (pd.isShowing()) pd.dismiss();
-                        installApkFile(activity, finalApk, apkUrl, fallbackPage);
+                        installApkTarget(activity, finalMediaUri, finalApk, apkUrl, fallbackPage);
                     });
                 } catch (final Throwable t) {
                     activity.runOnUiThread(() -> {
@@ -492,23 +523,42 @@ public final class AppUpdateChecker {
         return new File(ctx.getCacheDir(), fileName);
     }
 
-    private static void installApkFile(Activity activity, File apkFile, String apkUrl, String fallbackPage) {
+    private static void installApkTarget(Activity activity, Uri mediaUri, File apkFile, String apkUrl, String fallbackPage) {
         try {
-            Class<?> fpCls = Class.forName("androidx.core.content.FileProvider");
-            Method getUri = fpCls.getMethod("getUriForFile", Context.class, String.class, File.class);
-            Uri uri = (Uri) getUri.invoke(null, activity, activity.getPackageName(), apkFile);
+            Uri uri = mediaUri;
+            if (uri == null) {
+                Class<?> fpCls = Class.forName("androidx.core.content.FileProvider");
+                Method getUri = fpCls.getMethod("getUriForFile", Context.class, String.class, File.class);
+                uri = (Uri) getUri.invoke(null, activity, activity.getPackageName(), apkFile);
+            }
             Intent intent = new Intent(Intent.ACTION_VIEW);
             intent.setDataAndType(uri, "application/vnd.android.package-archive");
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            intent.setClipData(android.content.ClipData.newRawUri("APK", uri));
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             activity.startActivity(intent);
         } catch (Throwable t) {
             new AlertDialog.Builder(activity)
                     .setTitle("调起安装失败")
-                    .setMessage("无法通过 FileProvider 调起安装：" + t.getMessage() + "\n请用浏览器打开下载链接安装。")
+                    .setMessage("系统未允许直接安装：" + t.getMessage() + "\n安装包已保存到系统「Download/MultiTTS」目录，或点击用浏览器打开下载。")
                     .setPositiveButton("浏览器打开", (d, w) -> openUrl(activity, !TextUtils.isEmpty(apkUrl) ? apkUrl : fallbackPage))
                     .setNegativeButton("取消", null)
                     .show();
         }
+    }
+
+    public static void bindDisclaimerPreference(Object disclaimerPref) {
+        bindClick(disclaimerPref, new ActivityAction() {
+            @Override
+            public void run(Activity act) {
+                new AlertDialog.Builder(act)
+                        .setTitle("免责声明")
+                        .setMessage("1. 本软件仅为文本转语音（TTS）工具框架，不内置或提供任何第三方付费语音服务账号与侵权内容。\n"
+                                + "2. 用户自行配置的云端 API Key、语音包及本地文本仅保存在设备本地，请妥善保管并遵守各服务商使用规范。\n"
+                                + "3. 本增强版已移除设置内误触“拒绝”即清空数据的危险逻辑，可放心查阅。")
+                        .setPositiveButton("我知道了", null)
+                        .show();
+            }
+        });
     }
 
     private static void openUrl(Context ctx, String url) {

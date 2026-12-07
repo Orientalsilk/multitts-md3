@@ -3,11 +3,10 @@ package org.nobody.multitts.cloud;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
-import android.view.ViewGroup;
-import org.nobody.multitts.cloud.ui.CloudThemeHelper;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.text.TextUtils;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -25,13 +24,15 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.nobody.multitts.cloud.ui.CloudThemeHelper;
 import org.nobody.multitts.tts.engine.Engine;
 
 /**
  * 三方共用 AI 服务配置（云端引擎 + AI 多音字词库 + AI 书籍人物分析）：
- * 1. 支持直接「引用」已配云端引擎（自动同步其全部多 Key 列表并轮换，无需复制 Key）
- * 2. 支持手动填写多行 API Key（每行一个 Key，429/401/超时自动轮换下一个 Key）
- * 3. Gemini 默认文本模型已更新为 gemini-3.5-flash-lite
+ * 1. 支持直接「引用」已配云端引擎（自动同步其全部多 Key 列表并轮换，保存时不丢失引用关系）
+ * 2. 按服务商域名分桶记忆独立 Key，切换预设自动回填或清空，绝不串 Key
+ * 3. 测试连接使用临时表单参数，不提前覆写已保存配置
+ * 4. 原生兼容 Google Gemini AQ. Key（x-goog-api-key + :generateContent）
  */
 public final class AiConfigHelper {
 
@@ -40,6 +41,7 @@ public final class AiConfigHelper {
     public static final String KEY_API_KEY = "ai_shared_api_key";
     public static final String KEY_MODEL = "ai_shared_model";
     public static final String KEY_REF_ENGINE_CODE = "ai_ref_engine_code";
+    private static final String KEY_BUCKET_PREFIX = "ai_key_bucket_";
 
     private static final String DEFAULT_BASE_URL = "https://api.deepseek.com/v1";
     private static final String DEFAULT_MODEL = "deepseek-chat";
@@ -62,6 +64,22 @@ public final class AiConfigHelper {
 
     private AiConfigHelper() {}
 
+    private static String hostBucket(String url) {
+        if (TextUtils.isEmpty(url)) return "";
+        try {
+            String host = new URL(url.trim()).getHost();
+            return host == null ? "" : host.toLowerCase();
+        } catch (Throwable t) {
+            String s = url.trim().toLowerCase();
+            if (s.contains("googleapis.com")) return "generativelanguage.googleapis.com";
+            if (s.contains("bigmodel.cn")) return "open.bigmodel.cn";
+            if (s.contains("deepseek.com")) return "api.deepseek.com";
+            if (s.contains("aliyuncs.com")) return "dashscope.aliyuncs.com";
+            if (s.contains("siliconflow.cn")) return "api.siliconflow.cn";
+            return "";
+        }
+    }
+
     public static List<DetectedCloudLlm> detectCloudLlmEngines() {
         List<DetectedCloudLlm> out = new ArrayList<>();
         try {
@@ -80,7 +98,7 @@ public final class AiConfigHelper {
                 if (cfg.providerType == CloudTtsProviderType.ALIBABA) {
                     out.add(new DetectedCloudLlm(code, name + " (通义文本·" + keys.size() + " Key)", "https://dashscope.aliyuncs.com/compatible-mode/v1", keys, "qwen-turbo"));
                 } else if (cfg.providerType == CloudTtsProviderType.GEMINI) {
-                    out.add(new DetectedCloudLlm(code, name + " (Gemini·" + keys.size() + " Key)", "https://generativelanguage.googleapis.com/v1beta/openai", keys, "gemini-3.5-flash-lite"));
+                    out.add(new DetectedCloudLlm(code, name + " (Gemini·" + keys.size() + " Key)", "https://generativelanguage.googleapis.com/v1beta", keys, "gemini-3.5-flash-lite"));
                 } else if (cfg.providerType == CloudTtsProviderType.MIMO) {
                     out.add(new DetectedCloudLlm(code, name + " (MiMo·" + keys.size() + " Key)", "https://api.xiaomimimo.com/v1", keys, "mimo-v2-flash"));
                 } else if (cfg.providerType == CloudTtsProviderType.ZHIPU) {
@@ -208,12 +226,28 @@ public final class AiConfigHelper {
         while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
         String k = apiKey == null ? "" : apiKey.trim();
         String m = model == null ? "" : model.trim();
-        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                .remove(KEY_REF_ENGINE_CODE)
-                .putString(KEY_BASE_URL, u)
+
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        SharedPreferences.Editor ed = sp.edit();
+
+        // 若当前仍与已绑定的云端引擎一致，保留动态引用关系不降级
+        DetectedCloudLlm ref = findReferencedEngine(ctx);
+        boolean keepRef = ref != null
+                && u.equals(ref.baseUrl)
+                && k.equals(TextUtils.join("\n", ref.apiKeys));
+        if (!keepRef) {
+            ed.remove(KEY_REF_ENGINE_CODE);
+        }
+
+        String bucket = hostBucket(u);
+        if (!TextUtils.isEmpty(bucket) && !TextUtils.isEmpty(k)) {
+            ed.putString(KEY_BUCKET_PREFIX + bucket, k);
+        }
+        ed.putString(KEY_BASE_URL, u)
                 .putString(KEY_API_KEY, k)
                 .putString(KEY_MODEL, m)
                 .apply();
+
         String chatUrl = u.endsWith("/chat/completions") ? u : (u + "/chat/completions");
         List<String> keys = splitKeys(k);
         ctx.getSharedPreferences("cloud_poly_ai", Context.MODE_PRIVATE).edit()
@@ -224,24 +258,53 @@ public final class AiConfigHelper {
     }
 
     public static String chatCompletion(Context ctx, String systemPrompt, String userPrompt, int maxTokens) throws Exception {
-        String baseUrl = getBaseUrl(ctx);
-        List<String> keys = getApiKeyList(ctx);
-        String model = getModel(ctx);
-        if (keys.isEmpty()) {
+        return chatCompletionDirect(getBaseUrl(ctx), getApiKeyList(ctx), getModel(ctx), systemPrompt, userPrompt, maxTokens);
+    }
+
+    private static String chatCompletionDirect(String baseUrl, List<String> keys, String model,
+                                               String systemPrompt, String userPrompt, int maxTokens) throws Exception {
+        if (keys == null || keys.isEmpty()) {
             throw new IllegalStateException("未配置 AI API Key");
         }
-        String endpoint = baseUrl.endsWith("/chat/completions") ? baseUrl : (baseUrl + "/chat/completions");
-        JSONObject req = new JSONObject();
-        req.put("model", model);
-        req.put("temperature", 0.2);
-        if (maxTokens > 0) req.put("max_tokens", maxTokens);
-        JSONArray msgs = new JSONArray();
-        if (!TextUtils.isEmpty(systemPrompt)) {
-            msgs.put(new JSONObject().put("role", "system").put("content", systemPrompt));
+        String u = baseUrl == null ? "" : baseUrl.trim();
+        while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
+        if (TextUtils.isEmpty(u)) u = DEFAULT_BASE_URL;
+        String m = TextUtils.isEmpty(model) ? DEFAULT_MODEL : model.trim();
+
+        boolean isGeminiNative = u.contains("generativelanguage.googleapis.com");
+        String endpoint;
+        byte[] body;
+        if (isGeminiNative) {
+            endpoint = "https://generativelanguage.googleapis.com/v1beta/models/" + m + ":generateContent";
+            JSONObject req = new JSONObject();
+            if (!TextUtils.isEmpty(systemPrompt)) {
+                JSONObject sysObj = new JSONObject();
+                sysObj.put("parts", new JSONArray().put(new JSONObject().put("text", systemPrompt)));
+                req.put("systemInstruction", sysObj);
+            }
+            JSONArray contents = new JSONArray();
+            contents.put(new JSONObject()
+                    .put("role", "user")
+                    .put("parts", new JSONArray().put(new JSONObject().put("text", userPrompt))));
+            req.put("contents", contents);
+            JSONObject genCfg = new JSONObject().put("temperature", 0.2);
+            if (maxTokens > 0) genCfg.put("maxOutputTokens", maxTokens);
+            req.put("generationConfig", genCfg);
+            body = req.toString().getBytes(StandardCharsets.UTF_8);
+        } else {
+            endpoint = u.endsWith("/chat/completions") ? u : (u + "/chat/completions");
+            JSONObject req = new JSONObject();
+            req.put("model", m);
+            req.put("temperature", 0.2);
+            if (maxTokens > 0) req.put("max_tokens", maxTokens);
+            JSONArray msgs = new JSONArray();
+            if (!TextUtils.isEmpty(systemPrompt)) {
+                msgs.put(new JSONObject().put("role", "system").put("content", systemPrompt));
+            }
+            msgs.put(new JSONObject().put("role", "user").put("content", userPrompt));
+            req.put("messages", msgs);
+            body = req.toString().getBytes(StandardCharsets.UTF_8);
         }
-        msgs.put(new JSONObject().put("role", "user").put("content", userPrompt));
-        req.put("messages", msgs);
-        byte[] body = req.toString().getBytes(StandardCharsets.UTF_8);
 
         int startIdx = Math.abs(KEY_CURSOR.getAndIncrement()) % keys.size();
         Throwable lastErr = null;
@@ -251,10 +314,14 @@ public final class AiConfigHelper {
                 HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
                 conn.setRequestMethod("POST");
                 conn.setConnectTimeout(15000);
-                conn.setReadTimeout(45000);
+                conn.setReadTimeout(60000);
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-                conn.setRequestProperty("Authorization", "Bearer " + key);
+                if (isGeminiNative) {
+                    conn.setRequestProperty("x-goog-api-key", key);
+                } else {
+                    conn.setRequestProperty("Authorization", "Bearer " + key);
+                }
                 try (OutputStream os = conn.getOutputStream()) {
                     os.write(body);
                 }
@@ -268,7 +335,13 @@ public final class AiConfigHelper {
                 br.close();
                 if (code >= 200 && code < 300) {
                     JSONObject resp = new JSONObject(sb.toString());
-                    return resp.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
+                    if (isGeminiNative) {
+                        return resp.getJSONArray("candidates").getJSONObject(0)
+                                .getJSONObject("content").getJSONArray("parts")
+                                .getJSONObject(0).getString("text");
+                    }
+                    return resp.getJSONArray("choices").getJSONObject(0)
+                            .getJSONObject("message").getString("content");
                 }
                 lastErr = new IllegalStateException("Key#" + ((startIdx + attempt) % keys.size() + 1) + " HTTP " + code + ": " + sb.toString().trim());
             } catch (Throwable t) {
@@ -276,6 +349,23 @@ public final class AiConfigHelper {
             }
         }
         throw (lastErr instanceof Exception) ? (Exception) lastErr : new RuntimeException(lastErr);
+    }
+
+    private static String resolveKeyForPresetUrl(Context ctx, String targetUrl, List<DetectedCloudLlm> cloudLlms) {
+        String bucket = hostBucket(targetUrl);
+        if (!TextUtils.isEmpty(bucket) && ctx != null) {
+            String saved = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString(KEY_BUCKET_PREFIX + bucket, "");
+            if (!TextUtils.isEmpty(saved)) return saved.trim();
+        }
+        if (cloudLlms != null && !TextUtils.isEmpty(bucket)) {
+            for (DetectedCloudLlm d : cloudLlms) {
+                if (bucket.equals(hostBucket(d.baseUrl)) && !d.apiKeys.isEmpty()) {
+                    return TextUtils.join("\n", d.apiKeys);
+                }
+            }
+        }
+        return "";
     }
 
     public static void showConfigDialog(final Activity activity, final Runnable onSaved) {
@@ -343,7 +433,7 @@ public final class AiConfigHelper {
             };
             final String[] urls = {
                     "https://open.bigmodel.cn/api/paas/v4",
-                    "https://generativelanguage.googleapis.com/v1beta/openai",
+                    "https://generativelanguage.googleapis.com/v1beta",
                     "https://api.deepseek.com/v1",
                     "https://dashscope.aliyuncs.com/compatible-mode/v1",
                     "https://api.siliconflow.cn/v1"
@@ -360,6 +450,13 @@ public final class AiConfigHelper {
                     .setItems(names, (d, idxItem) -> {
                         etUrl.setText(urls[idxItem]);
                         etModel.setText(models[idxItem]);
+                        String matchedKey = resolveKeyForPresetUrl(activity, urls[idxItem], cloudLlms);
+                        etKey.setText(matchedKey);
+                        if (TextUtils.isEmpty(matchedKey)) {
+                            Toast.makeText(activity, "已切换服务商，请填写对应的 API Key", Toast.LENGTH_SHORT).show();
+                        } else {
+                            Toast.makeText(activity, "已自动匹配该服务商 Key", Toast.LENGTH_SHORT).show();
+                        }
                     })
                     .show();
         });
@@ -399,13 +496,20 @@ public final class AiConfigHelper {
 
         final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
         testBtn.setOnClickListener(v -> {
-            save(activity, etUrl.getText().toString(), etKey.getText().toString(), etModel.getText().toString());
+            final String tmpUrl = etUrl.getText().toString();
+            final String tmpModel = etModel.getText().toString();
+            final List<String> tmpKeys = splitKeys(etKey.getText().toString());
+            if (tmpKeys.isEmpty()) {
+                tvStatus.setTextColor(CloudThemeHelper.onErrorContainer(activity));
+                tvStatus.setText("请先填写至少一个 API Key 再测试连接");
+                return;
+            }
             tvStatus.setTextColor(CloudThemeHelper.primary(activity));
-            tvStatus.setText("正在测试连接（自动轮换校验）...");
+            tvStatus.setText("正在测试连接（不覆盖当前已保存配置）...");
             new Thread(() -> {
                 long t0 = System.currentTimeMillis();
                 try {
-                    String out = chatCompletion(activity, "Reply OK only.", "ping", 16);
+                    String out = chatCompletionDirect(tmpUrl, tmpKeys, tmpModel, "Reply OK only.", "ping", 16);
                     long ms = System.currentTimeMillis() - t0;
                     activity.runOnUiThread(() -> {
                         tvStatus.setTextColor(CloudThemeHelper.primary(activity));

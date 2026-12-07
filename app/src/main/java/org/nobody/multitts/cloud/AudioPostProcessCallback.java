@@ -319,28 +319,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         outer.addView(sv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // 卡片 0：高频工具一键直达（零层级埋藏）
+        // 卡片 0：实时诊断直达
         LinearLayout cardQuick = CloudThemeHelper.createCard(activity);
-        cardQuick.addView(CloudThemeHelper.createSectionTitle(activity, "快捷直达"));
-        LinearLayout quickRow = new LinearLayout(activity);
-        quickRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button btnProsody = CloudThemeHelper.createPillButton(activity, "分角色微调", false);
-        btnProsody.setTextSize(12f);
-        btnProsody.setSingleLine(true);
-        LinearLayout.LayoutParams t1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f);
-        t1.rightMargin = CloudThemeHelper.dp(activity, 6);
-        quickRow.addView(btnProsody, t1);
-        Button btnDiag = CloudThemeHelper.createPillButton(activity, "实时诊断", false);
-        btnDiag.setTextSize(12f);
-        btnDiag.setSingleLine(true);
-        LinearLayout.LayoutParams t2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        t2.rightMargin = CloudThemeHelper.dp(activity, 6);
-        quickRow.addView(btnDiag, t2);
-        Button btnAiCfg = CloudThemeHelper.createPillButton(activity, "AI 配置", false);
-        btnAiCfg.setTextSize(12f);
-        btnAiCfg.setSingleLine(true);
-        quickRow.addView(btnAiCfg, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        cardQuick.addView(quickRow);
+        cardQuick.addView(CloudThemeHelper.createSectionTitle(activity, "合成诊断与状态"));
+        Button btnDiag = CloudThemeHelper.createPillButton(activity, "打开实时合成诊断与日志", false);
+        btnDiag.setTextSize(13f);
+        cardQuick.addView(btnDiag, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         body.addView(cardQuick);
 
         // 卡片 1：音质美化与断句
@@ -389,18 +373,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         outer.addView(btnRow);
 
         final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
-        btnProsody.setOnClickListener(v -> {
-            dialog.dismiss();
-            RoleProsodyManager.showManageDialog(activity);
-        });
-        btnDiag.setOnClickListener(v -> {
-            dialog.dismiss();
-            TtsDiagnostics.showDialog(activity);
-        });
-        btnAiCfg.setOnClickListener(v -> {
-            dialog.dismiss();
-            AiConfigHelper.showConfigDialog(activity, null);
-        });
+        btnDiag.setOnClickListener(v -> TtsDiagnostics.showDialog(activity));
         btnCancel.setOnClickListener(v -> dialog.dismiss());
         btnSave.setOnClickListener(v -> {
             sp.edit()
