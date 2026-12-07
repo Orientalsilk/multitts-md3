@@ -99,9 +99,9 @@ public final class DirectTtsPipeline {
             int r = cls.getField("f").getInt(riObj);
             if (r >= 8000 && r <= 96000) p.sampleRate = r;
             Object aVal = cls.getField("a").get(riObj);
-            if (aVal instanceof String[]) p.narrators = (String[]) aVal;
+            if (aVal instanceof String[]) p.dialogues = (String[]) aVal;
             Object bVal = cls.getField("b").get(riObj);
-            if (bVal instanceof String[]) p.dialogues = (String[]) bVal;
+            if (bVal instanceof String[]) p.narrators = (String[]) bVal;
             p.k = cls.getField("k").getInt(riObj);
             p.l = cls.getField("l").getInt(riObj);
             return p;
@@ -163,17 +163,17 @@ public final class DirectTtsPipeline {
                 if (seg == null) return UNHANDLED;
                 Class<?> sc = seg.getClass();
                 boolean flagA = sc.getField("a").getBoolean(seg);
-                boolean flagB = sc.getField("b").getBoolean(seg);
+                boolean isDialogue = sc.getField("b").getBoolean(seg); // S6/c.b: true=对话, false=旁白
                 boolean flagC = sc.getField("c").getBoolean(seg);
                 String segText = (String) sc.getField("d").get(seg);
                 String explicitSpk = (String) sc.getField("e").get(seg);
 
                 String spkName = null;
-                String roleLabel = flagB ? "旁白" : "对话";
+                String roleLabel = isDialogue ? "对话" : "旁白";
                 if (!flagC && !TextUtils.isEmpty(explicitSpk)) {
                     spkName = explicitSpk;
                     roleLabel = explicitSpk;
-                } else if (flagB) {
+                } else if (!isDialogue) {
                     if (!TextUtils.isEmpty(explicitSpk)) {
                         spkName = explicitSpk;
                         roleLabel = explicitSpk;
@@ -200,7 +200,7 @@ public final class DirectTtsPipeline {
                             eng != null ? eng.name : "-", 0L, true, "含离线/JS段落，交由宿主原生管线");
                     return UNHANDLED;
                 }
-                plans.add(new SegmentPlan(segText != null ? segText : "", spk, eng, roleLabel, "多角色分段", flagB));
+                plans.add(new SegmentPlan(segText != null ? segText : "", spk, eng, roleLabel, "多角色分段", !isDialogue));
             }
             Class<?> riCls = riObj.getClass();
             riCls.getField("k").setInt(riObj, curK);
