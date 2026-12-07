@@ -124,7 +124,6 @@ public class CloudAiTtsEngine implements h {
         cancelled = false;
     }
 
-    @Override
     public void applyContextEmotionHint(String styleHint, String instructionHint) {
         if (config == null) return;
         if (TextUtils.isEmpty(config.style) && !TextUtils.isEmpty(styleHint)) {
@@ -135,6 +134,7 @@ public class CloudAiTtsEngine implements h {
         }
     }
 
+    @Override
     public void cancel() {
         cancelled = true;
         runEpoch.incrementAndGet();
@@ -1240,7 +1240,10 @@ public class CloudAiTtsEngine implements h {
 
     // 智谱 GLM-TTS (https://open.bigmodel.cn/api/paas/v4/audio/speech)
     private byte[] callZhipu(float speed, String text) throws Exception {
-        String key = requireApiKey();
+        String key = activeApiKey();
+        if (TextUtils.isEmpty(key)) {
+            throw new IOException("请先填写智谱开放平台 API Key");
+        }
         String base = cleanBaseUrl(config.effectiveBaseUrl());
         if (TextUtils.isEmpty(base)) {
             base = CloudTtsProviderType.ZHIPU.defaultBaseUrl;
