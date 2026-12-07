@@ -241,7 +241,48 @@ public class AddCloudEngineBottomSheet {
         }
     }
 
+    private static String modelMenuLabel(CloudTtsProviderType pt, String model) {
+        if (pt == null || model == null) return model;
+        switch (model) {
+            case "glm-tts": return "glm-tts · 超拟人情感语音合成（官方默认，支持复刻音色ID）";
+            case "qwen-audio-3.1-tts-flash": return "qwen-audio-3.1-tts-flash · 极速版（支持音色复刻）";
+            case "qwen-audio-3.1-tts-plus": return "qwen-audio-3.1-tts-plus · 旗舰版（支持音色复刻）";
+            case "qwen-audio-3.0-tts-flash": return "qwen-audio-3.0-tts-flash · 3.0 极速版";
+            case "qwen-audio-3.0-tts-plus": return "qwen-audio-3.0-tts-plus · 3.0 旗舰版";
+            case "qwen3-tts-flash": return "qwen3-tts-flash · 预设音色极速版";
+            case "qwen3-tts-instruct-flash": return "qwen3-tts-instruct-flash · 指令情感控制版";
+            case "s3-pro-free": return "s3-pro-free · 免费 S3 旗舰（推荐）";
+            case "s3-pro": return "s3-pro · 商用 S3 旗舰";
+            case "drama-3": return "drama-3 · 戏剧有声书专用";
+            case "gemini-3.8-flash-tts": return "gemini-3.8-flash-tts · 最新极速情感合成";
+            case "gemini-3.8-flash-lite-tts": return "gemini-3.8-flash-lite-tts · 轻量省额度";
+            case "gemini-2.5-flash-preview-tts": return "gemini-2.5-flash-preview-tts · 稳定 Flash 版";
+            case "gemini-2.5-pro-preview-tts": return "gemini-2.5-pro-preview-tts · 高表现力 Pro 版";
+            case "gpt-4o-mini-tts": return "gpt-4o-mini-tts · 支持导演指令控制";
+            case "tts-1": return "tts-1 · 标准低延迟";
+            case "tts-1-hd": return "tts-1-hd · 高清音质";
+            case "mimo-v2.5-tts": return "mimo-v2.5-tts · 标准超拟人合成";
+            case "mimo-v2.5-tts-voicedesign": return "mimo-v2.5-tts-voicedesign · 文字捏音色";
+            case "mimo-v2.5-tts-voiceclone": return "mimo-v2.5-tts-voiceclone · 参考音频克隆";
+            default: return model;
+        }
+    }
+
     private static String voiceMenuLabel(CloudTtsProviderType pt, String voice) {
+        if (pt == CloudTtsProviderType.ZHIPU && voice != null) {
+            switch (voice) {
+                case "tongtong": return "tongtong · 彤彤（默认超拟人女声）";
+                case "xiaochen": return "xiaochen · 小陈（自然男声）";
+                case "chuichui": return "chuichui · 锤锤（活力少年）";
+                case "jam": return "jam · 动动动物圈 jam";
+                case "kazi": return "kazi · 动动动物圈 kazi";
+                case "douji": return "douji · 动动动物圈 douji";
+                case "luodo": return "luodo · 动动动物圈 luodo";
+                case "female": return "female · 通用女声";
+                case "male": return "male · 通用男声";
+                default: return voice;
+            }
+        }
         if (pt != CloudTtsProviderType.GEMINI || voice == null) return voice;
         switch (voice) {
             case "Zephyr": return "Zephyr · 明亮";
@@ -404,7 +445,7 @@ public class AddCloudEngineBottomSheet {
         TextView guideTv = new TextView(activity);
         guideTv.setTextSize(12);
         guideTv.setTextColor(CloudThemeHelper.onPrimaryContainer(activity));
-        guideTv.setBackground(roundedBox(activity, night ? "#1A2634" : "#E3F2FD"));
+        guideTv.setBackground(roundedBoxColor(activity, CloudThemeHelper.primaryContainer(activity)));
         guideTv.setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 8));
         root.addView(guideTv, lpMarginTop(activity, 10));
 
@@ -560,7 +601,7 @@ public class AddCloudEngineBottomSheet {
         Button quickVoiceBtn = makePillButton(activity, "快捷选择预设音色", "#EEF2F6", "#1565C0");
         root.addView(quickVoiceBtn, lpMarginTop(activity, 8));
 
-        Button aliEnrollBtn = makePillButton(activity, "上传 WAV / MP3 一键复刻阿里云音色", "#E3F2FD", "#1565C0");
+        Button aliEnrollBtn = CloudThemeHelper.createPillButton(activity, "上传 WAV / MP3 一键复刻阿里云音色", false);
         root.addView(aliEnrollBtn, lpMarginTop(activity, 8));
 
         EditText instructionsEdit = addInput(activity, root, "音色描述 / 情感指令（可选，MiMo 音色设计必填）", config.instructions, false);
@@ -569,7 +610,7 @@ public class AddCloudEngineBottomSheet {
         EditText styleEdit = addInput(activity, root, "情感 / 风格 Style（可选，MiMo/Azure/火山支持）", config.style, false);
         View styleWrap = (View) styleEdit.getParent();
         Button quickStyleBtn = makePillButton(activity, "快捷选择情感风格",
-                night ? "#252525" : "#EEF2F6", night ? "#BBDEFB" : "#1565C0");
+                CloudThemeHelper.primaryContainer(activity), CloudThemeHelper.onPrimaryContainer(activity));
         ((LinearLayout) styleWrap).addView(quickStyleBtn, lpMarginTop(activity, 8));
 
         LinearLayout perfRow = new LinearLayout(activity);
@@ -615,9 +656,9 @@ public class AddCloudEngineBottomSheet {
         LinearLayout actionBar = new LinearLayout(activity);
         actionBar.setOrientation(LinearLayout.HORIZONTAL);
         Button testBtn = makePillButton(activity, "连接测试",
-                night ? "#1A2E47" : "#E3F2FD", night ? "#BBDEFB" : "#1565C0");
+                CloudThemeHelper.primaryContainer(activity), CloudThemeHelper.onPrimaryContainer(activity));
         Button saveBtn = makePillButton(activity, "保存引擎",
-                night ? "#64B5F6" : "#1976D2", night ? "#0D1B2A" : "#FFFFFF");
+                CloudThemeHelper.primary(activity), CloudThemeHelper.onPrimary(activity));
         LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         b1Lp.rightMargin = dp(activity, 10);
         LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f);
@@ -717,7 +758,7 @@ public class AddCloudEngineBottomSheet {
             String[] choices = presetModelsFor(config.providerType);
             PopupMenu menu = new PopupMenu(activity, modelSelectBtn);
             for (int i = 0; i < choices.length; i++) {
-                menu.getMenu().add(0, i, i, choices[i]);
+                menu.getMenu().add(0, i, i, modelMenuLabel(config.providerType, choices[i]));
             }
             menu.getMenu().add(0, choices.length, choices.length, "自定义模型 ID...");
             menu.setOnMenuItemClickListener(item -> {
@@ -1131,7 +1172,7 @@ public class AddCloudEngineBottomSheet {
         guideTv.setText("支持任意自定义 HTTP 接口或 MultiTTS / 开源阅读 JS 规则，保存后自动走原生 HTTP 引擎解析。");
         guideTv.setTextSize(12);
         guideTv.setTextColor(CloudThemeHelper.onPrimaryContainer(activity));
-        guideTv.setBackground(roundedBox(activity, night ? "#1A2634" : "#E3F2FD"));
+        guideTv.setBackground(roundedBoxColor(activity, CloudThemeHelper.primaryContainer(activity)));
         guideTv.setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 8));
         root.addView(guideTv);
 
@@ -1154,7 +1195,7 @@ public class AddCloudEngineBottomSheet {
                 isEdit && existing.note != null ? existing.note : "", false);
 
         Button saveBtn = makePillButton(activity, "保存 HTTP 引擎",
-                night ? "#64B5F6" : "#1976D2", night ? "#0D1B2A" : "#FFFFFF");
+                CloudThemeHelper.primary(activity), CloudThemeHelper.onPrimary(activity));
         root.addView(saveBtn, lpMarginTop(activity, 16));
 
         saveBtn.setOnClickListener(v -> {
@@ -1341,7 +1382,7 @@ public class AddCloudEngineBottomSheet {
             });
         } else {
             if (!isHttp && cfg.providerType == CloudTtsProviderType.ALIBABA && cfg.model != null && cfg.model.trim().startsWith("qwen-audio-")) {
-                Button aliEnrollBtn = makePillButton(activity, "上传音频一键复刻阿里云音色 (Qwen-Audio-TTS)", "#E3F2FD", "#1565C0");
+                Button aliEnrollBtn = CloudThemeHelper.createPillButton(activity, "上传音频一键复刻阿里云音色 (Qwen-Audio-TTS)", false);
                 root.addView(aliEnrollBtn, lpMarginTop(activity, 8));
                 aliEnrollBtn.setOnClickListener(v -> {
                     activeAliCfgRef = new WeakReference<>(cfg);
@@ -1376,7 +1417,7 @@ public class AddCloudEngineBottomSheet {
             }
         }
 
-        Button saveBtn = makePillButton(activity, "保存音色", "#1976D2", "#FFFFFF");
+        Button saveBtn = CloudThemeHelper.createPillButton(activity, "保存音色", true);
         root.addView(saveBtn, lpMarginTop(activity, 16));
 
         saveBtn.setOnClickListener(v -> {
@@ -1542,6 +1583,26 @@ public class AddCloudEngineBottomSheet {
         wrap.addView(et, lpMarginTop(activity, 6));
         parent.addView(wrap, lpMarginTop(activity, 12));
         return et;
+    }
+
+    private static Button makePillButton(Activity activity, String text, int bgColor, int fgColor) {
+        Button btn = new Button(activity);
+        btn.setText(text);
+        btn.setAllCaps(false);
+        btn.setTextSize(14);
+        btn.setTextColor(fgColor);
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(bgColor);
+        d.setCornerRadius(dp(activity, 20));
+        btn.setBackground(d);
+        return btn;
+    }
+
+    private static GradientDrawable roundedBoxColor(Activity activity, int color) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(activity, 12));
+        return d;
     }
 
     private static Button makePillButton(Activity activity, String text, String bgHex, String fgHex) {
