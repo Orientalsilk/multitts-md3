@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Application;
 import android.content.Intent;
 import android.content.res.ColorStateList;
+import android.graphics.PorterDuff;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Bundle;
@@ -11,6 +12,8 @@ import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
+import android.widget.TextView;
 import android.widget.Toast;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -24,6 +27,7 @@ import org.nobody.multitts.cloud.PolyphonicDictHelper;
  * - 将「AI 多音字纠错」「智能人物分析」「听书音质增强」放入主工具分组（引擎管理下方、使用帮助上方）。
  * - 使用 MenuItem.setOnMenuItemClickListener 绑定新增与覆盖项，不替换 NavigationView 原始监听器。
  * - 拦截「使用帮助」跳转至新版 MD3 CloudHelpActivity；「更新频道」跳转至 https://t.me/multitts_updates。
+ * - 修复 LogsActivity / LogActivity 顶栏删除/分享白色图标在浅色模式下看不清的问题。
  */
 public final class CloudDrawerHelper {
 
@@ -193,10 +197,14 @@ public final class CloudDrawerHelper {
             @Override public void onActivityCreated(Activity a, Bundle b) {}
             @Override public void onActivityStarted(Activity a) {}
             @Override public void onActivityResumed(Activity a) {
-                if (a != null && a.getClass().getSimpleName().contains("LogsActivity")) {
-                    View root = a.getWindow() != null ? a.getWindow().getDecorView() : null;
+                if (a != null && a.getClass().getSimpleName().toLowerCase().contains("log")) {
+                    final View root = a.getWindow() != null ? a.getWindow().getDecorView() : null;
                     if (root != null) {
-                        root.post(() -> tintToolbarIcons(root, CloudThemeHelper.onTopBar(a)));
+                        final int color = CloudThemeHelper.onTopBar(a);
+                        Runnable task = () -> tintToolbarIcons(root, color);
+                        root.post(task);
+                        root.postDelayed(task, 120L);
+                        root.postDelayed(task, 400L);
                     }
                 }
             }
@@ -215,10 +223,10 @@ public final class CloudDrawerHelper {
             Menu m = tb.getMenu();
             if (m != null) {
                 for (int i = 0; i < m.size(); i++) {
-                    MenuItem mi = m.getItem(i);
-                    tintDrawable(mi.getIcon(), color);
+                    tintDrawable(m.getItem(i).getIcon(), color);
                 }
             }
+            tintToolbarChildren(tb, color);
             return;
         }
         if (v instanceof ViewGroup) {
@@ -229,9 +237,27 @@ public final class CloudDrawerHelper {
         }
     }
 
+    private static void tintToolbarChildren(View v, int color) {
+        if (v instanceof ImageView) {
+            ((ImageView) v).setColorFilter(color, PorterDuff.Mode.SRC_IN);
+        } else if (v instanceof TextView) {
+            Drawable[] ds = ((TextView) v).getCompoundDrawables();
+            for (Drawable d : ds) {
+                tintDrawable(d, color);
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                tintToolbarChildren(vg.getChildAt(i), color);
+            }
+        }
+    }
+
     private static void tintDrawable(Drawable d, int color) {
         if (d != null) {
             d.mutate().setTintList(ColorStateList.valueOf(color));
+            d.setColorFilter(color, PorterDuff.Mode.SRC_IN);
         }
     }
 }

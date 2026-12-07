@@ -94,6 +94,44 @@ public final class DialogueContextTracker {
         return null;
     }
 
+    private static volatile java.util.Map<String, String> sVoicePairByPureName = new java.util.HashMap<>();
+    private static volatile long sVoicePairLoadMs = 0L;
+
+    public static void invalidateVoicePairCache() {
+        sVoicePairLoadMs = 0L;
+    }
+
+    private static java.util.Map<String, String> getVoicePairByPureName() {
+        long now = System.currentTimeMillis();
+        if (now - sVoicePairLoadMs < 5000L && !sVoicePairByPureName.isEmpty()) {
+            return sVoicePairByPureName;
+        }
+        java.util.Map<String, String> map = new java.util.HashMap<>();
+        try {
+            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+            Object res = vpCls.getMethod("load").invoke(null);
+            if (res instanceof List) {
+                for (Object item : (List<?>) res) {
+                    if (item == null) continue;
+                    String p = (String) vpCls.getField("person").get(item);
+                    String v = (String) vpCls.getField("voice").get(item);
+                    if (TextUtils.isEmpty(p) || TextUtils.isEmpty(v)) continue;
+                    map.put(p, v);
+                    int plus = p.indexOf('+');
+                    if (plus >= 0 && plus + 1 < p.length()) {
+                        String pure = p.substring(plus + 1);
+                        if (p.startsWith(BackgroundRoleAnalyzer.AUTO_PREFIX + "+") || !map.containsKey(pure)) {
+                            map.put(pure, v);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        sVoicePairByPureName = map;
+        sVoicePairLoadMs = now;
+        return map;
+    }
+
     private static String resolveMappedVoiceForRole(String roleName) {
         if (TextUtils.isEmpty(roleName)) return null;
         try {
@@ -112,6 +150,9 @@ public final class DialogueContextTracker {
                         voice = (String) iRes;
                     }
                 } catch (Throwable ignored) {}
+            }
+            if (TextUtils.isEmpty(voice)) {
+                voice = getVoicePairByPureName().get(roleName);
             }
             if (TextUtils.isEmpty(voice)) return null;
             Class<?> qb = Class.forName("Q6.b");
