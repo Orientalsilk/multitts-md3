@@ -308,7 +308,13 @@ public final class DirectTtsPipeline {
                         segErrMsg.set(message != null ? message : "Cloud TTS Error");
                     }
                 };
-                if (edgeClient != null) {
+                String cleanSpeak = plan.text == null ? "" : plan.text.replaceAll("[\\s\\p{P}\\p{S}]", "");
+                if (cleanSpeak.isEmpty()) {
+                    sink.onStart(targetRate);
+                    writeSilencePause(callback, targetRate, 120, myEpoch, errored, clientStopped);
+                    segAudioWritten.set(true);
+                    sink.onDone();
+                } else if (edgeClient != null) {
                     edgeClient.synthesizeToSink(host.ctx, plan.speaker, effSpeed, effPitch, plan.text, sink);
                 } else {
                     ttsEngine.synthesizeToSink(effSpeed, effPitch, plan.text, sink);
@@ -366,6 +372,9 @@ public final class DirectTtsPipeline {
 
         if (errored.get()) {
             return errorMsg.get() != null ? errorMsg.get() : "Cloud TTS Error";
+        }
+        if (started.get() && !clientStopped.get() && !callback.hasFinished()) {
+            try { callback.done(); } catch (Throwable ignored) {}
         }
         return null;
     }

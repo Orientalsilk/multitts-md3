@@ -101,6 +101,22 @@ public final class DialogueContextTracker {
         return THOUGHT_CUE.matcher(tail).matches();
     }
 
+    private static final Pattern EXTRACT_PREV_SPEAKER = Pattern.compile("(?:^|[，。！？；：\\s])(?:轻声|低声|大声|冷声|沉声|笑着|冷笑|淡淡|缓缓|微)?([\\u4e00-\\u9fa5]{2,4}?)(?:笑着|冷笑|沉声|轻声|低声|大声|冷声|怒|叹|微|淡淡|缓缓)?(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|道|说|问|喊|叫|叹)[：:，,]?$");
+
+    public static String extractSpeakerNameFromPrev(String prevText) {
+        if (prevText == null) return null;
+        String t = prevText.trim();
+        if (t.isEmpty()) return null;
+        Matcher m = EXTRACT_PREV_SPEAKER.matcher(t);
+        if (m.find()) {
+            String cand = m.group(1);
+            if (BackgroundRoleAnalyzer.isValidRoleName(cand)) {
+                return cand;
+            }
+        }
+        return null;
+    }
+
     private static void ensureVoicePairCache() {
         long now = System.currentTimeMillis();
         if (now - sVoicePairLoadMs < 2000L && !sVoicePairByPureName.isEmpty()) {
