@@ -377,7 +377,7 @@ public final class BackgroundRoleAnalyzer {
                     if (colon > 0) {
                         String k = trimmed.substring(0, colon).trim();
                         String v = trimmed.substring(colon + 1).trim();
-                        if ((v.startsWith("'") && v.endsWith("'")) || (v.startsWith(""") && v.endsWith("""))) {
+                        if ((v.startsWith("'") && v.endsWith("'")) || (v.startsWith("\"") && v.endsWith("\""))) {
                             if (v.length() >= 2) v = v.substring(1, v.length() - 1);
                         }
                         if ("activate".equals(k)) cur.activate = "true".equalsIgnoreCase(v);
