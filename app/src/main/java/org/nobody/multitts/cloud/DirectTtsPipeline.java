@@ -193,13 +193,22 @@ public final class DirectTtsPipeline {
 
                 Speaker spk = resolveSpeakerByName(spkName);
                 Engine eng = resolveEngine(spk);
-                if (!CloudAiTtsEngine.shouldUseCloudEngine(eng) && !EdgeFreeTtsClient.isBuiltInEdgeEngine(eng, spk)) {
-                    TtsDiagnostics.record("多角色分段(原生)", segText,
-                            roleLabel + " → " + (spk != null ? spk.name : String.valueOf(spkName)),
-                            eng != null ? eng.name : "-", 0L, true, "含离线/JS段落，交由宿主原生管线");
-                    return UNHANDLED;
-                }
                 plans.add(new SegmentPlan(segText != null ? segText : "", spk, eng, roleLabel, "多角色分段", !isDialogue));
+            }
+            boolean hasCloudOrEdge = false;
+            for (SegmentPlan p : plans) {
+                if (CloudAiTtsEngine.shouldUseCloudEngine(p.engine) || EdgeFreeTtsClient.isBuiltInEdgeEngine(p.engine, p.speaker)) {
+                    hasCloudOrEdge = true;
+                    break;
+                }
+            }
+            if (!hasCloudOrEdge) {
+                for (SegmentPlan p : plans) {
+                    TtsDiagnostics.record("多角色分段(原生)", p.text,
+                            p.roleName + " → " + (p.speaker != null ? p.speaker.name : "-"),
+                            p.engine != null ? p.engine.name : "-", 0L, true, "全离线/JS段落，交由宿主原生管线");
+                }
+                return UNHANDLED;
             }
             Class<?> riCls = riObj.getClass();
             riCls.getField("k").setInt(riObj, curK);
@@ -237,8 +246,28 @@ public final class DirectTtsPipeline {
                     RoleProsodyManager.getEffectivePitch(host.ctx, plan.roleName, plan.speaker.name, host.pitch) + emo.pitchDelta));
             final int extraPauseMs = RoleProsodyManager.getExtraPauseMs(host.ctx, plan.roleName, plan.speaker.name);
 
-            final boolean useEdgeV2 = !CloudAiTtsEngine.shouldUseCloudEngine(plan.engine)
-                    && EdgeFreeTtsClient.isBuiltInEdgeEngine(plan.engine, plan.speaker);
+            final boolean useCloud = CloudAiTtsEngine.shouldUseCloudEngine(plan.engine);
+            final boolean useEdgeV2 = !useCloud && EdgeFreeTtsClient.isBuiltInEdgeEngine(plan.engine, plan.speaker);
+            if (!useCloud && !useEdgeV2) {
+                if (plan.speaker != null) {
+                    String offErr = runFallbackSegment(riObj, host, plan.text, plan.speaker, effSpeed, effPitch,
+                            targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs);
+                    long offMs = System.currentTimeMillis() - segStartMs;
+                    String offLabel = plan.roleName + " → " + plan.speaker.name;
+                    String offEng = plan.engine != null ? plan.engine.name : "离线";
+                    if (offErr == null) {
+                        TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel, offEng, offMs, true, "离线混排直通");
+                        continue;
+                    }
+                    TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel, offEng, offMs, false, offErr);
+                    if (errored.compareAndSet(false, true)) {
+                        errorMsg.set(offErr);
+                        callback.error(TextToSpeech.ERROR_SYNTHESIS);
+                    }
+                    break;
+                }
+                continue;
+            }
             final CloudAiTtsEngine ttsEngine = useEdgeV2 ? null : new CloudAiTtsEngine(host.ctx, plan.engine, plan.speaker);
             final EdgeFreeTtsClient edgeClient = useEdgeV2 ? new EdgeFreeTtsClient() : null;
             if (ttsEngine != null) {
