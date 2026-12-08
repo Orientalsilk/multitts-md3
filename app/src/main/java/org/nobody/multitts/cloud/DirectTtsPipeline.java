@@ -286,9 +286,7 @@ public final class DirectTtsPipeline {
             this.useEdgeV2 = !useCloud && EdgeFreeTtsClient.isBuiltInEdgeEngine(plan.engine, plan.speaker);
             String cleanSpeak = plan.text == null ? "" : plan.text.replaceAll("[\\s\\p{P}\\p{S}]", "");
             this.isBlankSpeak = cleanSpeak.isEmpty();
-            boolean shortEnough = plan.text != null && plan.text.length() <= 600;
-            this.allowPrefetch = enableCache && !isBlankSpeak && shortEnough;
-            if (enableCache && shortEnough && (useCloud || useEdgeV2 || isOnlineJsEngine(plan.engine)) && !isBlankSpeak) {
+            if (enableCache && (useCloud || useEdgeV2 || isOnlineJsEngine(plan.engine)) && !isBlankSpeak) {
                 String spkKey = plan.speaker != null && !TextUtils.isEmpty(plan.speaker.id) ? plan.speaker.id : spkDisplayName;
                 this.cacheKey = CloudPcmCache.buildKey(spkKey, effSpeed, effPitch, targetRate, emo.styleHint, emo.instructionHint, plan.text);
             } else {
