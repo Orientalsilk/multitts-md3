@@ -43,8 +43,16 @@ public final class ContextProsodyAnalyzer {
             ".*(?:悲伤|伤心|流泪|哭泣|呜咽|哽咽|叹息|叹了口气|绝望|惨然|凄凉|别了|永别).*",
             Pattern.DOTALL
     );
+    private static final Pattern FEAR_PATTERN = Pattern.compile(
+            ".*(?:惊恐|恐惧|害怕|畏惧|颤声|颤抖|发抖|毛骨悚然|不寒而栗).*",
+            Pattern.DOTALL
+    );
+    private static final Pattern SURPRISE_PATTERN = Pattern.compile(
+            ".*(?:惊讶|震惊|惊呼|失声道|难以置信|怎么可能|竟然|居然).*",
+            Pattern.DOTALL
+    );
     private static final Pattern TENSE_PATTERN = Pattern.compile(
-            ".*(?:杀意|必杀|追杀|格杀|杀无赦|快逃|逃命|快跑|不好了|不妙|找死|滚开|住手|怒吼|大喝|厉声|爆喝|轰然|骤然|猛然|危急|来不及).*",
+            ".*(?:杀意|必杀|追杀|格杀|杀无赦|快逃|逃命|快跑|不好了|不妙|找死|滚开|住手|怒道|怒吼|咆哮|大喝|厉声|爆喝|气急|混蛋|该死|轰然|骤然|猛然|危急|来不及).*",
             Pattern.DOTALL
     );
 
@@ -72,9 +80,19 @@ public final class ContextProsodyAnalyzer {
             return new EmotionProfile("悲伤", -6.0f, -2.0f, "sad", "语气温柔低沉、节奏略缓、带有伤感与叹息感");
         }
 
-        // 4. 明确紧张 / 战斗 / 怒喝
+        // 4. 惊恐 / 颤声
+        if (FEAR_PATTERN.matcher(ctx).matches()) {
+            return new EmotionProfile("惊恐", 4.0f, 2.0f, "fearful", "语气紧张颤抖、带有惊恐与慌乱感");
+        }
+
+        // 5. 明确紧张 / 战斗 / 怒喝
         if (TENSE_PATTERN.matcher(ctx).matches()) {
             return new EmotionProfile("紧张", 6.0f, 2.0f, "angry", "语气紧张急促、干脆有力、充满戏剧张力");
+        }
+
+        // 6. 惊讶 / 震惊
+        if (SURPRISE_PATTERN.matcher(ctx).matches()) {
+            return new EmotionProfile("惊讶", 2.5f, 2.5f, "surprised", "语气带有明显的惊讶与意外感");
         }
 
         // 5. 纯短感叹句兜底（仅微调语气活力，不强行挂 angry）

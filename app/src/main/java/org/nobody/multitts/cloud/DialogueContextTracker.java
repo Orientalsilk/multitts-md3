@@ -35,7 +35,7 @@ public final class DialogueContextTracker {
     private static final Pattern END_SPEECH_PUNC = Pattern.compile(".*[。！？…?!~]$");
     private static final Pattern HAS_SENTENCE_PUNC = Pattern.compile(".*[。！？…!?].*");
     private static final Pattern PREV_SPEECH_CUE = Pattern.compile(".*" + SPEECH_VERBS + "\\s*[：:，,]?$");
-    private static final Pattern SPEECH_CUE_ONLY = Pattern.compile(".*(?:道|说|问|答|喊|叫|叹)$");
+    private static final Pattern SPEECH_CUE_ONLY = Pattern.compile(".*(?:道|说|问|答|喊|叫|叹|叫起来|喊起来|笑起来|哭起来)$");
     private static final Pattern THOUGHT_CUE = Pattern.compile(".*(?:心想|暗想|暗道|暗忖|心道|思忖|默念|嘀咕|心下|心中|脑中|心头|暗自|不禁想|想道)(?:道)?\\s*[，,：:]?$");
     private static final Pattern CHAPTER_BREAK = Pattern.compile("^(?:第[一二三四五六七八九十百千万零0-9]+[章节回卷集篇].*|序章.*|楔子.*|尾声.*|番外.*|(?i)Chapter\\s*\\d+.*|[*=\\-—]{3,})$");
 
@@ -46,6 +46,20 @@ public final class DialogueContextTracker {
     private static long sLastTimeMs = 0L;
     private static final List<String> RECENT_SPEAKERS = new ArrayList<>();
     private static final Map<Object, String> SEG_ROLE_HINTS = new WeakHashMap<>();
+    private static final Map<String, String> TRANSIENT_ROLE_VOICES = new HashMap<>();
+    private static final Pattern CLAUSE_SPLIT = Pattern.compile("[。！？…；，,、\\s“”‘’「」『』:：]");
+    private static final Pattern ADVERB_TAIL = Pattern.compile("(?:又|也|却|便|就|还|都|更|轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|忍不住|不由|连忙|急忙|忙|随即|接着|终于|立刻|忽然|突然|笑着|冷笑|苦笑|冷哼|笑|冷|苦|轻|淡|地)+$");
+    private static final Pattern LEADING_JUNK = Pattern.compile("^(?:只见|但见|却见|只听|听到|听见|这时|此时|然后|随后|接着|于是|而|但|便|又|可|却|就|那个|这个|另一个|另一名|那名|这名|一名|一位|那位|这位|那|这)+");
+    private static final Pattern TRANSIENT_AFTER = Pattern.compile("^[，,。\\s]*([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS);
+    private static final Pattern TRANSIENT_BEFORE = Pattern.compile("^([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS + "$");
+    private static final String OBJECT_MARKERS = "对把将跟给向被让叫请令使找喊唤骂瞪盯拉推扶抱拍抓碰摸拦挡追随陪替从与和同";
+    private static final String BAD_START = "的了是在也都就还又却但只于而且并这那有被把将对向跟给和与及或如若虽既因所其";
+    private static final Pattern TRANSIENT_THROWAWAY = Pattern.compile("^(?:众人|大家|所有人|有人|对方|那人|此人|旁人|其他人|大伙|他们|她们|我们|你们|咱们|两人|三人|二人|几人|一人|来人|自己|别人|无人|声音|话音)$");
+    private static final Pattern FEMALE_TITLE = Pattern.compile("(?:女|姑娘|小姐|夫人|太太|妈|娘|姐|妹|嫂|婆|姨|婶|妃|皇后|太后|王后|姬|妾|婢|丫鬟|丫头|公主|格格|仙子|少妇|闺|媳|妇|尼姑|道姑)");
+    private static final Pattern MALE_TITLE = Pattern.compile("(?:男|少爷|公子|大叔|叔|伯|爷|父|哥|弟|兄|汉|先生|将军|老者|老头|老翁|道长|老道|道士|和尚|相公|官人|丈夫|皇帝|太子|大侠|书生|郎|翁|叟|僧|师傅|师父|掌柜|员外|老爷|公公|徒弟|道童|小厮|小子)");
+    private static final Pattern ELDER_TITLE = Pattern.compile("(?:老[者头翁妇妪人太婆汉爷道]|爷爷|奶奶|婆婆|祖|翁|叟|太后|老太|公公|老爷子)");
+    private static final Pattern YOUTH_TITLE = Pattern.compile("(?:少年|少女|孩|童|小姑娘|丫头|小子|小[男女]|公主|幼|娃|徒弟|道童|小厮)");
+    private static final Pattern MIDDLE_TITLE = Pattern.compile("(?:大叔|大婶|大妈|阿姨|掌柜|员外|老板|夫人|太太|妈|爸|父|母|叔|伯|婶|姨|中年|师父|师傅)");
 
     private static volatile Map<String, String> sVoicePairByPureName = new HashMap<>();
     private static volatile List<String> sSortedRoleNames = new ArrayList<>();
@@ -65,6 +79,7 @@ public final class DialogueContextTracker {
         sLastTimeMs = 0L;
         RECENT_SPEAKERS.clear();
         SEG_ROLE_HINTS.clear();
+        TRANSIENT_ROLE_VOICES.clear();
     }
 
     public static synchronized String getTrackerSummary() {
@@ -236,6 +251,87 @@ public final class DialogueContextTracker {
         return null;
     }
 
+    private static String cleanTransientCandidate(String raw) {
+        if (TextUtils.isEmpty(raw)) return null;
+        String s = ADVERB_TAIL.matcher(raw.trim()).replaceAll("");
+        s = LEADING_JUNK.matcher(s).replaceFirst("");
+        if (s.length() < 2 || s.length() > 6) return null;
+        if (TRANSIENT_THROWAWAY.matcher(s).matches()) return null;
+        if (BAD_START.indexOf(s.charAt(0)) >= 0) return null;
+        for (int i = 0; i < s.length(); i++) {
+            if (OBJECT_MARKERS.indexOf(s.charAt(i)) >= 0) return null;
+        }
+        return BackgroundRoleAnalyzer.isValidRoleName(s) ? s : null;
+    }
+
+    private static String guessTransientSpeakerName(String beforeRaw, String afterRaw) {
+        if (!TextUtils.isEmpty(afterRaw)) {
+            String after = afterRaw.trim();
+            if (after.length() > CONTEXT_LENGTH) after = after.substring(0, CONTEXT_LENGTH);
+            Matcher ma = TRANSIENT_AFTER.matcher(after);
+            if (ma.find()) {
+                String c = cleanTransientCandidate(ma.group(1));
+                if (c != null) return c;
+            }
+        }
+        if (!TextUtils.isEmpty(beforeRaw)) {
+            String before = beforeRaw.trim();
+            if (before.length() > CONTEXT_LENGTH) before = before.substring(before.length() - CONTEXT_LENGTH);
+            String[] clauses = CLAUSE_SPLIT.split(before);
+            for (int i = clauses.length - 1; i >= 0; i--) {
+                String cl = clauses[i].trim();
+                if (cl.isEmpty()) continue;
+                Matcher mb = TRANSIENT_BEFORE.matcher(cl);
+                if (mb.find()) {
+                    // 若前一小句末尾紧挨着介词/受话标记（如「对张三」），放弃
+                    if (i > 0) {
+                        String prevCl = clauses[i - 1].trim();
+                        if (!prevCl.isEmpty() && OBJECT_MARKERS.indexOf(prevCl.charAt(prevCl.length() - 1)) >= 0) {
+                            return null;
+                        }
+                    }
+                    return cleanTransientCandidate(mb.group(1));
+                }
+                break;
+            }
+        }
+        return null;
+    }
+
+    private static String resolveTransientVoice(Context ctx, String roleName, String beforeRaw, String afterRaw) {
+        if (ctx == null || TextUtils.isEmpty(roleName)) return null;
+        String cached = TRANSIENT_ROLE_VOICES.get(roleName);
+        if (!TextUtils.isEmpty(cached)) return cached;
+
+        String gender = "unknown";
+        if (FEMALE_TITLE.matcher(roleName).find()) gender = "female";
+        else if (MALE_TITLE.matcher(roleName).find()) gender = "male";
+        else {
+            String ctxWin = (beforeRaw != null ? beforeRaw : "") + " " + (afterRaw != null ? afterRaw : "");
+            boolean hasShe = ctxWin.contains("她");
+            boolean hasHe = ctxWin.contains("他");
+            if (hasShe && !hasHe) gender = "female";
+            else if (hasHe && !hasShe) gender = "male";
+        }
+
+        String ageKw = "青年";
+        if (ELDER_TITLE.matcher(roleName).find()) ageKw = "老年";
+        else if (YOUTH_TITLE.matcher(roleName).find()) ageKw = "少年";
+        else if (MIDDLE_TITLE.matcher(roleName).find()) ageKw = "中年";
+
+        Set<String> used = new LinkedHashSet<>(TRANSIENT_ROLE_VOICES.values());
+        String picked = BackgroundRoleAnalyzer.pickVoiceForTransientRole(ctx, gender, ageKw, used);
+        if (TextUtils.isEmpty(picked)) return null;
+        try {
+            Class<?> qb = Class.forName("Q6.b");
+            if (qb.getMethod("b", String.class).invoke(null, picked) == null) return null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+        TRANSIENT_ROLE_VOICES.put(roleName, picked);
+        return picked;
+    }
+
     private static String resolveMappedVoiceForRole(String roleName) {
         if (TextUtils.isEmpty(roleName)) return null;
         ensureVoicePairCache();
@@ -388,6 +484,22 @@ public final class DialogueContextTracker {
                     SEG_ROLE_HINTS.put(seg, matchedRole);
                     recordActiveSpeaker(mappedVoice);
                     continue;
+                }
+
+                // 1.5) 借鉴 Legado LocalCastGuesser：无预设分配表时，从紧邻引导语临时提取说话人并按性别/年龄动态挑池
+                if (ignoreExplicit || TextUtils.isEmpty(explicitSpk)) {
+                    String transientRole = guessTransientSpeakerName(prevText, nextText);
+                    if (!TextUtils.isEmpty(transientRole)) {
+                        String transientVoice = resolveTransientVoice(ctx, transientRole, prevText, nextText);
+                        if (!TextUtils.isEmpty(transientVoice)) {
+                            fB.setBoolean(seg, true);
+                            fE.set(seg, transientVoice);
+                            fC.setBoolean(seg, false);
+                            SEG_ROLE_HINTS.put(seg, transientRole);
+                            recordActiveSpeaker(transientVoice);
+                            continue;
+                        }
+                    }
                 }
 
                 // 2) 若宿主已指定具体角色音色，保留；若只是通用池默认音色且正处于双人对话 [A↔B] 中，则按双人交替接续

@@ -125,12 +125,69 @@ public class CloudAiTtsEngine implements h {
     }
 
     public void applyContextEmotionHint(String styleHint, String instructionHint) {
-        if (config == null) return;
-        if (TextUtils.isEmpty(config.style) && !TextUtils.isEmpty(styleHint)) {
-            config.style = styleHint;
+        if (config == null || config.providerType == null) return;
+        String s = styleHint != null ? styleHint.trim().toLowerCase(Locale.US) : "";
+        switch (config.providerType) {
+            case MIMO:
+                if (TextUtils.isEmpty(config.style) && !s.isEmpty()) {
+                    config.style = mapEmotionToMimoStyle(s);
+                }
+                break;
+            case AZURE:
+                if (TextUtils.isEmpty(config.style) && !s.isEmpty()) {
+                    config.style = mapEmotionToAzureStyle(s);
+                }
+                break;
+            case VOLCENGINE:
+                if (TextUtils.isEmpty(config.style) && !s.isEmpty()) {
+                    config.style = mapEmotionToVolcStyle(s);
+                }
+                break;
+            case OPENAI:
+            case OPENAI_COMPAT:
+            case GEMINI:
+            case ALIBABA:
+                if (TextUtils.isEmpty(config.instructions) && !TextUtils.isEmpty(instructionHint)) {
+                    config.instructions = instructionHint;
+                }
+                break;
+            default:
+                break;
         }
-        if (TextUtils.isEmpty(config.instructions) && !TextUtils.isEmpty(instructionHint)) {
-            config.instructions = instructionHint;
+    }
+
+    private static String mapEmotionToMimoStyle(String s) {
+        switch (s) {
+            case "whisper": return "小声";
+            case "cheerful": return "开心";
+            case "sad": return "悲伤";
+            case "angry": return "愤怒";
+            case "fearful": return "恐惧";
+            case "surprised": return "惊讶";
+            default: return "";
+        }
+    }
+
+    private static String mapEmotionToAzureStyle(String s) {
+        switch (s) {
+            case "whisper": return "whispering";
+            case "cheerful": return "cheerful";
+            case "sad": return "sad";
+            case "angry": return "angry";
+            case "fearful": return "fearful";
+            case "surprised": return "excited";
+            default: return "";
+        }
+    }
+
+    private static String mapEmotionToVolcStyle(String s) {
+        switch (s) {
+            case "cheerful": return "happy";
+            case "sad": return "sad";
+            case "angry": return "angry";
+            case "fearful": return "scared";
+            case "surprised": return "surprised";
+            default: return "";
         }
     }
 

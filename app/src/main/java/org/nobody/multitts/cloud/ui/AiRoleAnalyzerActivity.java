@@ -334,9 +334,9 @@ public class AiRoleAnalyzerActivity extends Activity {
                 String extracted;
                 String lower = name.toLowerCase();
                 if (lower.endsWith(".epub") || isZipUri(uri)) {
-                    extracted = extractTextFromEpub(uri, 16000);
+                    extracted = extractTextFromEpub(uri, 60000);
                 } else {
-                    extracted = extractTextFromPlain(uri, 16000);
+                    extracted = extractTextFromPlain(uri, 60000);
                 }
                 final String finalName = name;
                 final String finalText = extracted;
@@ -371,7 +371,7 @@ public class AiRoleAnalyzerActivity extends Activity {
             if (is == null) throw new IllegalStateException("无法打开文件流");
             byte[] buf = new byte[8192];
             int n;
-            int maxBytes = 256 * 1024;
+            int maxBytes = 512 * 1024;
             while ((n = is.read(buf)) > 0 && bos.size() < maxBytes) {
                 bos.write(buf, 0, n);
             }
@@ -448,7 +448,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         ClipData cd = cm.getPrimaryClip();
         if (cd != null && cd.getItemCount() > 0 && cd.getItemAt(0).getText() != null) {
             String txt = cd.getItemAt(0).getText().toString();
-            if (txt.length() > 16000) txt = txt.substring(0, 16000);
+            if (txt.length() > 60000) txt = txt.substring(0, 60000);
             currentBookName = "";
             etPreviewText.setText(txt);
             tvSourceInfo.setText("已从剪贴板读取 " + txt.length() + " 字");
@@ -496,7 +496,19 @@ public class AiRoleAnalyzerActivity extends Activity {
     }
 
     private List<AnalyzedRole> analyzeWithAi(String text) throws Exception {
-        String sample = text.length() > 5500 ? text.substring(0, 5500) : text;
+        String sample;
+        if (text.length() <= 24000) {
+            sample = text;
+        } else {
+            int head = 12000;
+            int midStart = Math.max(head, (int) (text.length() * 0.35));
+            int midEnd = Math.min(text.length(), midStart + 6000);
+            int tailStart = Math.max(midEnd, (int) (text.length() * 0.70));
+            int tailEnd = Math.min(text.length(), tailStart + 6000);
+            sample = text.substring(0, head)
+                    + "\n\n--- [中段章节采样] ---\n\n" + text.substring(midStart, midEnd)
+                    + (tailEnd > tailStart ? "\n\n--- [后续章节采样] ---\n\n" + text.substring(tailStart, tailEnd) : "");
+        }
         String sys = "你是专业有声书配音导演。请从小说正文中提取实际剧情里出场说话的角色（忽略作者名、版权页、目录）。归并规则：同一人物的所有称呼（本名、化名、昵称、职务称谓、排行）必须归并为一个角色，统一使用主名并把其余称呼放进 aliases；仅当性别或年龄阶段明显不同时才拆开。返回纯 JSON 数组（不要 markdown 代码块），每项字段："
                 + "name(规范姓名), aliases(字符串数组,可空), gender(male/female/unknown), age(child/young/middle/elder), importance(protagonist/supporting/minor)。最多返回25个主要角色。";
         String raw = AiConfigHelper.chatCompletion(this, sys, sample, 1800);

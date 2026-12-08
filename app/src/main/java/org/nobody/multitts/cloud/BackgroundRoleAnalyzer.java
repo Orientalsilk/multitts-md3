@@ -31,7 +31,7 @@ import org.json.JSONObject;
 public final class BackgroundRoleAnalyzer {
 
     public static final String AUTO_PREFIX = "自动";
-    private static final int MAX_BUFFER_CHARS = 3500;
+    private static final int MAX_BUFFER_CHARS = 12000;
     private static final int MIN_TRIGGER_LEN = 300;
     private static final int STEP_CHARS_NORMAL = 700;
     private static final int STEP_CHARS_DIALOGUE = 260;
@@ -64,8 +64,12 @@ public final class BackgroundRoleAnalyzer {
     private static final class PoolVoice {
         String id;
         String gender = "unknown";
+        String ageGroup = "通用";
         boolean isOnline;
     }
+
+    private static volatile List<PoolVoice> sCachedPool = null;
+    private static volatile long sCachedPoolMs = 0L;
 
     private static final class FoundRole {
         String name;
@@ -412,6 +416,43 @@ public final class BackgroundRoleAnalyzer {
         return "通用";
     }
 
+    public static String pickVoiceForTransientRole(Context ctx, String targetGender, String targetAgeKeyword, java.util.Set<String> excludeVoices) {
+        if (ctx == null) return null;
+        long now = System.currentTimeMillis();
+        List<PoolVoice> pool = sCachedPool;
+        if (pool == null || (now - sCachedPoolMs) > 5000L) {
+            pool = loadPoolVoices(ctx);
+            sCachedPool = pool;
+            sCachedPoolMs = now;
+        }
+        if (pool == null || pool.isEmpty()) return null;
+
+        PoolVoice best = null;
+        int bestScore = Integer.MIN_VALUE;
+        for (PoolVoice pv : pool) {
+            if (pv == null || TextUtils.isEmpty(pv.id)) continue;
+            int score = 0;
+            if (excludeVoices == null || !excludeVoices.contains(pv.id)) {
+                score += 60;
+            }
+            if (!TextUtils.isEmpty(targetGender) && !"unknown".equals(targetGender)) {
+                if (targetGender.equals(pv.gender)) score += 100;
+                else if ("unknown".equals(pv.gender)) score += 10;
+                else score -= 80;
+            }
+            if (!TextUtils.isEmpty(targetAgeKeyword) && pv.ageGroup != null) {
+                if (pv.ageGroup.contains(targetAgeKeyword)) score += 40;
+                else if ("老年".equals(targetAgeKeyword) && pv.ageGroup.contains("中年")) score += 20;
+                else if ("少年".equals(targetAgeKeyword) && pv.ageGroup.contains("青年")) score += 15;
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                best = pv;
+            }
+        }
+        return best != null ? best.id : null;
+    }
+
     private static List<PoolVoice> loadPoolVoices(Context ctx) {
         List<PoolVoice> list = new ArrayList<>();
         List<YamlVoiceItem> yamlItems = parseVoicePoolYaml(ctx);
@@ -420,6 +461,7 @@ public final class BackgroundRoleAnalyzer {
                 PoolVoice pv = new PoolVoice();
                 pv.id = yi.id;
                 pv.gender = inferVoiceGender(yi.name, yi.group, 0);
+                pv.ageGroup = inferAgeGroupLabel(yi.name, yi.group, pv.gender);
                 pv.isOnline = yi.id.startsWith("cloud_") || yi.id.startsWith("edgetts_") || yi.id.startsWith("xfpeiyin_") || yi.id.startsWith("bytedance_");
                 list.add(pv);
             }
@@ -464,6 +506,7 @@ public final class BackgroundRoleAnalyzer {
                             PoolVoice pv = new PoolVoice();
                             pv.id = id;
                             pv.gender = spkGender.containsKey(id) ? spkGender.get(id) : inferVoiceGender(id, grp, 0);
+                            pv.ageGroup = inferAgeGroupLabel(id, grp, pv.gender);
                             Boolean on = spkOnline.get(id);
                             pv.isOnline = on != null && on;
                             list.add(pv);
