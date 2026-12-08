@@ -1,0 +1,140 @@
+package org.nobody.multitts.cloud;
+
+import android.content.Context;
+import android.text.TextUtils;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * 本地 PCM 音频 LRU 缓存（内存 16MB + 磁盘 80MB）：
+ * - 命中时 0 网络等待直接吐出 PCM，彻底消除重复朗读/回翻/预取后的切换延迟。
+ */
+public final class CloudPcmCache {
+
+    private static final int MAX_MEM_BYTES = 16 * 1024 * 1024;
+    private static final long MAX_DISK_BYTES = 80L * 1024L * 1024L;
+    private static final int MAX_ENTRY_BYTES = 4 * 1024 * 1024;
+    private static final String CACHE_DIR_NAME = "tts_pcm_cache";
+
+    private static final LinkedHashMap<String, byte[]> MEM_LRU = new LinkedHashMap<>(64, 0.75f, true);
+    private static int sMemBytes = 0;
+
+    private CloudPcmCache() {}
+
+    public static String buildKey(String speakerId, float speed, float pitch, int sampleRate,
+                                  String styleHint, String instructionHint, String text) {
+        if (TextUtils.isEmpty(text) || text.length() > 2500) return null;
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            String raw = (speakerId != null ? speakerId : "")
+                    + "|" + Math.round(speed * 10f)
+                    + "|" + Math.round(pitch * 10f)
+                    + "|" + sampleRate
+                    + "|" + (styleHint != null ? styleHint : "")
+                    + "|" + (instructionHint != null ? instructionHint : "")
+                    + "|" + text;
+            byte[] digest = md.digest(raw.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    public static byte[] get(Context ctx, String key) {
+        if (TextUtils.isEmpty(key)) return null;
+        synchronized (MEM_LRU) {
+            byte[] hit = MEM_LRU.get(key);
+            if (hit != null && hit.length > 0) return hit;
+        }
+        if (ctx == null) return null;
+        File f = new File(getCacheDir(ctx), key + ".pcm");
+        if (!f.exists() || f.length() <= 0 || f.length() > MAX_ENTRY_BYTES) return null;
+        try (FileInputStream fis = new FileInputStream(f);
+             ByteArrayOutputStream bos = new ByteArrayOutputStream((int) f.length())) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = fis.read(buf)) > 0) {
+                bos.write(buf, 0, n);
+            }
+            byte[] data = bos.toByteArray();
+            if (data.length > 0) {
+                f.setLastModified(System.currentTimeMillis());
+                putMemory(key, data);
+                return data;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    public static void put(Context ctx, String key, byte[] pcm) {
+        if (TextUtils.isEmpty(key) || pcm == null || pcm.length == 0 || pcm.length > MAX_ENTRY_BYTES) return;
+        putMemory(key, pcm);
+        if (ctx == null) return;
+        File dir = getCacheDir(ctx);
+        if (!dir.exists() && !dir.mkdirs()) return;
+        File f = new File(dir, key + ".pcm");
+        File tmp = new File(dir, key + ".tmp");
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+            fos.write(pcm);
+            fos.flush();
+        } catch (Throwable t) {
+            try { tmp.delete(); } catch (Throwable ignored) {}
+            return;
+        }
+        if (!tmp.renameTo(f)) {
+            try { tmp.delete(); } catch (Throwable ignored) {}
+        }
+        trimDiskIfNeeded(dir);
+    }
+
+    private static void putMemory(String key, byte[] pcm) {
+        synchronized (MEM_LRU) {
+            byte[] old = MEM_LRU.remove(key);
+            if (old != null) sMemBytes -= old.length;
+            MEM_LRU.put(key, pcm);
+            sMemBytes += pcm.length;
+            while (sMemBytes > MAX_MEM_BYTES && !MEM_LRU.isEmpty()) {
+                Map.Entry<String, byte[]> eldest = MEM_LRU.entrySet().iterator().next();
+                MEM_LRU.remove(eldest.getKey());
+                sMemBytes -= eldest.getValue().length;
+            }
+        }
+    }
+
+    private static File getCacheDir(Context ctx) {
+        return new File(ctx.getCacheDir(), CACHE_DIR_NAME);
+    }
+
+    private static synchronized void trimDiskIfNeeded(File dir) {
+        File[] files = dir.listFiles();
+        if (files == null || files.length == 0) return;
+        long total = 0L;
+        for (File f : files) total += f.length();
+        if (total <= MAX_DISK_BYTES) return;
+
+        Arrays.sort(files, new Comparator<File>() {
+            @Override
+            public int compare(File a, File b) {
+                return Long.compare(a.lastModified(), b.lastModified());
+            }
+        });
+        for (File f : files) {
+            if (total <= MAX_DISK_BYTES * 8 / 10) break;
+            long len = f.length();
+            if (f.delete()) total -= len;
+        }
+    }
+}

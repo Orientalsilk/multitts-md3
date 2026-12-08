@@ -33,6 +33,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     public static final String KEY_AUTO_ROLE_ANALYZE = "auto_role_analyze_bg";
     public static final String KEY_AUTO_FALLBACK = "auto_offline_fallback";
     public static final String KEY_CONTEXT_EMOTION = "context_emotion_prosody";
+    public static final String KEY_CLOUD_PREFETCH_CACHE = "cloud_prefetch_cache";
 
     private static final float TARGET_RMS = 4200.0f;
     private static volatile float sSharedGain = 1.0f;
@@ -121,6 +122,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         if (ctx == null) return true;
         return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .getBoolean(KEY_CONTEXT_EMOTION, true);
+    }
+
+    public static boolean isCloudPrefetchCacheEnabled(Context ctx) {
+        if (ctx == null) return true;
+        return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_CLOUD_PREFETCH_CACHE, true);
     }
 
     private void initEqCoeffs(int sr) {
@@ -347,10 +354,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         final CheckBox cbEmp = makeStyledCheck(activity, "表强调双引号按旁白朗读（不乱切配角）", sp.getBoolean(KEY_FILTER_EMPHASIS_QUOTES, true));
         final CheckBox cbAutoRole = makeStyledCheck(activity, "边读边静默分析新人物（后台自动入表）", sp.getBoolean(KEY_AUTO_ROLE_ANALYZE, false));
         final CheckBox cbFallback = makeStyledCheck(activity, "弱网/熔断自动降级本地兜底音色（不断流）", sp.getBoolean(KEY_AUTO_FALLBACK, true));
+        final CheckBox cbPrefetch = makeStyledCheck(activity, "云端分段并发预取 + 本地 PCM 缓存（大幅降低换角色延迟）", sp.getBoolean(KEY_CLOUD_PREFETCH_CACHE, true));
         cardRole.addView(cbTracker);
         cardRole.addView(cbEmp);
         cardRole.addView(cbAutoRole);
         cardRole.addView(cbFallback);
+        cardRole.addView(cbPrefetch);
         body.addView(cardRole);
 
 
@@ -385,6 +394,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                     .putBoolean(KEY_FILTER_EMPHASIS_QUOTES, cbEmp.isChecked())
                     .putBoolean(KEY_AUTO_ROLE_ANALYZE, cbAutoRole.isChecked())
                     .putBoolean(KEY_AUTO_FALLBACK, cbFallback.isChecked())
+                    .putBoolean(KEY_CLOUD_PREFETCH_CACHE, cbPrefetch.isChecked())
                     .apply();
             sSharedGain = 1.0f;
             dialog.dismiss();
