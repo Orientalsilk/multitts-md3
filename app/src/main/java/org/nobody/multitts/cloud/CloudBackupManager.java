@@ -1,19 +1,26 @@
 package org.nobody.multitts.cloud;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Dialog;
-import android.text.InputType;
-import android.view.ViewGroup;
-import android.widget.Button;
-import org.nobody.multitts.cloud.ui.CloudThemeHelper;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.util.Base64;
+import android.view.ViewGroup;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
@@ -25,14 +32,19 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.nobody.multitts.cloud.ui.CloudThemeHelper;
 import org.nobody.multitts.tts.engine.Engine;
 
 /**
- * WebDAV 与本地全量备份恢复工具：
- * 打包云端引擎配置、替换规则 replaces.yaml、界面排序与 EdgeV2 缓存参数，支持一键上传/拉取恢复。
+ * 全量备份与恢复工具（支持「本地文件 / 剪贴板」与「WebDAV 云端同步」双模式）：
+ * 打包云端引擎配置、Key、替换规则 replaces.yaml、界面排序与试听文本。
  */
 public final class CloudBackupManager {
 
@@ -47,47 +59,74 @@ public final class CloudBackupManager {
         if (activity == null || activity.isFinishing()) return;
         SharedPreferences sp = activity.getSharedPreferences(PREF_WEBDAV, Context.MODE_PRIVATE);
 
-        Button btnClip = CloudThemeHelper.createPillButton(activity, "导出剪贴板", false);
-        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "WebDAV 与全量备份", btnClip);
+        Button btnClip = CloudThemeHelper.createPillButton(activity, "剪贴板导出", false);
+        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "全量备份与恢复", btnClip);
 
-        LinearLayout card = CloudThemeHelper.createCard(activity);
-        card.addView(CloudThemeHelper.createSectionTitle(activity, "云端同步配置（坚果云 / Alist 等）"));
-        TextView tip = new TextView(activity);
-        tip.setText("备份包含：云端引擎/Key/音色、顶栏排序、EdgeV2 版本缓存及 replaces.yaml 替换规则。");
-        tip.setTextSize(12.5f);
-        tip.setTextColor(CloudThemeHelper.textSecondary(activity));
-        tip.setPadding(0, 0, 0, CloudThemeHelper.dp(activity, 8));
-        card.addView(tip);
+        ScrollView sv = new ScrollView(activity);
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(body);
+        outer.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        // 卡片 1：本地备份与恢复
+        LinearLayout localCard = CloudThemeHelper.createCard(activity);
+        localCard.addView(CloudThemeHelper.createSectionTitle(activity, "1. 备份到本地（Download/MultiTTS）"));
+        TextView localTip = new TextView(activity);
+        localTip.setText("备份包含：云端引擎/Key/音色、顶栏排序、试听文本及 replaces.yaml 替换规则。");
+        localTip.setTextSize(12.5f);
+        localTip.setTextColor(CloudThemeHelper.textSecondary(activity));
+        localTip.setPadding(0, 0, 0, CloudThemeHelper.dp(activity, 8));
+        localCard.addView(localTip);
+
+        LinearLayout localRow = new LinearLayout(activity);
+        localRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button btnLocalRestore = CloudThemeHelper.createPillButton(activity, "从本地/剪贴板恢复", false);
+        LinearLayout.LayoutParams lrLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lrLp.rightMargin = CloudThemeHelper.dp(activity, 8);
+        localRow.addView(btnLocalRestore, lrLp);
+
+        Button btnLocalSave = CloudThemeHelper.createPillButton(activity, "备份到本地文件", true);
+        localRow.addView(btnLocalSave, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        localCard.addView(localRow);
+        body.addView(localCard);
+
+        // 卡片 2：云端同步（WebDAV）
+        LinearLayout cloudCard = CloudThemeHelper.createCard(activity);
+        cloudCard.addView(CloudThemeHelper.createSectionTitle(activity, "2. 备份到云端（WebDAV · 坚果云 / Alist 等）"));
 
         final EditText etUrl = CloudThemeHelper.createInput(activity, "WebDAV 地址 (如 https://dav.jianguoyun.com/dav/MultiTTS/backup.json)", sp.getString(KEY_URL, ""), 1);
         final EditText etUser = CloudThemeHelper.createInput(activity, "WebDAV 账号", sp.getString(KEY_USER, ""), 1);
         final EditText etPass = CloudThemeHelper.createInput(activity, "WebDAV 应用密码", sp.getString(KEY_PASS, ""), 1);
         etPass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        card.addView(etUrl);
-        card.addView(etUser);
-        card.addView(etPass);
-        outer.addView(card);
+        cloudCard.addView(etUrl);
+        cloudCard.addView(etUser);
+        cloudCard.addView(etPass);
 
-        LinearLayout row = new LinearLayout(activity);
-        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout cloudRow = new LinearLayout(activity);
+        cloudRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button btnCloudRestore = CloudThemeHelper.createPillButton(activity, "从云端恢复", false);
+        LinearLayout.LayoutParams crLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        crLp.rightMargin = CloudThemeHelper.dp(activity, 8);
+        cloudRow.addView(btnCloudRestore, crLp);
+
+        Button btnUpload = CloudThemeHelper.createPillButton(activity, "上传到云端", true);
+        cloudRow.addView(btnUpload, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        cloudCard.addView(cloudRow);
+        body.addView(cloudCard);
+
         Button btnClose = CloudThemeHelper.createPillButton(activity, "关闭", false);
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f);
-        cLp.rightMargin = CloudThemeHelper.dp(activity, 6);
-        row.addView(btnClose, cLp);
-
-        Button btnRestore = CloudThemeHelper.createPillButton(activity, "从云端恢复", false);
-        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f);
-        rLp.rightMargin = CloudThemeHelper.dp(activity, 6);
-        row.addView(btnRestore, rLp);
-
-        Button btnUpload = CloudThemeHelper.createPillButton(activity, "上传备份", true);
-        row.addView(btnUpload, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f));
-        outer.addView(row);
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        closeLp.topMargin = CloudThemeHelper.dp(activity, 4);
+        outer.addView(btnClose, closeLp);
 
         final Dialog dlg = CloudThemeHelper.createMd3Dialog(activity, outer);
         btnClip.setOnClickListener(v -> exportToClipboard(activity));
         btnClose.setOnClickListener(v -> dlg.dismiss());
-        btnRestore.setOnClickListener(v -> {
+        btnLocalSave.setOnClickListener(v -> exportToLocalFile(activity));
+        btnLocalRestore.setOnClickListener(v -> showLocalRestorePicker(activity, dlg, onRestored));
+        btnCloudRestore.setOnClickListener(v -> {
             saveWebDavPrefs(activity, etUrl, etUser, etPass);
             dlg.dismiss();
             restoreWebDav(activity, etUrl.getText().toString().trim(),
@@ -100,6 +139,119 @@ public final class CloudBackupManager {
                     etUser.getText().toString().trim(), etPass.getText().toString().trim());
         });
         dlg.show();
+    }
+
+    private static void exportToLocalFile(Activity activity) {
+        try {
+            String json = exportFullBackupJson(activity);
+            String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+            String fileName = "MultiTTS_Backup_" + ts + ".json";
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                cv.put(MediaStore.Downloads.MIME_TYPE, "application/json");
+                cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/MultiTTS");
+                Uri uri = activity.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                if (uri == null) throw new IllegalStateException("无法创建下载目录文件");
+                try (OutputStream os = activity.getContentResolver().openOutputStream(uri)) {
+                    if (os == null) throw new IllegalStateException("无法打开输出流");
+                    os.write(json.getBytes(StandardCharsets.UTF_8));
+                }
+            } else {
+                File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "MultiTTS");
+                if (!dir.exists()) dir.mkdirs();
+                writeUtf8(new File(dir, fileName), json);
+            }
+            Toast.makeText(activity, "已备份至 Download/MultiTTS/" + fileName, Toast.LENGTH_LONG).show();
+        } catch (Throwable t) {
+            Toast.makeText(activity, "本地备份失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private static final class LocalBackupItem {
+        final String label;
+        final Uri uri;
+        final File file;
+        LocalBackupItem(String label, Uri uri, File file) {
+            this.label = label;
+            this.uri = uri;
+            this.file = file;
+        }
+    }
+
+    private static void showLocalRestorePicker(final Activity activity, final Dialog parentDlg, final Runnable onRestored) {
+        List<LocalBackupItem> found = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 29) {
+            try (Cursor c = activity.getContentResolver().query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    new String[]{MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME},
+                    MediaStore.Downloads.DISPLAY_NAME + " LIKE ?",
+                    new String[]{"MultiTTS_Backup_%.json"},
+                    MediaStore.Downloads.DATE_MODIFIED + " DESC")) {
+                if (c != null) {
+                    while (c.moveToNext()) {
+                        long id = c.getLong(0);
+                        String name = c.getString(1);
+                        Uri uri = Uri.withAppendedPath(MediaStore.Downloads.EXTERNAL_CONTENT_URI, String.valueOf(id));
+                        found.add(new LocalBackupItem("文件: " + name, uri, null));
+                    }
+                }
+            } catch (Throwable ignored) {}
+        } else {
+            File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "MultiTTS");
+            File[] files = dir.listFiles((d, name) -> name.startsWith("MultiTTS_Backup_") && name.endsWith(".json"));
+            if (files != null) {
+                for (File f : files) {
+                    found.add(new LocalBackupItem("文件: " + f.getName(), null, f));
+                }
+            }
+        }
+
+        String[] labels = new String[found.size() + 1];
+        for (int i = 0; i < found.size(); i++) labels[i] = found.get(i).label;
+        labels[found.size()] = "从剪贴板恢复备份 JSON";
+
+        new AlertDialog.Builder(activity)
+                .setTitle("选择要恢复的本地备份")
+                .setItems(labels, (d, idx) -> {
+                    String raw = null;
+                    try {
+                        if (idx < found.size()) {
+                            LocalBackupItem item = found.get(idx);
+                            if (item.uri != null) {
+                                try (InputStream is = activity.getContentResolver().openInputStream(item.uri);
+                                     ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                                    byte[] buf = new byte[4096];
+                                    int n;
+                                    while (is != null && (n = is.read(buf)) != -1) bos.write(buf, 0, n);
+                                    raw = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+                                }
+                            } else if (item.file != null) {
+                                raw = readUtf8(item.file);
+                            }
+                        } else {
+                            ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
+                                CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(activity);
+                                if (cs != null) raw = cs.toString();
+                            }
+                        }
+                    } catch (Throwable t) {
+                        Toast.makeText(activity, "读取备份失败: " + t.getMessage(), Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (TextUtils.isEmpty(raw)) {
+                        Toast.makeText(activity, "未读取到有效的备份内容", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    boolean ok = importFullBackupJson(activity, raw);
+                    Toast.makeText(activity, ok ? "本地备份已恢复" : "备份格式无效", Toast.LENGTH_SHORT).show();
+                    if (ok) {
+                        parentDlg.dismiss();
+                        if (onRestored != null) onRestored.run();
+                    }
+                })
+                .show();
     }
 
     private static void saveWebDavPrefs(Context ctx, EditText url, EditText user, EditText pass) {
@@ -179,7 +331,7 @@ public final class CloudBackupManager {
             String aud = root.optString("auditionText", "");
             if (!TextUtils.isEmpty(aud)) ed.putString("audition_text", aud);
             String sort = root.optString("engineSortOrder", "");
-            if (!TextUtils.isEmpty(sort)) ed.putString("engine_sort_order", sort);
+            if (!TextUtils.isEmpty(sort)) ed.putString("engineSortOrder", sort);
             ed.apply();
 
             String repYaml = root.optString("replacesYaml", "");
@@ -288,9 +440,5 @@ public final class CloudBackupManager {
         try (FileOutputStream fos = new FileOutputStream(f)) {
             fos.write(txt.getBytes(StandardCharsets.UTF_8));
         }
-    }
-
-    private static int dp(Context ctx, int v) {
-        return Math.round(v * ctx.getResources().getDisplayMetrics().density);
     }
 }

@@ -170,26 +170,25 @@ public final class DirectTtsPipeline {
 
                 String spkName = null;
                 String roleLabel = isDialogue ? "对话" : "旁白";
-                if (!flagC && !TextUtils.isEmpty(explicitSpk)) {
+                if (isDialogue && !flagC && !TextUtils.isEmpty(explicitSpk)) {
                     spkName = explicitSpk;
                     roleLabel = explicitSpk;
                 } else if (!isDialogue) {
-                    if (!TextUtils.isEmpty(explicitSpk)) {
-                        spkName = explicitSpk;
-                        roleLabel = explicitSpk;
-                    } else if (host.narrators != null && host.narrators.length > 0) {
-                        if (!flagA && curK >= 0 && curK < host.narrators.length) {
-                            spkName = host.narrators[curK];
+                    // 旁白段绝对只用旁白音色池 (R6/i.l)，绝不取 seg.e
+                    if (host.narrators != null && host.narrators.length > 0) {
+                        if (!flagA && curL >= 0 && curL < host.narrators.length) {
+                            spkName = host.narrators[curL];
                         } else {
-                            curK = (curK + 1) % host.narrators.length;
-                            spkName = host.narrators[curK];
+                            curL = (curL + 1) % host.narrators.length;
+                            spkName = host.narrators[curL];
                         }
                     }
                 } else if (host.dialogues != null && host.dialogues.length > 0) {
-                    if (flagA || curL < 0 || curL >= host.dialogues.length) {
-                        curL = (curL + 1) % host.dialogues.length;
+                    // 对话池游标对应 R6/i.k
+                    if (flagA || curK < 0 || curK >= host.dialogues.length) {
+                        curK = (curK + 1) % host.dialogues.length;
                     }
-                    spkName = host.dialogues[curL];
+                    spkName = host.dialogues[curK];
                 }
 
                 Speaker spk = resolveSpeakerByName(spkName);

@@ -202,7 +202,7 @@ public final class BackgroundRoleAnalyzer {
     }
 
     private static List<FoundRole> analyzeWithAi(Context ctx, String sample) throws Exception {
-        String sys = "你是小说配音角色提取助手。只返回纯JSON数组，不要解释。每个元素格式："
+        String sys = "你是小说配音角色提取助手。同一人物的本名/昵称/职务/排行必须归并到同一个主名下（其余放 aliases），仅返回纯JSON数组，不要解释。每个元素格式："
                 + "{\"name\":\"人物主名\",\"aliases\":[\"别名\"],\"gender\":\"male|female|unknown\"}";
         String user = "从以下小说片段中提取有对话出场的主要人物（最多12个，合并同一人别名）：\n\n" + sample;
         String resp = AiConfigHelper.chatCompletion(ctx, sys, user, 800);

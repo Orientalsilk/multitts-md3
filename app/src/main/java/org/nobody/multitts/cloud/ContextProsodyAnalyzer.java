@@ -51,7 +51,7 @@ public final class ContextProsodyAnalyzer {
     private ContextProsodyAnalyzer() {}
 
     public static EmotionProfile analyze(String text, String prevText, boolean isNarration) {
-        if (text == null) return NEUTRAL;
+        if (isNarration || text == null) return NEUTRAL;
         String t = text.trim();
         if (t.isEmpty()) return NEUTRAL;
         String ctx = (prevText != null ? prevText.trim() : "") + " " + t;

@@ -497,7 +497,7 @@ public class AiRoleAnalyzerActivity extends Activity {
 
     private List<AnalyzedRole> analyzeWithAi(String text) throws Exception {
         String sample = text.length() > 5500 ? text.substring(0, 5500) : text;
-        String sys = "你是专业有声书配音导演。请从小说正文中提取实际剧情里出场说话的角色（忽略作者名、版权页、目录），合并同一人的别名/昵称/称谓，返回纯 JSON 数组（不要 markdown 代码块），每项字段："
+        String sys = "你是专业有声书配音导演。请从小说正文中提取实际剧情里出场说话的角色（忽略作者名、版权页、目录）。归并规则：同一人物的所有称呼（本名、化名、昵称、职务称谓、排行）必须归并为一个角色，统一使用主名并把其余称呼放进 aliases；仅当性别或年龄阶段明显不同时才拆开。返回纯 JSON 数组（不要 markdown 代码块），每项字段："
                 + "name(规范姓名), aliases(字符串数组,可空), gender(male/female/unknown), age(child/young/middle/elder), importance(protagonist/supporting/minor)。最多返回25个主要角色。";
         String raw = AiConfigHelper.chatCompletion(this, sys, sample, 1800);
         int s = raw.indexOf('[');
