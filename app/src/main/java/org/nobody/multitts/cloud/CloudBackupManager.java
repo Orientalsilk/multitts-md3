@@ -288,8 +288,6 @@ public final class CloudBackupManager {
                         item.put("url", e.url != null ? e.url : "");
                         item.put("header", e.header != null ? e.header : "");
                         item.put("note", e.note != null ? e.note : "");
-                        item.put("order", e.order);
-                        item.put("def", e.def);
                         enginesArr.put(item);
 
                         if (qc != null && !TextUtils.isEmpty(e.code)) {
@@ -384,8 +382,6 @@ public final class CloudBackupManager {
                     e.url = o.optString("url", "");
                     e.header = o.optString("header", "");
                     e.note = o.optString("note", "");
-                    e.order = o.optInt("order", 0);
-                    e.def = o.optBoolean("def", false);
                     if (!TextUtils.isEmpty(e.code)) {
                         try { kd.getMethod("l", Engine.class).invoke(null, e); } catch (Throwable ignored) {}
                     }
