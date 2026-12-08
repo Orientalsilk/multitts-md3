@@ -54,7 +54,7 @@ public final class DialogueContextTracker {
     private static final Pattern TRANSIENT_BEFORE = Pattern.compile("^([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS + "$");
     private static final String OBJECT_MARKERS = "对把将跟给向被让叫请令使找喊唤骂瞪盯拉推扶抱拍抓碰摸拦挡追随陪替从与和同";
     private static final String BAD_START = "的了是在也都就还又却但只于而且并这那有被把将对向跟给和与及或如若虽既因所其";
-    private static final Pattern TRANSIENT_THROWAWAY = Pattern.compile("^(?:众人|大家|所有人|有人|对方|那人|此人|旁人|其他人|大伙|他们|她们|我们|你们|咱们|两人|三人|二人|几人|一人|来人|自己|别人|无人|声音|话音)$");
+    private static final Pattern TRANSIENT_THROWAWAY = Pattern.compile("^(?:众人|大家|所有人|有人|对方|那人|此人|旁人|其他人|大伙|他们|她们|我们|你们|咱们|两人|三人|二人|几人|一人|来人|自己|别人|无人|声音|话音|气愤|愤怒|生气|高兴|开心|兴奋|激动|惊恐|惊讶|疑惑|好奇|无奈|得意|欣喜|悲伤|凄然|黯然|傲然|冷然|漠然|默然|茫然|愕然|骇然|恍然|微笑|苦笑|冷笑|大笑|轻笑)$");
     private static final Pattern FEMALE_TITLE = Pattern.compile("(?:女|姑娘|小姐|夫人|太太|妈|娘|姐|妹|嫂|婆|姨|婶|妃|皇后|太后|王后|姬|妾|婢|丫鬟|丫头|公主|格格|仙子|少妇|闺|媳|妇|尼姑|道姑|才人|婕妤|女官|女卫|老太|[\u4e00-\u9fa5]氏$)");
     private static final Pattern FEMALE_NAME_CHARS = Pattern.compile("[婉娥莲梅芳婷娟霞燕琳蓉薇颖倩黛珊娜娇媛嫣妍菲菁蕊玲琴婵]");
     private static final Pattern MALE_TITLE = Pattern.compile("(?:男|少爷|公子|大叔|叔|伯|爷|父|哥|弟|兄|汉|先生|将军|老者|老头|老翁|道长|老道|道士|和尚|相公|官人|丈夫|皇帝|太子|大侠|书生|郎|翁|叟|僧|师傅|师父|掌柜|员外|老爷|公公|徒弟|道童|小厮|小子)");
@@ -318,6 +318,40 @@ public final class DialogueContextTracker {
         } catch (Throwable ignored) {}
     }
 
+    private static String resolveKnownTransientFromContext(String beforeRaw, String afterRaw) {
+        if (TRANSIENT_ROLE_VOICES.isEmpty()) return null;
+        List<String> keys = new ArrayList<>(TRANSIENT_ROLE_VOICES.keySet());
+        Collections.sort(keys, (a, b) -> Integer.compare(b.length(), a.length()));
+        String before = beforeRaw == null ? "" : beforeRaw.trim();
+        if (before.length() > CONTEXT_LENGTH) before = before.substring(before.length() - CONTEXT_LENGTH);
+        String after = afterRaw == null ? "" : afterRaw.trim();
+        if (after.length() > CONTEXT_LENGTH) after = after.substring(0, CONTEXT_LENGTH);
+        if (!before.isEmpty() && PREV_SPEECH_CUE.matcher(before).matches()) {
+            String hit = null;
+            for (String name : keys) {
+                int pos = before.indexOf(name);
+                if (pos >= 0) {
+                    if (pos > 0 && OBJECT_MARKERS.indexOf(before.charAt(pos - 1)) >= 0) continue;
+                    if (hit != null) {
+                        if (hit.contains(name)) continue;
+                        return null;
+                    }
+                    hit = name;
+                }
+            }
+            if (hit != null) return hit;
+        }
+        if (!after.isEmpty()) {
+            for (String name : keys) {
+                String esc = Pattern.quote(name);
+                if (Pattern.compile("^[，,。.!！?？\\s]*(?<![\\p{L}\\p{N}_])" + esc + "\\s*" + SPEECH_VERBS).matcher(after).find()) {
+                    return name;
+                }
+            }
+        }
+        return null;
+    }
+
     private static String resolveTransientVoice(Context ctx, String roleName, String beforeRaw, String afterRaw) {
         if (ctx == null || TextUtils.isEmpty(roleName)) return null;
         String cached = TRANSIENT_ROLE_VOICES.get(roleName);
@@ -507,6 +541,13 @@ public final class DialogueContextTracker {
                 // 1) 按 Legado MD3 双向核对前文+后文，唯一命中分配表角色则强行覆盖
                 String matchedRole = resolveSingleSpeakerFromContext(prevText, nextText);
                 String mappedVoice = resolveMappedVoiceForRole(matchedRole);
+                if (TextUtils.isEmpty(mappedVoice) && !TRANSIENT_ROLE_VOICES.isEmpty()) {
+                    String transientKnown = resolveKnownTransientFromContext(prevText, nextText);
+                    if (!TextUtils.isEmpty(transientKnown)) {
+                        matchedRole = transientKnown;
+                        mappedVoice = TRANSIENT_ROLE_VOICES.get(transientKnown);
+                    }
+                }
                 if (!TextUtils.isEmpty(mappedVoice)) {
                     fB.setBoolean(seg, true);
                     fE.set(seg, mappedVoice);
