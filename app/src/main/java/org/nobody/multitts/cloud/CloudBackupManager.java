@@ -269,9 +269,12 @@ public final class CloudBackupManager {
             root.put("timestamp", System.currentTimeMillis());
 
             JSONArray enginesArr = new JSONArray();
+            JSONArray speakersArr = new JSONArray();
             try {
                 Class<?> kd = Class.forName("K6.d");
-                Object listObj = kd.getMethod("d").invoke(null);
+                Object listObj = kd.getMethod("c").invoke(null);
+                Class<?> qc = null;
+                try { qc = Class.forName("Q6.c"); } catch (Throwable ignored) {}
                 if (listObj instanceof List) {
                     for (Object eo : (List<?>) listObj) {
                         if (!(eo instanceof Engine)) continue;
@@ -285,20 +288,79 @@ public final class CloudBackupManager {
                         item.put("url", e.url != null ? e.url : "");
                         item.put("header", e.header != null ? e.header : "");
                         item.put("note", e.note != null ? e.note : "");
+                        item.put("order", e.order);
+                        item.put("def", e.def);
                         enginesArr.put(item);
+
+                        if (qc != null && !TextUtils.isEmpty(e.code)) {
+                            try {
+                                Object spList = qc.getMethod("x", String.class).invoke(null, e.code);
+                                if (spList instanceof List) {
+                                    for (Object so : (List<?>) spList) {
+                                        if (!(so instanceof org.nobody.multitts.tts.speaker.Speaker)) continue;
+                                        org.nobody.multitts.tts.speaker.Speaker sp = (org.nobody.multitts.tts.speaker.Speaker) so;
+                                        JSONObject sjo = new JSONObject();
+                                        sjo.put("id", sp.id);
+                                        sjo.put("code", sp.code);
+                                        sjo.put("group", sp.group);
+                                        sjo.put("param", sp.param);
+                                        sjo.put("name", sp.name);
+                                        sjo.put("locale", sp.locale);
+                                        sjo.put("desc", sp.desc);
+                                        sjo.put("note", sp.note);
+                                        sjo.put("sampleRate", sp.sampleRate);
+                                        sjo.put("type", sp.type);
+                                        sjo.put("gender", sp.gender);
+                                        speakersArr.put(sjo);
+                                    }
+                                }
+                            } catch (Throwable ignored) {}
+                        }
                     }
                 }
             } catch (Throwable ignored) {}
             root.put("cloudEngines", enginesArr);
+            root.put("cloudSpeakers", speakersArr);
+
+            JSONObject aiPrefsObj = new JSONObject();
+            SharedPreferences cloudSp = ctx.getSharedPreferences("cloud_tts_prefs", Context.MODE_PRIVATE);
+            for (java.util.Map.Entry<String, ?> entry : cloudSp.getAll().entrySet()) {
+                if (entry.getValue() != null) aiPrefsObj.put(entry.getKey(), entry.getValue());
+            }
+            root.put("cloudPrefs", aiPrefsObj);
 
             SharedPreferences uiSp = ctx.getSharedPreferences("cloud_tts_ui", Context.MODE_PRIVATE);
             root.put("auditionText", uiSp.getString("audition_text", ""));
             root.put("engineSortOrder", uiSp.getString("engine_sort_order", ""));
 
-            File repFile = new File(ctx.getFilesDir(), "replaces.yaml");
-            if (repFile.isFile() && repFile.length() > 0 && repFile.length() < 1024 * 1024) {
-                root.put("replacesYaml", readUtf8(repFile));
+            String[][] yamlFiles = {
+                    {"replacesYaml", "replaces.yaml"},
+                    {"rolesYaml", "roles.yaml"},
+                    {"voicePoolYaml", "voice_pool.yaml"}
+            };
+            for (String[] yf : yamlFiles) {
+                File f = new File(ctx.getFilesDir(), yf[1]);
+                if (f.isFile() && f.length() > 0 && f.length() < 2 * 1024 * 1024) {
+                    root.put(yf[0], readUtf8(f));
+                }
             }
+
+            JSONArray vpArr = new JSONArray();
+            try {
+                Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+                Object res = vpCls.getMethod("load").invoke(null);
+                if (res instanceof List) {
+                    for (Object item : (List<?>) res) {
+                        if (item == null) continue;
+                        String person = (String) vpCls.getField("person").get(item);
+                        String voice = (String) vpCls.getField("voice").get(item);
+                        if (!TextUtils.isEmpty(person) && !TextUtils.isEmpty(voice)) {
+                            vpArr.put(new JSONObject().put("person", person).put("voice", voice));
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+            root.put("voicePairs", vpArr);
             return root.toString(2);
         } catch (Throwable t) {
             return "{}";
@@ -322,22 +384,98 @@ public final class CloudBackupManager {
                     e.url = o.optString("url", "");
                     e.header = o.optString("header", "");
                     e.note = o.optString("note", "");
+                    e.order = o.optInt("order", 0);
+                    e.def = o.optBoolean("def", false);
                     if (!TextUtils.isEmpty(e.code)) {
-                        try { kd.getMethod("f", Engine.class).invoke(null, e); } catch (Throwable ignored) {}
+                        try { kd.getMethod("l", Engine.class).invoke(null, e); } catch (Throwable ignored) {}
                     }
                 }
             }
+
+            JSONArray spArr = root.optJSONArray("cloudSpeakers");
+            if (spArr != null && spArr.length() > 0) {
+                try {
+                    Class<?> qc = Class.forName("Q6.c");
+                    java.util.Map<String, List<org.nobody.multitts.tts.speaker.Speaker>> byGrp = new java.util.LinkedHashMap<>();
+                    for (int i = 0; i < spArr.length(); i++) {
+                        JSONObject o = spArr.optJSONObject(i);
+                        if (o == null) continue;
+                        org.nobody.multitts.tts.speaker.Speaker sp = new org.nobody.multitts.tts.speaker.Speaker();
+                        sp.id = o.optString("id", "");
+                        sp.code = o.optString("code", "");
+                        sp.group = o.optString("group", "");
+                        sp.param = o.optString("param", "");
+                        sp.name = o.optString("name", "");
+                        sp.locale = o.optString("locale", "zh-CN");
+                        sp.desc = o.optString("desc", "");
+                        sp.note = o.optString("note", "");
+                        sp.sampleRate = o.optInt("sampleRate", 24000);
+                        sp.type = (short) o.optInt("type", 1);
+                        sp.gender = (short) o.optInt("gender", 0);
+                        if (!TextUtils.isEmpty(sp.group) && !TextUtils.isEmpty(sp.id)) {
+                            byGrp.computeIfAbsent(sp.group, k -> new ArrayList<>()).add(sp);
+                        }
+                    }
+                    for (java.util.Map.Entry<String, List<org.nobody.multitts.tts.speaker.Speaker>> e : byGrp.entrySet()) {
+                        qc.getMethod("a0", String.class, List.class).invoke(null, e.getKey(), e.getValue());
+                    }
+                    qc.getMethod("Z").invoke(null);
+                } catch (Throwable ignored) {}
+            }
+
+            JSONObject aiPrefsObj = root.optJSONObject("cloudPrefs");
+            if (aiPrefsObj != null) {
+                SharedPreferences.Editor ced = ctx.getSharedPreferences("cloud_tts_prefs", Context.MODE_PRIVATE).edit();
+                java.util.Iterator<String> keys = aiPrefsObj.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    Object v = aiPrefsObj.opt(k);
+                    if (v instanceof Boolean) ced.putBoolean(k, (Boolean) v);
+                    else if (v instanceof Integer) ced.putInt(k, (Integer) v);
+                    else if (v instanceof Long) ced.putLong(k, (Long) v);
+                    else if (v instanceof String) ced.putString(k, (String) v);
+                }
+                ced.apply();
+            }
+
             SharedPreferences.Editor ed = ctx.getSharedPreferences("cloud_tts_ui", Context.MODE_PRIVATE).edit();
             String aud = root.optString("auditionText", "");
             if (!TextUtils.isEmpty(aud)) ed.putString("audition_text", aud);
             String sort = root.optString("engineSortOrder", "");
-            if (!TextUtils.isEmpty(sort)) ed.putString("engineSortOrder", sort);
+            if (!TextUtils.isEmpty(sort)) ed.putString("engine_sort_order", sort);
             ed.apply();
 
-            String repYaml = root.optString("replacesYaml", "");
-            if (!TextUtils.isEmpty(repYaml)) {
-                writeUtf8(new File(ctx.getFilesDir(), "replaces.yaml"), repYaml);
+            String[][] yamlFiles = {
+                    {"replacesYaml", "replaces.yaml"},
+                    {"rolesYaml", "roles.yaml"},
+                    {"voicePoolYaml", "voice_pool.yaml"}
+            };
+            for (String[] yf : yamlFiles) {
+                String content = root.optString(yf[0], "");
+                if (!TextUtils.isEmpty(content)) {
+                    writeUtf8(new File(ctx.getFilesDir(), yf[1]), content);
+                }
             }
+
+            JSONArray vpArr = root.optJSONArray("voicePairs");
+            if (vpArr != null && vpArr.length() > 0) {
+                try {
+                    Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+                    java.lang.reflect.Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
+                    java.lang.reflect.Method addMethod = vpCls.getMethod("add", vpCls);
+                    for (int i = 0; i < vpArr.length(); i++) {
+                        JSONObject o = vpArr.optJSONObject(i);
+                        if (o == null) continue;
+                        String person = o.optString("person", "");
+                        String voice = o.optString("voice", "");
+                        if (!TextUtils.isEmpty(person) && !TextUtils.isEmpty(voice)) {
+                            addMethod.invoke(null, ctor.newInstance(person, voice));
+                        }
+                    }
+                    DialogueContextTracker.invalidateVoicePairCache();
+                } catch (Throwable ignored) {}
+            }
+            CloudTtsConfig.invalidateRuntimeEngineCache();
             try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
             try { Class.forName("R6.i").getMethod("e").invoke(null); } catch (Throwable ignored) {}
             return true;

@@ -132,16 +132,19 @@ public final class BackgroundRoleAnalyzer {
 
         final String prefix = AUTO_PREFIX;
 
-        Set<String> usedVoices = new LinkedHashSet<>(existing.values());
+        Map<String, Integer> usageCount = new HashMap<>();
+        for (String v : existing.values()) {
+            if (!TextUtils.isEmpty(v)) usageCount.put(v, usageCount.getOrDefault(v, 0) + 1);
+        }
         List<FoundRole> toSave = new ArrayList<>();
         Map<String, String> assignedMap = new LinkedHashMap<>();
 
         for (FoundRole r : candidates) {
             if (r == null || TextUtils.isEmpty(r.name)) continue;
             if (isAlreadyAssigned(existing, prefix, r.name, r.aliases)) continue;
-            PoolVoice picked = pickBalancedVoice(pool, r.gender, usedVoices);
+            PoolVoice picked = pickBalancedVoice(pool, r.gender, usageCount);
             if (picked == null || TextUtils.isEmpty(picked.id)) continue;
-            usedVoices.add(picked.id);
+            usageCount.put(picked.id, usageCount.getOrDefault(picked.id, 0) + 1);
             toSave.add(r);
             assignedMap.put(r.name, picked.id);
         }
@@ -296,7 +299,7 @@ public final class BackgroundRoleAnalyzer {
         return "unknown";
     }
 
-    private static PoolVoice pickBalancedVoice(List<PoolVoice> pool, String requiredGender, Set<String> used) {
+    private static PoolVoice pickBalancedVoice(List<PoolVoice> pool, String requiredGender, Map<String, Integer> usageCount) {
         List<PoolVoice> match = new ArrayList<>();
         if (!"unknown".equalsIgnoreCase(requiredGender)) {
             for (PoolVoice pv : pool) {
@@ -304,10 +307,16 @@ public final class BackgroundRoleAnalyzer {
             }
         }
         if (match.isEmpty()) match = pool;
+        PoolVoice best = match.get(0);
+        int bestCnt = usageCount.getOrDefault(best.id, 0);
         for (PoolVoice pv : match) {
-            if (!used.contains(pv.id)) return pv;
+            int cnt = usageCount.getOrDefault(pv.id, 0);
+            if (cnt < bestCnt) {
+                best = pv;
+                bestCnt = cnt;
+            }
         }
-        return match.get(used.size() % match.size());
+        return best;
     }
 
     private static Map<String, String> loadExistingRoles() {
@@ -334,8 +343,88 @@ public final class BackgroundRoleAnalyzer {
         return map;
     }
 
+
+    public static final class YamlVoiceItem {
+        public String id = "";
+        public String name = "";
+        public String group = "";
+        public boolean activate = false;
+    }
+
+    public static List<YamlVoiceItem> parseVoicePoolYaml(Context ctx) {
+        List<YamlVoiceItem> out = new ArrayList<>();
+        if (ctx == null) return out;
+        File f = new File(ctx.getFilesDir(), "voice_pool.yaml");
+        if (!f.isFile() || f.length() <= 0) return out;
+        try (java.io.BufferedReader br = new java.io.BufferedReader(
+                new java.io.InputStreamReader(new java.io.FileInputStream(f), java.nio.charset.StandardCharsets.UTF_8))) {
+            String curTopGroup = "";
+            YamlVoiceItem cur = null;
+            String line;
+            while ((line = br.readLine()) != null) {
+                String trimmed = line.trim();
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
+                if (!line.startsWith(" ") && !line.startsWith("-") && trimmed.endsWith(":")) {
+                    if (cur != null && cur.activate && !TextUtils.isEmpty(cur.id)) out.add(cur);
+                    cur = null;
+                    curTopGroup = trimmed.substring(0, trimmed.length() - 1).trim();
+                } else if (trimmed.startsWith("- ")) {
+                    if (cur != null && cur.activate && !TextUtils.isEmpty(cur.id)) out.add(cur);
+                    cur = new YamlVoiceItem();
+                    cur.group = curTopGroup;
+                } else if (cur != null) {
+                    int colon = trimmed.indexOf(':');
+                    if (colon > 0) {
+                        String k = trimmed.substring(0, colon).trim();
+                        String v = trimmed.substring(colon + 1).trim();
+                        if ((v.startsWith("'") && v.endsWith("'")) || (v.startsWith(""") && v.endsWith("""))) {
+                            if (v.length() >= 2) v = v.substring(1, v.length() - 1);
+                        }
+                        if ("activate".equals(k)) cur.activate = "true".equalsIgnoreCase(v);
+                        else if ("group".equals(k) && !TextUtils.isEmpty(v)) cur.group = v;
+                        else if ("name".equals(k)) cur.name = v;
+                        else if ("value".equals(k)) cur.id = v;
+                    }
+                }
+            }
+            if (cur != null && cur.activate && !TextUtils.isEmpty(cur.id)) out.add(cur);
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    public static String inferAgeGroupLabel(String name, String rawGroup, String gender) {
+        String s = ((rawGroup != null ? rawGroup : "") + " " + (name != null ? name : "")).trim();
+        boolean fem = "female".equalsIgnoreCase(gender);
+        boolean male = "male".equalsIgnoreCase(gender);
+        if (s.contains("女童") || s.contains("little-girl") || s.contains("girl-")) return "女童";
+        if (s.contains("男童") || s.contains("boy-")) return "男童";
+        if (s.contains("老年") || s.contains("大爷") || s.contains("老太") || s.contains("老者") || s.contains("婆婆")) {
+            return fem ? "女性老年" : (male ? "男性老年" : "老年");
+        }
+        if (s.contains("中年") || s.contains("大叔") || s.contains("大妈")) {
+            return fem ? "女性中年" : (male ? "男性中年" : "中年");
+        }
+        if (s.contains("少年") || s.contains("少女")) {
+            return fem ? "女性少年" : (male ? "男性少年" : "少年");
+        }
+        if (fem) return "女性青年";
+        if (male) return "男性青年";
+        return "通用";
+    }
+
     private static List<PoolVoice> loadPoolVoices(Context ctx) {
         List<PoolVoice> list = new ArrayList<>();
+        List<YamlVoiceItem> yamlItems = parseVoicePoolYaml(ctx);
+        if (!yamlItems.isEmpty()) {
+            for (YamlVoiceItem yi : yamlItems) {
+                PoolVoice pv = new PoolVoice();
+                pv.id = yi.id;
+                pv.gender = inferVoiceGender(yi.name, yi.group, 0);
+                pv.isOnline = yi.id.startsWith("cloud_") || yi.id.startsWith("edgetts_") || yi.id.startsWith("xfpeiyin_") || yi.id.startsWith("bytedance_");
+                list.add(pv);
+            }
+            return list;
+        }
         String[] dbNames = ctx.databaseList();
         if (dbNames == null) return list;
         for (String dbName : dbNames) {

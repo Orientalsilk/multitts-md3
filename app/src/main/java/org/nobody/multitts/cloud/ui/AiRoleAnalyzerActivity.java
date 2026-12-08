@@ -551,6 +551,10 @@ public class AiRoleAnalyzerActivity extends Activity {
     private void assignVoicesFromPool(List<AnalyzedRole> roles) {
         if (poolVoices.isEmpty() || roles.isEmpty()) return;
         int strategy = spStrategy != null ? spStrategy.getSelectedItemPosition() : 0; // 0=balanced, 1=offline-first, 2=online-first
+        Map<String, Integer> usageCount = new HashMap<>();
+        for (String v : existingRoles.values()) {
+            if (!TextUtils.isEmpty(v)) usageCount.put(v, usageCount.getOrDefault(v, 0) + 1);
+        }
         Set<String> used = new LinkedHashSet<>();
         for (AnalyzedRole r : roles) {
             String ex = findExistingMatch(r);
@@ -564,27 +568,28 @@ public class AiRoleAnalyzerActivity extends Activity {
             r.existingVoice = "";
             String targetGroup = mapGroup(r.gender, r.age);
             // 1) Exact group + same gender
-            PoolVoice picked = pickBestVoice(targetGroup, r.gender, strategy, used);
+            PoolVoice picked = pickBestVoice(targetGroup, r.gender, strategy, used, usageCount);
             // 2) Any age within the SAME gender (never cross male <-> female!)
             if (picked == null && ("male".equalsIgnoreCase(r.gender) || "female".equalsIgnoreCase(r.gender))) {
-                picked = pickBestVoice(null, r.gender, strategy, used);
+                picked = pickBestVoice(null, r.gender, strategy, used, usageCount);
             }
             // 3) Only if role gender itself is unknown, pick any
             if (picked == null && "unknown".equalsIgnoreCase(r.gender)) {
-                picked = pickBestVoice(null, null, strategy, used);
+                picked = pickBestVoice(null, null, strategy, used, usageCount);
             }
             // 4) Last resort if pool truly has zero voices of that gender
             if (picked == null) {
-                picked = pickBestVoice(null, null, strategy, used);
+                picked = pickBestVoice(null, null, strategy, used, usageCount);
             }
             if (picked != null) {
                 r.assignedVoice = picked.id;
                 used.add(picked.id);
+                usageCount.put(picked.id, usageCount.getOrDefault(picked.id, 0) + 1);
             }
         }
     }
 
-    private PoolVoice pickBestVoice(String targetGroup, String requiredGender, int strategy, Set<String> used) {
+    private PoolVoice pickBestVoice(String targetGroup, String requiredGender, int strategy, Set<String> used, Map<String, Integer> usageCount) {
         List<PoolVoice> cands = new ArrayList<>();
         for (PoolVoice pv : poolVoices) {
             if (targetGroup != null && (pv.group == null || !pv.group.contains(targetGroup))) continue;
@@ -594,19 +599,19 @@ public class AiRoleAnalyzerActivity extends Activity {
             cands.add(pv);
         }
         if (cands.isEmpty()) return null;
-        for (int pass = 0; pass < 2; pass++) {
-            boolean checkUsed = (pass == 0);
-            for (PoolVoice pv : cands) {
-                if (checkUsed && used.contains(pv.id)) continue;
-                if (strategy == 1 && !pv.isOnline) return pv;
-                if (strategy == 2 && pv.isOnline) return pv;
-                if (strategy == 0) return pv;
-            }
-        }
-        for (PoolVoice pv : cands) {
+        java.util.List<PoolVoice> sorted = new ArrayList<>(cands);
+        Collections.sort(sorted, (a, b) -> {
+            int ca = usageCount != null ? usageCount.getOrDefault(a.id, 0) : 0;
+            int cb = usageCount != null ? usageCount.getOrDefault(b.id, 0) : 0;
+            if (ca != cb) return Integer.compare(ca, cb);
+            if (strategy == 1) return Boolean.compare(a.isOnline, b.isOnline);
+            if (strategy == 2) return Boolean.compare(b.isOnline, a.isOnline);
+            return 0;
+        });
+        for (PoolVoice pv : sorted) {
             if (!used.contains(pv.id)) return pv;
         }
-        return cands.get(0);
+        return sorted.get(0);
     }
 
     private static String inferVoiceGender(String id, String group, int dbGender) {
@@ -749,6 +754,36 @@ public class AiRoleAnalyzerActivity extends Activity {
     private void loadVoicePoolFromDb() {
         poolVoices.clear();
         File dbFile = findAppDbFile();
+        java.util.List<org.nobody.multitts.cloud.BackgroundRoleAnalyzer.YamlVoiceItem> yamlPool =
+                org.nobody.multitts.cloud.BackgroundRoleAnalyzer.parseVoicePoolYaml(this);
+        if (!yamlPool.isEmpty()) {
+            Map<String, Boolean> spkOnlineMap = new HashMap<>();
+            if (dbFile != null) {
+                try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
+                    String spkTbl = findTableWithColumns(db, "id", "name", "type");
+                    if (spkTbl != null) {
+                        try (Cursor cs = db.rawQuery("SELECT `id`, `type` FROM `" + spkTbl + "`", null)) {
+                            while (cs.moveToNext()) {
+                                String sid = cs.getString(0);
+                                if (!TextUtils.isEmpty(sid)) spkOnlineMap.put(sid, cs.getInt(1) != 0);
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                } catch (Throwable ignored) {}
+            }
+            for (org.nobody.multitts.cloud.BackgroundRoleAnalyzer.YamlVoiceItem yi : yamlPool) {
+                PoolVoice pv = new PoolVoice();
+                pv.id = yi.id;
+                pv.displayName = !TextUtils.isEmpty(yi.name) ? yi.name : yi.id;
+                pv.gender = inferVoiceGender(pv.displayName, yi.group, 0);
+                pv.group = !TextUtils.isEmpty(yi.group) ? yi.group
+                        : org.nobody.multitts.cloud.BackgroundRoleAnalyzer.inferAgeGroupLabel(pv.displayName, "", pv.gender);
+                Boolean on = spkOnlineMap.get(pv.id);
+                pv.isOnline = on != null ? on : (pv.id.startsWith("cloud_") || pv.id.startsWith("edgetts_") || pv.id.startsWith("xfpeiyin_") || pv.id.startsWith("bytedance_"));
+                poolVoices.add(pv);
+            }
+            return;
+        }
         if (dbFile == null) return;
         try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
             Map<String, Boolean> spkOnline = new HashMap<>();
@@ -797,7 +832,7 @@ public class AiRoleAnalyzerActivity extends Activity {
                         String grp = cs.getString(2);
                         int g = cs.getInt(3); // 1=male, 2=female
                         pv.gender = inferVoiceGender(pv.displayName, grp, g);
-                        pv.group = ("female".equals(pv.gender) ? "女性青年" : ("male".equals(pv.gender) ? "男性青年" : "通用")) + (TextUtils.isEmpty(grp) ? "" : ("·" + grp));
+                        pv.group = org.nobody.multitts.cloud.BackgroundRoleAnalyzer.inferAgeGroupLabel(pv.displayName, grp, pv.gender) + (TextUtils.isEmpty(grp) ? "" : ("·" + grp));
                         pv.isOnline = cs.getInt(4) != 0;
                         if (!TextUtils.isEmpty(pv.id)) poolVoices.add(pv);
                     }
