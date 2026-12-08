@@ -28,7 +28,7 @@ import org.nobody.multitts.cloud.ui.CloudThemeHelper;
 
 /**
  * AI 多音字纠错词库生成器（v69 MD3 统一版 + 全 AI 通用复用）：
- * - 统一复用 AiConfigHelper（自动支持智谱 / DeepSeek / Gemini / 通义千问 / MiMo / OpenAI 兼容 / 多 Key 轮换）
+ * - 统一复用 AiConfigHelper（自动支持智谱 / DeepSeek / Gemini / 通义千问 / OpenAI 兼容 / 多 Key 轮换）
  * - 视觉样式与引擎页、AI 角色分析页 1:1 统一（日/夜间护眼灰底 + 1dp 描边纯白/深炭卡片 + 矿石青主按钮）
  */
 public final class PolyphonicDictHelper {

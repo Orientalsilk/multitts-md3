@@ -99,8 +99,6 @@ public final class AiConfigHelper {
                     out.add(new DetectedCloudLlm(code, name + " (通义文本·" + keys.size() + " Key)", "https://dashscope.aliyuncs.com/compatible-mode/v1", keys, "qwen-turbo"));
                 } else if (cfg.providerType == CloudTtsProviderType.GEMINI) {
                     out.add(new DetectedCloudLlm(code, name + " (Gemini·" + keys.size() + " Key)", "https://generativelanguage.googleapis.com/v1beta", keys, "gemini-3.5-flash-lite"));
-                } else if (cfg.providerType == CloudTtsProviderType.MIMO) {
-                    out.add(new DetectedCloudLlm(code, name + " (MiMo·" + keys.size() + " Key)", "https://api.xiaomimimo.com/v1", keys, "mimo-v2-flash"));
                 } else if (cfg.providerType == CloudTtsProviderType.ZHIPU) {
                     out.add(new DetectedCloudLlm(code, name + " (智谱·" + keys.size() + " Key)", "https://open.bigmodel.cn/api/paas/v4", keys, "glm-4.7-flash"));
                 } else if (cfg.providerType == CloudTtsProviderType.OPENAI || cfg.providerType == CloudTtsProviderType.OPENAI_COMPAT) {

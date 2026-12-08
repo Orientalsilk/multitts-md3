@@ -115,14 +115,16 @@ public final class DirectTtsPipeline {
         final Speaker speaker;
         final Engine engine;
         final String roleName;
+        final String diagRoleLabel;
         final String modeLabel;
         final boolean isNarration;
 
-        SegmentPlan(String text, Speaker speaker, Engine engine, String roleName, String modeLabel, boolean isNarration) {
+        SegmentPlan(String text, Speaker speaker, Engine engine, String roleName, String diagRoleLabel, String modeLabel, boolean isNarration) {
             this.text = text;
             this.speaker = speaker;
             this.engine = engine;
             this.roleName = roleName;
+            this.diagRoleLabel = diagRoleLabel;
             this.modeLabel = modeLabel;
             this.isNarration = isNarration;
         }
@@ -142,7 +144,7 @@ public final class DirectTtsPipeline {
         if (host == null) return UNHANDLED;
 
         List<SegmentPlan> single = new ArrayList<>(1);
-        single.add(new SegmentPlan(host.text, speaker, engine, speaker.name, "单音色", true));
+        single.add(new SegmentPlan(host.text, speaker, engine, speaker.name, speaker.name, "单音色", true));
         return executePlans(riObj, host, single, callback);
     }
 
@@ -170,9 +172,16 @@ public final class DirectTtsPipeline {
 
                 String spkName = null;
                 String roleLabel = isDialogue ? "对话" : "旁白";
+                String diagRoleLabel = roleLabel;
+                if (isDialogue) {
+                    String hintedRole = DialogueContextTracker.getSegmentRoleHint(seg);
+                    if (!TextUtils.isEmpty(hintedRole)) {
+                        roleLabel = hintedRole;
+                        diagRoleLabel = "对话(" + hintedRole + ")";
+                    }
+                }
                 if (isDialogue && !flagC && !TextUtils.isEmpty(explicitSpk)) {
                     spkName = explicitSpk;
-                    roleLabel = explicitSpk;
                 } else if (!isDialogue) {
                     // 旁白段绝对只用旁白音色池 (R6/i.l)，绝不取 seg.e
                     if (host.narrators != null && host.narrators.length > 0) {
@@ -193,7 +202,7 @@ public final class DirectTtsPipeline {
 
                 Speaker spk = resolveSpeakerByName(spkName);
                 Engine eng = resolveEngine(spk);
-                plans.add(new SegmentPlan(segText != null ? segText : "", spk, eng, roleLabel, "多角色分段", !isDialogue));
+                plans.add(new SegmentPlan(segText != null ? segText : "", spk, eng, roleLabel, diagRoleLabel, "多角色分段", !isDialogue));
             }
             boolean hasCloudOrEdge = false;
             for (SegmentPlan p : plans) {
@@ -205,7 +214,7 @@ public final class DirectTtsPipeline {
             if (!hasCloudOrEdge) {
                 for (SegmentPlan p : plans) {
                     TtsDiagnostics.record("多角色分段(原生)", p.text,
-                            p.roleName + " → " + (p.speaker != null ? p.speaker.name : "-"),
+                            p.diagRoleLabel + " → " + (p.speaker != null ? p.speaker.name : "-"),
                             p.engine != null ? p.engine.name : "-", 0L, true, "全离线/JS段落，交由宿主原生管线");
                 }
                 return UNHANDLED;
@@ -240,11 +249,12 @@ public final class DirectTtsPipeline {
             ContextProsodyAnalyzer.EmotionProfile emo = AudioPostProcessCallback.isContextEmotionEnabled(host.ctx)
                     ? ContextProsodyAnalyzer.analyze(plan.text, prevSegText, plan.isNarration)
                     : ContextProsodyAnalyzer.NEUTRAL;
+            final String spkDisplayName = plan.speaker != null ? plan.speaker.name : "";
             final float effSpeed = Math.max(5.0f, Math.min(100.0f,
-                    RoleProsodyManager.getEffectiveSpeed(host.ctx, plan.roleName, plan.speaker.name, host.speed) + emo.speedDelta));
+                    RoleProsodyManager.getEffectiveSpeed(host.ctx, plan.roleName, spkDisplayName, host.speed) + emo.speedDelta));
             final float effPitch = Math.max(0.0f, Math.min(100.0f,
-                    RoleProsodyManager.getEffectivePitch(host.ctx, plan.roleName, plan.speaker.name, host.pitch) + emo.pitchDelta));
-            final int extraPauseMs = RoleProsodyManager.getExtraPauseMs(host.ctx, plan.roleName, plan.speaker.name);
+                    RoleProsodyManager.getEffectivePitch(host.ctx, plan.roleName, spkDisplayName, host.pitch) + emo.pitchDelta));
+            final int extraPauseMs = RoleProsodyManager.getExtraPauseMs(host.ctx, plan.roleName, spkDisplayName);
 
             final boolean useCloud = CloudAiTtsEngine.shouldUseCloudEngine(plan.engine);
             final boolean useEdgeV2 = !useCloud && EdgeFreeTtsClient.isBuiltInEdgeEngine(plan.engine, plan.speaker);
@@ -253,7 +263,7 @@ public final class DirectTtsPipeline {
                     String offErr = runFallbackSegment(riObj, host, plan.text, plan.speaker, effSpeed, effPitch,
                             targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs);
                     long offMs = System.currentTimeMillis() - segStartMs;
-                    String offLabel = plan.roleName + " → " + plan.speaker.name;
+                    String offLabel = plan.diagRoleLabel + " → " + plan.speaker.name;
                     String offEng = plan.engine != null ? plan.engine.name : "离线";
                     if (offErr == null) {
                         TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel, offEng, offMs, true, "离线混排直通");
@@ -354,7 +364,7 @@ public final class DirectTtsPipeline {
             }
 
             String engineLabel = useEdgeV2 ? "EdgeV2" : (plan.engine != null ? plan.engine.name : "CloudAI");
-            String roleSpkLabel = plan.roleName + " → " + plan.speaker.name;
+            String roleSpkLabel = plan.diagRoleLabel + " → " + (!TextUtils.isEmpty(spkDisplayName) ? spkDisplayName : "-");
             long elapsed = System.currentTimeMillis() - segStartMs;
 
             if (!segFailed.get() && segAudioWritten.get()) {

@@ -11,6 +11,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -44,6 +45,7 @@ public final class DialogueContextTracker {
     private static String sLastNarrationText = null;
     private static long sLastTimeMs = 0L;
     private static final List<String> RECENT_SPEAKERS = new ArrayList<>();
+    private static final Map<Object, String> SEG_ROLE_HINTS = new WeakHashMap<>();
 
     private static volatile Map<String, String> sVoicePairByPureName = new HashMap<>();
     private static volatile List<String> sSortedRoleNames = new ArrayList<>();
@@ -62,6 +64,7 @@ public final class DialogueContextTracker {
         sLastNarrationText = null;
         sLastTimeMs = 0L;
         RECENT_SPEAKERS.clear();
+        SEG_ROLE_HINTS.clear();
     }
 
     public static synchronized String getTrackerSummary() {
@@ -70,21 +73,40 @@ public final class DialogueContextTracker {
         }
         StringBuilder sb = new StringBuilder();
         sb.append("当前双人交替对: [")
-                .append(sSpeakerA != null ? sSpeakerA : "-")
+                .append(sSpeakerA != null ? formatSpeakerDisplay(sSpeakerA) : "-")
                 .append(" ↔ ")
-                .append(sSpeakerB != null ? sSpeakerB : "-")
+                .append(sSpeakerB != null ? formatSpeakerDisplay(sSpeakerB) : "-")
                 .append("]");
         if (sLastDialogueSpeaker != null) {
-            sb.append(" | 上句说话人: ").append(sLastDialogueSpeaker);
+            sb.append(" | 上句说话人: ").append(formatSpeakerDisplay(sLastDialogueSpeaker));
         }
         if (!RECENT_SPEAKERS.isEmpty()) {
             sb.append("\n最近活跃角色: ");
             for (int i = 0; i < RECENT_SPEAKERS.size(); i++) {
                 if (i > 0) sb.append("、");
-                sb.append(RECENT_SPEAKERS.get(i));
+                sb.append(formatSpeakerDisplay(RECENT_SPEAKERS.get(i)));
             }
         }
         return sb.toString();
+    }
+
+    public static synchronized String getSegmentRoleHint(Object seg) {
+        return seg != null ? SEG_ROLE_HINTS.get(seg) : null;
+    }
+
+    private static String formatSpeakerDisplay(String spkIdOrName) {
+        if (TextUtils.isEmpty(spkIdOrName)) return "-";
+        try {
+            Class<?> qb = Class.forName("Q6.b");
+            Object spk = qb.getMethod("b", String.class).invoke(null, spkIdOrName);
+            if (spk != null) {
+                Object nameVal = spk.getClass().getField("name").get(spk);
+                if (nameVal instanceof String && !TextUtils.isEmpty((String) nameVal)) {
+                    return (String) nameVal;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return spkIdOrName;
     }
 
     public static boolean isChapterBreak(String text) {
@@ -322,6 +344,7 @@ public final class DialogueContextTracker {
                 String segText = (String) fD.get(seg);
 
                 if (!isDialogue) {
+                    SEG_ROLE_HINTS.remove(seg);
                     // 宿主 R6/p.d() 只要看到 c==false && e!=null 就会无视 b=false 强行切音；旁白段必须清干净
                     fC.setBoolean(seg, true);
                     fE.set(seg, null);
@@ -344,6 +367,7 @@ public final class DialogueContextTracker {
 
                 // Legado MD3 规则：内心独白或 <6 字且无句末标点的引用词，退回旁白
                 if (isInnerThoughtCue(prevText) || (filterEmphasis && isLikelyEmphasisQuote(segText, prevText))) {
+                    SEG_ROLE_HINTS.remove(seg);
                     fB.setBoolean(seg, false);
                     fC.setBoolean(seg, true);
                     fE.set(seg, null);
@@ -361,6 +385,7 @@ public final class DialogueContextTracker {
                     fB.setBoolean(seg, true);
                     fE.set(seg, mappedVoice);
                     fC.setBoolean(seg, false);
+                    SEG_ROLE_HINTS.put(seg, matchedRole);
                     recordActiveSpeaker(mappedVoice);
                     continue;
                 }
