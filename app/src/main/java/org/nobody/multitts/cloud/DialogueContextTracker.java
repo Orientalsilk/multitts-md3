@@ -192,7 +192,6 @@ public final class DialogueContextTracker {
                     }
                     uniqueSubject = name;
                 }
-                }
             }
             return uniqueSubject;
         }
