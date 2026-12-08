@@ -261,7 +261,7 @@ public final class DirectTtsPipeline {
             if (!useCloud && !useEdgeV2) {
                 if (plan.speaker != null) {
                     String offErr = runFallbackSegment(riObj, host, plan.text, plan.speaker, effSpeed, effPitch,
-                            targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs);
+                            targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration);
                     long offMs = System.currentTimeMillis() - segStartMs;
                     String offLabel = plan.diagRoleLabel + " → " + plan.speaker.name;
                     String offEng = plan.engine != null ? plan.engine.name : "离线";
@@ -384,7 +384,7 @@ public final class DirectTtsPipeline {
                 Speaker fbSpeaker = findFallbackSpeaker(host.ctx, plan.speaker, plan.engine, host.narrators);
                 if (fbSpeaker != null) {
                     String fbErr = runFallbackSegment(riObj, host, plan.text, fbSpeaker, effSpeed, effPitch,
-                            targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs);
+                            targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration);
                     if (fbErr == null && !clientStopped.get()) {
                         recovered = true;
                         fallbackNote = "主引擎失败(" + safeMsg(segErrMsg.get()) + ")，已无缝降级至【" + fbSpeaker.name + "】";
@@ -539,7 +539,7 @@ public final class DirectTtsPipeline {
                                              float effSpeed, float effPitch, int targetRate,
                                              final SynthesisCallback mainCallback, final AtomicBoolean started,
                                              final AtomicBoolean clientStopped, final long myEpoch,
-                                             final boolean isLast, final int extraPauseMs) {
+                                             final boolean isLast, final int extraPauseMs, final boolean isNarration) {
         Engine fbEng = resolveEngine(fbSpeaker);
         boolean isCloudOrEdge = CloudAiTtsEngine.shouldUseCloudEngine(fbEng)
                 || EdgeFreeTtsClient.isBuiltInEdgeEngine(fbEng, fbSpeaker);
@@ -630,8 +630,14 @@ public final class DirectTtsPipeline {
             Class<?> rpCls = Class.forName("R6.p");
             Class<?> riCls = riObj.getClass();
             try { riCls.getField("f").setInt(riObj, targetRate); } catch (Throwable ignored) {}
+            Object segItem = text;
+            try {
+                Class<?> scCls = Class.forName("S6.c");
+                Constructor<?> scCtor = scCls.getConstructor(StringBuilder.class, boolean.class, boolean.class);
+                segItem = scCtor.newInstance(new StringBuilder(text != null ? text : ""), !isNarration, true);
+            } catch (Throwable ignored) {}
             Constructor<?> rpCtor = rpCls.getConstructor(List.class, SynthesisCallback.class, int.class, Speaker.class, riCls);
-            Object rpInstance = rpCtor.newInstance(Collections.singletonList(text), bridge, 1, fbSpeaker, riObj);
+            Object rpInstance = rpCtor.newInstance(Collections.singletonList(segItem), bridge, 1, fbSpeaker, riObj);
             Method cMethod = riCls.getMethod("c", rpCls, SynthesisCallback.class);
             cMethod.invoke(riObj, rpInstance, bridge);
             return ok.get() ? null : (err.get() != null ? err.get() : "Offline fallback returned empty");
