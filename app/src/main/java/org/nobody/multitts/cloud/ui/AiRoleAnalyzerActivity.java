@@ -550,8 +550,9 @@ public class AiRoleAnalyzerActivity extends Activity {
         for (int i = 0; i < Math.min(20, list.size()); i++) {
             AnalyzedRole r = new AnalyzedRole();
             r.name = list.get(i).getKey();
-            if (r.name.matches(".*(妹|姐|娘|婆|姑|嫂|妃|姬|仙子|姑娘|小姐|夫人|母)$")) r.gender = "female";
+            if (r.name.matches(".*(妹|姐|娘|婆|姑|嫂|妃|姬|氏|公主|仙子|姑娘|小姐|夫人|母)$")) r.gender = "female";
             else if (r.name.matches(".*(哥|弟|兄|叔|伯|爷|公|少|郎|公子|先生|大叔|长老|老者)$")) r.gender = "male";
+            else if (r.name.matches(".*[婉娥莲梅芳婷娟霞燕琳蓉薇颖倩黛珊娜娇媛嫣妍菲菁蕊玲琴婵].*")) r.gender = "female";
             if (r.name.matches(".*(老|爷|婆|伯|长老).*")) r.age = "elder";
             else if (r.name.matches(".*(叔|婶|父|母|先生|夫人).*")) r.age = "middle";
             r.importance = i == 0 ? "protagonist" : "supporting";

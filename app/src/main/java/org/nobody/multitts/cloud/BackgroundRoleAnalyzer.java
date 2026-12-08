@@ -287,8 +287,9 @@ public final class BackgroundRoleAnalyzer {
     }
 
     private static String inferRoleGenderFromContext(String sample, String name) {
-        if (name.matches(".*(娘|婆|姑|姨|姐|妹|妃|后|姬|夫人|小姐|姑娘|丫头).*")) return "female";
+        if (name.matches(".*(娘|婆|姑|姨|姐|妹|妃|后|姬|氏|夫人|小姐|姑娘|丫头|公主|才人|婕妤).*")) return "female";
         if (name.matches(".*(爷|叔|伯|公|郎|哥|弟|兄|少爷|公子|大夫|大人|皇帝|王爷).*")) return "male";
+        if (name.matches(".*[婉娥莲梅芳婷娟霞燕琳蓉薇颖倩黛珊娜娇媛嫣妍菲菁蕊玲琴婵].*")) return "female";
         int femScore = 0, maleScore = 0;
         int idx = 0;
         while ((idx = sample.indexOf(name, idx)) >= 0) {

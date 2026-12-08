@@ -48,14 +48,15 @@ public final class DialogueContextTracker {
     private static final Map<Object, String> SEG_ROLE_HINTS = new WeakHashMap<>();
     private static final Map<String, String> TRANSIENT_ROLE_VOICES = new HashMap<>();
     private static final Pattern CLAUSE_SPLIT = Pattern.compile("[。！？…；，,、\\s“”‘’「」『』:：]");
-    private static final Pattern ADVERB_TAIL = Pattern.compile("(?:又|也|却|便|就|还|都|更|轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|忍不住|不由|连忙|急忙|忙|随即|接着|终于|立刻|忽然|突然|笑着|冷笑|苦笑|冷哼|笑|冷|苦|轻|淡|地)+$");
+    private static final Pattern ADVERB_TAIL = Pattern.compile("(?:又|也|却|便|就|还|都|更|轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|忍不住|不由|连忙|急忙|忙|随即|接着|终于|立刻|忽然|突然|笑着|冷笑|苦笑|冷哼|大怒|大惊|大喜|大笑|狂笑|大|笑|冷|苦|轻|淡|惊|喜|怒|地)+$");
     private static final Pattern LEADING_JUNK = Pattern.compile("^(?:只见|但见|却见|只听|听到|听见|这时|此时|然后|随后|接着|于是|而|但|便|又|可|却|就|那个|这个|另一个|另一名|那名|这名|一名|一位|那位|这位|那|这)+");
     private static final Pattern TRANSIENT_AFTER = Pattern.compile("^[，,。\\s]*([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS);
     private static final Pattern TRANSIENT_BEFORE = Pattern.compile("^([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS + "$");
     private static final String OBJECT_MARKERS = "对把将跟给向被让叫请令使找喊唤骂瞪盯拉推扶抱拍抓碰摸拦挡追随陪替从与和同";
     private static final String BAD_START = "的了是在也都就还又却但只于而且并这那有被把将对向跟给和与及或如若虽既因所其";
     private static final Pattern TRANSIENT_THROWAWAY = Pattern.compile("^(?:众人|大家|所有人|有人|对方|那人|此人|旁人|其他人|大伙|他们|她们|我们|你们|咱们|两人|三人|二人|几人|一人|来人|自己|别人|无人|声音|话音)$");
-    private static final Pattern FEMALE_TITLE = Pattern.compile("(?:女|姑娘|小姐|夫人|太太|妈|娘|姐|妹|嫂|婆|姨|婶|妃|皇后|太后|王后|姬|妾|婢|丫鬟|丫头|公主|格格|仙子|少妇|闺|媳|妇|尼姑|道姑)");
+    private static final Pattern FEMALE_TITLE = Pattern.compile("(?:女|姑娘|小姐|夫人|太太|妈|娘|姐|妹|嫂|婆|姨|婶|妃|皇后|太后|王后|姬|妾|婢|丫鬟|丫头|公主|格格|仙子|少妇|闺|媳|妇|尼姑|道姑|才人|婕妤|女官|女卫|老太|[\u4e00-\u9fa5]氏$)");
+    private static final Pattern FEMALE_NAME_CHARS = Pattern.compile("[婉娥莲梅芳婷娟霞燕琳蓉薇颖倩黛珊娜娇媛嫣妍菲菁蕊玲琴婵]");
     private static final Pattern MALE_TITLE = Pattern.compile("(?:男|少爷|公子|大叔|叔|伯|爷|父|哥|弟|兄|汉|先生|将军|老者|老头|老翁|道长|老道|道士|和尚|相公|官人|丈夫|皇帝|太子|大侠|书生|郎|翁|叟|僧|师傅|师父|掌柜|员外|老爷|公公|徒弟|道童|小厮|小子)");
     private static final Pattern ELDER_TITLE = Pattern.compile("(?:老[者头翁妇妪人太婆汉爷道]|爷爷|奶奶|婆婆|祖|翁|叟|太后|老太|公公|老爷子)");
     private static final Pattern YOUTH_TITLE = Pattern.compile("(?:少年|少女|孩|童|小姑娘|丫头|小子|小[男女]|公主|幼|娃|徒弟|道童|小厮)");
@@ -298,6 +299,25 @@ public final class DialogueContextTracker {
         return null;
     }
 
+    private static volatile Pattern sNativeFemaleRegex = null;
+    private static volatile Pattern sNativeMaleRegex = null;
+    private static volatile long sNativeRegexLoadMs = 0L;
+
+    private static void ensureNativeGenderRegexes(Context ctx) {
+        if (ctx == null) return;
+        long now = System.currentTimeMillis();
+        if (now - sNativeRegexLoadMs < 10_000L) return;
+        sNativeRegexLoadMs = now;
+        try {
+            android.content.SharedPreferences sp = ctx.getApplicationContext()
+                    .getSharedPreferences(ctx.getPackageName() + "_preferences", Context.MODE_PRIVATE);
+            String fr = sp.getString("female_name_regex", "");
+            String mr = sp.getString("male_name_regex", "");
+            sNativeFemaleRegex = !TextUtils.isEmpty(fr) ? Pattern.compile(fr) : null;
+            sNativeMaleRegex = !TextUtils.isEmpty(mr) ? Pattern.compile(mr) : null;
+        } catch (Throwable ignored) {}
+    }
+
     private static String resolveTransientVoice(Context ctx, String roleName, String beforeRaw, String afterRaw) {
         if (ctx == null || TextUtils.isEmpty(roleName)) return null;
         String cached = TRANSIENT_ROLE_VOICES.get(roleName);
@@ -306,12 +326,22 @@ public final class DialogueContextTracker {
         String gender = "unknown";
         if (FEMALE_TITLE.matcher(roleName).find()) gender = "female";
         else if (MALE_TITLE.matcher(roleName).find()) gender = "male";
+        else if (FEMALE_NAME_CHARS.matcher(roleName).find()) gender = "female";
         else {
-            String ctxWin = (beforeRaw != null ? beforeRaw : "") + " " + (afterRaw != null ? afterRaw : "");
-            boolean hasShe = ctxWin.contains("她");
-            boolean hasHe = ctxWin.contains("他");
-            if (hasShe && !hasHe) gender = "female";
-            else if (hasHe && !hasShe) gender = "male";
+            ensureNativeGenderRegexes(ctx);
+            boolean hitF = sNativeFemaleRegex != null && sNativeFemaleRegex.matcher(roleName).find();
+            boolean hitM = sNativeMaleRegex != null && sNativeMaleRegex.matcher(roleName).find();
+            if (hitF && !hitM) {
+                gender = "female";
+            } else if (hitM && !hitF) {
+                gender = "male";
+            } else {
+                String ctxWin = (beforeRaw != null ? beforeRaw : "") + " " + (afterRaw != null ? afterRaw : "");
+                boolean hasShe = ctxWin.contains("她");
+                boolean hasHe = ctxWin.contains("他");
+                if (hasShe && !hasHe) gender = "female";
+                else if (hasHe && !hasShe) gender = "male";
+            }
         }
 
         String ageKw = "青年";
