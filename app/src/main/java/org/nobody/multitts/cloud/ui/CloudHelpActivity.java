@@ -21,7 +21,7 @@ import org.nobody.multitts.cloud.AppUpdateChecker;
  * - 置顶「新手 3 分钟快速上手」
  * - 简洁介绍云端 AI、人物分析、多音字纠错、音质增强、WebDAV 备份
  * - 保留原版手势、角色正则、转发器接口与 [[PAUSE]] 等自定义标记
- * - 动态展示当前补丁版本（v71+）
+ * - 动态展示当前补丁版本（v72+）
  */
 public class CloudHelpActivity extends Activity {
 

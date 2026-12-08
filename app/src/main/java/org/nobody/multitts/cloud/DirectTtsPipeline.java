@@ -273,7 +273,10 @@ public final class DirectTtsPipeline {
         SegmentPrep(Context ctx, SegmentPlan plan, SegmentPlan prevPlan, HostParams host, int targetRate, boolean enableCache) {
             this.plan = plan;
             String prevText = prevPlan != null ? prevPlan.text : "";
-            this.emo = AudioPostProcessCallback.isContextEmotionEnabled(ctx)
+            this.useCloud = CloudAiTtsEngine.shouldUseCloudEngine(plan.engine);
+            this.useEdgeV2 = !useCloud && EdgeFreeTtsClient.isBuiltInEdgeEngine(plan.engine, plan.speaker);
+            this.emo = (useCloud && CloudAiTtsEngine.supportsEmotionProsody(plan.engine)
+                    && AudioPostProcessCallback.isContextEmotionEnabled(ctx))
                     ? ContextProsodyAnalyzer.analyze(plan.text, prevText, plan.isNarration)
                     : ContextProsodyAnalyzer.NEUTRAL;
             this.spkDisplayName = plan.speaker != null ? plan.speaker.name : "";
@@ -282,8 +285,6 @@ public final class DirectTtsPipeline {
             this.effPitch = Math.max(0.0f, Math.min(100.0f,
                     RoleProsodyManager.getEffectivePitch(ctx, plan.roleName, spkDisplayName, host.pitch) + emo.pitchDelta));
             this.extraPauseMs = RoleProsodyManager.getExtraPauseMs(ctx, plan.roleName, spkDisplayName);
-            this.useCloud = CloudAiTtsEngine.shouldUseCloudEngine(plan.engine);
-            this.useEdgeV2 = !useCloud && EdgeFreeTtsClient.isBuiltInEdgeEngine(plan.engine, plan.speaker);
             String cleanSpeak = plan.text == null ? "" : plan.text.replaceAll("[\\s\\p{P}\\p{S}]", "");
             this.isBlankSpeak = cleanSpeak.isEmpty();
             boolean shortEnough = plan.text != null && plan.text.length() <= 600;

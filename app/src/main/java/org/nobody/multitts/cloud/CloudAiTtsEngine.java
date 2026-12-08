@@ -124,6 +124,24 @@ public class CloudAiTtsEngine implements h {
         cancelled = false;
     }
 
+    public static boolean supportsEmotionProsody(Engine engine) {
+        if (!shouldUseCloudEngine(engine) || isPlainHttpEngine(engine)) return false;
+        CloudTtsConfig cfg = CloudTtsConfig.fromEngine(engine);
+        if (cfg == null || cfg.providerType == null) return false;
+        switch (cfg.providerType) {
+            case MIMO:
+            case AZURE:
+            case GEMINI:
+            case OPENAI:
+            case OPENAI_COMPAT:
+            case ALIBABA:
+            case VOLCENGINE:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     public void applyContextEmotionHint(String styleHint, String instructionHint) {
         if (config == null || config.providerType == null) return;
         String s = styleHint != null ? styleHint.trim().toLowerCase(Locale.US) : "";
