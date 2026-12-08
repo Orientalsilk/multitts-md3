@@ -68,6 +68,13 @@ public final class DirectTtsPipeline {
         ACTIVE_EDGE_CLIENTS.clear();
     }
 
+    private static boolean isOnlineJsEngine(Engine engine) {
+        if (engine == null || TextUtils.isEmpty(engine.url)) return false;
+        if (CloudAiTtsEngine.shouldUseCloudEngine(engine)) return false;
+        String low = engine.url.toLowerCase(java.util.Locale.US);
+        return low.contains("http://") || low.contains("https://");
+    }
+
     private static Engine resolveEngine(Speaker speaker) {
         if (speaker == null || TextUtils.isEmpty(speaker.group)) return null;
         try {
@@ -221,13 +228,18 @@ public final class DirectTtsPipeline {
                 plans.add(new SegmentPlan(segText != null ? segText : "", spk, eng, roleLabel, diagRoleLabel, "多角色分段", !isDialogue));
             }
             boolean hasCloudOrEdge = false;
+            boolean hasOnlineJs = false;
             for (SegmentPlan p : plans) {
                 if (CloudAiTtsEngine.shouldUseCloudEngine(p.engine) || EdgeFreeTtsClient.isBuiltInEdgeEngine(p.engine, p.speaker)) {
                     hasCloudOrEdge = true;
                     break;
                 }
+                if (isOnlineJsEngine(p.engine)) {
+                    hasOnlineJs = true;
+                }
             }
-            if (!hasCloudOrEdge) {
+            boolean takeOverOnlineJs = hasOnlineJs && AudioPostProcessCallback.isCloudPrefetchCacheEnabled(host.ctx);
+            if (!hasCloudOrEdge && !takeOverOnlineJs) {
                 for (SegmentPlan p : plans) {
                     TtsDiagnostics.record("多角色分段(原生)", p.text,
                             p.diagRoleLabel + " → " + (p.speaker != null ? p.speaker.name : "-"),
@@ -255,6 +267,7 @@ public final class DirectTtsPipeline {
         final boolean useCloud;
         final boolean useEdgeV2;
         final boolean isBlankSpeak;
+        final boolean allowPrefetch;
         final String cacheKey;
 
         SegmentPrep(Context ctx, SegmentPlan plan, SegmentPlan prevPlan, HostParams host, int targetRate, boolean enableCache) {
@@ -273,7 +286,9 @@ public final class DirectTtsPipeline {
             this.useEdgeV2 = !useCloud && EdgeFreeTtsClient.isBuiltInEdgeEngine(plan.engine, plan.speaker);
             String cleanSpeak = plan.text == null ? "" : plan.text.replaceAll("[\\s\\p{P}\\p{S}]", "");
             this.isBlankSpeak = cleanSpeak.isEmpty();
-            if (enableCache && (useCloud || useEdgeV2) && !isBlankSpeak) {
+            boolean shortEnough = plan.text != null && plan.text.length() <= 600;
+            this.allowPrefetch = enableCache && !isBlankSpeak && shortEnough;
+            if (enableCache && shortEnough && (useCloud || useEdgeV2 || isOnlineJsEngine(plan.engine)) && !isBlankSpeak) {
                 String spkKey = plan.speaker != null && !TextUtils.isEmpty(plan.speaker.id) ? plan.speaker.id : spkDisplayName;
                 this.cacheKey = CloudPcmCache.buildKey(spkKey, effSpeed, effPitch, targetRate, emo.styleHint, emo.instructionHint, plan.text);
             } else {
@@ -379,7 +394,7 @@ public final class DirectTtsPipeline {
                     for (int j = idx + 1; j <= limit; j++) {
                         if (prefetches[j] != null) continue;
                         SegmentPrep fp = preps.get(j);
-                        if ((fp.useCloud || fp.useEdgeV2) && !fp.isBlankSpeak) {
+                        if ((fp.useCloud || fp.useEdgeV2) && fp.allowPrefetch) {
                             if (fp.cacheKey == null || CloudPcmCache.get(host.ctx, fp.cacheKey) == null) {
                                 prefetches[j] = submitPrefetch(host.ctx, fp, targetRate, myEpoch, errored, clientStopped);
                             }
@@ -400,14 +415,52 @@ public final class DirectTtsPipeline {
                 final boolean useEdgeV2 = prep.useEdgeV2;
 
                 if (!useCloud && !useEdgeV2) {
+                    if (prep.isBlankSpeak) {
+                        if (started.compareAndSet(false, true)) {
+                            if (callback.start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
+                                clientStopped.set(true);
+                                break;
+                            }
+                        }
+                        writeSilencePause(callback, targetRate, 120, myEpoch, errored, clientStopped);
+                        if (isLast && started.get() && !errored.get() && !clientStopped.get()) {
+                            callback.done();
+                        }
+                        continue;
+                    }
                     if (plan.speaker != null) {
-                        String offErr = runFallbackSegment(riObj, host, plan.text, plan.speaker, effSpeed, effPitch,
-                                targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration);
-                        long offMs = System.currentTimeMillis() - segStartMs;
                         String offLabel = plan.diagRoleLabel + " → " + plan.speaker.name;
                         String offEng = plan.engine != null ? plan.engine.name : "离线";
+                        byte[] offCached = (enablePrefetchCache && prep.cacheKey != null) ? CloudPcmCache.get(host.ctx, prep.cacheKey) : null;
+                        if (offCached != null && offCached.length > 0) {
+                            if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) break;
+                            if (started.compareAndSet(false, true)) {
+                                int ret = callback.start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1);
+                                if (ret != TextToSpeech.SUCCESS) {
+                                    clientStopped.set(true);
+                                    break;
+                                }
+                            }
+                            writePcmChunked(callback, offCached, 0, offCached.length, myEpoch, errored, clientStopped, null, null);
+                            if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) break;
+                            if (extraPauseMs > 0) {
+                                writeSilencePause(callback, targetRate, extraPauseMs, myEpoch, errored, clientStopped);
+                            }
+                            if (isLast && started.get() && !errored.get() && !clientStopped.get()) {
+                                callback.done();
+                            }
+                            long playMs = System.currentTimeMillis() - segStartMs;
+                            TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel, offEng, 0L, true,
+                                    "命中本地缓存(在线JS) · 播 " + String.format(java.util.Locale.US, "%.1fs", playMs / 1000.0));
+                            continue;
+                        }
+                        String offErr = runFallbackSegment(riObj, host, plan.text, plan.speaker, effSpeed, effPitch,
+                                targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration,
+                                enablePrefetchCache ? prep.cacheKey : null);
+                        long offMs = System.currentTimeMillis() - segStartMs;
                         if (offErr == null) {
-                            TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel, offEng, offMs, true, "离线混排直通");
+                            String offTag = prep.cacheKey != null ? "在线JS直通(已写入缓存)" : "离线混排直通";
+                            TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel, offEng, offMs, true, offTag);
                             continue;
                         }
                         TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel, offEng, offMs, false, offErr);
@@ -469,10 +522,12 @@ public final class DirectTtsPipeline {
                     if (isLast && started.get() && !errored.get() && !clientStopped.get()) {
                         callback.done();
                     }
-                    long elapsed = System.currentTimeMillis() - segStartMs;
-                    String note = hitTag + ("平稳".equals(emo.label) ? "" : (" · 情绪:" + emo.label))
+                    long totalMs = System.currentTimeMillis() - segStartMs;
+                    long waitMs = "命中本地缓存".equals(hitTag) ? 0L : Math.min(totalMs, 50L);
+                    String note = hitTag + " · 播 " + String.format(java.util.Locale.US, "%.1fs", totalMs / 1000.0)
+                            + ("平稳".equals(emo.label) ? "" : (" · 情绪:" + emo.label))
                             + (extraPauseMs > 0 ? (" · 停顿 +" + extraPauseMs + "ms") : "");
-                    TtsDiagnostics.record(plan.modeLabel, plan.text, roleSpkLabel, engineLabel, elapsed, true, note);
+                    TtsDiagnostics.record(plan.modeLabel, plan.text, roleSpkLabel, engineLabel, waitMs, true, note);
                     continue;
                 }
 
@@ -754,6 +809,16 @@ public final class DirectTtsPipeline {
                                              final SynthesisCallback mainCallback, final AtomicBoolean started,
                                              final AtomicBoolean clientStopped, final long myEpoch,
                                              final boolean isLast, final int extraPauseMs, final boolean isNarration) {
+        return runFallbackSegment(riObj, host, text, fbSpeaker, effSpeed, effPitch, targetRate,
+                mainCallback, started, clientStopped, myEpoch, isLast, extraPauseMs, isNarration, null);
+    }
+
+    private static String runFallbackSegment(final Object riObj, final HostParams host, final String text, final Speaker fbSpeaker,
+                                             final float effSpeed, final float effPitch, final int targetRate,
+                                             final SynthesisCallback mainCallback, final AtomicBoolean started,
+                                             final AtomicBoolean clientStopped, final long myEpoch,
+                                             final boolean isLast, final int extraPauseMs, final boolean isNarration,
+                                             final String cacheKey) {
         Engine fbEng = resolveEngine(fbSpeaker);
         boolean isCloudOrEdge = CloudAiTtsEngine.shouldUseCloudEngine(fbEng)
                 || EdgeFreeTtsClient.isBuiltInEdgeEngine(fbEng, fbSpeaker);
@@ -809,6 +874,7 @@ public final class DirectTtsPipeline {
         try {
             final AtomicBoolean ok = new AtomicBoolean(false);
             final AtomicReference<String> err = new AtomicReference<>(null);
+            final ByteArrayOutputStream offTee = (cacheKey != null) ? new ByteArrayOutputStream(32768) : null;
             SynthesisCallback bridge = new SynthesisCallback() {
                 @Override public int getMaxBufferSize() { return mainCallback.getMaxBufferSize(); }
                 @Override public int start(int sampleRateInHz, int audioFormat, int channelCount) {
@@ -822,11 +888,19 @@ public final class DirectTtsPipeline {
                 @Override public int audioAvailable(byte[] buffer, int offset, int length) {
                     if (clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch) return TextToSpeech.ERROR;
                     if (!started.get()) start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1);
-                    if (length > 0) ok.set(true);
+                    if (length > 0) {
+                        ok.set(true);
+                        if (offTee != null && offTee.size() + length <= MAX_CACHEABLE_PCM_BYTES) {
+                            offTee.write(buffer, offset, length);
+                        }
+                    }
                     writePcmChunked(mainCallback, buffer, offset, length, myEpoch, new AtomicBoolean(false), clientStopped, null, null);
                     return clientStopped.get() ? TextToSpeech.ERROR : TextToSpeech.SUCCESS;
                 }
                 @Override public int done() {
+                    if (ok.get() && offTee != null && offTee.size() > 0 && cacheKey != null) {
+                        CloudPcmCache.put(host.ctx, cacheKey, offTee.toByteArray());
+                    }
                     if (ok.get() && extraPauseMs > 0) {
                         writeSilencePause(mainCallback, targetRate, extraPauseMs, myEpoch, new AtomicBoolean(false), clientStopped);
                     }
@@ -843,6 +917,16 @@ public final class DirectTtsPipeline {
 
             Class<?> rpCls = Class.forName("R6.p");
             Class<?> riCls = riObj.getClass();
+            float origSpeed = host.speed;
+            float origPitch = host.pitch;
+            boolean restoredProsody = false;
+            try {
+                origSpeed = riCls.getField("e").getFloat(riObj);
+                origPitch = riCls.getField("d").getFloat(riObj);
+                riCls.getField("e").setFloat(riObj, effSpeed);
+                riCls.getField("d").setFloat(riObj, effPitch);
+                restoredProsody = true;
+            } catch (Throwable ignored) {}
             try { riCls.getField("f").setInt(riObj, targetRate); } catch (Throwable ignored) {}
             Object segItem = text;
             try {
@@ -850,10 +934,19 @@ public final class DirectTtsPipeline {
                 Constructor<?> scCtor = scCls.getConstructor(StringBuilder.class, boolean.class, boolean.class);
                 segItem = scCtor.newInstance(new StringBuilder(text != null ? text : ""), !isNarration, true);
             } catch (Throwable ignored) {}
-            Constructor<?> rpCtor = rpCls.getConstructor(List.class, SynthesisCallback.class, int.class, Speaker.class, riCls);
-            Object rpInstance = rpCtor.newInstance(Collections.singletonList(segItem), bridge, 1, fbSpeaker, riObj);
-            Method cMethod = riCls.getMethod("c", rpCls, SynthesisCallback.class);
-            cMethod.invoke(riObj, rpInstance, bridge);
+            try {
+                Constructor<?> rpCtor = rpCls.getConstructor(List.class, SynthesisCallback.class, int.class, Speaker.class, riCls);
+                Object rpInstance = rpCtor.newInstance(Collections.singletonList(segItem), bridge, 1, fbSpeaker, riObj);
+                Method cMethod = riCls.getMethod("c", rpCls, SynthesisCallback.class);
+                cMethod.invoke(riObj, rpInstance, bridge);
+            } finally {
+                if (restoredProsody) {
+                    try {
+                        riCls.getField("e").setFloat(riObj, origSpeed);
+                        riCls.getField("d").setFloat(riObj, origPitch);
+                    } catch (Throwable ignored) {}
+                }
+            }
             return ok.get() ? null : (err.get() != null ? err.get() : "Offline fallback returned empty");
         } catch (Throwable t) {
             return t.getMessage();
