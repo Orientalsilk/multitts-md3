@@ -1122,7 +1122,16 @@ public class CloudAiTtsEngine implements h {
                 }
                 int code = conn.getResponseCode();
                 if (code < 200 || code >= 300) {
-                    String errBody = readErrorStream(conn);
+                    String errBody = "";
+                    try (java.io.InputStream es = conn.getErrorStream()) {
+                        if (es != null) {
+                            ByteArrayOutputStream ebos = new ByteArrayOutputStream();
+                            byte[] eb = new byte[1024];
+                            int en;
+                            while ((en = es.read(eb)) > 0 && ebos.size() < 4096) ebos.write(eb, 0, en);
+                            errBody = new String(ebos.toByteArray(), StandardCharsets.UTF_8);
+                        }
+                    } catch (Throwable ignored) {}
                     IOException httpEx = new IOException("HTTP " + code + (TextUtils.isEmpty(errBody) ? "" : ": " + errBody));
                     if (isQuotaOrAuthError(httpEx) && offset < keys.size() - 1) {
                         continue;

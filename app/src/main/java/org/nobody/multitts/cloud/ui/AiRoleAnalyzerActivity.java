@@ -366,12 +366,12 @@ public class AiRoleAnalyzerActivity extends Activity {
     }
 
     private String extractTextFromPlain(Uri uri, int maxChars) throws Exception {
+        final int maxBytes = 512 * 1024;
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         try (InputStream is = getContentResolver().openInputStream(uri)) {
             if (is == null) throw new IllegalStateException("无法打开文件流");
             byte[] buf = new byte[8192];
             int n;
-            int maxBytes = 512 * 1024;
             while ((n = is.read(buf)) > 0 && bos.size() < maxBytes) {
                 bos.write(buf, 0, n);
             }

@@ -295,7 +295,7 @@ public final class DirectTtsPipeline {
                 String spkParam = (plan.speaker != null && !TextUtils.isEmpty(plan.speaker.param)) ? plan.speaker.param : "";
                 String engIdentity = engName + "|" + spkParam;
                 if (useCloud && plan.engine != null) {
-                    CloudTtsConfig cfg = CloudTtsPrefs.loadConfig(ctx, plan.engine);
+                    CloudTtsConfig cfg = CloudTtsConfig.fromEngine(plan.engine);
                     if (cfg != null) {
                         String prov = cfg.providerType != null ? cfg.providerType.name() : "";
                         String mod = cfg.model != null ? cfg.model.trim() : "";
