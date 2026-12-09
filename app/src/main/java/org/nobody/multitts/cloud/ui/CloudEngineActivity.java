@@ -712,19 +712,28 @@ public class CloudEngineActivity extends Activity {
             subTv.setText(httpLabel + " · " + (!TextUtils.isEmpty(rawCode) ? rawCode : sp.id));
         } else {
             CloudTtsConfig cfg = CloudTtsConfig.fromEngine(engine);
+            String effModel = (cfg.providerType == CloudTtsProviderType.MIMO)
+                    ? CloudAiTtsEngine.resolveMimoEffectiveModel(cfg.model, sp.param, cfg.referenceAudioBase64)
+                    : cfg.model;
             boolean isCloneCard = cfg.providerType == CloudTtsProviderType.MIMO
-                    && "mimo-v2.5-tts-voiceclone".equalsIgnoreCase(cfg.model != null ? cfg.model.trim() : "");
+                    && "mimo-v2.5-tts-voiceclone".equalsIgnoreCase(effModel != null ? effModel.trim() : "");
+            boolean isDesignCard = cfg.providerType == CloudTtsProviderType.MIMO
+                    && "mimo-v2.5-tts-voicedesign".equalsIgnoreCase(effModel != null ? effModel.trim() : "");
             String voiceInfo;
             if (isCloneCard) {
                 String cloneLabel = (!TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code))
                         ? sp.code
                         : (!TextUtils.isEmpty(cfg.referenceAudioName) ? cfg.referenceAudioName : "已配置参考音频");
                 voiceInfo = "克隆 · " + cloneLabel;
+            } else if (isDesignCard) {
+                String dText = !TextUtils.isEmpty(sp.param) ? sp.param.trim() : "";
+                if (dText.startsWith("design:")) dText = dText.substring("design:".length()).trim();
+                voiceInfo = "音色设计" + (!TextUtils.isEmpty(dText) ? " · " + dText : "");
             } else {
                 String rawCode = !TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code) ? sp.code : sp.param;
-                voiceInfo = !TextUtils.isEmpty(rawCode) ? rawCode : cfg.model;
+                voiceInfo = !TextUtils.isEmpty(rawCode) ? rawCode : effModel;
             }
-            subTv.setText(cfg.model + " · " + voiceInfo);
+            subTv.setText(effModel + " · " + voiceInfo);
         }
         subTv.setTextSize(11.5f);
         subTv.setTextColor(cTextSecondary());
