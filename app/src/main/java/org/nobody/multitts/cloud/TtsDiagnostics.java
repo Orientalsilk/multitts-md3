@@ -39,9 +39,17 @@ public final class TtsDiagnostics {
         public final long latencyMs;
         public final boolean ok;
         public final String note;
+        public final long firstPcmMs;
+        public final long pcmBytes;
+        public final boolean keySwitched;
+        public final long prefetchWaitMs;
+        public final String failPhase;
+        public final String endReason;
 
         Entry(long timeMs, String mode, String textPreview, String roleAndSpeaker,
-              String enginePath, long latencyMs, boolean ok, String note) {
+              String enginePath, long latencyMs, boolean ok, String note,
+              long firstPcmMs, long pcmBytes, boolean keySwitched, long prefetchWaitMs,
+              String failPhase, String endReason) {
             this.timeMs = timeMs;
             this.mode = mode;
             this.textPreview = textPreview;
@@ -50,6 +58,12 @@ public final class TtsDiagnostics {
             this.latencyMs = latencyMs;
             this.ok = ok;
             this.note = note;
+            this.firstPcmMs = firstPcmMs;
+            this.pcmBytes = pcmBytes;
+            this.keySwitched = keySwitched;
+            this.prefetchWaitMs = prefetchWaitMs;
+            this.failPhase = failPhase;
+            this.endReason = endReason;
         }
     }
 
@@ -57,6 +71,14 @@ public final class TtsDiagnostics {
 
     public static void record(String mode, String text, String roleAndSpeaker,
                               String enginePath, long latencyMs, boolean ok, String note) {
+        recordDetailed(mode, text, roleAndSpeaker, enginePath, latencyMs, ok, note,
+                -1L, -1L, false, -1L, ok ? "NONE" : "BEFORE_FIRST_PCM", ok ? "OK" : "ERROR");
+    }
+
+    public static void recordDetailed(String mode, String text, String roleAndSpeaker,
+                                      String enginePath, long latencyMs, boolean ok, String note,
+                                      long firstPcmMs, long pcmBytes, boolean keySwitched,
+                                      long prefetchWaitMs, String failPhase, String endReason) {
         String preview = text == null ? "" : text.replace('\n', ' ').replace('\r', ' ').trim();
         if (preview.length() > 38) {
             preview = preview.substring(0, 38) + "…";
@@ -69,7 +91,13 @@ public final class TtsDiagnostics {
                 (enginePath == null || enginePath.isEmpty()) ? "-" : enginePath,
                 Math.max(0L, latencyMs),
                 ok,
-                note != null ? note : ""
+                note != null ? note : "",
+                firstPcmMs,
+                pcmBytes,
+                keySwitched,
+                prefetchWaitMs,
+                (failPhase == null || failPhase.isEmpty()) ? (ok ? "NONE" : "BEFORE_FIRST_PCM") : failPhase,
+                (endReason == null || endReason.isEmpty()) ? (ok ? "OK" : "ERROR") : endReason
         );
         synchronized (ENTRIES) {
             if (ENTRIES.size() >= MAX_ENTRIES) {
@@ -117,12 +145,44 @@ public final class TtsDiagnostics {
                     .append("  角色/音色: ").append(e.roleAndSpeaker)
                     .append(" | 引擎: ").append(e.enginePath).append("\n")
                     .append("  原文: ").append(e.textPreview);
-            if ((e.note != null && !e.note.isEmpty())) {
+            String metricsLine = formatMetrics(e);
+            if (!metricsLine.isEmpty()) {
+                sb.append("\n  指标: ").append(metricsLine);
+            }
+            if (e.note != null && !e.note.isEmpty()) {
                 sb.append("\n  备注: ").append(e.note);
             }
             sb.append("\n");
         }
         return sb.toString().trim();
+    }
+
+    private static String formatMetrics(Entry e) {
+        StringBuilder msb = new StringBuilder();
+        if (e.firstPcmMs >= 0L) {
+            msb.append("首块PCM ").append(e.firstPcmMs).append("ms");
+        }
+        if (e.pcmBytes >= 0L) {
+            if (msb.length() > 0) msb.append(" · ");
+            msb.append("输出 ").append(e.pcmBytes).append("B");
+        }
+        if (e.prefetchWaitMs >= 0L) {
+            if (msb.length() > 0) msb.append(" · ");
+            msb.append("预取等待 ").append(e.prefetchWaitMs).append("ms");
+        }
+        if (e.keySwitched) {
+            if (msb.length() > 0) msb.append(" · ");
+            msb.append("切换Key:是");
+        }
+        if (!e.ok && e.failPhase != null && !"NONE".equals(e.failPhase)) {
+            if (msb.length() > 0) msb.append(" · ");
+            msb.append("失败阶段:").append("AFTER_FIRST_PCM".equals(e.failPhase) ? "首块PCM后" : "首块PCM前");
+        }
+        if (e.endReason != null && !e.endReason.isEmpty() && (!e.ok || !"OK".equals(e.endReason))) {
+            if (msb.length() > 0) msb.append(" · ");
+            msb.append("结束:").append(e.endReason);
+        }
+        return msb.toString();
     }
 
     private static String buildRecentEntriesText() {
@@ -144,6 +204,10 @@ public final class TtsDiagnostics {
                     .append("  角色/音色: ").append(e.roleAndSpeaker)
                     .append(" | 引擎: ").append(e.enginePath).append("\n")
                     .append("  原文: ").append(e.textPreview);
+            String metricsLine = formatMetrics(e);
+            if (!metricsLine.isEmpty()) {
+                sb.append("\n  指标: ").append(metricsLine);
+            }
             if (e.note != null && !e.note.isEmpty()) {
                 sb.append("\n  备注: ").append(e.note);
             }

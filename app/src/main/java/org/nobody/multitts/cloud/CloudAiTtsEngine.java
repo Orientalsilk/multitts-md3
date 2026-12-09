@@ -51,6 +51,35 @@ import org.nobody.multitts.tts.speaker.Speaker;
  */
 public class CloudAiTtsEngine implements h {
 
+    public static final class StreamMetrics {
+        public volatile long firstPcmMs = -1L;
+        public volatile long totalMs = 0L;
+        public volatile long pcmBytes = 0L;
+        public volatile boolean keySwitched = false;
+        public volatile String failPhase = "NONE";
+        public volatile String endReason = "OK";
+    }
+
+    public volatile StreamMetrics lastMetrics = new StreamMetrics();
+
+    static boolean shouldRetryStreamTimeout(boolean sentAny, boolean cancelled, int timeoutFailures,
+                                            long nowMs, long deadlineMs, int offset, int keyCount) {
+        if (sentAny || cancelled) return false;
+        if (timeoutFailures >= 2 || nowMs >= deadlineMs) return false;
+        return offset < keyCount - 1;
+    }
+
+    static boolean shouldRetryStreamIoError(boolean sentAny, boolean cancelled, int ioFailures,
+                                            long nowMs, long deadlineMs, int offset, int keyCount) {
+        if (sentAny || cancelled) return false;
+        if (ioFailures >= 2 || nowMs >= deadlineMs) return false;
+        return offset < keyCount - 1;
+    }
+
+    static boolean shouldRetryStreamHttpStatus(int code) {
+        return code == 401 || code == 403 || code == 429 || code == 502 || code == 503 || code == 504;
+    }
+
     public interface DirectSink {
         void onStart(int sampleRate);
         void onPcmAvailable(byte[] pcm, int offset, int length);
@@ -240,6 +269,15 @@ public class CloudAiTtsEngine implements h {
         return list.get(i);
     }
 
+    static boolean isTransientGatewayOrNetError(Throwable t) {
+        if (t == null) return false;
+        if (t instanceof java.net.ConnectException || t instanceof java.net.UnknownHostException) return true;
+        String msg = t.getMessage();
+        if (msg == null) return false;
+        return msg.contains("HTTP 502") || msg.contains("HTTP 503") || msg.contains("HTTP 504")
+                || msg.contains("Connection reset") || msg.contains("unexpected end of stream");
+    }
+
     static boolean isQuotaOrAuthError(Throwable t) {
         if (t == null || t.getMessage() == null) return false;
         String m = t.getMessage().toLowerCase(Locale.US);
@@ -274,6 +312,7 @@ public class CloudAiTtsEngine implements h {
 
     public void synthesizeToSink(float speed, float pitch, String text, final DirectSink rawSink) {
         if (rawSink == null) return;
+        this.lastMetrics = new StreamMetrics();
         final String healthKey = (engine != null && !TextUtils.isEmpty(engine.name)) ? engine.name : resolveLimiterKey();
         if (EngineHealthMonitor.isCircuitOpen(healthKey)) {
             long cool = EngineHealthMonitor.getRemainingCooldownSeconds(healthKey);
@@ -315,10 +354,16 @@ public class CloudAiTtsEngine implements h {
             java.util.List<String> chunks = splitLongTextForConcurrency(speakable, 90);
             if (chunks.size() > 1) {
                 int winSize = Math.max(2, Math.min(4, config.maxConcurrency + 1));
+                final boolean canStreamChunk0 = isPlainHttpEngine(engine)
+                        || config.providerType == CloudTtsProviderType.FISHAUDIO
+                        || config.providerType == CloudTtsProviderType.GEMINI;
                 java.util.List<java.util.concurrent.Future<byte[]>> futures = new java.util.ArrayList<>(chunks.size());
-                int nextSubmit = 0;
+                int nextSubmit = canStreamChunk0 ? 1 : 0;
+                if (canStreamChunk0) {
+                    futures.add(null);
+                }
                 try {
-                    while (nextSubmit < chunks.size() && nextSubmit < winSize) {
+                    while (nextSubmit < chunks.size() && futures.size() < winSize) {
                         final String chunk = chunks.get(nextSubmit++);
                         futures.add(SynthesisLimiter.submitPreSynthesis(engineKey, effConcurrency, () -> {
                             if (isCancelled(myEpoch)) return new byte[0];
@@ -326,9 +371,89 @@ public class CloudAiTtsEngine implements h {
                         }));
                     }
                     boolean started = false;
-                    for (int i = 0; i < chunks.size(); i++) {
+                    int startIdx = 0;
+                    if (canStreamChunk0) {
+                        final boolean[] c0Started = {false};
+                        final boolean[] c0Failed = {false};
+                        final String[] c0Err = {null};
+                        DirectSink c0Sink = new DirectSink() {
+                            @Override public int getTargetSampleRate(int detectedRate) {
+                                return sink.getTargetSampleRate(detectedRate);
+                            }
+                            @Override public void onStart(int sampleRate) {
+                                if (!isCancelled(myEpoch)) {
+                                    c0Started[0] = true;
+                                    sink.onStart(sampleRate);
+                                }
+                            }
+                            @Override public void onPcmAvailable(byte[] pcm, int offset, int length) {
+                                if (!isCancelled(myEpoch)) sink.onPcmAvailable(pcm, offset, length);
+                            }
+                            @Override public void onDone() {
+                            }
+                            @Override public void onError(String message) {
+                                c0Failed[0] = true;
+                                c0Err[0] = message;
+                            }
+                        };
+                        boolean handled = false;
+                        SynthesisLimiter.PermitPool pool0 = null;
+                        try {
+                            pool0 = SynthesisLimiter.acquirePool(engineKey, effConcurrency);
+                            if (isCancelled(myEpoch)) {
+                                for (int j = 1; j < futures.size(); j++) {
+                                    if (futures.get(j) != null) futures.get(j).cancel(true);
+                                }
+                                return;
+                            }
+                            String chunk0 = chunks.get(0);
+                            if (isPlainHttpEngine(engine)) {
+                                handled = tryStreamPlainHttpWav(speed, pitch, chunk0, c0Sink, myEpoch, false);
+                            } else if (config.providerType == CloudTtsProviderType.FISHAUDIO) {
+                                handled = tryStreamFishAudioPcm(speed, chunk0, c0Sink, myEpoch, false);
+                            } else if (config.providerType == CloudTtsProviderType.GEMINI) {
+                                handled = tryStreamGeminiPcm(chunk0, c0Sink, myEpoch, false);
+                            }
+                        } finally {
+                            SynthesisLimiter.releasePool(pool0);
+                        }
+                        if (c0Failed[0] && !isCancelled(myEpoch)) {
+                            for (int j = 1; j < futures.size(); j++) {
+                                if (futures.get(j) != null) futures.get(j).cancel(true);
+                            }
+                            sink.onError(c0Err[0] != null ? c0Err[0] : "Cloud TTS Error");
+                            return;
+                        }
+                        if (handled) {
+                            started = c0Started[0];
+                            startIdx = 1;
+                        } else if (!isCancelled(myEpoch)) {
+                            byte[] c0Bytes = synthesizeInternal(speed, pitch, chunks.get(0), myEpoch);
+                            if (c0Bytes != null && c0Bytes.length > 0) {
+                                boolean ok = deliverAudioChunkToSink(sink, c0Bytes, true, false, myEpoch, false);
+                                if (!ok) {
+                                    for (int j = 1; j < futures.size(); j++) {
+                                        if (futures.get(j) != null) futures.get(j).cancel(true);
+                                    }
+                                    return;
+                                }
+                                started = true;
+                                startIdx = 1;
+                            } else {
+                                for (int j = 1; j < futures.size(); j++) {
+                                    if (futures.get(j) != null) futures.get(j).cancel(true);
+                                }
+                                sink.onError("Cloud TTS returned empty audio");
+                                return;
+                            }
+                        }
+                    }
+
+                    for (int i = startIdx; i < chunks.size(); i++) {
                         if (isCancelled(myEpoch)) {
-                            for (int j = i; j < futures.size(); j++) futures.get(j).cancel(true);
+                            for (int j = i; j < futures.size(); j++) {
+                                if (futures.get(j) != null) futures.get(j).cancel(true);
+                            }
                             return;
                         }
                         byte[] audioBytes = futures.get(i).get();
@@ -340,7 +465,9 @@ public class CloudAiTtsEngine implements h {
                             }));
                         }
                         if (isCancelled(myEpoch)) {
-                            for (int j = i + 1; j < futures.size(); j++) futures.get(j).cancel(true);
+                            for (int j = i + 1; j < futures.size(); j++) {
+                                if (futures.get(j) != null) futures.get(j).cancel(true);
+                            }
                             return;
                         }
                         if (audioBytes != null && audioBytes.length > 0) {
@@ -354,7 +481,9 @@ public class CloudAiTtsEngine implements h {
                                 }
                             }
                             if (!ok) {
-                                for (int j = i + 1; j < futures.size(); j++) futures.get(j).cancel(true);
+                                for (int j = i + 1; j < futures.size(); j++) {
+                                    if (futures.get(j) != null) futures.get(j).cancel(true);
+                                }
                                 return;
                             }
                             started = true;
@@ -364,7 +493,9 @@ public class CloudAiTtsEngine implements h {
                         }
                     }
                 } catch (Exception e) {
-                    for (java.util.concurrent.Future<byte[]> fut : futures) fut.cancel(true);
+                    for (java.util.concurrent.Future<byte[]> fut : futures) {
+                        if (fut != null) fut.cancel(true);
+                    }
                     if (!isCancelled(myEpoch)) {
                         Throwable cause = e.getCause() != null ? e.getCause() : e;
                         sink.onError(cause.getMessage() != null ? cause.getMessage() : "Cloud TTS Error");
@@ -377,12 +508,17 @@ public class CloudAiTtsEngine implements h {
             try {
                 pool = SynthesisLimiter.acquirePool(engineKey, effConcurrency);
                 if (isCancelled(myEpoch)) return;
-                if (isPlainHttpEngine(engine) && tryStreamPlainHttpWav(speed, pitch, speakable, sink, myEpoch)) {
+                if (isPlainHttpEngine(engine) && tryStreamPlainHttpWav(speed, pitch, speakable, sink, myEpoch, true)) {
                     return;
                 }
                 if (config.providerType == CloudTtsProviderType.FISHAUDIO
                         && !isPlainHttpEngine(engine)
-                        && tryStreamFishAudioPcm(speed, speakable, sink, myEpoch)) {
+                        && tryStreamFishAudioPcm(speed, speakable, sink, myEpoch, true)) {
+                    return;
+                }
+                if (config.providerType == CloudTtsProviderType.GEMINI
+                        && !isPlainHttpEngine(engine)
+                        && tryStreamGeminiPcm(speakable, sink, myEpoch, true)) {
                     return;
                 }
                 byte[] audioBytes = synthesizeInternal(speed, pitch, speakable, myEpoch);
@@ -461,9 +597,7 @@ public class CloudAiTtsEngine implements h {
         if (sampleRate != targetRate && pcm.length >= 4) {
             pcm = resamplePcm16Mono(pcm, sampleRate, targetRate);
         }
-        if (speaker != null && speaker.sampleRate != targetRate) {
-            speaker.sampleRate = targetRate;
-        }
+
         applyEdgeFadePcm16Mono(pcm, targetRate, isFirstChunk, finishStream);
         if (isCancelled(epoch)) return false;
         if (isFirstChunk) sink.onStart(targetRate);
@@ -848,7 +982,7 @@ public class CloudAiTtsEngine implements h {
         return new PlainHttpSpec(finalUrl, readTimeoutMs, isLocalLoopbackUrl(finalUrl));
     }
 
-    private boolean tryStreamPlainHttpWav(float speed, float pitch, String text, DirectSink sink, long epoch) throws Exception {
+    private boolean tryStreamPlainHttpWav(float speed, float pitch, String text, final DirectSink sink, final long epoch, boolean fadeOutOnEnd) throws Exception {
         if (isCancelled(epoch)) return true;
         PlainHttpSpec spec = buildPlainHttpSpec(speed, text);
         String cacheKey = null;
@@ -913,7 +1047,7 @@ public class CloudAiTtsEngine implements h {
                 }
                 byte[] full = rest.toByteArray();
                 STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
-                if (deliverAudioChunkToSink(sink, full, true, true, epoch, true)) {
+                if (deliverAudioChunkToSink(sink, full, true, fadeOutOnEnd, epoch, true)) {
                     if (cacheKey != null && full.length > 0 && full.length <= 2_000_000) {
                         writeCacheAudio(context, cacheKey, full);
                     }
@@ -957,23 +1091,31 @@ public class CloudAiTtsEngine implements h {
                 }
                 byte[] full = rest.toByteArray();
                 STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
-                deliverAudioChunkToSink(sink, full, true, true, epoch, true);
+                deliverAudioChunkToSink(sink, full, true, fadeOutOnEnd, epoch, true);
                 return true;
             }
 
-            int targetRate = sink.getTargetSampleRate(sampleRate);
-            if (speaker != null && speaker.sampleRate != targetRate) speaker.sampleRate = targetRate;
+            final int targetRate = sink.getTargetSampleRate(sampleRate);
             int frameBytes = channels * (bitsPerSample / 8);
-            int fadeTailBytes = Math.max(32, ((targetRate * 4) / 1000) * 2);
 
             ByteArrayOutputStream cacheRaw = (cacheKey != null) ? new ByteArrayOutputStream() : null;
             if (cacheRaw != null) cacheRaw.write(hdr, 0, hdrRead);
 
+            final Pcm16Framer framer = new Pcm16Framer(sampleRate, targetRate);
+            final boolean[] sentAnyRef = {false};
+            final Pcm16Framer.Output framerOut = new Pcm16Framer.Output() {
+                @Override public void onFirstChunk(int rate) {
+                    sentAnyRef[0] = true;
+                    if (!isCancelled(epoch)) sink.onStart(rate);
+                }
+                @Override public void onPcm(byte[] pcm, int off, int len) {
+                    if (!isCancelled(epoch)) sink.onPcmAvailable(pcm, off, len);
+                }
+            };
+
             byte[] readBuf = new byte[8192];
             byte[] carry = new byte[8];
             int carryLen = 0;
-            byte[] tailHold = new byte[0];
-            boolean sentAny = false;
 
             byte[] initSlice = dataOffset < hdrRead ? Arrays.copyOfRange(hdr, dataOffset, hdrRead) : new byte[0];
             int pass = 0;
@@ -1012,47 +1154,16 @@ public class CloudAiTtsEngine implements h {
                     pcm = pcm16;
                 }
                 if (channels == 2 && pcm.length >= 4) pcm = stereoToMonoPcm16(pcm);
-                if (sampleRate != targetRate && pcm.length >= 4) pcm = resamplePcm16Mono(pcm, sampleRate, targetRate);
-
-                byte[] merged = new byte[tailHold.length + pcm.length];
-                if (tailHold.length > 0) System.arraycopy(tailHold, 0, merged, 0, tailHold.length);
-                System.arraycopy(pcm, 0, merged, tailHold.length, pcm.length);
-                if (merged.length > fadeTailBytes) {
-                    int emitLen = (merged.length - fadeTailBytes) & ~1;
-                    if (emitLen > 0) {
-                        byte[] emit = Arrays.copyOfRange(merged, 0, emitLen);
-                        tailHold = Arrays.copyOfRange(merged, emitLen, merged.length);
-                        if (!sentAny) {
-                            if (isAllZeroPcm16(emit)) {
-                                continue;
-                            }
-                            applyEdgeFadePcm16Mono(emit, targetRate, true, false);
-                            if (!isCancelled(epoch)) sink.onStart(targetRate);
-                            sentAny = true;
-                        }
-                        if (!isCancelled(epoch)) sink.onPcmAvailable(emit, 0, emit.length);
-                    } else {
-                        tailHold = merged;
-                    }
-                } else {
-                    tailHold = merged;
+                if (pcm.length > 0) {
+                    framer.push(pcm, 0, pcm.length, framerOut);
                 }
             }
 
-            if (!isCancelled(epoch) && tailHold.length >= 2) {
-                int evenTail = tailHold.length & ~1;
-                byte[] finalPcm = evenTail == tailHold.length ? tailHold : Arrays.copyOf(tailHold, evenTail);
-                if (!sentAny && isAllZeroPcm16(finalPcm)) {
-                    sink.onError("云端返回全静音无效音频");
-                    return true;
-                }
-                if (!sentAny) sink.onStart(targetRate);
-                applyEdgeFadePcm16Mono(finalPcm, targetRate, !sentAny, true);
-                sink.onPcmAvailable(finalPcm, 0, finalPcm.length);
-                sentAny = true;
+            if (!isCancelled(epoch)) {
+                framer.finish(framerOut, fadeOutOnEnd);
             }
             if (!isCancelled(epoch)) {
-                if (!sentAny) {
+                if (!sentAnyRef[0]) {
                     sink.onError("云端返回空音频");
                     return true;
                 }
@@ -1075,7 +1186,7 @@ public class CloudAiTtsEngine implements h {
             conn.disconnect();
         }
     }
-    private boolean tryStreamFishAudioPcm(float speed, String text, DirectSink sink, long epoch) throws Exception {
+    private boolean tryStreamFishAudioPcm(float speed, String text, final DirectSink sink, final long epoch, boolean fadeOutOnEnd) throws Exception {
         java.util.List<String> keys = config.getApiKeyList();
         if (keys.isEmpty()) return false;
         String base = cleanBaseUrl(config.effectiveBaseUrl());
@@ -1100,21 +1211,27 @@ public class CloudAiTtsEngine implements h {
         Integer stored = ACTIVE_KEY_INDEX.get(slotKey);
         int startIdx = stored != null ? Math.floorMod(stored, keys.size()) : 0;
         long deadlineMs = System.currentTimeMillis() + 22_000L;
-        int timeoutFailures = 0;
+        int ioFailures = 0;
+        final long reqStartMs = System.currentTimeMillis();
 
         for (int offset = 0; offset < keys.size(); offset++) {
-            if (isCancelled(epoch)) return true;
+            if (isCancelled(epoch)) {
+                lastMetrics.endReason = "CANCEL";
+                return true;
+            }
+            if (offset > 0) lastMetrics.keySwitched = true;
             int keyIdx = (startIdx + offset) % keys.size();
             String apiKey = keys.get(keyIdx);
             HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(10_000);
-            conn.setReadTimeout(20_000);
+            conn.setConnectTimeout(8_000);
+            conn.setReadTimeout(10_000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Authorization", "Bearer " + apiKey);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             conn.setRequestProperty("model", fishModel);
             activeConns.add(conn);
+            final boolean[] sentAnyRef = {false};
             try {
                 try (java.io.OutputStream os = conn.getOutputStream()) {
                     os.write(payload);
@@ -1133,105 +1250,86 @@ public class CloudAiTtsEngine implements h {
                         }
                     } catch (Throwable ignored) {}
                     IOException httpEx = new IOException("HTTP " + code + (TextUtils.isEmpty(errBody) ? "" : ": " + errBody));
-                    if (isQuotaOrAuthError(httpEx) && offset < keys.size() - 1) {
+                    if ((shouldRetryStreamHttpStatus(code) || isQuotaOrAuthError(httpEx)) && offset < keys.size() - 1) {
                         continue;
+                    }
+                    if (code == 400 || code == 404 || code == 405 || code == 501) {
+                        return false;
                     }
                     throw httpEx;
                 }
-                ACTIVE_KEY_INDEX.put(slotKey, keyIdx);
                 long t0 = System.currentTimeMillis();
-                int targetRate = Math.max(8000, sink.getTargetSampleRate(fishSampleRate));
-                if (speaker != null && speaker.sampleRate != targetRate) speaker.sampleRate = targetRate;
-                int fadeTailBytes = Math.max(32, ((targetRate * 4) / 1000) * 2);
-
+                final int targetRate = Math.max(8000, sink.getTargetSampleRate(fishSampleRate));
+                final Pcm16Framer framer = new Pcm16Framer(fishSampleRate, targetRate);
+                final Pcm16Framer.Output framerOut = new Pcm16Framer.Output() {
+                    @Override public void onFirstChunk(int rate) {
+                        sentAnyRef[0] = true;
+                        lastMetrics.firstPcmMs = System.currentTimeMillis() - reqStartMs;
+                        if (!isCancelled(epoch)) sink.onStart(rate);
+                    }
+                    @Override public void onPcm(byte[] pcm, int off, int len) {
+                        if (!isCancelled(epoch)) {
+                            lastMetrics.pcmBytes += len;
+                            sink.onPcmAvailable(pcm, off, len);
+                        }
+                    }
+                };
                 byte[] readBuf = new byte[8192];
-                byte[] carry = new byte[2];
-                int carryLen = 0;
-                byte[] tailHold = new byte[0];
-                boolean sentAny = false;
                 try (java.io.InputStream is = conn.getInputStream()) {
                     int n;
                     while ((n = is.read(readBuf)) >= 0) {
-                        if (isCancelled(epoch)) return true;
-                        if (n == 0) continue;
-                        byte[] combined = new byte[carryLen + n];
-                        if (carryLen > 0) System.arraycopy(carry, 0, combined, 0, carryLen);
-                        System.arraycopy(readBuf, 0, combined, carryLen, n);
-                        int usable = combined.length & ~1;
-                        carryLen = combined.length - usable;
-                        if (carryLen > 0) carry[0] = combined[usable];
-                        if (usable <= 0) continue;
-
-                        byte[] pcm = Arrays.copyOf(combined, usable);
-                        if (fishSampleRate != targetRate && pcm.length >= 4) {
-                            pcm = resamplePcm16Mono(pcm, fishSampleRate, targetRate);
+                        if (isCancelled(epoch)) {
+                            lastMetrics.totalMs = System.currentTimeMillis() - reqStartMs;
+                            lastMetrics.failPhase = sentAnyRef[0] ? "AFTER_FIRST_PCM" : "BEFORE_FIRST_PCM";
+                            lastMetrics.endReason = "CANCEL";
+                            return true;
                         }
-                        byte[] merged = new byte[tailHold.length + pcm.length];
-                        if (tailHold.length > 0) System.arraycopy(tailHold, 0, merged, 0, tailHold.length);
-                        System.arraycopy(pcm, 0, merged, tailHold.length, pcm.length);
-                        if (merged.length > fadeTailBytes) {
-                            int emitLen = (merged.length - fadeTailBytes) & ~1;
-                            if (emitLen > 0) {
-                                byte[] emit = Arrays.copyOfRange(merged, 0, emitLen);
-                                tailHold = Arrays.copyOfRange(merged, emitLen, merged.length);
-                                if (!sentAny) {
-                                    if (isAllZeroPcm16(emit)) continue;
-                                    applyEdgeFadePcm16Mono(emit, targetRate, true, false);
-                                    if (!isCancelled(epoch)) sink.onStart(targetRate);
-                                    sentAny = true;
-                                }
-                                if (!isCancelled(epoch)) sink.onPcmAvailable(emit, 0, emit.length);
-                            } else {
-                                tailHold = merged;
-                            }
-                        } else {
-                            tailHold = merged;
-                        }
+                        if (n > 0) framer.push(readBuf, 0, n, framerOut);
                     }
-                }
-                if (!isCancelled(epoch) && tailHold.length >= 2) {
-                    int evenTail = tailHold.length & ~1;
-                    byte[] finalPcm = evenTail == tailHold.length ? tailHold : Arrays.copyOf(tailHold, evenTail);
-                    if (!sentAny && isAllZeroPcm16(finalPcm)) {
-                        sink.onError("云端返回全静音无效音频");
-                        return true;
-                    }
-                    if (!sentAny) sink.onStart(targetRate);
-                    applyEdgeFadePcm16Mono(finalPcm, targetRate, !sentAny, true);
-                    sink.onPcmAvailable(finalPcm, 0, finalPcm.length);
-                    sentAny = true;
                 }
                 if (!isCancelled(epoch)) {
-                    if (!sentAny) {
-                        sink.onError("云端返回空音频");
-                        return true;
-                    }
-                    sink.onDone();
+                    framer.finish(framerOut, fadeOutOnEnd);
                 }
+                lastMetrics.totalMs = System.currentTimeMillis() - reqStartMs;
+                if (isCancelled(epoch)) {
+                    lastMetrics.endReason = "CANCEL";
+                    lastMetrics.failPhase = sentAnyRef[0] ? "AFTER_FIRST_PCM" : "BEFORE_FIRST_PCM";
+                    return true;
+                }
+                if (!sentAnyRef[0]) {
+                    lastMetrics.failPhase = "BEFORE_FIRST_PCM";
+                    lastMetrics.endReason = "ERROR";
+                    sink.onError("云端返回空音频");
+                    return true;
+                }
+                ACTIVE_KEY_INDEX.put(slotKey, keyIdx);
+                lastMetrics.failPhase = "NONE";
+                lastMetrics.endReason = "OK";
+                sink.onDone();
                 STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
                 return true;
             } catch (java.net.SocketTimeoutException tex) {
-                timeoutFailures++;
-                if (timeoutFailures >= 2 || System.currentTimeMillis() >= deadlineMs || offset == keys.size() - 1) {
+                ioFailures++;
+                if (!shouldRetryStreamTimeout(sentAnyRef[0], isCancelled(epoch), ioFailures,
+                        System.currentTimeMillis(), deadlineMs, offset, keys.size())) {
+                    lastMetrics.totalMs = System.currentTimeMillis() - reqStartMs;
+                    lastMetrics.failPhase = sentAnyRef[0] ? "AFTER_FIRST_PCM" : "BEFORE_FIRST_PCM";
+                    lastMetrics.endReason = isCancelled(epoch) ? "CANCEL" : "TIMEOUT";
                     throw tex;
+                }
+            } catch (IOException ioe) {
+                ioFailures++;
+                if (!shouldRetryStreamIoError(sentAnyRef[0], isCancelled(epoch), ioFailures,
+                        System.currentTimeMillis(), deadlineMs, offset, keys.size())) {
+                    lastMetrics.totalMs = System.currentTimeMillis() - reqStartMs;
+                    lastMetrics.failPhase = sentAnyRef[0] ? "AFTER_FIRST_PCM" : "BEFORE_FIRST_PCM";
+                    lastMetrics.endReason = isCancelled(epoch) ? "CANCEL" : "DISCONNECT";
+                    throw ioe;
                 }
             } finally {
                 activeConns.remove(conn);
                 conn.disconnect();
             }
-        }
-        return false;
-    }
-
-    private static boolean isTimeoutException(Throwable t) {
-        while (t != null) {
-            if (t instanceof java.net.SocketTimeoutException) return true;
-            String m = t.getMessage();
-            if (m != null) {
-                String low = m.toLowerCase(Locale.US);
-                if (low.contains("timeout") || low.contains("timed out")) return true;
-            }
-            t = t.getCause();
         }
         return false;
     }
@@ -1275,7 +1373,7 @@ public class CloudAiTtsEngine implements h {
                     }
                     continue;
                 }
-                if (!isQuotaOrAuthError(ex) || offset == keys.size() - 1) {
+                if ((!isQuotaOrAuthError(ex) && !isTransientGatewayOrNetError(ex)) || offset == keys.size() - 1) {
                     throw ex;
                 }
             }
@@ -1316,12 +1414,40 @@ public class CloudAiTtsEngine implements h {
         }
     }
 
+    public static String normalizeEndpointForCache(String url) {
+        if (url == null) return "";
+        String u = url.trim();
+        while (u.endsWith("/")) {
+            u = u.substring(0, u.length() - 1);
+        }
+        return u;
+    }
+
+    public static String buildAudioIdentity(Engine eng, Speaker spk, CloudTtsConfig cfg) {
+        String engName = (eng != null && eng.name != null) ? eng.name.trim() : "";
+        String spkParam = (spk != null && spk.param != null) ? spk.param.trim() : "";
+        if (cfg != null) {
+            String prov = cfg.providerType != null ? cfg.providerType.name() : "";
+            String endpoint = normalizeEndpointForCache(cfg.effectiveBaseUrl());
+            if ((endpoint == null || endpoint.isEmpty()) && eng != null && eng.url != null) {
+                endpoint = normalizeEndpointForCache(eng.url);
+            }
+            String mod = cfg.model != null ? cfg.model.trim() : "";
+            String vox = cfg.voice != null ? cfg.voice.trim() : "";
+            String sty = cfg.style != null ? cfg.style.trim() : "";
+            String inst = cfg.instructions != null ? cfg.instructions.trim() : "";
+            String ref = cfg.referenceAudioBase64 != null ? cfg.referenceAudioBase64.trim() : "";
+            return engName + "|" + prov + "|" + endpoint + "|" + mod + "|" + vox + "|" + spkParam
+                    + "|" + sty + "|" + inst + "|" + ref;
+        }
+        String engUrl = (eng != null && eng.url != null) ? normalizeEndpointForCache(eng.url) : "";
+        return engName + "|" + engUrl + "|" + spkParam;
+    }
+
     private String buildCacheKey(float speed, float pitch, String text) {
         try {
-            String httpUrlKey = isPlainHttpEngine(engine) && engine != null && engine.url != null ? engine.url : "";
-            String raw = "v51|" + config.providerType.engineType + "|" + httpUrlKey + "|" + config.model + "|"
-                    + config.voice + "|" + config.style + "|" + config.instructions + "|"
-                    + config.referenceAudioBase64 + "|" + Math.round(normalizeHttpSpeed(speed) * 100) + "|"
+            String identity = buildAudioIdentity(engine, speaker, config);
+            String raw = "v72|" + identity + "|" + Math.round(normalizeHttpSpeed(speed) * 100) + "|"
                     + Math.round(normalizePitchRatio(pitch) * 100) + "|" + text;
             return sha256Hex(raw.getBytes(StandardCharsets.UTF_8));
         } catch (Throwable t) {
@@ -1539,21 +1665,25 @@ public class CloudAiTtsEngine implements h {
         }
     }
 
-    private byte[] callGeminiOnce(String text, boolean simplePrompt) throws Exception {
-        String base = cleanBaseUrl(config.effectiveBaseUrl()).replaceFirst("/openai$", "");
-        String model = config.model.startsWith("models/") ? config.model.substring(7) : config.model;
-        String url = base + "/models/" + model + ":generateContent";
-        String voice = resolveVoice(CloudTtsProviderType.GEMINI);
-
-        StringBuilder prompt = new StringBuilder();
-        if (simplePrompt) {
-            prompt.append("Read aloud naturally: ").append(text);
-        } else {
-            prompt.append("Synthesize the following transcript as speech.\n");
-            if (!TextUtils.isEmpty(config.instructions)) {
-                prompt.append("### DIRECTOR'S NOTES\n").append(config.instructions.trim()).append("\n");
+    private JSONObject buildGeminiRequestBody(String text, boolean simplePrompt, String model, String voice) throws Exception {
+        JSONObject part = new JSONObject();
+        if (model.contains("3.8")) {
+            part.put("text", text);
+            if (!simplePrompt && !TextUtils.isEmpty(config.instructions)) {
+                part.put("speech_metadata", new JSONObject().put("style", config.instructions.trim()));
             }
-            prompt.append("### TRANSCRIPT\n").append(text);
+        } else {
+            StringBuilder prompt = new StringBuilder();
+            if (simplePrompt) {
+                prompt.append("Read aloud naturally: ").append(text);
+            } else {
+                prompt.append("Synthesize the following transcript as speech.\n");
+                if (!TextUtils.isEmpty(config.instructions)) {
+                    prompt.append("### DIRECTOR'S NOTES\n").append(config.instructions.trim()).append("\n");
+                }
+                prompt.append("### TRANSCRIPT\n").append(text);
+            }
+            part.put("text", prompt.toString());
         }
 
         JSONObject voiceConfig = new JSONObject()
@@ -1562,10 +1692,249 @@ public class CloudAiTtsEngine implements h {
                 .put("responseModalities", new JSONArray().put("AUDIO"))
                 .put("speechConfig", new JSONObject().put("voiceConfig", voiceConfig));
 
-        JSONObject body = new JSONObject()
+        return new JSONObject()
                 .put("contents", new JSONArray().put(
-                        new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", prompt.toString())))))
+                        new JSONObject().put("parts", new JSONArray().put(part))))
                 .put("generationConfig", genConfig);
+    }
+
+    private static int parseGeminiSampleRate(String mimeType) {
+        if (TextUtils.isEmpty(mimeType)) return 24000;
+        int rateIdx = mimeType.toLowerCase(Locale.US).indexOf("rate=");
+        if (rateIdx >= 0) {
+            try {
+                String tail = mimeType.substring(rateIdx + 5).split("[;\\s]")[0];
+                int parsed = Integer.parseInt(tail);
+                if (parsed >= 8000 && parsed <= 96000) return parsed;
+            } catch (Throwable ignored) {}
+        }
+        return 24000;
+    }
+
+    private static int findWavDataOffset(byte[] buf) {
+        if (buf == null || buf.length < 44) return 0;
+        if (buf[0] != 'R' || buf[1] != 'I' || buf[2] != 'F' || buf[3] != 'F') return 0;
+        int pos = 12;
+        while (pos + 8 <= buf.length) {
+            if (buf[pos] == 'd' && buf[pos + 1] == 'a' && buf[pos + 2] == 't' && buf[pos + 3] == 'a') {
+                return Math.min(buf.length, pos + 8);
+            }
+            int chunkSize = (buf[pos + 4] & 0xFF)
+                    | ((buf[pos + 5] & 0xFF) << 8)
+                    | ((buf[pos + 6] & 0xFF) << 16)
+                    | ((buf[pos + 7] & 0xFF) << 24);
+            if (chunkSize < 0) break;
+            pos += 8 + chunkSize + (chunkSize & 1);
+        }
+        return 44;
+    }
+
+    private static final class GeminiSseState {
+        Pcm16Framer framer;
+        boolean headerChecked = false;
+        boolean unsupportedCodec = false;
+        String finishReason = "";
+    }
+
+    private void processGeminiSseEvent(String jsonText, DirectSink sink, GeminiSseState st,
+                                       Pcm16Framer.Output framerOut) throws Exception {
+        if (TextUtils.isEmpty(jsonText) || "[DONE]".equals(jsonText)) return;
+        JSONObject chunk = new JSONObject(jsonText);
+        JSONArray cands = chunk.optJSONArray("candidates");
+        if (cands == null || cands.length() == 0) return;
+        JSONObject cand = cands.getJSONObject(0);
+        String fr = cand.optString("finishReason", "");
+        if (!TextUtils.isEmpty(fr)) st.finishReason = fr;
+        JSONObject content = cand.optJSONObject("content");
+        JSONArray parts = content != null ? content.optJSONArray("parts") : null;
+        if (parts == null) return;
+        for (int i = 0; i < parts.length(); i++) {
+            JSONObject pObj = parts.optJSONObject(i);
+            JSONObject inline = pObj != null ? pObj.optJSONObject("inlineData") : null;
+            if (inline == null) continue;
+            String b64 = inline.optString("data", "");
+            if (TextUtils.isEmpty(b64)) continue;
+            String mime = inline.optString("mimeType", "audio/pcm").toLowerCase(Locale.US);
+            if ((mime.contains("mpeg") || mime.contains("mp3")) && (st.framer == null || !st.framer.hasSentAny())) {
+                st.unsupportedCodec = true;
+                return;
+            }
+            byte[] raw = Base64.decode(b64, Base64.DEFAULT);
+            if (!st.headerChecked) {
+                st.headerChecked = true;
+                int srcRate = parseGeminiSampleRate(mime);
+                int wavSkip = findWavDataOffset(raw);
+                if (wavSkip > 0 && wavSkip < raw.length) {
+                    raw = Arrays.copyOfRange(raw, wavSkip, raw.length);
+                }
+                int targetRate = Math.max(8000, sink.getTargetSampleRate(srcRate));
+                st.framer = new Pcm16Framer(srcRate, targetRate);
+            }
+            if (raw.length > 0 && st.framer != null) {
+                st.framer.push(raw, 0, raw.length, framerOut);
+            }
+        }
+    }
+
+    private boolean tryStreamGeminiPcm(String text, final DirectSink sink, final long epoch, boolean fadeOutOnEnd) throws Exception {
+        java.util.List<String> keys = config.getApiKeyList();
+        if (keys.isEmpty()) return false;
+        String base = cleanBaseUrl(config.effectiveBaseUrl()).replaceFirst("/openai$", "");
+        String rawModel = !TextUtils.isEmpty(config.model) ? config.model.trim() : CloudTtsProviderType.GEMINI.defaultModel;
+        String model = rawModel.startsWith("models/") ? rawModel.substring(7) : rawModel;
+        String url = base + "/models/" + model + ":streamGenerateContent?alt=sse";
+        String voice = resolveVoice(CloudTtsProviderType.GEMINI);
+        byte[] payload = buildGeminiRequestBody(text, false, model, voice).toString().getBytes(StandardCharsets.UTF_8);
+
+        String slotKey = (engine != null && !TextUtils.isEmpty(engine.code)) ? engine.code : config.providerType.engineType;
+        Integer stored = ACTIVE_KEY_INDEX.get(slotKey);
+        int startIdx = stored != null ? Math.floorMod(stored, keys.size()) : 0;
+        long deadlineMs = System.currentTimeMillis() + 22_000L;
+        int ioFailures = 0;
+        final long reqStartMs = System.currentTimeMillis();
+
+        for (int offset = 0; offset < keys.size(); offset++) {
+            if (isCancelled(epoch)) {
+                lastMetrics.endReason = "CANCEL";
+                return true;
+            }
+            if (offset > 0) lastMetrics.keySwitched = true;
+            int keyIdx = (startIdx + offset) % keys.size();
+            String apiKey = keys.get(keyIdx);
+            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(8_000);
+            conn.setReadTimeout(12_000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("x-goog-api-key", apiKey);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("Accept", "text/event-stream");
+            activeConns.add(conn);
+            final boolean[] sentAnyRef = {false};
+            try {
+                try (java.io.OutputStream os = conn.getOutputStream()) {
+                    os.write(payload);
+                    os.flush();
+                }
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    String errBody = "";
+                    try (java.io.InputStream es = conn.getErrorStream()) {
+                        if (es != null) {
+                            ByteArrayOutputStream ebos = new ByteArrayOutputStream();
+                            byte[] eb = new byte[1024];
+                            int en;
+                            while ((en = es.read(eb)) > 0 && ebos.size() < 4096) ebos.write(eb, 0, en);
+                            errBody = new String(ebos.toByteArray(), StandardCharsets.UTF_8);
+                        }
+                    } catch (Throwable ignored) {}
+                    IOException httpEx = new IOException("HTTP " + code + (TextUtils.isEmpty(errBody) ? "" : ": " + errBody));
+                    if ((shouldRetryStreamHttpStatus(code) || isQuotaOrAuthError(httpEx)) && offset < keys.size() - 1) {
+                        continue;
+                    }
+                    if (code == 404 || code == 405 || code == 501) {
+                        return false;
+                    }
+                    throw httpEx;
+                }
+                long t0 = System.currentTimeMillis();
+                final Pcm16Framer.Output framerOut = new Pcm16Framer.Output() {
+                    @Override public void onFirstChunk(int rate) {
+                        sentAnyRef[0] = true;
+                        lastMetrics.firstPcmMs = System.currentTimeMillis() - reqStartMs;
+                        if (!isCancelled(epoch)) sink.onStart(rate);
+                    }
+                    @Override public void onPcm(byte[] pcm, int off, int len) {
+                        if (!isCancelled(epoch)) {
+                            lastMetrics.pcmBytes += len;
+                            sink.onPcmAvailable(pcm, off, len);
+                        }
+                    }
+                };
+                final GeminiSseState st = new GeminiSseState();
+
+                try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    StringBuilder eventData = new StringBuilder();
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        if (isCancelled(epoch)) {
+                            lastMetrics.totalMs = System.currentTimeMillis() - reqStartMs;
+                            lastMetrics.failPhase = sentAnyRef[0] ? "AFTER_FIRST_PCM" : "BEFORE_FIRST_PCM";
+                            lastMetrics.endReason = "CANCEL";
+                            return true;
+                        }
+                        if (line.isEmpty()) {
+                            if (eventData.length() > 0) {
+                                processGeminiSseEvent(eventData.toString().trim(), sink, st, framerOut);
+                                eventData.setLength(0);
+                                if (st.unsupportedCodec) return false;
+                            }
+                            continue;
+                        }
+                        if (line.startsWith("data:")) {
+                            if (eventData.length() > 0) eventData.append('\n');
+                            eventData.append(line.substring(5).trim());
+                        }
+                    }
+                    if (eventData.length() > 0 && !isCancelled(epoch)) {
+                        processGeminiSseEvent(eventData.toString().trim(), sink, st, framerOut);
+                        if (st.unsupportedCodec) return false;
+                    }
+                }
+
+                if (!isCancelled(epoch) && st.framer != null) {
+                    st.framer.finish(framerOut, fadeOutOnEnd);
+                }
+                if (isCancelled(epoch)) {
+                    lastMetrics.totalMs = System.currentTimeMillis() - reqStartMs;
+                    lastMetrics.failPhase = sentAnyRef[0] ? "AFTER_FIRST_PCM" : "BEFORE_FIRST_PCM";
+                    lastMetrics.endReason = "CANCEL";
+                    return true;
+                }
+                if (!sentAnyRef[0]) {
+                    return false;
+                }
+                ACTIVE_KEY_INDEX.put(slotKey, keyIdx);
+                lastMetrics.totalMs = System.currentTimeMillis() - reqStartMs;
+                lastMetrics.failPhase = "NONE";
+                lastMetrics.endReason = "OK";
+                sink.onDone();
+                STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
+                return true;
+            } catch (java.net.SocketTimeoutException tex) {
+                ioFailures++;
+                if (!shouldRetryStreamTimeout(sentAnyRef[0], isCancelled(epoch), ioFailures,
+                        System.currentTimeMillis(), deadlineMs, offset, keys.size())) {
+                    lastMetrics.totalMs = System.currentTimeMillis() - reqStartMs;
+                    lastMetrics.failPhase = sentAnyRef[0] ? "AFTER_FIRST_PCM" : "BEFORE_FIRST_PCM";
+                    lastMetrics.endReason = isCancelled(epoch) ? "CANCEL" : "TIMEOUT";
+                    throw tex;
+                }
+            } catch (IOException ioe) {
+                ioFailures++;
+                if (!shouldRetryStreamIoError(sentAnyRef[0], isCancelled(epoch), ioFailures,
+                        System.currentTimeMillis(), deadlineMs, offset, keys.size())) {
+                    lastMetrics.totalMs = System.currentTimeMillis() - reqStartMs;
+                    lastMetrics.failPhase = sentAnyRef[0] ? "AFTER_FIRST_PCM" : "BEFORE_FIRST_PCM";
+                    lastMetrics.endReason = isCancelled(epoch) ? "CANCEL" : "DISCONNECT";
+                    throw ioe;
+                }
+            } finally {
+                activeConns.remove(conn);
+                conn.disconnect();
+            }
+        }
+        return false;
+    }
+
+    private byte[] callGeminiOnce(String text, boolean simplePrompt) throws Exception {
+        String base = cleanBaseUrl(config.effectiveBaseUrl()).replaceFirst("/openai$", "");
+        String rawModel = !TextUtils.isEmpty(config.model) ? config.model.trim() : CloudTtsProviderType.GEMINI.defaultModel;
+        String model = rawModel.startsWith("models/") ? rawModel.substring(7) : rawModel;
+        String url = base + "/models/" + model + ":generateContent";
+        String voice = resolveVoice(CloudTtsProviderType.GEMINI);
+        JSONObject body = buildGeminiRequestBody(text, simplePrompt, model, voice);
 
         Map<String, String> headers = new HashMap<>();
         headers.put("x-goog-api-key", activeApiKey());
@@ -2361,41 +2730,11 @@ public class CloudAiTtsEngine implements h {
     }
 
     static boolean isAllZeroPcm16(byte[] pcm) {
-        if (pcm == null || pcm.length < 2) return true;
-        int samples = pcm.length / 2;
-        double sumSq = 0.0;
-        int loudCount = 0;
-        for (int i = 0; i + 1 < pcm.length; i += 2) {
-            int s = (short) ((pcm[i] & 0xFF) | ((pcm[i + 1] & 0xFF) << 8));
-            int abs = s < 0 ? -s : s;
-            sumSq += (double) s * (double) s;
-            if (abs > 96) {
-                loudCount++;
-            }
-        }
-        double rms = Math.sqrt(sumSq / samples);
-        // Normal speech RMS is 1000-6000+; < 48 (-57 dBFS) or < 0.5% samples above 96 is digital silence
-        return rms < 48.0 || loudCount * 200 < samples;
+        return Pcm16Framer.isAllZeroPcm16(pcm);
     }
 
     static void applyEdgeFadePcm16Mono(byte[] pcm, int sampleRate, boolean fadeIn, boolean fadeOut) {
-        if ((!fadeIn && !fadeOut) || pcm == null || pcm.length < 64) return;
-        int totalSamples = pcm.length / 2;
-        int fadeSamples = Math.min(totalSamples / 4, Math.max(16, (sampleRate * 4) / 1000));
-        if (fadeSamples <= 1) return;
-        ByteBuffer bb = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
-        for (int i = 0; i < fadeSamples; i++) {
-            float gain = (float) i / (float) fadeSamples;
-            if (fadeIn) {
-                int sIn = bb.getShort(i * 2);
-                bb.putShort(i * 2, (short) Math.round(sIn * gain));
-            }
-            if (fadeOut) {
-                int tailIdx = totalSamples - 1 - i;
-                int sOut = bb.getShort(tailIdx * 2);
-                bb.putShort(tailIdx * 2, (short) Math.round(sOut * gain));
-            }
-        }
+        Pcm16Framer.applyEdgeFadePcm16Mono(pcm, sampleRate, fadeIn, fadeOut);
     }
 
     private static byte[] stereoToMonoPcm16(byte[] stereo) {

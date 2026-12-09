@@ -127,7 +127,23 @@ public class CloudTtsConfig {
             } catch (Throwable ignored) {
             }
         }
+        if (cfg.providerType == CloudTtsProviderType.GEMINI) {
+            cfg.model = migrateRetiredGeminiModel(cfg.model);
+        }
         return cfg;
+    }
+
+    public static String migrateRetiredGeminiModel(String model) {
+        if (model == null) return "gemini-3.8-flash-tts";
+        String m = model.trim();
+        if (m.startsWith("models/")) m = m.substring(7);
+        if (m.isEmpty()
+                || "gemini-2.5-flash-preview-tts".equalsIgnoreCase(m)
+                || "gemini-2.5-pro-preview-tts".equalsIgnoreCase(m)
+                || "gemini-3.1-flash-tts-preview".equalsIgnoreCase(m)) {
+            return "gemini-3.8-flash-tts";
+        }
+        return model.trim();
     }
 
     public String toParamJson() {

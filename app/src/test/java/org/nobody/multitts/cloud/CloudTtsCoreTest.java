@@ -208,4 +208,193 @@ public class CloudTtsCoreTest {
         assertEquals("悲伤", sad.label);
         assertTrue(sad.speedDelta < 0);
     }
+
+    @Test
+    public void testStreamingTimeoutRetryPolicy() {
+        long now = 10_000L;
+        long deadline = 30_000L;
+        // 首块 PCM 输出前超时且有备用 Key：允许切换 Key 重试
+        assertTrue(CloudAiTtsEngine.shouldRetryStreamTimeout(false, false, 1, now, deadline, 0, 3));
+        // 首块 PCM 输出后超时：严禁整段重试，防止重复播放句首
+        assertFalse(CloudAiTtsEngine.shouldRetryStreamTimeout(true, false, 1, now, deadline, 0, 3));
+        // 用户主动取消：严禁重试
+        assertFalse(CloudAiTtsEngine.shouldRetryStreamTimeout(false, true, 1, now, deadline, 0, 3));
+        // 超过最多 2 次超时或超过总截止时间：停止重试
+        assertFalse(CloudAiTtsEngine.shouldRetryStreamTimeout(false, false, 2, now, deadline, 0, 3));
+        assertFalse(CloudAiTtsEngine.shouldRetryStreamTimeout(false, false, 1, deadline + 1, deadline, 0, 3));
+        // 最后一个 Key：不再重试
+        assertFalse(CloudAiTtsEngine.shouldRetryStreamTimeout(false, false, 1, now, deadline, 2, 3));
+    }
+
+    @Test
+    public void testEndpointChangeProducesDistinctCacheFingerprint() {
+        Engine eng = new Engine("fish_1", "FishAudio");
+        org.nobody.multitts.tts.speaker.Speaker spk = new org.nobody.multitts.tts.speaker.Speaker();
+        spk.param = "voice_abc";
+
+        CloudTtsConfig cfgA = new CloudTtsConfig();
+        cfgA.providerType = CloudTtsProviderType.FISHAUDIO;
+        cfgA.baseUrl = "https://api.fish.audio/v1";
+        cfgA.model = "s3-pro-free";
+        cfgA.voice = "voice_abc";
+
+        CloudTtsConfig cfgASlash = new CloudTtsConfig();
+        cfgASlash.providerType = CloudTtsProviderType.FISHAUDIO;
+        cfgASlash.baseUrl = "https://api.fish.audio/v1/";
+        cfgASlash.model = "s3-pro-free";
+        cfgASlash.voice = "voice_abc";
+
+        CloudTtsConfig cfgB = new CloudTtsConfig();
+        cfgB.providerType = CloudTtsProviderType.FISHAUDIO;
+        cfgB.baseUrl = "https://custom-mirror.example.com/v1";
+        cfgB.model = "s3-pro-free";
+        cfgB.voice = "voice_abc";
+
+        String fpA = DirectTtsPipeline.buildEngineFingerprint(eng, spk, cfgA);
+        String fpASlash = DirectTtsPipeline.buildEngineFingerprint(eng, spk, cfgASlash);
+        String fpB = DirectTtsPipeline.buildEngineFingerprint(eng, spk, cfgB);
+
+        assertEquals(fpA, fpASlash);
+        assertNotEquals(fpA, fpB);
+        assertTrue(fpB.contains("custom-mirror.example.com"));
+    }
+
+    @Test
+    public void testTtsDiagnosticsDetailedMetricsFormatting() {
+        TtsDiagnostics.clear();
+        TtsDiagnostics.recordDetailed(
+                "多角色分段",
+                "一段测试失败文本",
+                "旁白 → 叶凡",
+                "Fish Audio",
+                4320L,
+                false,
+                "Read timed out",
+                380L,
+                16384L,
+                true,
+                410L,
+                "AFTER_FIRST_PCM",
+                "TIMEOUT"
+        );
+        String report = TtsDiagnostics.buildReport();
+        assertTrue(report.contains("首块PCM 380ms"));
+        assertTrue(report.contains("输出 16384B"));
+        assertTrue(report.contains("预取等待 410ms"));
+        assertTrue(report.contains("切换Key:是"));
+        assertTrue(report.contains("失败阶段:首块PCM后"));
+        assertTrue(report.contains("结束:TIMEOUT"));
+    }
+
+    @Test
+    public void testLocalServerSocketOddByteChunkedPcmStream() throws Exception {
+        final byte[] expected = new byte[1024];
+        for (int i = 0; i < expected.length; i += 2) {
+            short val = (short) (2000 + (i % 1000));
+            expected[i] = (byte) (val & 0xFF);
+            expected[i + 1] = (byte) ((val >> 8) & 0xFF);
+        }
+        try (java.net.ServerSocket server = new java.net.ServerSocket(0)) {
+            int port = server.getLocalPort();
+            Thread t = new Thread(() -> {
+                try (java.net.Socket client = server.accept();
+                     java.io.OutputStream out = client.getOutputStream()) {
+                    String hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: "
+                            + expected.length + "\r\nConnection: close\r\n\r\n";
+                    out.write(hdr.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                    int[] splits = {17, 101, 255, 651};
+                    int pos = 0;
+                    for (int len : splits) {
+                        out.write(expected, pos, len);
+                        out.flush();
+                        pos += len;
+                        Thread.sleep(10);
+                    }
+                } catch (Throwable ignored) {}
+            });
+            t.start();
+
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
+                    new java.net.URL("http://127.0.0.1:" + port + "/tts").openConnection();
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(3000);
+            assertEquals(200, conn.getResponseCode());
+
+            final Pcm16Framer framer = new Pcm16Framer(24000, 24000);
+            final java.io.ByteArrayOutputStream assembled = new java.io.ByteArrayOutputStream();
+            final int[] startCount = {0};
+            final Pcm16Framer.Output out = new Pcm16Framer.Output() {
+                @Override public void onFirstChunk(int rate) {
+                    startCount[0]++;
+                }
+                @Override public void onPcm(byte[] pcm, int off, int len) {
+                    assertEquals(0, len & 1);
+                    assembled.write(pcm, off, len);
+                }
+            };
+            byte[] readBuf = new byte[64];
+            try (java.io.InputStream is = conn.getInputStream()) {
+                int n;
+                while ((n = is.read(readBuf)) >= 0) {
+                    if (n > 0) framer.push(readBuf, 0, n, out);
+                }
+            }
+            assertTrue(framer.finish(out));
+            conn.disconnect();
+            t.join(2000);
+            assertEquals(1, startCount[0]);
+            byte[] actual = assembled.toByteArray();
+            assertEquals(expected.length, actual.length);
+            // 24kHz 4ms fade window = 96 samples = 192 bytes at start and end; interior bytes must match 1:1
+            int fadeBytes = 192;
+            for (int i = fadeBytes; i < expected.length - fadeBytes; i++) {
+                assertEquals("Interior PCM byte mismatch at " + i, expected[i], actual[i]);
+            }
+        }
+    }
+
+    @Test
+    public void testAudioIdentityIncludesInstructionsStyleAndReference() {
+        Engine eng = new Engine("fish_1", "FishAudio");
+        org.nobody.multitts.tts.speaker.Speaker spk = new org.nobody.multitts.tts.speaker.Speaker();
+        spk.param = "voice_abc";
+
+        CloudTtsConfig cfg1 = new CloudTtsConfig();
+        cfg1.providerType = CloudTtsProviderType.FISHAUDIO;
+        cfg1.baseUrl = "https://api.fish.audio/v1";
+        cfg1.model = "s3-pro-free";
+        cfg1.voice = "voice_abc";
+        cfg1.instructions = "calm";
+
+        CloudTtsConfig cfg2 = new CloudTtsConfig();
+        cfg2.providerType = CloudTtsProviderType.FISHAUDIO;
+        cfg2.baseUrl = "https://api.fish.audio/v1";
+        cfg2.model = "s3-pro-free";
+        cfg2.voice = "voice_abc";
+        cfg2.instructions = "excited";
+
+        assertNotEquals(
+                CloudAiTtsEngine.buildAudioIdentity(eng, spk, cfg1),
+                CloudAiTtsEngine.buildAudioIdentity(eng, spk, cfg2)
+        );
+    }
+
+    @Test
+    public void testSoftWhisperNotDroppedBySilenceDetector() {
+        byte[] whisper = new byte[2048];
+        // ~1% samples at amplitude 160 -> low RMS (<48) but clearly audible whisper peaks
+        for (int i = 0; i < whisper.length; i += 200) {
+            whisper[i] = (byte) 160;
+            whisper[i + 1] = 0;
+        }
+        assertFalse(Pcm16Framer.isAllZeroPcm16(whisper));
+    }
+
+    @Test
+    public void testRetiredGeminiModelAutoMigration() {
+        assertEquals("gemini-3.8-flash-tts", CloudTtsConfig.migrateRetiredGeminiModel("gemini-2.5-flash-preview-tts"));
+        assertEquals("gemini-3.8-flash-tts", CloudTtsConfig.migrateRetiredGeminiModel("gemini-2.5-pro-preview-tts"));
+        assertEquals("gemini-3.8-flash-tts", CloudTtsConfig.migrateRetiredGeminiModel("gemini-3.1-flash-tts-preview"));
+        assertEquals("gemini-3.8-flash-lite-tts", CloudTtsConfig.migrateRetiredGeminiModel("gemini-3.8-flash-lite-tts"));
+    }
 }

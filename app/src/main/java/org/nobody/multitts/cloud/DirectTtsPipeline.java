@@ -290,25 +290,24 @@ public final class DirectTtsPipeline {
             boolean shortEnough = plan.text != null && plan.text.length() <= 600;
             this.allowPrefetch = enableCache && !isBlankSpeak && shortEnough;
             if (enableCache && shortEnough && (useCloud || useEdgeV2 || isOnlineJsEngine(plan.engine)) && !isBlankSpeak) {
-                String baseSpk = plan.speaker != null && !TextUtils.isEmpty(plan.speaker.id) ? plan.speaker.id : spkDisplayName;
-                String engName = (plan.engine != null && !TextUtils.isEmpty(plan.engine.name)) ? plan.engine.name : "";
-                String spkParam = (plan.speaker != null && !TextUtils.isEmpty(plan.speaker.param)) ? plan.speaker.param : "";
-                String engIdentity = engName + "|" + spkParam;
-                if (useCloud && plan.engine != null) {
-                    CloudTtsConfig cfg = CloudTtsConfig.fromEngine(plan.engine);
-                    if (cfg != null) {
-                        String prov = cfg.providerType != null ? cfg.providerType.name() : "";
-                        String mod = cfg.model != null ? cfg.model.trim() : "";
-                        String vox = cfg.voice != null ? cfg.voice.trim() : "";
-                        engIdentity = engName + "|" + prov + "|" + mod + "|" + vox + "|" + spkParam;
-                    }
-                }
+                String baseSpk = (plan.speaker != null && plan.speaker.id != null && !plan.speaker.id.isEmpty())
+                        ? plan.speaker.id : spkDisplayName;
+                CloudTtsConfig cfg = (useCloud && plan.engine != null) ? CloudTtsConfig.fromEngine(plan.engine) : null;
+                String engIdentity = buildEngineFingerprint(plan.engine, plan.speaker, cfg);
                 String spkKey = baseSpk + "@" + engIdentity;
                 this.cacheKey = CloudPcmCache.buildKey(spkKey, effSpeed, effPitch, targetRate, emo.styleHint, emo.instructionHint, plan.text);
             } else {
                 this.cacheKey = null;
             }
         }
+    }
+
+    static String normalizeEndpointForCache(String url) {
+        return CloudAiTtsEngine.normalizeEndpointForCache(url);
+    }
+
+    static String buildEngineFingerprint(Engine eng, Speaker spk, CloudTtsConfig cfg) {
+        return CloudAiTtsEngine.buildAudioIdentity(eng, spk, cfg);
     }
 
     private static final class PrefetchResult {
@@ -494,6 +493,7 @@ public final class DirectTtsPipeline {
                 byte[] readyPcm = null;
                 String hitTag = null;
                 String prefetchErr = null;
+                long prefetchWaitMs = -1L;
                 if (enablePrefetchCache && !prep.isBlankSpeak) {
                     if (prep.cacheKey != null) {
                         readyPcm = CloudPcmCache.get(host.ctx, prep.cacheKey);
@@ -502,8 +502,10 @@ public final class DirectTtsPipeline {
                         }
                     }
                     if (readyPcm == null && prefetches[idx] != null) {
+                        long pfWaitStart = System.currentTimeMillis();
                         try {
                             PrefetchResult pr = prefetches[idx].get(25_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+                            prefetchWaitMs = System.currentTimeMillis() - pfWaitStart;
                             if (pr != null && pr.pcm != null && pr.pcm.length > 0) {
                                 readyPcm = pr.pcm;
                                 hitTag = "并发预取命中";
@@ -540,11 +542,12 @@ public final class DirectTtsPipeline {
                         callback.done();
                     }
                     long totalMs = System.currentTimeMillis() - segStartMs;
-                    long waitMs = "命中本地缓存".equals(hitTag) ? 0L : Math.min(totalMs, 50L);
+                    long waitMs = "命中本地缓存".equals(hitTag) ? 0L : Math.max(0L, prefetchWaitMs);
                     String note = hitTag + " · 播 " + String.format(java.util.Locale.US, "%.1fs", totalMs / 1000.0)
                             + ("平稳".equals(emo.label) ? "" : (" · 情绪:" + emo.label))
                             + (extraPauseMs > 0 ? (" · 停顿 +" + extraPauseMs + "ms") : "");
-                    TtsDiagnostics.record(plan.modeLabel, plan.text, roleSpkLabel, engineLabel, waitMs, true, note);
+                    TtsDiagnostics.recordDetailed(plan.modeLabel, plan.text, roleSpkLabel, engineLabel, waitMs, true, note,
+                            waitMs, readyPcm.length, false, "命中本地缓存".equals(hitTag) ? 0L : waitMs, "NONE", "OK");
                     continue;
                 }
 
@@ -646,9 +649,14 @@ public final class DirectTtsPipeline {
                 }
 
                 long elapsed = System.currentTimeMillis() - segStartMs;
+                CloudAiTtsEngine.StreamMetrics m = (ttsEngine != null) ? ttsEngine.lastMetrics : null;
+                long mFirst = m != null ? m.firstPcmMs : -1L;
+                long mBytes = (m != null && m.pcmBytes > 0L) ? m.pcmBytes : (cacheTee != null ? cacheTee.size() : -1L);
+                boolean mKeySwitched = m != null && m.keySwitched;
                 if (!segFailed.get() && segAudioWritten.get()) {
-                    TtsDiagnostics.record(plan.modeLabel, plan.text, roleSpkLabel, engineLabel, elapsed, true,
-                            ("平稳".equals(emo.label) ? "" : ("情绪:" + emo.label + " ")) + (extraPauseMs > 0 ? ("停顿 +" + extraPauseMs + "ms") : ""));
+                    TtsDiagnostics.recordDetailed(plan.modeLabel, plan.text, roleSpkLabel, engineLabel, elapsed, true,
+                            ("平稳".equals(emo.label) ? "" : ("情绪:" + emo.label + " ")) + (extraPauseMs > 0 ? ("停顿 +" + extraPauseMs + "ms") : ""),
+                            mFirst, mBytes, mKeySwitched, prefetchWaitMs, "NONE", "OK");
                     continue;
                 }
 
@@ -678,8 +686,12 @@ public final class DirectTtsPipeline {
 
                 if (!recovered) {
                     String finalErr = segErrMsg.get() != null ? segErrMsg.get() : "Cloud TTS Error";
-                    TtsDiagnostics.record(plan.modeLabel, plan.text, roleSpkLabel, engineLabel, elapsed, false,
-                            !TextUtils.isEmpty(fallbackNote) ? fallbackNote : finalErr);
+                    String fPhase = (m != null && !"NONE".equals(m.failPhase))
+                            ? m.failPhase : (segAudioWritten.get() ? "AFTER_FIRST_PCM" : "BEFORE_FIRST_PCM");
+                    String eReason = (m != null && !"OK".equals(m.endReason)) ? m.endReason : "ERROR";
+                    TtsDiagnostics.recordDetailed(plan.modeLabel, plan.text, roleSpkLabel, engineLabel, elapsed, false,
+                            !TextUtils.isEmpty(fallbackNote) ? fallbackNote : finalErr,
+                            mFirst, mBytes, mKeySwitched, prefetchWaitMs, fPhase, eReason);
                     if (errored.compareAndSet(false, true)) {
                         errorMsg.set(finalErr);
                         callback.error(TextToSpeech.ERROR_NETWORK);
