@@ -61,6 +61,19 @@ public class CloudTtsCoreTest {
         assertTrue(CloudAiTtsEngine.isQuotaOrAuthError(new Exception("HTTP 429: Rate limit exceeded")));
         assertTrue(CloudAiTtsEngine.isQuotaOrAuthError(new Exception("HTTP 401: invalid_api_key")));
         assertFalse(CloudAiTtsEngine.isQuotaOrAuthError(new Exception("HTTP 500: Internal server error")));
+        assertFalse(CloudAiTtsEngine.isQuotaOrAuthError(new Exception("request-401 deadline exceeded")));
+
+        CloudTtsConfig gemini = new CloudTtsConfig();
+        gemini.providerType = CloudTtsProviderType.GEMINI;
+        assertEquals(50f, CloudAiTtsEngine.cacheKeySpeed(null, gemini, 80f), 0.001f);
+        assertEquals(50f, CloudAiTtsEngine.cacheKeyPitch(null, gemini, 80f), 0.001f);
+        CloudTtsConfig fish = new CloudTtsConfig();
+        fish.providerType = CloudTtsProviderType.FISHAUDIO;
+        assertEquals(80f, CloudAiTtsEngine.cacheKeySpeed(null, fish, 80f), 0.001f);
+        assertEquals(50f, CloudAiTtsEngine.cacheKeyPitch(null, fish, 80f), 0.001f);
+        CloudTtsConfig azure = new CloudTtsConfig();
+        azure.providerType = CloudTtsProviderType.AZURE;
+        assertEquals(80f, CloudAiTtsEngine.cacheKeyPitch(null, azure, 80f), 0.001f);
     }
 
     @Test
@@ -408,6 +421,14 @@ public class CloudTtsCoreTest {
     public void testDialogueTrackerStripsActionTailsAndQuoteCounts() {
         assertEquals("韩谦", DialogueContextTracker.extractSpeakerNameFromPrev("韩谦撇嘴笑问道，"));
         assertEquals("韩谦", DialogueContextTracker.extractSpeakerNameFromPrev("韩谦摇摇头说道："));
+        assertEquals("萧炎", DialogueContextTracker.extractSpeakerNameFromPrev("萧炎冷笑说道："));
+        assertEquals("苏笑笑", DialogueContextTracker.extractSpeakerNameFromPrev("苏笑笑说道："));
+        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("苏笑笑"));
+        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("向问天"));
+        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("和珅"));
+        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("令狐冲"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("向他"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("和他"));
         assertTrue(DialogueContextTracker.startsWithOpenQuote("“爹爹有幸趣"));
         assertFalse(DialogueContextTracker.startsWithOpenQuote("系吗？”"));
         assertEquals(1, DialogueContextTracker.countOpenQuotes("“爹爹有幸趣"));

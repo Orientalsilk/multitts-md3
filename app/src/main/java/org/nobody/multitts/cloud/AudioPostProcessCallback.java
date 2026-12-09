@@ -11,6 +11,7 @@ import android.content.SharedPreferences;
 import android.media.AudioFormat;
 import android.speech.tts.SynthesisCallback;
 import android.speech.tts.SynthesisRequest;
+import android.speech.tts.TextToSpeech;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -55,9 +56,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private boolean finished = false;
     private byte[] scratchBuf;
 
-    // 1-pole DC blocker + anti-click fade-in
+    // 1-pole DC blocker + anti-click fade-in. 立体声左右各一份，避免交织采样互相污染。
     private float dcPrevX = 0.0f, dcPrevY = 0.0f;
+    private float dcPrevXR = 0.0f, dcPrevYR = 0.0f;
     private int samplesProcessed = 0;
+    private boolean hasPendingByte = false;
+    private byte pendingByte = 0;
 
     // 3-band Crystal Broadcast EQ states (mono channel: warm + presence + de-esser)
     private float lsX1, lsX2, lsY1, lsY2;
@@ -180,19 +184,48 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         this.audioFormat = audioFormat;
         this.channelCount = channelCount > 0 ? channelCount : 1;
         this.started = true;
+        resetStreamState();
         initEqCoeffs(this.sampleRate);
         return delegate.start(sampleRateInHz, audioFormat, channelCount);
     }
 
+    private void resetStreamState() {
+        hasPendingByte = false;
+        pendingByte = 0;
+        dcPrevX = 0.0f;
+        dcPrevY = 0.0f;
+        dcPrevXR = 0.0f;
+        dcPrevYR = 0.0f;
+        samplesProcessed = 0;
+        lsX1 = lsX2 = lsY1 = lsY2 = 0.0f;
+        prX1 = prX2 = prY1 = prY2 = 0.0f;
+        hsX1 = hsX2 = hsY1 = hsY2 = 0.0f;
+    }
+
     @Override
     public int audioAvailable(byte[] buffer, int offset, int length) {
-        if (buffer == null || length <= 1 || audioFormat != AudioFormat.ENCODING_PCM_16BIT
+        if (buffer == null || length <= 0 || audioFormat != AudioFormat.ENCODING_PCM_16BIT
                 || (!autoLoudness && !warmEq)) {
             return delegate.audioAvailable(buffer, offset, length);
         }
-        int evenLen = length & ~1;
+        byte[] src = buffer;
+        int srcOff = offset;
+        int srcLen = length;
+        if (hasPendingByte) {
+            src = new byte[length + 1];
+            src[0] = pendingByte;
+            System.arraycopy(buffer, offset, src, 1, length);
+            srcOff = 0;
+            srcLen = src.length;
+            hasPendingByte = false;
+        }
+        int evenLen = srcLen & ~1;
+        if ((srcLen & 1) == 1) {
+            pendingByte = src[srcOff + evenLen];
+            hasPendingByte = true;
+        }
         if (evenLen <= 0) {
-            return delegate.audioAvailable(buffer, offset, length);
+            return TextToSpeech.SUCCESS;
         }
         if (scratchBuf == null || scratchBuf.length < evenLen) {
             scratchBuf = new byte[evenLen];
@@ -200,8 +233,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         int samples = evenLen / 2;
         double sumSq = 0.0;
         for (int i = 0; i < samples; i++) {
-            int idx = offset + (i * 2);
-            short s = (short) ((buffer[idx] & 0xFF) | ((buffer[idx + 1] & 0xFF) << 8));
+            int idx = srcOff + (i * 2);
+            short s = (short) ((src[idx] & 0xFF) | ((src[idx + 1] & 0xFF) << 8));
             sumSq += (double) s * (double) s;
         }
         float rms = (float) Math.sqrt(sumSq / Math.max(1, samples));
@@ -226,12 +259,24 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
         final int fadeInSamples = Math.max(1, (sampleRate * 4) / 1000);
         for (int i = 0; i < samples; i++) {
-            int idx = offset + (i * 2);
-            float raw = (short) ((buffer[idx] & 0xFF) | ((buffer[idx + 1] & 0xFF) << 8));
-            // 1-pole DC blocker (~20Hz) 消除段间切换直流咔哒声
-            float x = raw - dcPrevX + 0.995f * dcPrevY;
-            dcPrevX = raw;
-            dcPrevY = x;
+            int idx = srcOff + (i * 2);
+            float raw = (short) ((src[idx] & 0xFF) | ((src[idx + 1] & 0xFF) << 8));
+            float x = raw;
+            if (channelCount == 1) {
+                x = raw - dcPrevX + 0.995f * dcPrevY;
+                dcPrevX = raw;
+                dcPrevY = x;
+            } else if (channelCount == 2) {
+                if ((i & 1) == 0) {
+                    x = raw - dcPrevX + 0.995f * dcPrevY;
+                    dcPrevX = raw;
+                    dcPrevY = x;
+                } else {
+                    x = raw - dcPrevXR + 0.995f * dcPrevYR;
+                    dcPrevXR = raw;
+                    dcPrevYR = x;
+                }
+            }
 
             if (warmEq && channelCount == 1) {
                 float y1 = lsB0 * x + lsB1 * lsX1 + lsB2 * lsX2 - lsA1 * lsY1 - lsA2 * lsY2;
@@ -264,6 +309,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     @Override
     public int done() {
+        hasPendingByte = false;
         if (!finished) {
             finished = true;
             if (started && trailingPauseMs > 0 && audioFormat == AudioFormat.ENCODING_PCM_16BIT) {
@@ -285,11 +331,13 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     @Override
     public void error() {
+        hasPendingByte = false;
         delegate.error();
     }
 
     @Override
     public void error(int errorCode) {
+        hasPendingByte = false;
         delegate.error(errorCode);
     }
 

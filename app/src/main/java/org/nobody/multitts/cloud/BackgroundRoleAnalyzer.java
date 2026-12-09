@@ -289,9 +289,19 @@ public final class BackgroundRoleAnalyzer {
         if (TextUtils.isEmpty(n) || n.length() < 2 || n.length() > 4) return false;
         if (STOP_NAMES.matcher(n).matches()) return false;
         if (BAD_PARTICLES.matcher(n).matches()) return false;
-        if (BAD_SUFFIXES.matcher(n).matches()) return false;
-        if (BAD_PREFIXES.matcher(n).matches()) return false;
+        boolean reduplicated = n.length() >= 3 && n.charAt(n.length() - 1) == n.charAt(n.length() - 2);
+        if (!reduplicated && BAD_SUFFIXES.matcher(n).matches()) return false;
+        if (BAD_PREFIXES.matcher(n).matches() && !keepsPrepCharSurname(n)) return false;
         return true;
+    }
+
+    /** 向问天、和珅、令狐冲：首字撞上介词表，但第二个字不是人称代词。 */
+    private static boolean keepsPrepCharSurname(String n) {
+        char head = n.charAt(0);
+        if (head != '向' && head != '和' && head != '令') return false;
+        char second = n.charAt(1);
+        return second != '他' && second != '她' && second != '它'
+                && second != '我' && second != '你' && second != '这' && second != '那';
     }
 
     private static String inferRoleGenderFromContext(String sample, String name) {
@@ -303,6 +313,9 @@ public final class BackgroundRoleAnalyzer {
         while ((idx = sample.indexOf(name, idx)) >= 0) {
             int end = Math.min(sample.length(), idx + name.length() + 28);
             String win = sample.substring(idx, end);
+            win = win.replace("其他", "").replace("其它", "")
+                    .replace("他们", "").replace("她们", "").replace("它们", "")
+                    .replace("他人", "");
             if (win.contains("她") || win.contains("姑娘") || win.contains("小姐") || win.contains("夫人")) femScore++;
             if (win.contains("他") || win.contains("公子") || win.contains("少爷") || win.contains("大人")) maleScore++;
             idx += name.length();

@@ -40,7 +40,7 @@ public final class DirectTtsPipeline {
     private static final AtomicLong PIPELINE_EPOCH = new AtomicLong(0L);
     private static final Set<CloudAiTtsEngine> ACTIVE_ENGINES = ConcurrentHashMap.newKeySet();
     private static final Set<EdgeFreeTtsClient> ACTIVE_EDGE_CLIENTS = ConcurrentHashMap.newKeySet();
-    private static final int PREFETCH_AHEAD = 2;
+    private static final int PREFETCH_AHEAD = 1;
     private static final int MAX_CACHEABLE_PCM_BYTES = 4 * 1024 * 1024;
     private static final ExecutorService PREFETCH_POOL = Executors.newFixedThreadPool(2, new ThreadFactory() {
         @Override
@@ -300,7 +300,9 @@ public final class DirectTtsPipeline {
                 CloudTtsConfig cfg = (useCloud && plan.engine != null) ? CloudTtsConfig.fromEngine(plan.engine) : null;
                 String engIdentity = buildEngineFingerprint(plan.engine, plan.speaker, cfg);
                 String spkKey = baseSpk + "@" + engIdentity;
-                this.cacheKey = CloudPcmCache.buildKey(spkKey, effSpeed, effPitch, targetRate, emo.styleHint, emo.instructionHint, plan.text);
+                float keySpeed = (cfg != null) ? CloudAiTtsEngine.cacheKeySpeed(plan.engine, cfg, effSpeed) : effSpeed;
+                float keyPitch = (cfg != null) ? CloudAiTtsEngine.cacheKeyPitch(plan.engine, cfg, effPitch) : effPitch;
+                this.cacheKey = CloudPcmCache.buildKey(spkKey, keySpeed, keyPitch, targetRate, emo.styleHint, emo.instructionHint, plan.text);
             } else {
                 this.cacheKey = null;
             }
@@ -361,6 +363,7 @@ public final class DirectTtsPipeline {
                 });
 
                 final ByteArrayOutputStream bos = new ByteArrayOutputStream(32768);
+                final AtomicBoolean cacheOverflow = new AtomicBoolean(false);
                 final AtomicBoolean failed = new AtomicBoolean(false);
                 final AtomicReference<String> errRef = new AtomicReference<>(null);
                 try {
@@ -373,8 +376,14 @@ public final class DirectTtsPipeline {
                                 if (edgeClient != null) edgeClient.cancel();
                                 return;
                             }
-                            if (length > 0 && bos.size() + length <= MAX_CACHEABLE_PCM_BYTES) {
-                                bos.write(pcm, offset, length);
+                            if (length > 0 && !cacheOverflow.get()) {
+                                if (bos.size() + length <= MAX_CACHEABLE_PCM_BYTES) {
+                                    bos.write(pcm, offset, length);
+                                } else {
+                                    // Prefetch overflow: discard partial buffer so main path streams full audio.
+                                    cacheOverflow.set(true);
+                                    bos.reset();
+                                }
                             }
                         }
                         @Override public void onDone() {}
@@ -388,7 +397,11 @@ public final class DirectTtsPipeline {
                     } else {
                         ttsEngine.synthesizeToSink(prep.effSpeed, prep.effPitch, prep.plan.text, sink);
                     }
-                    if (!failed.get() && bos.size() > 0) {
+                    if (cacheOverflow.get()) {
+                        // Force main pipeline to synthesize fully (do not cache truncated PCM).
+                        res.pcm = null;
+                        res.error = null;
+                    } else if (!failed.get() && bos.size() > 0) {
                         res.pcm = bos.toByteArray();
                     } else {
                         res.error = errRef.get() != null ? errRef.get() : "Empty prefetched audio";
@@ -474,6 +487,9 @@ public final class DirectTtsPipeline {
                             ((AudioPostProcessCallback) callback).setActiveSpeakerKey(plan.speaker.name);
                         }
                         byte[] offCached = (enablePrefetchCache && prep.cacheKey != null) ? CloudPcmCache.get(host.ctx, prep.cacheKey) : null;
+                        if (enablePrefetchCache && prep.cacheKey != null && (offCached == null || offCached.length == 0)) {
+                            TtsDiagnostics.incCacheMiss();
+                        }
                         if (offCached != null && offCached.length > 0) {
                             TtsDiagnostics.incCacheHit();
                             if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) break;
@@ -618,6 +634,7 @@ public final class DirectTtsPipeline {
                 final AtomicReference<String> segErrMsg = new AtomicReference<>(prefetchErr);
                 final ByteArrayOutputStream cacheTee = (enablePrefetchCache && prep.cacheKey != null)
                         ? new ByteArrayOutputStream(32768) : null;
+                final AtomicBoolean cacheOverflow = new AtomicBoolean(false);
 
                 try {
                     if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
@@ -652,8 +669,12 @@ public final class DirectTtsPipeline {
                                 }
                                 if (length > 0) {
                                     segAudioWritten.set(true);
-                                    if (cacheTee != null && cacheTee.size() + length <= MAX_CACHEABLE_PCM_BYTES) {
-                                        cacheTee.write(pcm, offset, length);
+                                    if (cacheTee != null && !cacheOverflow.get()) {
+                                        if (cacheTee.size() + length <= MAX_CACHEABLE_PCM_BYTES) {
+                                            cacheTee.write(pcm, offset, length);
+                                        } else {
+                                            cacheOverflow.set(true);
+                                        }
                                     }
                                 }
                                 writePcmChunked(callback, pcm, offset, length, myEpoch, errored, clientStopped, ttsEngine, edgeClient);
@@ -667,7 +688,7 @@ public final class DirectTtsPipeline {
                                     segErrMsg.compareAndSet(null, "Cloud TTS returned empty audio");
                                     return;
                                 }
-                                if (cacheTee != null && cacheTee.size() > 0 && prep.cacheKey != null) {
+                                if (!cacheOverflow.get() && cacheTee != null && cacheTee.size() > 0 && prep.cacheKey != null) {
                                     CloudPcmCache.put(host.ctx, prep.cacheKey, cacheTee.toByteArray());
                                 }
                                 if (extraPauseMs > 0) {
@@ -962,6 +983,7 @@ public final class DirectTtsPipeline {
             final AtomicBoolean ok = new AtomicBoolean(false);
             final AtomicReference<String> err = new AtomicReference<>(null);
             final ByteArrayOutputStream offTee = (cacheKey != null) ? new ByteArrayOutputStream(32768) : null;
+            final AtomicBoolean offOverflow = new AtomicBoolean(false);
             SynthesisCallback bridge = new SynthesisCallback() {
                 @Override public int getMaxBufferSize() { return mainCallback.getMaxBufferSize(); }
                 @Override public int start(int sampleRateInHz, int audioFormat, int channelCount) {
@@ -977,15 +999,19 @@ public final class DirectTtsPipeline {
                     if (!started.get()) start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1);
                     if (length > 0) {
                         ok.set(true);
-                        if (offTee != null && offTee.size() + length <= MAX_CACHEABLE_PCM_BYTES) {
-                            offTee.write(buffer, offset, length);
+                        if (offTee != null && !offOverflow.get()) {
+                            if (offTee.size() + length <= MAX_CACHEABLE_PCM_BYTES) {
+                                offTee.write(buffer, offset, length);
+                            } else {
+                                offOverflow.set(true);
+                            }
                         }
                     }
                     writePcmChunked(mainCallback, buffer, offset, length, myEpoch, new AtomicBoolean(false), clientStopped, null, null);
                     return clientStopped.get() ? TextToSpeech.ERROR : TextToSpeech.SUCCESS;
                 }
                 @Override public int done() {
-                    if (ok.get() && offTee != null && offTee.size() > 0 && cacheKey != null) {
+                    if (ok.get() && !offOverflow.get() && offTee != null && offTee.size() > 0 && cacheKey != null) {
                         CloudPcmCache.put(host.ctx, cacheKey, offTee.toByteArray());
                     }
                     if (ok.get() && extraPauseMs > 0) {

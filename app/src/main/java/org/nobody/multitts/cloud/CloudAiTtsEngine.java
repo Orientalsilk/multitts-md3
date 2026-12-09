@@ -298,14 +298,56 @@ public class CloudAiTtsEngine implements h {
                 || msg.contains("Connection reset") || msg.contains("unexpected end of stream");
     }
 
+    static boolean hasHttpStatus(Throwable t, int... codes) {
+        if (t == null || codes == null || codes.length == 0) return false;
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            String m = c.getMessage();
+            if (m == null || m.isEmpty()) continue;
+            String lower = m.toLowerCase(Locale.US);
+            for (int code : codes) {
+                String s = Integer.toString(code);
+                if (lower.contains("http " + s) || lower.contains("status=" + s)
+                        || lower.contains("status code " + s) || lower.contains("code=" + s)
+                        || lower.contains("\"code\":" + s) || lower.startsWith(s + " ")
+                        || lower.contains(" " + s + " ")) {
+                    // Avoid matching bare request ids / timestamps that merely contain digits.
+                    // Require a status-like token near the code.
+                    if (lower.contains("http") || lower.contains("status") || lower.contains("code")
+                            || lower.contains("error") || lower.contains("unauthorized")
+                            || lower.contains("forbidden") || lower.contains("too many")) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     static boolean isQuotaOrAuthError(Throwable t) {
-        if (t == null || t.getMessage() == null) return false;
-        String m = t.getMessage().toLowerCase(Locale.US);
-        return m.contains("401") || m.contains("402") || m.contains("403") || m.contains("429")
-                || m.contains("quota") || m.contains("insufficient") || m.contains("balance")
-                || m.contains("exhausted") || m.contains("credit") || m.contains("rate limit")
-                || m.contains("exceeded") || m.contains("unauthorized")
-                || m.contains("invalid api key") || m.contains("invalid_api_key");
+        if (t == null) return false;
+        if (hasHttpStatus(t, 401, 402, 403, 429)) return true;
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            String msg = c.getMessage();
+            if (msg == null || msg.isEmpty()) continue;
+            String m = msg.toLowerCase(Locale.US);
+            // Exact-ish phrases only; do NOT match bare "exceeded" (deadline exceeded) or bare "401".
+            if (m.contains("quota exceeded") || m.contains("quota_exceeded")
+                    || m.contains("rate limit exceeded") || m.contains("rate_limit")
+                    || m.contains("too many requests")
+                    || m.contains("insufficient_quota") || m.contains("insufficient quota")
+                    || m.contains("insufficient balance") || m.contains("out of credit")
+                    || m.contains("credit exhausted") || m.contains("quota exhausted")
+                    || m.contains("invalid_api_key") || m.contains("invalid api key")
+                    || m.contains("unauthorized") || m.contains("authentication failed")
+                    || m.contains("permission denied")) {
+                return true;
+            }
+            if (m.contains("quota") && (m.contains("exceed") || m.contains("exhaust")
+                    || m.contains("insufficient") || m.contains("limit"))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private String resolveLimiterKey() {
@@ -1124,6 +1166,7 @@ public class CloudAiTtsEngine implements h {
             int frameBytes = channels * (bitsPerSample / 8);
 
             ByteArrayOutputStream cacheRaw = (cacheKey != null) ? new ByteArrayOutputStream() : null;
+            boolean cacheTruncated = false;
             if (cacheRaw != null) cacheRaw.write(hdr, 0, hdrRead);
 
             final Pcm16Framer framer = new Pcm16Framer(sampleRate, targetRate);
@@ -1153,7 +1196,13 @@ public class CloudAiTtsEngine implements h {
                     if (isCancelled(epoch)) return true;
                     int n = is.read(readBuf);
                     if (n < 0) break;
-                    if (cacheRaw != null && cacheRaw.size() <= 2_000_000) cacheRaw.write(readBuf, 0, n);
+                    if (cacheRaw != null && !cacheTruncated) {
+                        if (cacheRaw.size() + n > 2_000_000) {
+                            cacheTruncated = true;
+                        } else {
+                            cacheRaw.write(readBuf, 0, n);
+                        }
+                    }
                     rawChunk = Arrays.copyOf(readBuf, n);
                 }
                 if (rawChunk.length == 0 && carryLen == 0) continue;
@@ -1195,7 +1244,7 @@ public class CloudAiTtsEngine implements h {
                 sink.onDone();
             }
             STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
-            if (cacheKey != null && cacheRaw != null && cacheRaw.size() > 44 && cacheRaw.size() <= 2_000_000) {
+            if (!cacheTruncated && cacheKey != null && cacheRaw != null && cacheRaw.size() > 44 && cacheRaw.size() <= 2_000_000) {
                 writeCacheAudio(context, cacheKey, cacheRaw.toByteArray());
             }
             return true;
@@ -1469,11 +1518,42 @@ public class CloudAiTtsEngine implements h {
         return engName + "|" + engUrl + "|" + spkParam;
     }
 
+
+    /** Normalize speed for cache key: Gemini ignores client speed; others keep effective speed. */
+    public static float cacheKeySpeed(Engine engine, CloudTtsConfig cfg, float speed) {
+        String type = cfg != null && cfg.providerType != null ? cfg.providerType.engineType : "";
+        if (type == null) type = "";
+        String model = cfg != null && cfg.model != null ? cfg.model.toLowerCase(Locale.US) : "";
+        if (type.contains("gemini") || model.contains("gemini")) {
+            return 50.0f;
+        }
+        return speed;
+    }
+
+    /** Normalize pitch for cache key: engines that ignore pitch always hash as 1.0. */
+    public static float cacheKeyPitch(Engine engine, CloudTtsConfig cfg, float pitch) {
+        String type = cfg != null && cfg.providerType != null ? cfg.providerType.engineType : "";
+        if (type == null) type = "";
+        String model = cfg != null && cfg.model != null ? cfg.model.toLowerCase(Locale.US) : "";
+        // Gemini / Fish / OpenAI-family / Zhipu typically do not honor client pitch the same way.
+        if (type.contains("gemini") || model.contains("gemini")
+                || type.contains("fish") || type.contains("openai") || type.contains("zhipu")
+                || type.contains("glm")) {
+            return 50.0f;
+        }
+        return pitch;
+    }
+
     private String buildCacheKey(float speed, float pitch, String text) {
         try {
             String identity = buildAudioIdentity(engine, speaker, config);
-            String raw = "v72|" + identity + "|" + Math.round(normalizeHttpSpeed(speed) * 100) + "|"
-                    + Math.round(normalizePitchRatio(pitch) * 100) + "|" + text;
+            float keySpeed = cacheKeySpeed(engine, config, speed);
+            float keyPitch = cacheKeyPitch(engine, config, pitch);
+            String sty = config != null && config.style != null ? config.style.trim() : "";
+            String ins = config != null && config.instructions != null ? config.instructions.trim() : "";
+            String raw = "v72|" + identity + "|" + Math.round(normalizeHttpSpeed(keySpeed) * 100) + "|"
+                    + Math.round(normalizePitchRatio(keyPitch) * 100) + "|"
+                    + sty + "|" + ins + "|" + text;
             return sha256Hex(raw.getBytes(StandardCharsets.UTF_8));
         } catch (Throwable t) {
             return null;
@@ -1693,9 +1773,11 @@ public class CloudAiTtsEngine implements h {
     private JSONObject buildGeminiRequestBody(String text, boolean simplePrompt, String model, String voice) throws Exception {
         JSONObject part = new JSONObject();
         if (model.contains("3.8")) {
+            // gemini-3.8-flash-tts treats parts[].text strictly as verbatim transcript;
+            // turn-level style belongs in speechMetadata.style.
             part.put("text", text);
             if (!simplePrompt && !TextUtils.isEmpty(config.instructions)) {
-                part.put("speech_metadata", new JSONObject().put("style", config.instructions.trim()));
+                part.put("speechMetadata", new JSONObject().put("style", config.instructions.trim()));
             }
         } else {
             StringBuilder prompt = new StringBuilder();

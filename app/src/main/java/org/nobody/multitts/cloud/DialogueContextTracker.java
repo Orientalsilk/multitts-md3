@@ -50,13 +50,15 @@ public final class DialogueContextTracker {
     private static final Map<Object, String> SEG_ROLE_HINTS = new WeakHashMap<>();
     private static final Map<String, String> TRANSIENT_ROLE_VOICES = new HashMap<>();
     private static final Pattern CLAUSE_SPLIT = Pattern.compile("[。！？…；，,、\\s“”‘’「」『』:：]");
-    private static final Pattern ADVERB_TAIL = Pattern.compile("(?:又|也|却|便|就|还|都|更|轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|继续|不确定|忍不住|不由|下意识的|下意识地|连忙|急忙|忙|随即|接着|终于|立刻|忽然|突然|撇嘴|抿嘴|摇摇头|摇头|点点头|点头|皱眉|挑眉|咧嘴|瞪眼|叹了口气|叹气|低头|抬头|转身|拱手|抱拳|笑着|冷笑|苦笑|冷哼|大怒|大惊|大喜|大笑|狂笑|大|笑|冷|苦|轻|淡|惊|喜|怒|地)+$");
+    private static final Pattern ADVERB_TAIL_PHRASE = Pattern.compile(
+            "(?:轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|继续|不确定|忍不住|不由|下意识的|下意识地|连忙|急忙|随即|接着|终于|立刻|忽然|突然|撇嘴|抿嘴|摇摇头|摇头|点点头|点头|皱眉|挑眉|咧嘴|瞪眼|叹了口气|叹气|低头|抬头|转身|拱手|抱拳|笑着|冷笑|苦笑|冷哼|大怒|大惊|大喜|大笑|狂笑)$");
+    private static final String ADVERB_TAIL_CHARS = "又也却便就还都更忙大笑冷苦轻淡惊喜怒地";
     private static final Pattern LEADING_JUNK = Pattern.compile("^(?:只见|但见|却见|只听|听到|听见|这时|此时|然后|随后|接着|于是|而|但|便|又|可|却|就|那个|这个|另一个|另一名|那名|这名|一名|一位|那位|这位|那|这)+");
     private static final Pattern TRANSIENT_AFTER = Pattern.compile("^[，,。\\s]*([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS);
     private static final Pattern TRANSIENT_BEFORE = Pattern.compile("^([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS + "$");
     private static final String OBJECT_MARKERS = "对把将跟给向被让叫请令使找喊唤骂瞪盯拉推扶抱拍抓碰摸拦挡追随陪替从与和同";
     private static final String BAD_START = "的了是在也都就还又却但只于而且并这那有被把将对向跟给和与及或如若虽既因所其";
-    private static final Pattern TRANSIENT_THROWAWAY = Pattern.compile("^(?:众人|大家|所有人|有人|对方|那人|此人|旁人|其他人|大伙|他们|她们|我们|你们|咱们|两人|三人|二人|几人|一人|来人|自己|别人|无人|声音|话音|气愤|愤怒|生气|高兴|开心|兴奋|激动|惊恐|惊讶|疑惑|好奇|无奈|得意|欣喜|悲伤|凄然|黯然|傲然|冷然|漠然|默然|茫然|愕然|骇然|恍然|微笑|苦笑|冷笑|大笑|轻笑|继续|提醒|嘱咐|叮嘱|吩咐|解释|补充|追问|反问|安慰|劝慰|叮咛|附和|插嘴|接话|试探|打趣|调侃|抱怨|感叹|叹息|父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿)$");
+    private static final Pattern TRANSIENT_THROWAWAY = Pattern.compile("^(?:众人|大家|所有人|有人|对方|那人|此人|旁人|其他人|大伙|他们|她们|我们|你们|咱们|两人|三人|二人|几人|一人|来人|自己|别人|无人|声音|话音|气愤|愤怒|生气|高兴|开心|兴奋|激动|惊恐|惊讶|疑惑|好奇|无奈|得意|欣喜|悲伤|凄然|黯然|傲然|冷然|漠然|默然|茫然|愕然|骇然|恍然|微笑|苦笑|冷笑|大笑|轻笑|继续|父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿)$");
     private static final Pattern FEMALE_TITLE = Pattern.compile("(?:女|姑娘|小姐|夫人|太太|妈|娘|姐|妹|嫂|婆|姨|婶|妃|皇后|太后|王后|姬|妾|婢|丫鬟|丫头|公主|格格|仙子|少妇|闺|媳|妇|尼姑|道姑|才人|婕妤|女官|女卫|老太|[\u4e00-\u9fa5]氏$)");
     private static final Pattern FEMALE_NAME_CHARS = Pattern.compile("[婉娥莲梅芳婷娟霞燕琳蓉薇颖倩黛珊娜娇媛嫣妍菲菁蕊玲琴婵]");
     private static final Pattern MALE_TITLE = Pattern.compile("(?:男|少爷|公子|大叔|叔|伯|爷|父|哥|弟|兄|汉|先生|将军|老者|老头|老翁|道长|老道|道士|和尚|相公|官人|丈夫|皇帝|太子|大侠|书生|郎|翁|叟|僧|师傅|师父|掌柜|员外|老爷|公公|徒弟|道童|小厮|小子)");
@@ -72,6 +74,40 @@ public final class DialogueContextTracker {
 
     public static void invalidateVoicePairCache() {
         sVoicePairLoadMs = 0L;
+    }
+
+    /** 只清跨句交替，不动本批 hint，也不拆掉已经猜定的临时音色。 */
+    private static void resetSceneAlternation() {
+        sSpeakerA = null;
+        sSpeakerB = null;
+        sLastDialogueSpeaker = null;
+        sQuoteCarrySpeaker = null;
+        sQuoteCarryRole = null;
+        RECENT_SPEAKERS.clear();
+    }
+
+    private static String stripAdverbTail(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String s = raw;
+        boolean changed = true;
+        while (changed && !s.isEmpty()) {
+            changed = false;
+            Matcher phrase = ADVERB_TAIL_PHRASE.matcher(s);
+            if (phrase.find()) {
+                s = s.substring(0, phrase.start());
+                changed = true;
+                continue;
+            }
+            if (s.length() >= 3 && ADVERB_TAIL_CHARS.indexOf(s.charAt(s.length() - 1)) >= 0) {
+                char last = s.charAt(s.length() - 1);
+                // 叠字人名（苏笑笑）不能当成副词尾巴剥掉
+                if (last != s.charAt(s.length() - 2)) {
+                    s = s.substring(0, s.length() - 1);
+                    changed = true;
+                }
+            }
+        }
+        return s;
     }
 
     public static synchronized void reset() {
@@ -151,7 +187,7 @@ public final class DialogueContextTracker {
         if (t.isEmpty()) return null;
         Matcher m = EXTRACT_PREV_SPEAKER.matcher(t);
         if (m.find()) {
-            String cand = ADVERB_TAIL.matcher(m.group(1)).replaceAll("");
+            String cand = stripAdverbTail(m.group(1));
             cand = LEADING_JUNK.matcher(cand).replaceFirst("");
             if (cand.length() >= 2 && cand.length() <= 6 && BackgroundRoleAnalyzer.isValidRoleName(cand)) {
                 return cand;
@@ -273,13 +309,15 @@ public final class DialogueContextTracker {
 
     private static String cleanTransientCandidate(String raw) {
         if (TextUtils.isEmpty(raw)) return null;
-        String s = ADVERB_TAIL.matcher(raw.trim()).replaceAll("");
+        String s = stripAdverbTail(raw.trim());
         s = LEADING_JUNK.matcher(s).replaceFirst("");
         if (s.length() < 2 || s.length() > 6) return null;
         if (TRANSIENT_THROWAWAY.matcher(s).matches()) return null;
-        if (BAD_START.indexOf(s.charAt(0)) >= 0) return null;
-        for (int i = 0; i < s.length(); i++) {
-            if (OBJECT_MARKERS.indexOf(s.charAt(i)) >= 0) return null;
+        char head = s.charAt(0);
+        if (BAD_START.indexOf(head) >= 0) {
+            // 「向/和」既是介词也是姓。整名能过角色校验时保留（向问天、和珅），「向他」仍丢。
+            boolean surname = (head == '向' || head == '和') && BackgroundRoleAnalyzer.isValidRoleName(s);
+            if (!surname) return null;
         }
         return BackgroundRoleAnalyzer.isValidRoleName(s) ? s : null;
     }
@@ -400,6 +438,9 @@ public final class DialogueContextTracker {
                 gender = "male";
             } else {
                 String ctxWin = (beforeRaw != null ? beforeRaw : "") + " " + (afterRaw != null ? afterRaw : "");
+                ctxWin = ctxWin.replace("其他", "").replace("其它", "")
+                        .replace("他们", "").replace("她们", "").replace("它们", "")
+                        .replace("他人", "");
                 boolean hasShe = ctxWin.contains("她");
                 boolean hasHe = ctxWin.contains("他");
                 if (hasShe && !hasHe) gender = "female";
@@ -545,7 +586,7 @@ public final class DialogueContextTracker {
                     }
                     String trimmed = segText != null ? segText.trim() : "";
                     if (isChapterBreak(trimmed) || trimmed.length() > SCENE_BREAK_NARRATION_LEN) {
-                        reset();
+                        resetSceneAlternation();
                         sLastTimeMs = now;
                     }
                     sQuoteCarrySpeaker = null;
@@ -565,6 +606,25 @@ public final class DialogueContextTracker {
                     }
                 }
 
+                // 宿主 RoleRule 已写入 !c && e：先于内心戏/短引号保留，避免把指定音色抹成旁白
+                boolean ignoreExplicit = fC.getBoolean(seg);
+                String explicitSpk = (String) fE.get(seg);
+                if (!ignoreExplicit && explicitSpk != null && !explicitSpk.isEmpty()) {
+                    if (trackDialogue) {
+                        String directMapped = resolveMappedVoiceForRole(explicitSpk);
+                        boolean hasMapped = directMapped != null && !directMapped.isEmpty();
+                        String finalVoice = hasMapped ? directMapped : explicitSpk;
+                        if (hasMapped) {
+                            fE.set(seg, directMapped);
+                            SEG_ROLE_HINTS.put(seg, explicitSpk);
+                        }
+                        recordActiveSpeaker(finalVoice);
+                        updateQuoteCarryAfterDialogue(segText, finalVoice, explicitSpk);
+                    }
+                    TtsDiagnostics.incExplicitEPreserved();
+                    continue;
+                }
+
                 // Legado MD3 规则：内心独白或 <6 字且无句末标点的引用词，退回旁白
                 if (isInnerThoughtCue(prevText) || (filterEmphasis && isLikelyEmphasisQuote(segText, prevText))) {
                     SEG_ROLE_HINTS.remove(seg);
@@ -575,22 +635,6 @@ public final class DialogueContextTracker {
                 }
 
                 if (!trackDialogue) continue;
-                boolean ignoreExplicit = fC.getBoolean(seg);
-                String explicitSpk = (String) fE.get(seg);
-                if (!ignoreExplicit && explicitSpk != null && !explicitSpk.isEmpty()) {
-                    // 宿主已通过 RoleRule 等写入显式音色 (!c && e!=null)：对齐 R6/p.d() 最高优先级，不被上下文猜测覆盖
-                    String directMapped = resolveMappedVoiceForRole(explicitSpk);
-                    boolean hasMapped = directMapped != null && !directMapped.isEmpty();
-                    String finalVoice = hasMapped ? directMapped : explicitSpk;
-                    if (hasMapped) {
-                        fE.set(seg, directMapped);
-                        SEG_ROLE_HINTS.put(seg, explicitSpk);
-                    }
-                    recordActiveSpeaker(finalVoice);
-                    updateQuoteCarryAfterDialogue(segText, finalVoice, explicitSpk);
-                    TtsDiagnostics.incExplicitEPreserved();
-                    continue;
-                }
                 // 0) 上一段对话存在未闭合引号，且本段不以新开引号开头 -> 直接沿用上一段音色，不重新猜人
                 if (sQuoteCarrySpeaker != null && !startsWithOpenQuote(segText)) {
                     fB.setBoolean(seg, true);

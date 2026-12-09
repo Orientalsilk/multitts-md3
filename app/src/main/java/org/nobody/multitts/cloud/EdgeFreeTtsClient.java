@@ -321,7 +321,7 @@ public final class EdgeFreeTtsClient {
         try {
             rawSocket.connect(new InetSocketAddress(HOST, PORT), 6000);
             if (cancelled.get()) return null;
-            socket = (SSLSocket) SSLSocketFactory.getDefault().createSocket(rawSocket, HOST, PORT, true);
+            socket = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(rawSocket, HOST, PORT, true);
             activeSocket = socket;
             socket.setSoTimeout(12000);
             socket.startHandshake();
