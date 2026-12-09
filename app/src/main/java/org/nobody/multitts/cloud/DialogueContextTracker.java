@@ -143,7 +143,7 @@ public final class DialogueContextTracker {
         return THOUGHT_CUE.matcher(tail).matches();
     }
 
-    private static final Pattern EXTRACT_PREV_SPEAKER = Pattern.compile("(?:^|[，。！？；：\\s])(?:轻声|低声|大声|冷声|沉声|笑着|冷笑|淡淡|缓缓|微)?([\\u4e00-\\u9fa5]{2,4}?)(?:笑着|冷笑|沉声|轻声|低声|大声|冷声|怒|叹|微|淡淡|缓缓)?(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|道|说|问|喊|叫|叹)[：:，,]?$");
+    private static final Pattern EXTRACT_PREV_SPEAKER = Pattern.compile("(?:^|[，。！？；：\\s])(?:轻声|低声|大声|冷声|沉声|笑着|冷笑|淡淡|缓缓|微)?([\\u4e00-\\u9fa5]{2,8}?)(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|道|说|问|喊|叫|叹)[：:，,]?$");
 
     public static String extractSpeakerNameFromPrev(String prevText) {
         if (prevText == null) return null;
@@ -151,8 +151,9 @@ public final class DialogueContextTracker {
         if (t.isEmpty()) return null;
         Matcher m = EXTRACT_PREV_SPEAKER.matcher(t);
         if (m.find()) {
-            String cand = m.group(1);
-            if (BackgroundRoleAnalyzer.isValidRoleName(cand)) {
+            String cand = ADVERB_TAIL.matcher(m.group(1)).replaceAll("");
+            cand = LEADING_JUNK.matcher(cand).replaceFirst("");
+            if (cand.length() >= 2 && cand.length() <= 6 && BackgroundRoleAnalyzer.isValidRoleName(cand)) {
                 return cand;
             }
         }
@@ -535,7 +536,7 @@ public final class DialogueContextTracker {
                     SEG_ROLE_HINTS.remove(seg);
                     boolean ignoreExplicit = fC.getBoolean(seg);
                     String explicitSpk = (String) fE.get(seg);
-                    if (!ignoreExplicit && !TextUtils.isEmpty(explicitSpk)) {
+                    if (!ignoreExplicit && explicitSpk != null && !explicitSpk.isEmpty()) {
                         // 宿主 RoleRule (S6/c(String, Pair)) 产出的显式音色：对齐 R6/p.d() 优先级予以保留，不强行抹除
                         TtsDiagnostics.incExplicitEPreserved();
                     } else {
@@ -576,11 +577,12 @@ public final class DialogueContextTracker {
                 if (!trackDialogue) continue;
                 boolean ignoreExplicit = fC.getBoolean(seg);
                 String explicitSpk = (String) fE.get(seg);
-                if (!ignoreExplicit && !TextUtils.isEmpty(explicitSpk)) {
+                if (!ignoreExplicit && explicitSpk != null && !explicitSpk.isEmpty()) {
                     // 宿主已通过 RoleRule 等写入显式音色 (!c && e!=null)：对齐 R6/p.d() 最高优先级，不被上下文猜测覆盖
                     String directMapped = resolveMappedVoiceForRole(explicitSpk);
-                    String finalVoice = !TextUtils.isEmpty(directMapped) ? directMapped : explicitSpk;
-                    if (!TextUtils.isEmpty(directMapped)) {
+                    boolean hasMapped = directMapped != null && !directMapped.isEmpty();
+                    String finalVoice = hasMapped ? directMapped : explicitSpk;
+                    if (hasMapped) {
                         fE.set(seg, directMapped);
                         SEG_ROLE_HINTS.put(seg, explicitSpk);
                     }
