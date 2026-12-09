@@ -444,6 +444,8 @@ public class CloudTtsCoreTest {
                 CloudAiTtsEngine.resolveMimoEffectiveModel("mimo-v2.5-tts", "cloud_file:clone_123.txt", ""));
         assertEquals("mimo-v2.5-tts-voicedesign",
                 CloudAiTtsEngine.resolveMimoEffectiveModel("mimo-v2.5-tts-voicedesign", "温柔青年音", ""));
+        assertEquals("mimo-v2.5-tts-voicedesign",
+                CloudAiTtsEngine.resolveMimoEffectiveModel("mimo-v2.5-tts", "design:温柔青年音", ""));
     }
 
     public static final class FakeSeg {

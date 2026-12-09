@@ -1,3 +1,55 @@
+# MultiTTS Ultimate Kit — v72_fix5_Merged
+
+基于 **v72_fix4_ProEngine** 全量工程，合并 **multitts-fixed** 参考包中已验证的逻辑修复，并补齐 fix4 编译与缓存截断问题。
+
+## 本版修改清单与目的
+
+### 1. 编译修复 — `EdgeFreeTtsClient.java`
+- **修改**：`SSLSocketFactory.getDefault().createSocket(rawSocket, …)` 改为  
+  `((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(rawSocket, HOST, PORT, true)`
+- **目的**：`getDefault()` 声明类型是 `SocketFactory`，没有四参数重载；强转后才能通过编译（fix4 引入 rawSocket 升级时漏掉的强转）。
+
+### 2. 长旁白不再清空同批角色状态 — `DialogueContextTracker.java`
+- **修改**：新增 `resetSceneAlternation()`；长旁白 / 章节切换只清 `sSpeakerA/B`、`sLastDialogueSpeaker`、`RECENT_SPEAKERS`、`sQuoteCarry*`，**不再**调用会清空 `SEG_ROLE_HINTS` / `TRANSIENT_ROLE_VOICES` 的全量 `reset()`。
+- **目的**：同页长旁白切场后，前面对话已写入的角色 hint 与临时音色仍有效，避免退回「对话」默认音色。
+
+### 3. 显式音色优先于短引号/内心戏 — `DialogueContextTracker.java`
+- **修改**：将 `!ignoreExplicit && explicitSpk != null` 整段（映射、`recordActiveSpeaker`、未闭合引号延续、`incExplicitEPreserved`）提前到 `isInnerThoughtCue` / `isLikelyEmphasisQuote` 之前。
+- **目的**：宿主已写入的 `RoleRule`（`!c && e`）不被短引号过滤抹成旁白。
+
+### 4. 人名误删保护 — `DialogueContextTracker.java` + `BackgroundRoleAnalyzer.java`
+- **修改**：
+  - `ADVERB_TAIL` 拆成多字短语 + 单字尾巴；单字仅在剥离后仍 ≥2 字时才剥（保 `苏笑笑`，兼保 `萧炎冷笑说道`）。
+  - `cleanTransientCandidate` 去掉名字逐字 `OBJECT_MARKERS` 扫描，改为前位介词判断（放行 `向问天/和珅/令狐冲`）。
+  - 性别兜底排除 `其他/他人/他们`。
+  - `BackgroundRoleAnalyzer.isValidRoleName`：叠字名豁免 + `keepsPrepCharSurname`。
+- **目的**：真实人名不被副词尾巴或介词字误杀。
+
+### 5. 超长音频截断不写缓存 — `DirectTtsPipeline.java` + `CloudAiTtsEngine.java`
+- **修改**：`bos` / `cacheTee` / `offTee` / `cacheRaw` 四处增加 `overflowed`/`cacheTruncated`；超 `MAX_CACHEABLE_PCM_BYTES`（或 2MB raw）后停止写入，且 **不** `CloudPcmCache.put` / `writeCacheAudio`；预取溢出时 `res.pcm = null` 回退主流程完整流式。
+- **目的**：避免半句音频落盘后二次播放从中间断开。
+
+### 6. 音频后处理奇数字节与立体声 — `AudioPostProcessCallback.java`
+- **修改**：`pendingByte`/`hasPendingByte` 跨包拼 16-bit 采样；立体声左右独立 `dcPrevX/Y`；`done()`/`error()` 丢弃残留字节；低频 EQ 保持 0 dB（不增厚发闷）。
+- **目的**：消除丢采样爆音与立体声 DC 串扰。
+
+### 7. Gemini 3.8 指令与缓存键 — `CloudAiTtsEngine.java` + `DirectTtsPipeline.java`
+- **修改**：`gemini-3.8-flash-tts` 导演说明写入正文 `### DIRECTOR'S NOTES`，不再写无效的 `speech_metadata.style`；`cacheKeySpeed`/`cacheKeyPitch` 按引擎能力归一化（Gemini 固定 speed/pitch；Fish/OpenAI/智谱固定 pitch），内外缓存键共用规则。
+- **目的**：指令真正生效；调速/调调后不会误命中旧缓存。
+
+### 8. 配额/鉴权误判收紧 — `CloudAiTtsEngine.java` + `readme`
+- **修改**：`isQuotaOrAuthError` 去掉裸 `"401"` / `"exceeded"`；用 `hasHttpStatus` + `quota exceeded` / `rate limit` / `invalid_api_key` 等精确短语；readme 熔断描述统一为 **3 次 / 20 秒**。
+- **目的**：不把 `deadline exceeded` 或请求号里的数字当成欠费/鉴权失败。
+
+### 9. 自 v72_fix4 保留（参考包未覆盖）
+- Edge 6s 建连 + 总超时、预取取消关 socket。
+- 混排中的内置语音异常时自动降级至本地离线音色，并确保回退音色按目标角色准确生效。
+- fix3 音质：低频不增厚（0 dB @ 160Hz）、presence/de-esser 参数。
+
+### 10. 测试
+- 同步参考包 `CloudTtsCoreTest.java`（配额判定、缓存键、角色名等断言）。
+
+---
 
 # MultiTTS MD3 增强版 (v1.8.4 / build 85 · v70)
 

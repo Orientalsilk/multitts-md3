@@ -126,13 +126,17 @@ public class CloudAiTtsEngine implements h {
             if (this.config.providerType == CloudTtsProviderType.MIMO) {
                 String spkParam = !TextUtils.isEmpty(speaker.param) ? speaker.param.trim() : "";
                 boolean spkIsClone = isMimoCloneParam(spkParam);
-                boolean isVoiceDesign = "mimo-v2.5-tts-voicedesign".equalsIgnoreCase(this.config.model) && !spkIsClone;
+                boolean spkIsDesignPrefix = spkParam.startsWith("design:");
+                boolean isVoiceDesign = (spkIsDesignPrefix || "mimo-v2.5-tts-voicedesign".equalsIgnoreCase(this.config.model)) && !spkIsClone;
                 if (spkIsClone) {
                     this.config.referenceAudioBase64 = spkParam;
                     this.config.model = "mimo-v2.5-tts-voiceclone";
                 } else if (isVoiceDesign) {
-                    if (!spkParam.isEmpty()) {
-                        this.config.instructions = spkParam;
+                    this.config.model = "mimo-v2.5-tts-voicedesign";
+                    this.config.referenceAudioBase64 = "";
+                    String designText = spkIsDesignPrefix ? spkParam.substring("design:".length()).trim() : spkParam;
+                    if (!designText.isEmpty()) {
+                        this.config.instructions = designText;
                     }
                 } else if (!spkParam.isEmpty()) {
                     this.config.voice = spkParam;
@@ -2101,7 +2105,8 @@ public class CloudAiTtsEngine implements h {
             return "mimo-v2.5-tts-voiceclone";
         }
         if (speakerParam != null && !speakerParam.trim().isEmpty()) {
-            if ("mimo-v2.5-tts-voicedesign".equalsIgnoreCase(configuredModel)) {
+            String trimmedSp = speakerParam.trim();
+            if (trimmedSp.startsWith("design:") || "mimo-v2.5-tts-voicedesign".equalsIgnoreCase(configuredModel)) {
                 return "mimo-v2.5-tts-voicedesign";
             }
             return CloudTtsProviderType.MIMO.defaultModel;
@@ -2123,9 +2128,12 @@ public class CloudAiTtsEngine implements h {
 
         JSONArray messages = new JSONArray();
         if (isVoiceDesign) {
-            String designPrompt = !TextUtils.isEmpty(config.instructions)
-                    ? config.instructions.trim()
-                    : "清晰自然、富有感染力的人声";
+            String spDesign = spkParam.startsWith("design:") ? spkParam.substring("design:".length()).trim() : spkParam;
+            String designPrompt = !TextUtils.isEmpty(spDesign)
+                    ? spDesign
+                    : (!TextUtils.isEmpty(config.instructions)
+                            ? config.instructions.trim()
+                            : "清晰自然、富有感染力的人声");
             messages.put(new JSONObject().put("role", "user").put("content", designPrompt));
         } else if (!TextUtils.isEmpty(config.instructions)) {
             messages.put(new JSONObject().put("role", "user").put("content", config.instructions.trim()));
@@ -2136,9 +2144,11 @@ public class CloudAiTtsEngine implements h {
         if (isVoiceClone || isVoiceDesign) {
             JSONObject audioObj = new JSONObject().put("format", "wav");
             if (isVoiceClone) {
-                String refAudio = !TextUtils.isEmpty(config.referenceAudioBase64)
-                        ? config.referenceAudioBase64.trim()
-                        : resolveVoice(CloudTtsProviderType.MIMO);
+                String refAudio = isMimoCloneParam(spkParam)
+                        ? spkParam
+                        : (!TextUtils.isEmpty(config.referenceAudioBase64)
+                                ? config.referenceAudioBase64.trim()
+                                : resolveVoice(CloudTtsProviderType.MIMO));
                 if (!TextUtils.isEmpty(refAudio) && refAudio.startsWith("cloud_file:")) {
                     refAudio = readCloneAudioFile(context, refAudio.substring("cloud_file:".length()));
                 }

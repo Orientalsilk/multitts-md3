@@ -524,8 +524,11 @@ public final class DirectTtsPipeline {
                         }
                         if (PIPELINE_EPOCH.get() == myEpoch && !clientStopped.get()
                                 && AudioPostProcessCallback.isAutoFallbackEnabled(host.ctx)) {
-                            Speaker fbSpeaker = findFallbackSpeaker(host.ctx, plan.speaker, plan.engine, host.narrators);
-                            if (fbSpeaker != null) {
+                            List<Speaker> fbList = findFallbackCandidates(host.ctx, plan.speaker, plan.engine, host.narrators);
+                            StringBuilder fbErrAll = new StringBuilder();
+                            boolean fbOk = false;
+                            for (Speaker fbSpeaker : fbList) {
+                                if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) break;
                                 String fbErr = runFallbackSegment(riObj, host, plan.text, fbSpeaker, effSpeed, effPitch,
                                         targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration);
                                 if (fbErr == null && !clientStopped.get()) {
@@ -534,9 +537,15 @@ public final class DirectTtsPipeline {
                                             offEng + " ↳ " + fbSpeaker.name,
                                             System.currentTimeMillis() - segStartMs, true,
                                             "混排直通失败(" + safeMsg(offErr) + ")，已无缝降级至【" + fbSpeaker.name + "】");
-                                    continue;
+                                    fbOk = true;
+                                    break;
                                 }
-                                offErr = safeMsg(offErr) + " / 降级【" + fbSpeaker.name + "】亦失败: " + safeMsg(fbErr);
+                                if (fbErrAll.length() > 0) fbErrAll.append("; ");
+                                fbErrAll.append("降级【").append(fbSpeaker.name).append("】失败: ").append(safeMsg(fbErr));
+                            }
+                            if (fbOk) continue;
+                            if (fbErrAll.length() > 0) {
+                                offErr = safeMsg(offErr) + " / " + fbErrAll.toString();
                             }
                         }
                         TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel, offEng, offMs, false, offErr);
@@ -746,8 +755,10 @@ public final class DirectTtsPipeline {
                 boolean recovered = false;
                 String fallbackNote = "";
                 if (!segAudioWritten.get() && AudioPostProcessCallback.isAutoFallbackEnabled(host.ctx)) {
-                    Speaker fbSpeaker = findFallbackSpeaker(host.ctx, plan.speaker, plan.engine, host.narrators);
-                    if (fbSpeaker != null) {
+                    List<Speaker> fbList = findFallbackCandidates(host.ctx, plan.speaker, plan.engine, host.narrators);
+                    StringBuilder fbErrAll = new StringBuilder();
+                    for (Speaker fbSpeaker : fbList) {
+                        if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) break;
                         String fbErr = runFallbackSegment(riObj, host, plan.text, fbSpeaker, effSpeed, effPitch,
                                 targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration);
                         if (fbErr == null && !clientStopped.get()) {
@@ -757,9 +768,13 @@ public final class DirectTtsPipeline {
                             TtsDiagnostics.record(plan.modeLabel, plan.text, roleSpkLabel,
                                     engineLabel + " ↳ " + fbSpeaker.name,
                                     System.currentTimeMillis() - segStartMs, true, fallbackNote);
-                        } else {
-                            fallbackNote = "降级【" + fbSpeaker.name + "】亦失败: " + safeMsg(fbErr);
+                            break;
                         }
+                        if (fbErrAll.length() > 0) fbErrAll.append("; ");
+                        fbErrAll.append("降级【").append(fbSpeaker.name).append("】亦失败: ").append(safeMsg(fbErr));
+                    }
+                    if (!recovered && fbErrAll.length() > 0) {
+                        fallbackNote = fbErrAll.toString();
                     }
                 }
 
@@ -838,6 +853,48 @@ public final class DirectTtsPipeline {
         }
     }
 
+    private static List<Speaker> findFallbackCandidates(Context ctx, Speaker primary, Engine primaryEngine, String[] narrators) {
+        List<Speaker> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        Speaker first = findFallbackSpeaker(ctx, primary, primaryEngine, narrators);
+        if (first != null && !TextUtils.isEmpty(first.name)) {
+            out.add(first);
+            seen.add(first.name);
+        }
+        if (narrators != null) {
+            for (String n : narrators) {
+                if (out.size() >= 3) break;
+                Speaker cand = resolveSpeakerByName(n);
+                if (cand == null || TextUtils.isEmpty(cand.name) || seen.contains(cand.name)) continue;
+                if (primary != null && cand.name.equals(primary.name)) continue;
+                Engine eng = resolveEngine(cand);
+                if (!CloudAiTtsEngine.shouldUseCloudEngine(eng) && !EdgeFreeTtsClient.isBuiltInEdgeEngine(eng, cand)) {
+                    out.add(cand);
+                    seen.add(cand.name);
+                    continue;
+                }
+                String hk = EdgeFreeTtsClient.isBuiltInEdgeEngine(eng, cand) ? "EdgeTTS" : (eng != null ? eng.name : "");
+                if (!TextUtils.isEmpty(hk) && !EngineHealthMonitor.isCircuitOpen(hk)
+                        && (primaryEngine == null || !hk.equals(primaryEngine.name))) {
+                    out.add(cand);
+                    seen.add(cand.name);
+                }
+            }
+        }
+        // 兜底补充内置 EdgeTTS 默认音色（若主引擎不是 EdgeTTS 且未熔断）
+        if (out.size() < 3 && !EngineHealthMonitor.isCircuitOpen("EdgeTTS")
+                && (primaryEngine == null || !EdgeFreeTtsClient.isBuiltInEdgeEngine(primaryEngine, primary))) {
+            Speaker edgeCand = resolveSpeakerByName("男青年-云希");
+            if (edgeCand == null) edgeCand = resolveSpeakerByName("女青年-晓晓");
+            if (edgeCand != null && !TextUtils.isEmpty(edgeCand.name) && !seen.contains(edgeCand.name)
+                    && (primary == null || !edgeCand.name.equals(primary.name))) {
+                out.add(edgeCand);
+                seen.add(edgeCand.name);
+            }
+        }
+        return out;
+    }
+
     private static Speaker findFallbackSpeaker(Context ctx, Speaker primary, Engine primaryEngine, String[] narrators) {
         // 1. 优先从 SQLite 查找同性别的已安装离线 .so 音色 (type == 0)
         if (ctx != null) {
@@ -867,7 +924,7 @@ public final class DirectTtsPipeline {
     private static Speaker findOfflineSpeakerFromDb(Context ctx, short targetGender, String excludeName) {
         String[] dbNames = ctx.databaseList();
         if (dbNames == null) return null;
-        String firstAnyName = null;
+        String firstAnyKey = null;
         for (String dbName : dbNames) {
             if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
             File dbFile = ctx.getDatabasePath(dbName);
@@ -875,21 +932,24 @@ public final class DirectTtsPipeline {
             try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
                 String tbl = findTableWithColumns(db, "id", "name", "type");
                 if (tbl == null) continue;
-                try (Cursor c = db.rawQuery("SELECT `name`, `gender` FROM `" + tbl + "` WHERE `type` = 0", null)) {
+                try (Cursor c = db.rawQuery("SELECT `id`, `name`, `gender` FROM `" + tbl + "` WHERE `type` = 0", null)) {
                     while (c.moveToNext()) {
-                        String name = c.getString(0);
-                        int g = c.getInt(1);
-                        if (TextUtils.isEmpty(name) || name.equals(excludeName)) continue;
-                        if (firstAnyName == null) firstAnyName = name;
+                        String id = c.getString(0);
+                        String name = c.getString(1);
+                        int g = c.getInt(2);
+                        String key = !TextUtils.isEmpty(id) ? id : name;
+                        if (TextUtils.isEmpty(key)) continue;
+                        if (!TextUtils.isEmpty(name) && name.equals(excludeName)) continue;
+                        if (firstAnyKey == null) firstAnyKey = key;
                         if (targetGender != 0 && g == targetGender) {
-                            Speaker s = resolveSpeakerByName(name);
+                            Speaker s = resolveSpeakerByName(key);
                             if (s != null) return s;
                         }
                     }
                 } catch (Throwable ignored) {}
             } catch (Throwable ignored) {}
         }
-        return firstAnyName != null ? resolveSpeakerByName(firstAnyName) : null;
+        return firstAnyKey != null ? resolveSpeakerByName(firstAnyKey) : null;
     }
 
     private static String findTableWithColumns(SQLiteDatabase db, String c1, String c2, String c3) {
@@ -1044,9 +1104,10 @@ public final class DirectTtsPipeline {
             Object segItem = text;
             try {
                 Class<?> scCls = Class.forName("S6.c");
-                if (!TextUtils.isEmpty(fbSpeaker.name)) {
+                String spLookupKey = !TextUtils.isEmpty(fbSpeaker.id) ? fbSpeaker.id : fbSpeaker.name;
+                if (!TextUtils.isEmpty(spLookupKey)) {
                     Constructor<?> scCtor = scCls.getConstructor(String.class, String.class);
-                    segItem = scCtor.newInstance(text != null ? text : "", fbSpeaker.name);
+                    segItem = scCtor.newInstance(text != null ? text : "", spLookupKey);
                 } else {
                     Constructor<?> scCtor = scCls.getConstructor(StringBuilder.class, boolean.class, boolean.class);
                     segItem = scCtor.newInstance(new StringBuilder(text != null ? text : ""), !isNarration, true);
@@ -1057,6 +1118,17 @@ public final class DirectTtsPipeline {
                 Object rpInstance = rpCtor.newInstance(Collections.singletonList(segItem), bridge, 1, fbSpeaker, riObj);
                 Method cMethod = riCls.getMethod("c", rpCls, SynthesisCallback.class);
                 cMethod.invoke(riObj, rpInstance, bridge);
+                if (!ok.get()) {
+                    try {
+                        Object jField = rpCls.getField("j").get(rpInstance);
+                        if (jField instanceof AtomicReference<?>) {
+                            Object innerErr = ((AtomicReference<?>) jField).get();
+                            if (innerErr != null && !TextUtils.isEmpty(String.valueOf(innerErr))) {
+                                err.set("Offline fallback: " + String.valueOf(innerErr));
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
             } finally {
                 if (restoredProsody) {
                     try {

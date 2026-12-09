@@ -707,6 +707,19 @@ public class AddCloudEngineBottomSheet {
 
             boolean isClone = isMimo && "mimo-v2.5-tts-voiceclone".equalsIgnoreCase(curModel);
             boolean isDesign = isMimo && "mimo-v2.5-tts-voicedesign".equalsIgnoreCase(curModel);
+            if (isMimo) {
+                String curName = nameEdit.getText().toString().trim();
+                String targetDefaultName = isClone ? "Xiaomi MiMo (克隆)"
+                        : (isDesign ? "Xiaomi MiMo (音色设计)" : "Xiaomi MiMo");
+                if (TextUtils.isEmpty(curName)
+                        || "Xiaomi MiMo".equals(curName)
+                        || "Xiaomi MiMo (克隆)".equals(curName)
+                        || "Xiaomi MiMo (音色设计)".equals(curName)) {
+                    if (!targetDefaultName.equals(curName)) {
+                        nameEdit.setText(targetDefaultName);
+                    }
+                }
+            }
 
             boolean isAliCloneModel = isAlibaba && curModel.startsWith("qwen-audio-");
             boolean isAliInstruct = isAlibaba && (curModel.startsWith("qwen-audio-") || curModel.toLowerCase(java.util.Locale.US).contains("instruct"));
@@ -1303,36 +1316,65 @@ public class AddCloudEngineBottomSheet {
 
         boolean isHttp = "http".equalsIgnoreCase(engine.type)
                 || (engine.code != null && engine.code.startsWith("http_") && !CloudTtsProviderType.isCloudType(engine.type));
-        boolean isClone = !isHttp && cfg.providerType == CloudTtsProviderType.MIMO
-                && "mimo-v2.5-tts-voiceclone".equalsIgnoreCase(cfg.model);
-        boolean isDesign = !isHttp && cfg.providerType == CloudTtsProviderType.MIMO
-                && "mimo-v2.5-tts-voicedesign".equalsIgnoreCase(cfg.model);
+        boolean isMimoSp = !isHttp && cfg.providerType == CloudTtsProviderType.MIMO;
+        final int[] mimoMode = new int[] { 0 }; // 0=preset, 1=clone, 2=design
+        if (isMimoSp) {
+            String ep = (existingSp != null && !TextUtils.isEmpty(existingSp.param)) ? existingSp.param.trim() : "";
+            if (!TextUtils.isEmpty(ep)) {
+                if (ep.startsWith("cloud_file:") || ep.startsWith("data:audio/") || ep.length() > 128) {
+                    mimoMode[0] = 1;
+                } else if (ep.startsWith("design:") || "mimo-v2.5-tts-voicedesign".equalsIgnoreCase(cfg.model)) {
+                    mimoMode[0] = 2;
+                } else {
+                    mimoMode[0] = 0;
+                }
+            } else {
+                if ("mimo-v2.5-tts-voiceclone".equalsIgnoreCase(cfg.model)) {
+                    mimoMode[0] = 1;
+                } else if ("mimo-v2.5-tts-voicedesign".equalsIgnoreCase(cfg.model)) {
+                    mimoMode[0] = 2;
+                } else {
+                    mimoMode[0] = 0;
+                }
+            }
+        }
+        boolean initIsClone = isMimoSp && mimoMode[0] == 1;
+        boolean initIsDesign = isMimoSp && mimoMode[0] == 2;
 
         String initName = existingSp != null && !TextUtils.isEmpty(existingSp.name) ? existingSp.name : "";
         String initVoice = "";
-        if (isDesign) {
-            initVoice = existingSp != null && !TextUtils.isEmpty(existingSp.param) ? existingSp.param : cfg.instructions;
+        if (initIsDesign) {
+            String rawDesign = existingSp != null && !TextUtils.isEmpty(existingSp.param) ? existingSp.param.trim() : cfg.instructions;
+            if (rawDesign != null && rawDesign.startsWith("design:")) {
+                rawDesign = rawDesign.substring("design:".length()).trim();
+            }
+            initVoice = rawDesign != null ? rawDesign : "";
         } else if (isHttp) {
             initVoice = existingSp != null
                     ? (!TextUtils.isEmpty(existingSp.code) && !existingSp.code.equals(engine.code) ? existingSp.code : existingSp.param)
                     : "";
-        } else if (!isClone) {
+        } else if (!initIsClone) {
             initVoice = existingSp != null && !TextUtils.isEmpty(existingSp.param) ? existingSp.param : cfg.voice;
+        }
+
+        Button mimoModeBtn = makePillButton(activity, "音色类型：预设音色 (mimo-v2.5-tts)", "#EEF2F6", "#1565C0");
+        if (isMimoSp) {
+            root.addView(mimoModeBtn, lpMarginTop(activity, 2));
         }
 
         EditText spNameEdit = addInput(activity, root, "音色显示名称（如：旁白男声 / 御姐音）", initName, false);
         boolean isOaiCompatSp = (!isHttp && cfg.providerType == CloudTtsProviderType.OPENAI_COMPAT);
         EditText spVoiceEdit = addInput(activity, root,
-                isDesign ? "音色设计描述词（如：温柔知性的年轻女声）"
+                initIsDesign ? "音色设计描述词（如：温柔知性的年轻女声）"
                         : (isHttp ? "音色代号（如：aobing，可在 URL 中用 {{voiceCode}} 引用）"
                                   : (isOaiCompatSp ? "服务端音色名 / alias（例如 aobing，留空由服务端兜底）"
-                                                   : "Voice ID / Fish Audio reference_id")),
+                                                   : (isMimoSp ? "Voice ID（如：mimo_default / 白桦 / 冰糖）" : "Voice ID / Fish Audio reference_id"))),
                 initVoice, false);
         View spVoiceWrap = (View) spVoiceEdit.getParent();
-        spVoiceWrap.setVisibility(isClone ? View.GONE : View.VISIBLE);
+        spVoiceWrap.setVisibility(initIsClone ? View.GONE : View.VISIBLE);
 
         final CloudTtsConfig cloneHolder = new CloudTtsConfig();
-        if (isClone && existingSp != null && !TextUtils.isEmpty(existingSp.param)
+        if (isMimoSp && existingSp != null && !TextUtils.isEmpty(existingSp.param)
                 && (existingSp.param.startsWith("cloud_file:")
                     || existingSp.param.startsWith("data:audio/")
                     || existingSp.param.length() > 128)) {
@@ -1350,23 +1392,24 @@ public class AddCloudEngineBottomSheet {
         cloneStatusTv.setTextSize(12);
         cloneStatusTv.setPadding(dp(activity, 4), dp(activity, 8), dp(activity, 4), 0);
 
-        if (isClone) {
+        Button quickBtn = makePillButton(activity, "快捷选择预设音色", "#EEF2F6", "#1565C0");
+        String[] presets = isHttp ? new String[0]
+                : presetVoicesFor(cfg.providerType, isMimoSp ? CloudTtsProviderType.MIMO.defaultModel : cfg.model);
+
+        if (isMimoSp) {
             root.addView(pickAudioBtn, lpMarginTop(activity, 10));
             root.addView(clearAudioBtn, lpMarginTop(activity, 8));
-            clearAudioBtn.setVisibility(TextUtils.isEmpty(cloneHolder.referenceAudioBase64) ? View.GONE : View.VISIBLE);
-            cloneStatusTv.setVisibility(View.VISIBLE);
             cloneStatusTv.setTextColor(Color.parseColor("#5C6057"));
-            cloneStatusTv.setText(TextUtils.isEmpty(cloneHolder.referenceAudioBase64)
-                    ? "请为该克隆音色选择 10～30 秒清晰人声（MP3 / WAV，≤ 1.5 MB）"
-                    : "已绑定参考音频：" + cloneHolder.referenceAudioName);
             root.addView(cloneStatusTv);
-
-            activeConfigRef = new WeakReference<>(cloneHolder);
-            activePickAudioBtnRef = new WeakReference<>(pickAudioBtn);
-            activeClearAudioBtnRef = new WeakReference<>(clearAudioBtn);
-            activeStatusTvRef = new WeakReference<>(cloneStatusTv);
+            if (presets.length > 0) {
+                root.addView(quickBtn, lpMarginTop(activity, 8));
+            }
 
             pickAudioBtn.setOnClickListener(v -> {
+                activeConfigRef = new WeakReference<>(cloneHolder);
+                activePickAudioBtnRef = new WeakReference<>(pickAudioBtn);
+                activeClearAudioBtnRef = new WeakReference<>(clearAudioBtn);
+                activeStatusTvRef = new WeakReference<>(cloneStatusTv);
                 Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
                 intent.setType("audio/*");
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -1379,6 +1422,58 @@ public class AddCloudEngineBottomSheet {
                 pickAudioBtn.setText("选择 MP3 / WAV 参考音频");
                 clearAudioBtn.setVisibility(View.GONE);
                 cloneStatusTv.setText("已清除参考音频，请重新选择");
+            });
+            if (presets.length > 0) {
+                quickBtn.setOnClickListener(v -> {
+                    PopupMenu pm = new PopupMenu(activity, quickBtn);
+                    for (int i = 0; i < presets.length; i++) {
+                        pm.getMenu().add(0, i, i, voiceMenuLabel(cfg.providerType, presets[i]));
+                    }
+                    pm.setOnMenuItemClickListener(item -> {
+                        String chosen = presets[item.getItemId()];
+                        spVoiceEdit.setText(chosen);
+                        if (TextUtils.isEmpty(spNameEdit.getText().toString().trim())) {
+                            spNameEdit.setText(chosen);
+                        }
+                        return true;
+                    });
+                    pm.show();
+                });
+            }
+
+            Runnable refreshSpMode = () -> {
+                int m = mimoMode[0];
+                mimoModeBtn.setText(m == 1 ? "音色类型：声音克隆 (voiceclone)"
+                        : (m == 2 ? "音色类型：音色设计 (voicedesign)" : "音色类型：预设音色 (mimo-v2.5-tts)"));
+                spVoiceWrap.setVisibility(m == 1 ? View.GONE : View.VISIBLE);
+                spVoiceEdit.setHint(m == 2 ? "音色设计描述词（如：温柔知性的年轻女声）" : "Voice ID（如：mimo_default / 白桦 / 冰糖）");
+                pickAudioBtn.setVisibility(m == 1 ? View.VISIBLE : View.GONE);
+                clearAudioBtn.setVisibility(m == 1 && !TextUtils.isEmpty(cloneHolder.referenceAudioBase64) ? View.VISIBLE : View.GONE);
+                cloneStatusTv.setVisibility(m == 1 ? View.VISIBLE : View.GONE);
+                if (m == 1) {
+                    cloneStatusTv.setText(TextUtils.isEmpty(cloneHolder.referenceAudioBase64)
+                            ? "请为该克隆音色选择 10～30 秒清晰人声（MP3 / WAV，≤ 1.5 MB）"
+                            : "已绑定参考音频：" + cloneHolder.referenceAudioName);
+                    activeConfigRef = new WeakReference<>(cloneHolder);
+                    activePickAudioBtnRef = new WeakReference<>(pickAudioBtn);
+                    activeClearAudioBtnRef = new WeakReference<>(clearAudioBtn);
+                    activeStatusTvRef = new WeakReference<>(cloneStatusTv);
+                }
+                quickBtn.setVisibility((m == 0 && presets.length > 0) ? View.VISIBLE : View.GONE);
+            };
+            refreshSpMode.run();
+
+            mimoModeBtn.setOnClickListener(v -> {
+                PopupMenu pm = new PopupMenu(activity, mimoModeBtn);
+                pm.getMenu().add(0, 0, 0, "预设音色 (mimo-v2.5-tts)");
+                pm.getMenu().add(0, 1, 1, "声音克隆 (mimo-v2.5-tts-voiceclone)");
+                pm.getMenu().add(0, 2, 2, "音色设计 (mimo-v2.5-tts-voicedesign)");
+                pm.setOnMenuItemClickListener(item -> {
+                    mimoMode[0] = item.getItemId();
+                    refreshSpMode.run();
+                    return true;
+                });
+                pm.show();
             });
         } else {
             if (!isHttp && cfg.providerType == CloudTtsProviderType.ALIBABA && cfg.model != null && cfg.model.trim().startsWith("qwen-audio-")) {
@@ -1395,9 +1490,7 @@ public class AddCloudEngineBottomSheet {
                     activity.startActivityForResult(intent, REQ_PICK_ALI_CLONE_AUDIO);
                 });
             }
-            String[] presets = (isHttp || isDesign) ? new String[0] : presetVoicesFor(cfg.providerType, cfg.model);
             if (presets.length > 0) {
-                Button quickBtn = makePillButton(activity, "快捷选择预设音色", "#EEF2F6", "#1565C0");
                 root.addView(quickBtn, lpMarginTop(activity, 8));
                 quickBtn.setOnClickListener(v -> {
                     PopupMenu pm = new PopupMenu(activity, quickBtn);
@@ -1421,21 +1514,30 @@ public class AddCloudEngineBottomSheet {
         root.addView(saveBtn, lpMarginTop(activity, 16));
 
         saveBtn.setOnClickListener(v -> {
+            boolean curIsClone = isMimoSp && mimoMode[0] == 1;
+            boolean curIsDesign = isMimoSp && mimoMode[0] == 2;
             String vName = spNameEdit.getText().toString().trim();
-            String vId = isClone ? cloneHolder.referenceAudioBase64 : spVoiceEdit.getText().toString().trim();
-            if (isClone && TextUtils.isEmpty(vId)) {
+            String vId = curIsClone ? cloneHolder.referenceAudioBase64 : spVoiceEdit.getText().toString().trim();
+            if (curIsClone && TextUtils.isEmpty(vId)) {
                 Toast.makeText(activity, "请先选择 MP3 / WAV 参考音频", Toast.LENGTH_SHORT).show();
                 return;
             }
+            if (curIsDesign && TextUtils.isEmpty(vId)) {
+                Toast.makeText(activity, "请填写音色设计描述词", Toast.LENGTH_SHORT).show();
+                return;
+            }
             if (TextUtils.isEmpty(vName)) {
-                if (isClone && !TextUtils.isEmpty(cloneHolder.referenceAudioName)) {
+                if (curIsClone && !TextUtils.isEmpty(cloneHolder.referenceAudioName)) {
                     int dot = cloneHolder.referenceAudioName.lastIndexOf('.');
                     vName = dot > 0 ? cloneHolder.referenceAudioName.substring(0, dot) : cloneHolder.referenceAudioName;
-                } else if (!isClone && !TextUtils.isEmpty(vId)) {
+                } else if (!curIsClone && !TextUtils.isEmpty(vId)) {
                     vName = vId.length() > 24 ? vId.substring(0, 24) : vId;
                 } else {
                     vName = engine.name;
                 }
+            }
+            if (curIsDesign && !vId.startsWith("design:")) {
+                vId = "design:" + vId;
             }
             try {
                 Class<?> qc = Class.forName("Q6.c");
@@ -1450,9 +1552,9 @@ public class AddCloudEngineBottomSheet {
                 }
                 Speaker sp = existingSp != null ? existingSp : new Speaker();
                 sp.group = engine.code;
-                if (isClone) {
+                if (curIsClone) {
                     sp.code = sanitizeSpeakerCode(cloneHolder.referenceAudioName, engine.code + "_clone");
-                } else if (isDesign) {
+                } else if (curIsDesign) {
                     sp.code = sanitizeSpeakerCode(vName, engine.code + "_design");
                 } else if (!TextUtils.isEmpty(vId)) {
                     sp.code = sanitizeSpeakerCode(vId, engine.code + "_sp");
