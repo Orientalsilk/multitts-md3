@@ -11,6 +11,8 @@ import java.io.InputStreamReader;
 import java.io.BufferedReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
@@ -84,7 +86,7 @@ public final class EdgeFreeTtsClient {
         {0x35FA38C6, 0xBB04A2C1}, {0xCB49E3C6, 0xC5626167}
     };
 
-    private volatile SSLSocket activeSocket;
+    private volatile Socket activeSocket;
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
 
     public static boolean isBuiltInEdgeEngine(Engine engine, Speaker speaker) {
@@ -103,7 +105,7 @@ public final class EdgeFreeTtsClient {
 
     public void cancel() {
         cancelled.set(true);
-        SSLSocket s = activeSocket;
+        Socket s = activeSocket;
         if (s != null) {
             try { s.close(); } catch (Throwable ignored) {}
         }
@@ -150,8 +152,12 @@ public final class EdgeFreeTtsClient {
             EngineHealthMonitor.recordSuccess("EdgeTTS", System.currentTimeMillis() - startMs);
             sink.onDone();
         } catch (Throwable t) {
-            if (!cancelled.get() && !EngineHealthMonitor.isBenignFailure(t.getMessage())) {
-                EngineHealthMonitor.recordFailure("EdgeTTS", t.getMessage());
+            if (!cancelled.get()) {
+                if (!EngineHealthMonitor.isBenignFailure(t.getMessage())) {
+                    EngineHealthMonitor.recordFailure("EdgeTTS", t.getMessage());
+                } else {
+                    TtsDiagnostics.incCancelIgnoredFail();
+                }
                 sink.onError("EdgeTTS v2 失败: " + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName()));
             } else {
                 TtsDiagnostics.incCancelIgnoredFail();
@@ -309,10 +315,15 @@ public final class EdgeFreeTtsClient {
         String wsKey = android.util.Base64.encodeToString(wsKeyBytes, android.util.Base64.NO_WRAP);
         String muid = randomHex(16);
 
-        SSLSocket socket = (SSLSocket) SSLSocketFactory.getDefault().createSocket(HOST, PORT);
-        activeSocket = socket;
+        Socket rawSocket = new Socket();
+        activeSocket = rawSocket;
+        SSLSocket socket = null;
         try {
-            socket.setSoTimeout(25000);
+            rawSocket.connect(new InetSocketAddress(HOST, PORT), 6000);
+            if (cancelled.get()) return null;
+            socket = (SSLSocket) SSLSocketFactory.getDefault().createSocket(rawSocket, HOST, PORT, true);
+            activeSocket = socket;
+            socket.setSoTimeout(12000);
             socket.startHandshake();
             OutputStream out = socket.getOutputStream();
             BufferedInputStream in = new BufferedInputStream(socket.getInputStream(), 16384);
@@ -368,7 +379,11 @@ public final class EdgeFreeTtsClient {
             writeWsTextFrame(out, ssmlFrame);
 
             ByteArrayOutputStream audioOut = new ByteArrayOutputStream(32768);
+            long deadlineMs = System.currentTimeMillis() + 18000L;
             while (!cancelled.get()) {
+                if (System.currentTimeMillis() > deadlineMs) {
+                    throw new IOException("EdgeTTS synthesis timeout (18s)");
+                }
                 WsFrame frame = readWsFrame(in);
                 if (frame == null || frame.opcode == 8) break;
                 if (frame.opcode == 9) {
@@ -393,7 +408,10 @@ public final class EdgeFreeTtsClient {
             return audioOut.toByteArray();
         } finally {
             activeSocket = null;
-            try { socket.close(); } catch (Throwable ignored) {}
+            if (socket != null) {
+                try { socket.close(); } catch (Throwable ignored) {}
+            }
+            try { rawSocket.close(); } catch (Throwable ignored) {}
         }
     }
 

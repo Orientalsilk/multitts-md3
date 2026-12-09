@@ -320,10 +320,25 @@ public final class DirectTtsPipeline {
         String error;
     }
 
-    private static Future<PrefetchResult> submitPrefetch(final Context ctx, final SegmentPrep prep,
-                                                         final int targetRate, final long myEpoch,
-                                                         final AtomicBoolean errored, final AtomicBoolean clientStopped) {
-        return PREFETCH_POOL.submit(new Callable<PrefetchResult>() {
+    private static final class PrefetchHandle {
+        Future<PrefetchResult> future;
+        final AtomicReference<Runnable> cancelHook = new AtomicReference<>();
+        void cancelAll() {
+            Runnable r = cancelHook.get();
+            if (r != null) {
+                try { r.run(); } catch (Throwable ignored) {}
+            }
+            if (future != null) {
+                try { future.cancel(true); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static PrefetchHandle submitPrefetch(final Context ctx, final SegmentPrep prep,
+                                                 final int targetRate, final long myEpoch,
+                                                 final AtomicBoolean errored, final AtomicBoolean clientStopped) {
+        final PrefetchHandle handle = new PrefetchHandle();
+        handle.future = PREFETCH_POOL.submit(new Callable<PrefetchResult>() {
             @Override
             public PrefetchResult call() {
                 PrefetchResult res = new PrefetchResult();
@@ -338,6 +353,12 @@ public final class DirectTtsPipeline {
                     ACTIVE_ENGINES.add(ttsEngine);
                 }
                 if (edgeClient != null) ACTIVE_EDGE_CLIENTS.add(edgeClient);
+                handle.cancelHook.set(new Runnable() {
+                    @Override public void run() {
+                        if (ttsEngine != null) ttsEngine.cancel();
+                        if (edgeClient != null) edgeClient.cancel();
+                    }
+                });
 
                 final ByteArrayOutputStream bos = new ByteArrayOutputStream(32768);
                 final AtomicBoolean failed = new AtomicBoolean(false);
@@ -381,6 +402,7 @@ public final class DirectTtsPipeline {
                 return res;
             }
         });
+        return handle;
     }
 
     private static String executePlans(Object riObj, HostParams host, List<SegmentPlan> plans, final SynthesisCallback callback) {
@@ -398,8 +420,7 @@ public final class DirectTtsPipeline {
             preps.add(new SegmentPrep(host.ctx, plans.get(i), i > 0 ? plans.get(i - 1) : null, host, targetRate, enablePrefetchCache));
         }
 
-        @SuppressWarnings("unchecked")
-        final Future<PrefetchResult>[] prefetches = new Future[total];
+        final PrefetchHandle[] prefetches = new PrefetchHandle[total];
 
         try {
             for (int idx = 0; idx < total; idx++) {
@@ -485,6 +506,23 @@ public final class DirectTtsPipeline {
                             TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel, offEng, offMs, true, offTag);
                             continue;
                         }
+                        if (PIPELINE_EPOCH.get() == myEpoch && !clientStopped.get()
+                                && AudioPostProcessCallback.isAutoFallbackEnabled(host.ctx)) {
+                            Speaker fbSpeaker = findFallbackSpeaker(host.ctx, plan.speaker, plan.engine, host.narrators);
+                            if (fbSpeaker != null) {
+                                String fbErr = runFallbackSegment(riObj, host, plan.text, fbSpeaker, effSpeed, effPitch,
+                                        targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration);
+                                if (fbErr == null && !clientStopped.get()) {
+                                    TtsDiagnostics.incFallbackOffline();
+                                    TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel,
+                                            offEng + " ↳ " + fbSpeaker.name,
+                                            System.currentTimeMillis() - segStartMs, true,
+                                            "混排直通失败(" + safeMsg(offErr) + ")，已无缝降级至【" + fbSpeaker.name + "】");
+                                    continue;
+                                }
+                                offErr = safeMsg(offErr) + " / 降级【" + fbSpeaker.name + "】亦失败: " + safeMsg(fbErr);
+                            }
+                        }
                         TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel, offEng, offMs, false, offErr);
                         if (errored.compareAndSet(false, true)) {
                             errorMsg.set(offErr);
@@ -516,7 +554,7 @@ public final class DirectTtsPipeline {
                     if (readyPcm == null && prefetches[idx] != null) {
                         long pfWaitStart = System.currentTimeMillis();
                         try {
-                            PrefetchResult pr = prefetches[idx].get(25_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+                            PrefetchResult pr = prefetches[idx].future.get(20_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
                             prefetchWaitMs = System.currentTimeMillis() - pfWaitStart;
                             if (pr != null && pr.pcm != null && pr.pcm.length > 0) {
                                 readyPcm = pr.pcm;
@@ -528,8 +566,8 @@ public final class DirectTtsPipeline {
                                 prefetchErr = pr.error;
                             }
                         } catch (java.util.concurrent.TimeoutException te) {
-                            try { prefetches[idx].cancel(true); } catch (Throwable ignored) {}
-                            prefetchErr = "预取超时 (25s)";
+                            prefetches[idx].cancelAll();
+                            prefetchErr = "预取超时 (20s)";
                         } catch (Throwable pt) {
                             prefetchErr = pt.getMessage();
                         }
@@ -721,8 +759,8 @@ public final class DirectTtsPipeline {
             }
         } finally {
             for (int k = 0; k < total; k++) {
-                if (prefetches[k] != null && !prefetches[k].isDone()) {
-                    prefetches[k].cancel(true);
+                if (prefetches[k] != null && (prefetches[k].future == null || !prefetches[k].future.isDone())) {
+                    prefetches[k].cancelAll();
                 }
             }
         }
@@ -981,7 +1019,10 @@ public final class DirectTtsPipeline {
             try {
                 Class<?> scCls = Class.forName("S6.c");
                 Constructor<?> scCtor = scCls.getConstructor(StringBuilder.class, boolean.class, boolean.class);
-                segItem = scCtor.newInstance(new StringBuilder(text != null ? text : ""), !isNarration, true);
+                segItem = scCtor.newInstance(new StringBuilder(text != null ? text : ""), !isNarration, false);
+                if (!TextUtils.isEmpty(fbSpeaker.name)) {
+                    try { scCls.getField("e").set(segItem, fbSpeaker.name); } catch (Throwable ignored) {}
+                }
             } catch (Throwable ignored) {}
             try {
                 Constructor<?> rpCtor = rpCls.getConstructor(List.class, SynthesisCallback.class, int.class, Speaker.class, riCls);

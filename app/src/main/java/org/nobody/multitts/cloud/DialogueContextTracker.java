@@ -56,7 +56,7 @@ public final class DialogueContextTracker {
     private static final Pattern TRANSIENT_BEFORE = Pattern.compile("^([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS + "$");
     private static final String OBJECT_MARKERS = "对把将跟给向被让叫请令使找喊唤骂瞪盯拉推扶抱拍抓碰摸拦挡追随陪替从与和同";
     private static final String BAD_START = "的了是在也都就还又却但只于而且并这那有被把将对向跟给和与及或如若虽既因所其";
-    private static final Pattern TRANSIENT_THROWAWAY = Pattern.compile("^(?:众人|大家|所有人|有人|对方|那人|此人|旁人|其他人|大伙|他们|她们|我们|你们|咱们|两人|三人|二人|几人|一人|来人|自己|别人|无人|声音|话音|气愤|愤怒|生气|高兴|开心|兴奋|激动|惊恐|惊讶|疑惑|好奇|无奈|得意|欣喜|悲伤|凄然|黯然|傲然|冷然|漠然|默然|茫然|愕然|骇然|恍然|微笑|苦笑|冷笑|大笑|轻笑|继续|父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿)$");
+    private static final Pattern TRANSIENT_THROWAWAY = Pattern.compile("^(?:众人|大家|所有人|有人|对方|那人|此人|旁人|其他人|大伙|他们|她们|我们|你们|咱们|两人|三人|二人|几人|一人|来人|自己|别人|无人|声音|话音|气愤|愤怒|生气|高兴|开心|兴奋|激动|惊恐|惊讶|疑惑|好奇|无奈|得意|欣喜|悲伤|凄然|黯然|傲然|冷然|漠然|默然|茫然|愕然|骇然|恍然|微笑|苦笑|冷笑|大笑|轻笑|继续|提醒|嘱咐|叮嘱|吩咐|解释|补充|追问|反问|安慰|劝慰|叮咛|附和|插嘴|接话|试探|打趣|调侃|抱怨|感叹|叹息|父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿)$");
     private static final Pattern FEMALE_TITLE = Pattern.compile("(?:女|姑娘|小姐|夫人|太太|妈|娘|姐|妹|嫂|婆|姨|婶|妃|皇后|太后|王后|姬|妾|婢|丫鬟|丫头|公主|格格|仙子|少妇|闺|媳|妇|尼姑|道姑|才人|婕妤|女官|女卫|老太|[\u4e00-\u9fa5]氏$)");
     private static final Pattern FEMALE_NAME_CHARS = Pattern.compile("[婉娥莲梅芳婷娟霞燕琳蓉薇颖倩黛珊娜娇媛嫣妍菲菁蕊玲琴婵]");
     private static final Pattern MALE_TITLE = Pattern.compile("(?:男|少爷|公子|大叔|叔|伯|爷|父|哥|弟|兄|汉|先生|将军|老者|老头|老翁|道长|老道|道士|和尚|相公|官人|丈夫|皇帝|太子|大侠|书生|郎|翁|叟|僧|师傅|师父|掌柜|员外|老爷|公公|徒弟|道童|小厮|小子)");

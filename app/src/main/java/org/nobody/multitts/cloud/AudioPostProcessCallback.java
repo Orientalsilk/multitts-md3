@@ -138,26 +138,15 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private void initEqCoeffs(int sr) {
         if (coeffsInit && sr == this.sampleRate) return;
         float fs = Math.max(8000, sr);
-        // Band 1: Low-shelf +1.2 dB @ 160 Hz（适度温润不浑浊）
-        double aLs = Math.pow(10.0, 1.2 / 40.0);
-        double w0Ls = 2.0 * Math.PI * 160.0 / fs;
-        double cosLs = Math.cos(w0Ls);
-        double sinLs = Math.sin(w0Ls);
-        double alphaLs = sinLs / Math.sqrt(2.0);
-        double twoSqrtALs = 2.0 * Math.sqrt(aLs) * alphaLs;
-        double a0Ls = (aLs + 1.0) + (aLs - 1.0) * cosLs + twoSqrtALs;
-        lsB0 = (float) ((aLs * ((aLs + 1.0) - (aLs - 1.0) * cosLs + twoSqrtALs)) / a0Ls);
-        lsB1 = (float) ((2.0 * aLs * ((aLs - 1.0) - (aLs + 1.0) * cosLs)) / a0Ls);
-        lsB2 = (float) ((aLs * ((aLs + 1.0) - (aLs - 1.0) * cosLs - twoSqrtALs)) / a0Ls);
-        lsA1 = (float) ((-2.0 * ((aLs - 1.0) + (aLs + 1.0) * cosLs)) / a0Ls);
-        lsA2 = (float) (((aLs + 1.0) + (aLs - 1.0) * cosLs - twoSqrtALs) / a0Ls);
+        // Band 1: 平直低频（0 dB @ 160 Hz），避免低中频增厚发闷
+        lsB0 = 1.0f; lsB1 = 0.0f; lsB2 = 0.0f; lsA1 = 0.0f; lsA2 = 0.0f;
 
-        // Band 2: Presence +2.2 dB @ 2800 Hz (Q = 1.0) 提亮人声通透度与清晰度，消除发闷感
-        double fcPr = Math.min(2800.0, fs * 0.35);
-        double aPr = Math.pow(10.0, 2.2 / 40.0);
+        // Band 2: Presence +2.5 dB @ 3000 Hz (Q = 0.9) 提亮人声通透度与唇齿清晰度
+        double fcPr = Math.min(3000.0, fs * 0.36);
+        double aPr = Math.pow(10.0, 2.5 / 40.0);
         double w0Pr = 2.0 * Math.PI * fcPr / fs;
         double cosPr = Math.cos(w0Pr);
-        double alphaPr = Math.sin(w0Pr) / (2.0 * 1.0);
+        double alphaPr = Math.sin(w0Pr) / (2.0 * 0.9);
         double a0Pr = 1.0 + alphaPr / aPr;
         prB0 = (float) ((1.0 + alphaPr * aPr) / a0Pr);
         prB1 = (float) ((-2.0 * cosPr) / a0Pr);
@@ -165,12 +154,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         prA1 = (float) ((-2.0 * cosPr) / a0Pr);
         prA2 = (float) ((1.0 - alphaPr / aPr) / a0Pr);
 
-        // Band 3: Gentle De-esser -2.0 dB @ 5200 Hz (Q = 1.4) 柔化刺耳齿音同时保留空气感
-        double fc = Math.min(5200.0, fs * 0.43);
-        double aHs = Math.pow(10.0, -2.0 / 40.0);
+        // Band 3: Gentle De-esser -0.8 dB @ 6000 Hz (Q = 1.6) 轻微去刺耳齿音且不压高频空气感
+        double fc = Math.min(6000.0, fs * 0.43);
+        double aHs = Math.pow(10.0, -0.8 / 40.0);
         double w0Hs = 2.0 * Math.PI * fc / fs;
         double cosHs = Math.cos(w0Hs);
-        double alphaHs = Math.sin(w0Hs) / (2.0 * 1.4);
+        double alphaHs = Math.sin(w0Hs) / (2.0 * 1.6);
         double a0Hs = 1.0 + alphaHs / aHs;
         hsB0 = (float) ((1.0 + alphaHs * aHs) / a0Hs);
         hsB1 = (float) ((-2.0 * cosHs) / a0Hs);
@@ -221,10 +210,13 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         float gain = prevGain != null ? prevGain : 1.0f;
         if (autoLoudness && rms > 450.0f) {
             float desired = TARGET_RMS / rms;
-            if (desired < 0.45f) desired = 0.45f;
-            if (desired > 2.00f) desired = 2.00f;
-            // 快攻慢放 AGC：变响时快速压制防突兀，变轻时缓慢抬升防呼吸抽吸感
-            float alpha = (desired < gain) ? 0.35f : 0.08f;
+            // 轻度拉平：正常音量区间 (0.82~1.18x) 保留自然强弱起伏，只托底偏轻语音包并温和防过响
+            if (desired >= 0.82f && desired <= 1.18f) {
+                desired = 1.0f;
+            }
+            if (desired < 0.72f) desired = 0.72f;
+            if (desired > 1.95f) desired = 1.95f;
+            float alpha = (prevGain == null) ? 0.45f : ((desired < gain) ? 0.16f : 0.15f);
             gain = gain * (1.0f - alpha) + desired * alpha;
             if (SPEAKER_GAINS.size() > 64) SPEAKER_GAINS.clear();
             SPEAKER_GAINS.put(spkKey, gain);
