@@ -269,6 +269,21 @@ public class CloudAiTtsEngine implements h {
         return list.get(i);
     }
 
+    static boolean isTimeoutException(Throwable t) {
+        Throwable cur = t;
+        int depth = 0;
+        while (cur != null && depth++ < 6) {
+            if (cur instanceof java.net.SocketTimeoutException) return true;
+            String msg = cur.getMessage();
+            if (msg != null) {
+                String lower = msg.toLowerCase(Locale.US);
+                if (lower.contains("timed out") || lower.contains("timeout")) return true;
+            }
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
     static boolean isTransientGatewayOrNetError(Throwable t) {
         if (t == null) return false;
         if (t instanceof java.net.ConnectException || t instanceof java.net.UnknownHostException) return true;
@@ -993,7 +1008,7 @@ public class CloudAiTtsEngine implements h {
                 STAT_REQUESTS.incrementAndGet();
                 STAT_CACHE_HITS.incrementAndGet();
                 threadLastCacheKey.set(cacheKey);
-                if (deliverAudioChunkToSink(sink, cached, true, true, epoch, false)) {
+                if (deliverAudioChunkToSink(sink, cached, true, fadeOutOnEnd, epoch, false)) {
                     return true;
                 }
                 deleteCacheAudio(context, cacheKey);
