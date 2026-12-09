@@ -1044,10 +1044,12 @@ public final class DirectTtsPipeline {
             Object segItem = text;
             try {
                 Class<?> scCls = Class.forName("S6.c");
-                Constructor<?> scCtor = scCls.getConstructor(StringBuilder.class, boolean.class, boolean.class);
-                segItem = scCtor.newInstance(new StringBuilder(text != null ? text : ""), !isNarration, false);
                 if (!TextUtils.isEmpty(fbSpeaker.name)) {
-                    try { scCls.getField("e").set(segItem, fbSpeaker.name); } catch (Throwable ignored) {}
+                    Constructor<?> scCtor = scCls.getConstructor(String.class, String.class);
+                    segItem = scCtor.newInstance(text != null ? text : "", fbSpeaker.name);
+                } else {
+                    Constructor<?> scCtor = scCls.getConstructor(StringBuilder.class, boolean.class, boolean.class);
+                    segItem = scCtor.newInstance(new StringBuilder(text != null ? text : ""), !isNarration, true);
                 }
             } catch (Throwable ignored) {}
             try {
