@@ -41,6 +41,7 @@ public final class DirectTtsPipeline {
     private static final AtomicLong PIPELINE_EPOCH = new AtomicLong(0L);
     private static final Set<CloudAiTtsEngine> ACTIVE_ENGINES = ConcurrentHashMap.newKeySet();
     private static final Set<EdgeFreeTtsClient> ACTIVE_EDGE_CLIENTS = ConcurrentHashMap.newKeySet();
+    private static final Set<String> CLEANED_ORPHANS = ConcurrentHashMap.newKeySet();
     private static final int PREFETCH_AHEAD = 1;
     private static final int MAX_CACHEABLE_PCM_BYTES = 4 * 1024 * 1024;
     private static final ExecutorService PREFETCH_POOL = Executors.newFixedThreadPool(2, new ThreadFactory() {
@@ -85,6 +86,104 @@ public final class DirectTtsPipeline {
             if (res instanceof Engine) return (Engine) res;
         } catch (Throwable ignored) {}
         return null;
+    }
+
+    private static boolean isOrphanSpeaker(Speaker spk, Engine eng, String spkKey) {
+        if (spk == null) return true;
+        if (eng != null) return false;
+        return (spk.group != null && spk.group.startsWith("cloud_"))
+                || (spk.id != null && spk.id.startsWith("cloud_"))
+                || (spkKey != null && spkKey.startsWith("cloud_"));
+    }
+
+    private static Speaker pickHealthyPoolReplacement(HostParams host, boolean isDialogue, String badKey) {
+        String[] primaryPool = isDialogue ? host.dialogues : host.narrators;
+        if (primaryPool != null) {
+            for (String candKey : primaryPool) {
+                if (TextUtils.isEmpty(candKey) || candKey.equals(badKey)) continue;
+                Speaker s = resolveSpeakerByName(candKey);
+                if (s != null && resolveEngine(s) != null) return s;
+            }
+        }
+        if (isDialogue && host.narrators != null) {
+            for (String candKey : host.narrators) {
+                if (TextUtils.isEmpty(candKey) || candKey.equals(badKey)) continue;
+                Speaker s = resolveSpeakerByName(candKey);
+                if (s != null && resolveEngine(s) != null) return s;
+            }
+        }
+        return findFallbackSpeaker(host.ctx, null, null, host.narrators);
+    }
+
+    private static void replaceOrphanInHostPools(Object riObj, HostParams host, String badKey, String repKey) {
+        if (TextUtils.isEmpty(badKey) || TextUtils.isEmpty(repKey)) return;
+        if (host.narrators != null) {
+            for (int i = 0; i < host.narrators.length; i++) {
+                if (badKey.equals(host.narrators[i])) host.narrators[i] = repKey;
+            }
+        }
+        if (host.dialogues != null) {
+            for (int i = 0; i < host.dialogues.length; i++) {
+                if (badKey.equals(host.dialogues[i])) host.dialogues[i] = repKey;
+            }
+        }
+        try {
+            Class<?> riCls = riObj.getClass();
+            Object aArr = riCls.getField("a").get(riObj);
+            if (aArr instanceof String[]) {
+                String[] arr = (String[]) aArr;
+                for (int i = 0; i < arr.length; i++) {
+                    if (badKey.equals(arr[i])) arr[i] = repKey;
+                }
+            }
+            Object bArr = riCls.getField("b").get(riObj);
+            if (bArr instanceof String[]) {
+                String[] arr = (String[]) bArr;
+                for (int i = 0; i < arr.length; i++) {
+                    if (badKey.equals(arr[i])) arr[i] = repKey;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void cleanupOrphanAsync(final Context ctx, final String badKey, final String repKey) {
+        if (ctx == null || TextUtils.isEmpty(badKey) || !CLEANED_ORPHANS.add(badKey)) return;
+        PREFETCH_POOL.submit(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String[] dbNames = ctx.databaseList();
+                    if (dbNames != null) {
+                        for (String dbName : dbNames) {
+                            if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
+                            File dbFile = ctx.getDatabasePath(dbName);
+                            if (dbFile == null || !dbFile.exists()) continue;
+                            try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE)) {
+                                String vpTbl = findTableWithColumns(db, "role", "voice", "book");
+                                if (vpTbl != null) {
+                                    if (!TextUtils.isEmpty(repKey)) {
+                                        db.execSQL("UPDATE `" + vpTbl + "` SET `voice` = ? WHERE `voice` = ?", new Object[]{repKey, badKey});
+                                    } else {
+                                        db.execSQL("DELETE FROM `" + vpTbl + "` WHERE `voice` = ?", new Object[]{badKey});
+                                    }
+                                }
+                                String spTbl = findTableWithColumns(db, "id", "name", "type");
+                                if (spTbl != null) {
+                                    db.execSQL("DELETE FROM `" + spTbl + "` WHERE `id` = ?", new Object[]{badKey});
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                    }
+                    try { Class.forName("Q6.b").getMethod("a", String.class).invoke(null, badKey); } catch (Throwable ignored) {}
+                    try {
+                        Object memCache = Class.forName("O6.j").getField("d").get(null);
+                        if (memCache != null) {
+                            memCache.getClass().getMethod("invalidateAll").invoke(memCache);
+                        }
+                    } catch (Throwable ignored) {}
+                } catch (Throwable ignored) {}
+            }
+        });
     }
 
     private static Speaker resolveSpeakerByName(String name) {
@@ -231,6 +330,22 @@ public final class DirectTtsPipeline {
 
                 Speaker spk = resolveSpeakerByName(spkName);
                 Engine eng = resolveEngine(spk);
+                if (!TextUtils.isEmpty(spkName) && isOrphanSpeaker(spk, eng, spkName)) {
+                    Speaker repSpk = pickHealthyPoolReplacement(host, isDialogue, spkName);
+                    if (repSpk != null) {
+                        Engine repEng = resolveEngine(repSpk);
+                        if (repEng != null) {
+                            String repKey = !TextUtils.isEmpty(repSpk.id) ? repSpk.id : repSpk.name;
+                            if (!flagC && !TextUtils.isEmpty(explicitSpk)) {
+                                try { sc.getField("e").set(seg, repKey); } catch (Throwable ignored) {}
+                            }
+                            replaceOrphanInHostPools(riObj, host, spkName, repKey);
+                            cleanupOrphanAsync(host.ctx, spkName, repKey);
+                            spk = repSpk;
+                            eng = repEng;
+                        }
+                    }
+                }
                 plans.add(new SegmentPlan(segText != null ? segText : "", spk, eng, roleLabel, diagRoleLabel, "多角色分段", !isDialogue));
             }
             boolean hasCloudOrEdge = false;

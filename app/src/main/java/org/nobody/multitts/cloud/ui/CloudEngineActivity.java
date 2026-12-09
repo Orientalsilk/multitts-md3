@@ -1642,6 +1642,40 @@ public class CloudEngineActivity extends Activity {
             try {
                 Class.forName("R6.i").getMethod("e").invoke(null);
             } catch (Throwable ignored) {}
+            // 顺带清理角色绑定表中引用该已删除引擎的失效音色
+            try {
+                String[] dbNames = databaseList();
+                if (dbNames != null) {
+                    for (String dbName : dbNames) {
+                        if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
+                        java.io.File dbFile = getDatabasePath(dbName);
+                        if (dbFile == null || !dbFile.exists()) continue;
+                        try (android.database.sqlite.SQLiteDatabase sdb = android.database.sqlite.SQLiteDatabase.openDatabase(
+                                dbFile.getAbsolutePath(), null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE)) {
+                            try (android.database.Cursor c = sdb.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null)) {
+                                while (c.moveToNext()) {
+                                    String t = c.getString(0);
+                                    if (t == null || t.startsWith("sqlite_") || t.startsWith("android_")) continue;
+                                    boolean hasRole = false, hasVoice = false;
+                                    try (android.database.Cursor cols = sdb.rawQuery("PRAGMA table_info(`" + t + "`)", null)) {
+                                        while (cols.moveToNext()) {
+                                            String col = cols.getString(1);
+                                            if ("role".equals(col)) hasRole = true;
+                                            else if ("voice".equals(col)) hasVoice = true;
+                                        }
+                                    } catch (Throwable ignored) {}
+                                    if (hasRole && hasVoice) {
+                                        sdb.execSQL("DELETE FROM `" + t + "` WHERE `voice` LIKE ? OR `voice` = ?",
+                                                new Object[]{e.code + "_%", e.code});
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                Object memCache = Class.forName("O6.j").getField("d").get(null);
+                if (memCache != null) memCache.getClass().getMethod("invalidateAll").invoke(memCache);
+            } catch (Throwable ignored) {}
             CloudTtsConfig.invalidateRuntimeEngineCache();
             Toast.makeText(this, "已删除：" + e.name, Toast.LENGTH_SHORT).show();
         } catch (Throwable t) {
