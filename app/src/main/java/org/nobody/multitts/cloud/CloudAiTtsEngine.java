@@ -2100,7 +2100,7 @@ public class CloudAiTtsEngine implements h {
         return p.startsWith("cloud_file:") || p.startsWith("data:audio/") || p.length() > 128;
     }
 
-    static String resolveMimoEffectiveModel(String configuredModel, String speakerParam, String refAudioBase64) {
+    public static String resolveMimoEffectiveModel(String configuredModel, String speakerParam, String refAudioBase64) {
         if (isMimoCloneParam(speakerParam)) {
             return "mimo-v2.5-tts-voiceclone";
         }
