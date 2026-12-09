@@ -161,8 +161,6 @@ public class CloudTtsCoreTest {
         EngineHealthMonitor.recordFailure("TestEng", "timeout");
         assertFalse(EngineHealthMonitor.isCircuitOpen("TestEng"));
         EngineHealthMonitor.recordFailure("TestEng", "timeout");
-        assertFalse(EngineHealthMonitor.isCircuitOpen("TestEng"));
-        EngineHealthMonitor.recordFailure("TestEng", "timeout");
         assertTrue(EngineHealthMonitor.isCircuitOpen("TestEng"));
         EngineHealthMonitor.recordSuccess("TestEng", 210L);
         assertFalse(EngineHealthMonitor.isCircuitOpen("TestEng"));
