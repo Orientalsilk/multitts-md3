@@ -6,12 +6,12 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 引擎健康度监控与轻量熔断器：
- * 连续失败 2 次自动进入 90 秒熔断冷却，直接秒抛异常让 Legado 瞬间切替补，避免干等 45 秒超时。
+ * 连续失败 3 次自动进入 20 秒熔断冷却（半开探测），避免单次波动或切章取消导致整引擎长时失效。
  */
 public final class EngineHealthMonitor {
 
-    private static final int FAIL_THRESHOLD = 2;
-    private static final long COOLDOWN_MS = 90_000L;
+    private static final int FAIL_THRESHOLD = 3;
+    private static final long COOLDOWN_MS = 20_000L;
 
     public static final class Status {
         public long lastLatencyMs = -1L;
@@ -30,6 +30,14 @@ public final class EngineHealthMonitor {
 
     private static String normKey(String key) {
         return TextUtils.isEmpty(key) ? "default" : key.trim();
+    }
+
+    /** Cancel / interrupt / epoch-preempt errors must not trip the circuit breaker. */
+    public static boolean isBenignFailure(String errorMsg) {
+        if (errorMsg == null) return false;
+        String m = errorMsg.toLowerCase(java.util.Locale.US);
+        return m.contains("cancel") || m.contains("interrupted") || m.contains("中断")
+                || m.contains("已取消") || m.contains("preempt") || m.contains("epoch");
     }
 
     private static Status getOrCreate(String key) {

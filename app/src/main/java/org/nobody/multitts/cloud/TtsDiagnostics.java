@@ -29,6 +29,17 @@ public final class TtsDiagnostics {
 
     private static final int MAX_ENTRIES = 50;
     private static final ArrayDeque<Entry> ENTRIES = new ArrayDeque<>(MAX_ENTRIES);
+    private static final java.util.concurrent.atomic.AtomicLong EXPLICIT_E_PRESERVED = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong CANCEL_IGNORED_FAILS = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong FALLBACK_OFFLINE = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong CACHE_HITS = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong CACHE_MISSES = new java.util.concurrent.atomic.AtomicLong(0L);
+
+    public static void incExplicitEPreserved() { EXPLICIT_E_PRESERVED.incrementAndGet(); }
+    public static void incCancelIgnoredFail() { CANCEL_IGNORED_FAILS.incrementAndGet(); }
+    public static void incFallbackOffline() { FALLBACK_OFFLINE.incrementAndGet(); }
+    public static void incCacheHit() { CACHE_HITS.incrementAndGet(); }
+    public static void incCacheMiss() { CACHE_MISSES.incrementAndGet(); }
 
     public static final class Entry {
         public final long timeMs;
@@ -111,6 +122,11 @@ public final class TtsDiagnostics {
         synchronized (ENTRIES) {
             ENTRIES.clear();
         }
+        EXPLICIT_E_PRESERVED.set(0L);
+        CANCEL_IGNORED_FAILS.set(0L);
+        FALLBACK_OFFLINE.set(0L);
+        CACHE_HITS.set(0L);
+        CACHE_MISSES.set(0L);
     }
 
     public static int size() {
@@ -125,6 +141,16 @@ public final class TtsDiagnostics {
         sb.append(EngineHealthMonitor.buildSummaryReport()).append("\n\n");
         sb.append("【跨句对话记忆状态】\n");
         sb.append(DialogueContextTracker.getTrackerSummary()).append("\n\n");
+        long hits = CACHE_HITS.get();
+        long misses = CACHE_MISSES.get();
+        long totalCache = hits + misses;
+        String hitRate = totalCache > 0 ? String.format(Locale.US, "%.0f%% (%d/%d)", (hits * 100.0) / totalCache, hits, totalCache) : "0/0";
+        sb.append("【关键指标】\n")
+                .append("• 缓存命中: ").append(hitRate)
+                .append(" · 保留宿主显式音色: ").append(EXPLICIT_E_PRESERVED.get())
+                .append(" · 取消隔离未计熔断: ").append(CANCEL_IGNORED_FAILS.get())
+                .append(" · 离线兜底: ").append(FALLBACK_OFFLINE.get())
+                .append("\n\n");
 
         List<Entry> copy;
         synchronized (ENTRIES) {

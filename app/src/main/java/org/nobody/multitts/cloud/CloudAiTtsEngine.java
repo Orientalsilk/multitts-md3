@@ -123,20 +123,25 @@ public class CloudAiTtsEngine implements h {
         this.speaker = speaker;
         this.config = CloudTtsConfig.fromEngine(engine);
         if (speaker != null) {
-            boolean isVoiceClone = this.config.providerType == CloudTtsProviderType.MIMO
-                    && "mimo-v2.5-tts-voiceclone".equalsIgnoreCase(this.config.model);
-            boolean isVoiceDesign = this.config.providerType == CloudTtsProviderType.MIMO
-                    && "mimo-v2.5-tts-voicedesign".equalsIgnoreCase(this.config.model);
-            if (isVoiceClone) {
-                if (!TextUtils.isEmpty(speaker.param)
-                        && (speaker.param.startsWith("cloud_file:")
-                            || speaker.param.startsWith("data:audio/")
-                            || speaker.param.length() > 128)) {
-                    this.config.referenceAudioBase64 = speaker.param;
-                }
-            } else if (isVoiceDesign) {
-                if (!TextUtils.isEmpty(speaker.param)) {
-                    this.config.instructions = speaker.param;
+            if (this.config.providerType == CloudTtsProviderType.MIMO) {
+                String spkParam = !TextUtils.isEmpty(speaker.param) ? speaker.param.trim() : "";
+                boolean spkIsClone = isMimoCloneParam(spkParam);
+                boolean isVoiceDesign = "mimo-v2.5-tts-voicedesign".equalsIgnoreCase(this.config.model) && !spkIsClone;
+                if (spkIsClone) {
+                    this.config.referenceAudioBase64 = spkParam;
+                    this.config.model = "mimo-v2.5-tts-voiceclone";
+                } else if (isVoiceDesign) {
+                    if (!spkParam.isEmpty()) {
+                        this.config.instructions = spkParam;
+                    }
+                } else if (!spkParam.isEmpty()) {
+                    this.config.voice = spkParam;
+                    this.config.referenceAudioBase64 = "";
+                    this.config.model = CloudTtsProviderType.MIMO.defaultModel;
+                } else if (!TextUtils.isEmpty(speaker.code)
+                        && !speaker.code.equals(engine.code)
+                        && !speaker.code.startsWith(engine.code + "_")) {
+                    this.config.voice = speaker.code;
                 }
             } else if (!TextUtils.isEmpty(speaker.param)) {
                 this.config.voice = speaker.param;
@@ -328,12 +333,14 @@ public class CloudAiTtsEngine implements h {
     public void synthesizeToSink(float speed, float pitch, String text, final DirectSink rawSink) {
         if (rawSink == null) return;
         this.lastMetrics = new StreamMetrics();
-        final String healthKey = (engine != null && !TextUtils.isEmpty(engine.name)) ? engine.name : resolveLimiterKey();
+        final String healthKey = resolveLimiterKey();
         if (EngineHealthMonitor.isCircuitOpen(healthKey)) {
             long cool = EngineHealthMonitor.getRemainingCooldownSeconds(healthKey);
             rawSink.onError("引擎熔断保护中 (" + cool + "s)，已快速跳过");
             return;
         }
+        final long myEpoch = runEpoch.incrementAndGet();
+        cancelled = false;
         final long healthStartMs = System.currentTimeMillis();
         final DirectSink sink = new DirectSink() {
             @Override public int getTargetSampleRate(int detectedRate) { return rawSink.getTargetSampleRate(detectedRate); }
@@ -344,12 +351,15 @@ public class CloudAiTtsEngine implements h {
                 rawSink.onDone();
             }
             @Override public void onError(String message) {
-                EngineHealthMonitor.recordFailure(healthKey, message);
+                if (!cancelled && runEpoch.get() == myEpoch && !EngineHealthMonitor.isBenignFailure(message)) {
+                    EngineHealthMonitor.recordFailure(healthKey, message);
+                } else {
+                    TtsDiagnostics.incCancelIgnoredFail();
+                }
                 rawSink.onError(message);
             }
         };
-        final long myEpoch = runEpoch.incrementAndGet();
-        cancelled = false;
+
         String speakable = sanitizeSpeakable(text);
         if (speakable.isEmpty()) {
             // Pure punctuation: emit 20ms silence cleanly so upstream TextToSpeech does not misread it as an error
@@ -878,7 +888,7 @@ public class CloudAiTtsEngine implements h {
 
     static float normalizePitchRatio(float pitch) {
         if (pitch <= 0f) return 1.0f;
-        float ratio = pitch > 5.0f ? (pitch / 25.0f) : pitch;
+        float ratio = pitch > 5.0f ? (pitch / 50.0f) : pitch;
         return Math.max(0.25f, Math.min(2.0f, ratio));
     }
 
@@ -1998,10 +2008,34 @@ public class CloudAiTtsEngine implements h {
     }
 
     // 3. MimoCloudTtsProvider
+    static boolean isMimoCloneParam(String param) {
+        if (param == null) return false;
+        String p = param.trim();
+        return p.startsWith("cloud_file:") || p.startsWith("data:audio/") || p.length() > 128;
+    }
+
+    static String resolveMimoEffectiveModel(String configuredModel, String speakerParam, String refAudioBase64) {
+        if (isMimoCloneParam(speakerParam)) {
+            return "mimo-v2.5-tts-voiceclone";
+        }
+        if (speakerParam != null && !speakerParam.trim().isEmpty()) {
+            if ("mimo-v2.5-tts-voicedesign".equalsIgnoreCase(configuredModel)) {
+                return "mimo-v2.5-tts-voicedesign";
+            }
+            return CloudTtsProviderType.MIMO.defaultModel;
+        }
+        if (isMimoCloneParam(refAudioBase64)) {
+            return "mimo-v2.5-tts-voiceclone";
+        }
+        return (configuredModel == null || configuredModel.trim().isEmpty())
+                ? CloudTtsProviderType.MIMO.defaultModel : configuredModel.trim();
+    }
+
     private byte[] callMimo(String text, long epoch) throws Exception {
         String base = cleanBaseUrl(config.effectiveBaseUrl());
         String url = base.endsWith("/chat/completions") ? base : base + "/chat/completions";
-        String model = TextUtils.isEmpty(config.model) ? CloudTtsProviderType.MIMO.defaultModel : config.model.trim();
+        String spkParam = (speaker != null && !TextUtils.isEmpty(speaker.param)) ? speaker.param.trim() : "";
+        String model = resolveMimoEffectiveModel(config.model, spkParam, config.referenceAudioBase64);
         boolean isVoiceClone = "mimo-v2.5-tts-voiceclone".equalsIgnoreCase(model);
         boolean isVoiceDesign = "mimo-v2.5-tts-voicedesign".equalsIgnoreCase(model);
 

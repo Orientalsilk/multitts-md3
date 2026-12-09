@@ -36,7 +36,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     public static final String KEY_CLOUD_PREFETCH_CACHE = "cloud_prefetch_cache";
 
     private static final float TARGET_RMS = 4200.0f;
-    private static volatile float sSharedGain = 1.0f;
+    private static final java.util.concurrent.ConcurrentHashMap<String, Float> SPEAKER_GAINS = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile String activeSpeakerKey = "default";
+
+    public void setActiveSpeakerKey(String key) {
+        this.activeSpeakerKey = (key != null && !key.trim().isEmpty()) ? key.trim() : "default";
+    }
 
     private final SynthesisCallback delegate;
     private final boolean autoLoudness;
@@ -211,7 +216,9 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             sumSq += (double) s * (double) s;
         }
         float rms = (float) Math.sqrt(sumSq / Math.max(1, samples));
-        float gain = sSharedGain;
+        String spkKey = activeSpeakerKey;
+        Float prevGain = SPEAKER_GAINS.get(spkKey);
+        float gain = prevGain != null ? prevGain : 1.0f;
         if (autoLoudness && rms > 450.0f) {
             float desired = TARGET_RMS / rms;
             if (desired < 0.45f) desired = 0.45f;
@@ -219,7 +226,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             // 快攻慢放 AGC：变响时快速压制防突兀，变轻时缓慢抬升防呼吸抽吸感
             float alpha = (desired < gain) ? 0.35f : 0.08f;
             gain = gain * (1.0f - alpha) + desired * alpha;
-            sSharedGain = gain;
+            if (SPEAKER_GAINS.size() > 64) SPEAKER_GAINS.clear();
+            SPEAKER_GAINS.put(spkKey, gain);
         } else if (!autoLoudness) {
             gain = 1.0f;
         }
@@ -396,7 +404,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                     .putBoolean(KEY_AUTO_FALLBACK, cbFallback.isChecked())
                     .putBoolean(KEY_CLOUD_PREFETCH_CACHE, cbPrefetch.isChecked())
                     .apply();
-            sSharedGain = 1.0f;
+            SPEAKER_GAINS.clear();
             dialog.dismiss();
             Toast.makeText(activity, "听书增强设置已保存并立即生效", Toast.LENGTH_SHORT).show();
         });

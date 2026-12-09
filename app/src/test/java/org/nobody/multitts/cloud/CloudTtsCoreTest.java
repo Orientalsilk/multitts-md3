@@ -14,8 +14,9 @@ public class CloudTtsCoreTest {
         assertEquals(1.0f, CloudAiTtsEngine.normalizeHttpSpeed(1.0f), 0.001f);
         assertEquals(0.25f, CloudAiTtsEngine.normalizeHttpSpeed(0.1f), 0.001f);
 
-        assertEquals(1.0f, CloudAiTtsEngine.normalizePitchRatio(25.0f), 0.001f);
-        assertEquals(1.2f, CloudAiTtsEngine.normalizePitchRatio(30.0f), 0.001f);
+        assertEquals(1.0f, CloudAiTtsEngine.normalizePitchRatio(50.0f), 0.001f);
+        assertEquals(1.5f, CloudAiTtsEngine.normalizePitchRatio(75.0f), 0.001f);
+        assertEquals(0.5f, CloudAiTtsEngine.normalizePitchRatio(25.0f), 0.001f);
         assertEquals(1.0f, CloudAiTtsEngine.normalizePitchRatio(1.0f), 0.001f);
     }
 
@@ -147,9 +148,14 @@ public class CloudTtsCoreTest {
         EngineHealthMonitor.recordFailure("TestEng", "timeout");
         assertFalse(EngineHealthMonitor.isCircuitOpen("TestEng"));
         EngineHealthMonitor.recordFailure("TestEng", "timeout");
+        assertFalse(EngineHealthMonitor.isCircuitOpen("TestEng"));
+        EngineHealthMonitor.recordFailure("TestEng", "timeout");
         assertTrue(EngineHealthMonitor.isCircuitOpen("TestEng"));
         EngineHealthMonitor.recordSuccess("TestEng", 210L);
         assertFalse(EngineHealthMonitor.isCircuitOpen("TestEng"));
+        assertTrue(EngineHealthMonitor.isBenignFailure("Cancelled by user"));
+        assertTrue(EngineHealthMonitor.isBenignFailure("已取消合成"));
+        assertFalse(EngineHealthMonitor.isBenignFailure("HTTP 502 Bad Gateway"));
     }
 
     @org.junit.Test
@@ -396,5 +402,66 @@ public class CloudTtsCoreTest {
         assertEquals("gemini-3.8-flash-tts", CloudTtsConfig.migrateRetiredGeminiModel("gemini-2.5-pro-preview-tts"));
         assertEquals("gemini-3.8-flash-tts", CloudTtsConfig.migrateRetiredGeminiModel("gemini-3.1-flash-tts-preview"));
         assertEquals("gemini-3.8-flash-lite-tts", CloudTtsConfig.migrateRetiredGeminiModel("gemini-3.8-flash-lite-tts"));
+    }
+
+    @Test
+    public void testDialogueTrackerStripsActionTailsAndQuoteCounts() {
+        assertEquals("韩谦", DialogueContextTracker.extractSpeakerNameFromPrev("韩谦撇嘴笑问道，"));
+        assertEquals("韩谦", DialogueContextTracker.extractSpeakerNameFromPrev("韩谦摇摇头说道："));
+        assertTrue(DialogueContextTracker.startsWithOpenQuote("“爹爹有幸趣"));
+        assertFalse(DialogueContextTracker.startsWithOpenQuote("系吗？”"));
+        assertEquals(1, DialogueContextTracker.countOpenQuotes("“爹爹有幸趣"));
+        assertEquals(0, DialogueContextTracker.countCloseQuotes("“爹爹有幸趣"));
+        assertEquals(1, DialogueContextTracker.countCloseQuotes("系吗？”"));
+    }
+
+    @Test
+    public void testMimoEffectiveModelRouting() {
+        assertEquals("mimo-v2.5-tts",
+                CloudAiTtsEngine.resolveMimoEffectiveModel("mimo-v2.5-tts-voiceclone", "白桦", ""));
+        assertEquals("mimo-v2.5-tts-voiceclone",
+                CloudAiTtsEngine.resolveMimoEffectiveModel("mimo-v2.5-tts", "cloud_file:clone_123.txt", ""));
+        assertEquals("mimo-v2.5-tts-voicedesign",
+                CloudAiTtsEngine.resolveMimoEffectiveModel("mimo-v2.5-tts-voicedesign", "温柔青年音", ""));
+    }
+
+    public static final class FakeSeg {
+        public boolean a;
+        public boolean b;
+        public boolean c;
+        public String d;
+        public String e;
+        public String f;
+
+        public FakeSeg(boolean a, boolean b, boolean c, String d, String e) {
+            this.a = a;
+            this.b = b;
+            this.c = c;
+            this.d = d;
+            this.e = e;
+        }
+    }
+
+    @Test
+    public void testRoleRuleExplicitSpeakerPreservedOnNarrationAndDialogue() throws Exception {
+        DialogueContextTracker.reset();
+        TtsDiagnostics.clear();
+        java.util.List<FakeSeg> segs = new java.util.ArrayList<>();
+        // Simulate host RoleRule S6/c(String, Pair): b=false, c=false, e="云希"
+        FakeSeg roleRuleNar = new FakeSeg(true, false, false, "韩谦冷哼一声，转身离去。", "云希");
+        FakeSeg normalNar = new FakeSeg(false, false, true, "夜色渐深。", null);
+        // Simulate host explicit dialogue binding: b=true, c=false, e="沉稳"
+        FakeSeg explicitDlg = new FakeSeg(true, true, false, "“走吧。”", "沉稳");
+        segs.add(roleRuleNar);
+        segs.add(normalNar);
+        segs.add(explicitDlg);
+
+        DialogueContextTracker.enhanceSegments(null, segs);
+        assertFalse(roleRuleNar.c);
+        assertEquals("云希", roleRuleNar.e);
+        assertTrue(normalNar.c);
+        assertNull(normalNar.e);
+        assertFalse(explicitDlg.c);
+        assertEquals("沉稳", explicitDlg.e);
     }
 }

@@ -42,13 +42,15 @@ public final class DialogueContextTracker {
     private static String sSpeakerA = null;
     private static String sSpeakerB = null;
     private static String sLastDialogueSpeaker = null;
+    private static String sQuoteCarrySpeaker = null;
+    private static String sQuoteCarryRole = null;
     private static String sLastNarrationText = null;
     private static long sLastTimeMs = 0L;
     private static final List<String> RECENT_SPEAKERS = new ArrayList<>();
     private static final Map<Object, String> SEG_ROLE_HINTS = new WeakHashMap<>();
     private static final Map<String, String> TRANSIENT_ROLE_VOICES = new HashMap<>();
     private static final Pattern CLAUSE_SPLIT = Pattern.compile("[。！？…；，,、\\s“”‘’「」『』:：]");
-    private static final Pattern ADVERB_TAIL = Pattern.compile("(?:又|也|却|便|就|还|都|更|轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|继续|不确定|忍不住|不由|下意识的|下意识地|连忙|急忙|忙|随即|接着|终于|立刻|忽然|突然|笑着|冷笑|苦笑|冷哼|大怒|大惊|大喜|大笑|狂笑|大|笑|冷|苦|轻|淡|惊|喜|怒|地)+$");
+    private static final Pattern ADVERB_TAIL = Pattern.compile("(?:又|也|却|便|就|还|都|更|轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|继续|不确定|忍不住|不由|下意识的|下意识地|连忙|急忙|忙|随即|接着|终于|立刻|忽然|突然|撇嘴|抿嘴|摇摇头|摇头|点点头|点头|皱眉|挑眉|咧嘴|瞪眼|叹了口气|叹气|低头|抬头|转身|拱手|抱拳|笑着|冷笑|苦笑|冷哼|大怒|大惊|大喜|大笑|狂笑|大|笑|冷|苦|轻|淡|惊|喜|怒|地)+$");
     private static final Pattern LEADING_JUNK = Pattern.compile("^(?:只见|但见|却见|只听|听到|听见|这时|此时|然后|随后|接着|于是|而|但|便|又|可|却|就|那个|这个|另一个|另一名|那名|这名|一名|一位|那位|这位|那|这)+");
     private static final Pattern TRANSIENT_AFTER = Pattern.compile("^[，,。\\s]*([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS);
     private static final Pattern TRANSIENT_BEFORE = Pattern.compile("^([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS + "$");
@@ -76,6 +78,8 @@ public final class DialogueContextTracker {
         sSpeakerA = null;
         sSpeakerB = null;
         sLastDialogueSpeaker = null;
+        sQuoteCarrySpeaker = null;
+        sQuoteCarryRole = null;
         sLastNarrationText = null;
         sLastTimeMs = 0L;
         RECENT_SPEAKERS.clear();
@@ -529,14 +533,22 @@ public final class DialogueContextTracker {
 
                 if (!isDialogue) {
                     SEG_ROLE_HINTS.remove(seg);
-                    // 宿主 R6/p.d() 只要看到 c==false && e!=null 就会无视 b=false 强行切音；旁白段必须清干净
-                    fC.setBoolean(seg, true);
-                    fE.set(seg, null);
+                    boolean ignoreExplicit = fC.getBoolean(seg);
+                    String explicitSpk = (String) fE.get(seg);
+                    if (!ignoreExplicit && !TextUtils.isEmpty(explicitSpk)) {
+                        // 宿主 RoleRule (S6/c(String, Pair)) 产出的显式音色：对齐 R6/p.d() 优先级予以保留，不强行抹除
+                        TtsDiagnostics.incExplicitEPreserved();
+                    } else {
+                        fC.setBoolean(seg, true);
+                        fE.set(seg, null);
+                    }
                     String trimmed = segText != null ? segText.trim() : "";
                     if (isChapterBreak(trimmed) || trimmed.length() > SCENE_BREAK_NARRATION_LEN) {
                         reset();
                         sLastTimeMs = now;
                     }
+                    sQuoteCarrySpeaker = null;
+                    sQuoteCarryRole = null;
                     if (!trimmed.isEmpty()) {
                         sLastNarrationText = trimmed;
                     }
@@ -564,6 +576,34 @@ public final class DialogueContextTracker {
                 if (!trackDialogue) continue;
                 boolean ignoreExplicit = fC.getBoolean(seg);
                 String explicitSpk = (String) fE.get(seg);
+                if (!ignoreExplicit && !TextUtils.isEmpty(explicitSpk)) {
+                    // 宿主已通过 RoleRule 等写入显式音色 (!c && e!=null)：对齐 R6/p.d() 最高优先级，不被上下文猜测覆盖
+                    String directMapped = resolveMappedVoiceForRole(explicitSpk);
+                    String finalVoice = !TextUtils.isEmpty(directMapped) ? directMapped : explicitSpk;
+                    if (!TextUtils.isEmpty(directMapped)) {
+                        fE.set(seg, directMapped);
+                        SEG_ROLE_HINTS.put(seg, explicitSpk);
+                    }
+                    recordActiveSpeaker(finalVoice);
+                    updateQuoteCarryAfterDialogue(segText, finalVoice, explicitSpk);
+                    TtsDiagnostics.incExplicitEPreserved();
+                    continue;
+                }
+                // 0) 上一段对话存在未闭合引号，且本段不以新开引号开头 -> 直接沿用上一段音色，不重新猜人
+                if (sQuoteCarrySpeaker != null && !startsWithOpenQuote(segText)) {
+                    fB.setBoolean(seg, true);
+                    fE.set(seg, sQuoteCarrySpeaker);
+                    fC.setBoolean(seg, false);
+                    if (sQuoteCarryRole != null && !sQuoteCarryRole.isEmpty()) {
+                        SEG_ROLE_HINTS.put(seg, sQuoteCarryRole);
+                    }
+                    sLastDialogueSpeaker = sQuoteCarrySpeaker;
+                    if (countCloseQuotes(segText) > countOpenQuotes(segText)) {
+                        sQuoteCarrySpeaker = null;
+                        sQuoteCarryRole = null;
+                    }
+                    continue;
+                }
 
                 // 1) 按 Legado MD3 双向核对前文+后文，唯一命中分配表角色则强行覆盖
                 String matchedRole = resolveSingleSpeakerFromContext(prevText, nextText);
@@ -581,6 +621,7 @@ public final class DialogueContextTracker {
                     fC.setBoolean(seg, false);
                     SEG_ROLE_HINTS.put(seg, matchedRole);
                     recordActiveSpeaker(mappedVoice);
+                    updateQuoteCarryAfterDialogue(segText, mappedVoice, matchedRole);
                     continue;
                 }
 
@@ -595,6 +636,7 @@ public final class DialogueContextTracker {
                             fC.setBoolean(seg, false);
                             SEG_ROLE_HINTS.put(seg, transientRole);
                             recordActiveSpeaker(transientVoice);
+                            updateQuoteCarryAfterDialogue(segText, transientVoice, transientRole);
                             continue;
                         }
                     }
@@ -632,7 +674,51 @@ public final class DialogueContextTracker {
                         sLastDialogueSpeaker = inferred;
                     }
                 }
+                String finalSpk = (String) fE.get(seg);
+                if (finalSpk != null && !finalSpk.isEmpty()) {
+                    updateQuoteCarryAfterDialogue(segText, finalSpk, SEG_ROLE_HINTS.get(seg));
+                }
             } catch (Throwable ignored) {}
+        }
+    }
+
+    static boolean startsWithOpenQuote(String s) {
+        if (s == null) return false;
+        String t = s.trim();
+        if (t.isEmpty()) return false;
+        char c = t.charAt(0);
+        return c == '“' || c == '「' || c == '『' || c == '"';
+    }
+
+    static int countOpenQuotes(String s) {
+        if (s == null) return 0;
+        int n = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '“' || c == '「' || c == '『') n++;
+        }
+        return n;
+    }
+
+    static int countCloseQuotes(String s) {
+        if (s == null) return 0;
+        int n = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '”' || c == '」' || c == '』') n++;
+        }
+        return n;
+    }
+
+    private static void updateQuoteCarryAfterDialogue(String segText, String speaker, String role) {
+        int open = countOpenQuotes(segText);
+        int close = countCloseQuotes(segText);
+        if (open > close && speaker != null && !speaker.isEmpty()) {
+            sQuoteCarrySpeaker = speaker;
+            sQuoteCarryRole = role;
+        } else if (close >= open) {
+            sQuoteCarrySpeaker = null;
+            sQuoteCarryRole = null;
         }
     }
 

@@ -101,7 +101,7 @@ public final class DirectTtsPipeline {
         Context ctx;
         String text = "";
         float speed = 50.0f;
-        float pitch = 25.0f;
+        float pitch = 50.0f;
         int sampleRate = 24000;
         String[] narrators;
         String[] dialogues;
@@ -193,20 +193,25 @@ public final class DirectTtsPipeline {
                 String segText = (String) sc.getField("d").get(seg);
                 String explicitSpk = (String) sc.getField("e").get(seg);
 
+                String roleNameField = null;
+                try {
+                    Object fVal = sc.getField("f").get(seg);
+                    if (fVal instanceof String) roleNameField = (String) fVal;
+                } catch (Throwable ignored) {}
+
                 String spkName = null;
-                String roleLabel = isDialogue ? "对话" : "旁白";
+                String roleLabel = !TextUtils.isEmpty(roleNameField) ? roleNameField : (isDialogue ? "对话" : "旁白");
                 String diagRoleLabel = roleLabel;
-                if (isDialogue) {
-                    String hintedRole = DialogueContextTracker.getSegmentRoleHint(seg);
-                    if (!TextUtils.isEmpty(hintedRole)) {
-                        roleLabel = hintedRole;
-                        diagRoleLabel = "对话(" + hintedRole + ")";
-                    }
+                String hintedRole = DialogueContextTracker.getSegmentRoleHint(seg);
+                if (!TextUtils.isEmpty(hintedRole)) {
+                    roleLabel = hintedRole;
+                    diagRoleLabel = (isDialogue ? "对话(" : "旁白(") + hintedRole + ")";
                 }
-                if (isDialogue && !flagC && !TextUtils.isEmpty(explicitSpk)) {
+                if (!flagC && !TextUtils.isEmpty(explicitSpk)) {
+                    // 逐分支对齐宿主 R6/p.d()：只要 !c && e 非空，无论 b (isDialogue) 均优先使用 explicitSpk
                     spkName = explicitSpk;
                 } else if (!isDialogue) {
-                    // 旁白段绝对只用旁白音色池 (R6/i.l)，绝不取 seg.e
+                    // 旁白音色池 (R6/i.l)
                     if (host.narrators != null && host.narrators.length > 0) {
                         if (!flagA && curL >= 0 && curL < host.narrators.length) {
                             spkName = host.narrators[curL];
@@ -444,8 +449,12 @@ public final class DirectTtsPipeline {
                     if (plan.speaker != null) {
                         String offLabel = plan.diagRoleLabel + " → " + plan.speaker.name;
                         String offEng = plan.engine != null ? plan.engine.name : "离线";
+                        if (callback instanceof AudioPostProcessCallback) {
+                            ((AudioPostProcessCallback) callback).setActiveSpeakerKey(plan.speaker.name);
+                        }
                         byte[] offCached = (enablePrefetchCache && prep.cacheKey != null) ? CloudPcmCache.get(host.ctx, prep.cacheKey) : null;
                         if (offCached != null && offCached.length > 0) {
+                            TtsDiagnostics.incCacheHit();
                             if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) break;
                             if (started.compareAndSet(false, true)) {
                                 int ret = callback.start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1);
@@ -499,6 +508,9 @@ public final class DirectTtsPipeline {
                         readyPcm = CloudPcmCache.get(host.ctx, prep.cacheKey);
                         if (readyPcm != null && readyPcm.length > 0) {
                             hitTag = "命中本地缓存";
+                            TtsDiagnostics.incCacheHit();
+                        } else {
+                            TtsDiagnostics.incCacheMiss();
                         }
                     }
                     if (readyPcm == null && prefetches[idx] != null) {
@@ -524,6 +536,9 @@ public final class DirectTtsPipeline {
                     }
                 }
 
+                if (callback instanceof AudioPostProcessCallback) {
+                    ((AudioPostProcessCallback) callback).setActiveSpeakerKey(!TextUtils.isEmpty(spkDisplayName) ? spkDisplayName : "cloud");
+                }
                 if (readyPcm != null && readyPcm.length > 0) {
                     if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) break;
                     if (started.compareAndSet(false, true)) {
@@ -654,9 +669,13 @@ public final class DirectTtsPipeline {
                 long mBytes = (m != null && m.pcmBytes > 0L) ? m.pcmBytes : (cacheTee != null ? cacheTee.size() : -1L);
                 boolean mKeySwitched = m != null && m.keySwitched;
                 if (!segFailed.get() && segAudioWritten.get()) {
+                    String prosodyTag = String.format(java.util.Locale.US, "d=%.1f→%.2fx e=%.1f",
+                            host.pitch, CloudAiTtsEngine.normalizePitchRatio(effPitch), host.speed);
+                    String okNote = ("平稳".equals(emo.label) ? "" : ("情绪:" + emo.label + " · "))
+                            + (extraPauseMs > 0 ? ("停顿 +" + extraPauseMs + "ms · ") : "")
+                            + prosodyTag;
                     TtsDiagnostics.recordDetailed(plan.modeLabel, plan.text, roleSpkLabel, engineLabel, elapsed, true,
-                            ("平稳".equals(emo.label) ? "" : ("情绪:" + emo.label + " ")) + (extraPauseMs > 0 ? ("停顿 +" + extraPauseMs + "ms") : ""),
-                            mFirst, mBytes, mKeySwitched, prefetchWaitMs, "NONE", "OK");
+                            okNote, mFirst, mBytes, mKeySwitched, prefetchWaitMs, "NONE", "OK");
                     continue;
                 }
 
@@ -674,6 +693,7 @@ public final class DirectTtsPipeline {
                                 targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration);
                         if (fbErr == null && !clientStopped.get()) {
                             recovered = true;
+                            TtsDiagnostics.incFallbackOffline();
                             fallbackNote = "主引擎失败(" + safeMsg(segErrMsg.get()) + ")，已无缝降级至【" + fbSpeaker.name + "】";
                             TtsDiagnostics.record(plan.modeLabel, plan.text, roleSpkLabel,
                                     engineLabel + " ↳ " + fbSpeaker.name,
