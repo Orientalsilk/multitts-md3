@@ -377,11 +377,26 @@ public class AiRoleAnalyzerActivity extends Activity {
             }
         }
         byte[] raw = bos.toByteArray();
+        if (raw.length >= maxBytes) {
+            int trimEnd = raw.length;
+            int cont = 0;
+            while (trimEnd > 0 && cont < 3 && (raw[trimEnd - 1] & 0xC0) == 0x80) {
+                trimEnd--;
+                cont++;
+            }
+            if (trimEnd > 0 && (raw[trimEnd - 1] & 0xC0) == 0xC0) {
+                trimEnd--;
+            }
+            if (trimEnd > 0 && trimEnd < raw.length) {
+                raw = java.util.Arrays.copyOf(raw, trimEnd);
+            }
+        }
         String text = decodeSmartCharset(raw);
         return text.length() > maxChars ? text.substring(0, maxChars) : text;
     }
 
     private static String decodeSmartCharset(byte[] raw) {
+        if (raw == null || raw.length == 0) return "";
         if (raw.length >= 3 && (raw[0] & 0xFF) == 0xEF && (raw[1] & 0xFF) == 0xBB && (raw[2] & 0xFF) == 0xBF) {
             return new String(raw, 3, raw.length - 3, StandardCharsets.UTF_8);
         }
@@ -397,12 +412,32 @@ public class AiRoleAnalyzerActivity extends Activity {
                     .onUnmappableCharacter(CodingErrorAction.REPORT)
                     .decode(ByteBuffer.wrap(raw)).toString();
         } catch (CharacterCodingException e) {
-            try {
-                return new String(raw, Charset.forName("GB18030"));
-            } catch (Throwable t) {
+            int sampleLen = Math.min(raw.length, 16384);
+            String utfSample = new String(raw, 0, sampleLen, StandardCharsets.UTF_8);
+            Charset gb;
+            try { gb = Charset.forName("GB18030"); } catch (Throwable t) { return new String(raw, StandardCharsets.UTF_8); }
+            String gbSample = new String(raw, 0, sampleLen, gb);
+            if (scoreDecodedSample(utfSample) >= scoreDecodedSample(gbSample)) {
                 return new String(raw, StandardCharsets.UTF_8);
             }
+            return new String(raw, gb);
         }
+    }
+
+    private static int scoreDecodedSample(String s) {
+        if (s == null || s.isEmpty()) return 0;
+        int score = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\uFFFD') {
+                score -= 20;
+            } else if (c >= '\u4E00' && c <= '\u9FA5') {
+                score += 2;
+            } else if (c == '€' || c == '閧' || c == '浣') {
+                score -= 5;
+            }
+        }
+        return score;
     }
 
     private String extractTextFromEpub(Uri uri, int maxChars) throws Exception {

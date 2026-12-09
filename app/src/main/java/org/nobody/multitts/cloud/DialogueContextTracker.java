@@ -31,7 +31,7 @@ public final class DialogueContextTracker {
     private static final int CONTEXT_LENGTH = 64;
 
     private static final String SPEECH_VERBS =
-            "(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|低声道|大声道|怒道|开口道|说|问|答|喊|叫|叹|道)";
+            "(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|低声道|大声道|怒道|开口道|质疑道|呼道|叱道|说|问|答|喊|叫|叹|道)";
     private static final Pattern END_SPEECH_PUNC = Pattern.compile(".*[。！？…?!~]$");
     private static final Pattern HAS_SENTENCE_PUNC = Pattern.compile(".*[。！？…!?].*");
     private static final Pattern PREV_SPEECH_CUE = Pattern.compile(".*" + SPEECH_VERBS + "\\s*[：:，,]?$");
@@ -48,13 +48,13 @@ public final class DialogueContextTracker {
     private static final Map<Object, String> SEG_ROLE_HINTS = new WeakHashMap<>();
     private static final Map<String, String> TRANSIENT_ROLE_VOICES = new HashMap<>();
     private static final Pattern CLAUSE_SPLIT = Pattern.compile("[。！？…；，,、\\s“”‘’「」『』:：]");
-    private static final Pattern ADVERB_TAIL = Pattern.compile("(?:又|也|却|便|就|还|都|更|轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|忍不住|不由|连忙|急忙|忙|随即|接着|终于|立刻|忽然|突然|笑着|冷笑|苦笑|冷哼|大怒|大惊|大喜|大笑|狂笑|大|笑|冷|苦|轻|淡|惊|喜|怒|地)+$");
+    private static final Pattern ADVERB_TAIL = Pattern.compile("(?:又|也|却|便|就|还|都|更|轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|继续|不确定|忍不住|不由|下意识的|下意识地|连忙|急忙|忙|随即|接着|终于|立刻|忽然|突然|笑着|冷笑|苦笑|冷哼|大怒|大惊|大喜|大笑|狂笑|大|笑|冷|苦|轻|淡|惊|喜|怒|地)+$");
     private static final Pattern LEADING_JUNK = Pattern.compile("^(?:只见|但见|却见|只听|听到|听见|这时|此时|然后|随后|接着|于是|而|但|便|又|可|却|就|那个|这个|另一个|另一名|那名|这名|一名|一位|那位|这位|那|这)+");
     private static final Pattern TRANSIENT_AFTER = Pattern.compile("^[，,。\\s]*([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS);
     private static final Pattern TRANSIENT_BEFORE = Pattern.compile("^([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS + "$");
     private static final String OBJECT_MARKERS = "对把将跟给向被让叫请令使找喊唤骂瞪盯拉推扶抱拍抓碰摸拦挡追随陪替从与和同";
     private static final String BAD_START = "的了是在也都就还又却但只于而且并这那有被把将对向跟给和与及或如若虽既因所其";
-    private static final Pattern TRANSIENT_THROWAWAY = Pattern.compile("^(?:众人|大家|所有人|有人|对方|那人|此人|旁人|其他人|大伙|他们|她们|我们|你们|咱们|两人|三人|二人|几人|一人|来人|自己|别人|无人|声音|话音|气愤|愤怒|生气|高兴|开心|兴奋|激动|惊恐|惊讶|疑惑|好奇|无奈|得意|欣喜|悲伤|凄然|黯然|傲然|冷然|漠然|默然|茫然|愕然|骇然|恍然|微笑|苦笑|冷笑|大笑|轻笑)$");
+    private static final Pattern TRANSIENT_THROWAWAY = Pattern.compile("^(?:众人|大家|所有人|有人|对方|那人|此人|旁人|其他人|大伙|他们|她们|我们|你们|咱们|两人|三人|二人|几人|一人|来人|自己|别人|无人|声音|话音|气愤|愤怒|生气|高兴|开心|兴奋|激动|惊恐|惊讶|疑惑|好奇|无奈|得意|欣喜|悲伤|凄然|黯然|傲然|冷然|漠然|默然|茫然|愕然|骇然|恍然|微笑|苦笑|冷笑|大笑|轻笑|继续|父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿)$");
     private static final Pattern FEMALE_TITLE = Pattern.compile("(?:女|姑娘|小姐|夫人|太太|妈|娘|姐|妹|嫂|婆|姨|婶|妃|皇后|太后|王后|姬|妾|婢|丫鬟|丫头|公主|格格|仙子|少妇|闺|媳|妇|尼姑|道姑|才人|婕妤|女官|女卫|老太|[\u4e00-\u9fa5]氏$)");
     private static final Pattern FEMALE_NAME_CHARS = Pattern.compile("[婉娥莲梅芳婷娟霞燕琳蓉薇颖倩黛珊娜娇媛嫣妍菲菁蕊玲琴婵]");
     private static final Pattern MALE_TITLE = Pattern.compile("(?:男|少爷|公子|大叔|叔|伯|爷|父|哥|弟|兄|汉|先生|将军|老者|老头|老翁|道长|老道|道士|和尚|相公|官人|丈夫|皇帝|太子|大侠|书生|郎|翁|叟|僧|师傅|师父|掌柜|员外|老爷|公公|徒弟|道童|小厮|小子)");
@@ -174,16 +174,14 @@ public final class DialogueContextTracker {
                     if (TextUtils.isEmpty(p) || TextUtils.isEmpty(v)) continue;
                     map.put(p, v);
                     int plus = p.indexOf('+');
-                    if (plus >= 0 && plus + 1 < p.length()) {
-                        String pure = p.substring(plus + 1).trim();
-                        if (pure.length() >= 2) {
-                            pureNames.add(pure);
-                            boolean isAuto = p.startsWith(BackgroundRoleAnalyzer.AUTO_PREFIX + "+");
-                            boolean hadManual = Boolean.TRUE.equals(isManualMap.get(pure));
-                            if (!isAuto || !hadManual) {
-                                map.put(pure, v);
-                                if (!isAuto) isManualMap.put(pure, Boolean.TRUE);
-                            }
+                    boolean isAuto = p.startsWith(BackgroundRoleAnalyzer.AUTO_PREFIX + "+");
+                    String pure = (plus >= 0 && plus + 1 < p.length()) ? p.substring(plus + 1).trim() : p.trim();
+                    if (pure.length() >= 2) {
+                        pureNames.add(pure);
+                        boolean hadManual = Boolean.TRUE.equals(isManualMap.get(pure));
+                        if (!isAuto || !hadManual) {
+                            map.put(pure, v);
+                            if (!isAuto) isManualMap.put(pure, Boolean.TRUE);
                         }
                     }
                 }
@@ -218,8 +216,22 @@ public final class DialogueContextTracker {
                     Pattern.compile("(?<![\\p{L}\\p{N}_])" + esc + "\\s*(?:" + SPEECH_VERBS + ")?\\s*[：:]\\s*$").matcher(before).find()
                     || Pattern.compile("(?<![\\p{L}\\p{N}_])" + esc + "\\s*" + SPEECH_VERBS + "\\s*[，,\\s]*$").matcher(before).find()
             );
-            boolean hitAfter = !after.isEmpty() &&
-                    Pattern.compile("^[，,。.!！?？\\s]*(?<![\\p{L}\\p{N}_])" + esc + "\\s*" + SPEECH_VERBS).matcher(after).find();
+            boolean hitAfter = false;
+            if (!after.isEmpty()) {
+                if (Pattern.compile("^[，,。.!！?？\\s]*(?<![\\p{L}\\p{N}_])" + esc + "\\s*" + SPEECH_VERBS).matcher(after).find()) {
+                    hitAfter = true;
+                } else {
+                    String[] afterClauses = CLAUSE_SPLIT.split(after, 3);
+                    if (afterClauses.length >= 1) {
+                        String firstCl = afterClauses[0].trim();
+                        if (!firstCl.isEmpty()
+                                && Pattern.compile("^(?:只见|却见|但见)?(?<![\\p{L}\\p{N}_])" + esc + "(?![\\p{L}\\p{N}_])").matcher(firstCl).find()
+                                && Pattern.compile(SPEECH_VERBS).matcher(after).find()) {
+                            hitAfter = true;
+                        }
+                    }
+                }
+            }
             if (hitBefore || hitAfter) {
                 if (matchedName != null && !matchedName.equals(name)) {
                     // 若长名已包含短名（如「裴大娘」包含「大娘」），忽略短名
@@ -235,9 +247,11 @@ public final class DialogueContextTracker {
         if (!before.isEmpty() && PREV_SPEECH_CUE.matcher(before).matches()) {
             String uniqueSubject = null;
             for (String name : candidates) {
-                int pos = before.indexOf(name);
+                Matcher bm = Pattern.compile("(?<![\\p{L}\\p{N}_])" + Pattern.quote(name) + "(?![\\p{L}\\p{N}_])").matcher(before);
+                int pos = -1;
+                while (bm.find()) pos = bm.start();
                 if (pos >= 0) {
-                    if (pos > 0 && "对把将跟给向被让叫请令使找看望冲朝".indexOf(before.charAt(pos - 1)) >= 0) {
+                    if (pos > 0 && OBJECT_MARKERS.indexOf(before.charAt(pos - 1)) >= 0) {
                         continue; // 「对张三说道」里的张三是受话对象，不是说话人
                     }
                     if (uniqueSubject != null) {
@@ -273,6 +287,16 @@ public final class DialogueContextTracker {
             if (ma.find()) {
                 String c = cleanTransientCandidate(ma.group(1));
                 if (c != null) return c;
+            } else if (Pattern.compile(SPEECH_VERBS).matcher(after).find()) {
+                String[] afterClauses = CLAUSE_SPLIT.split(after, 3);
+                if (afterClauses.length >= 1) {
+                    String firstCl = afterClauses[0].trim();
+                    Matcher mHead = Pattern.compile("^([\\u4e00-\\u9fa5]{2,5})").matcher(firstCl);
+                    if (mHead.find()) {
+                        String c = cleanTransientCandidate(mHead.group(1));
+                        if (c != null) return c;
+                    }
+                }
             }
         }
         if (!TextUtils.isEmpty(beforeRaw)) {
@@ -520,10 +544,13 @@ public final class DialogueContextTracker {
                 }
 
                 String prevText = getSegText(segments, i - 1);
-                if (TextUtils.isEmpty(prevText) && i == 0 && !TextUtils.isEmpty(sLastNarrationText)) {
-                    prevText = sLastNarrationText;
-                }
                 String nextText = getSegText(segments, i + 1);
+                if (TextUtils.isEmpty(prevText) && i == 0 && !TextUtils.isEmpty(sLastNarrationText)) {
+                    boolean hasAfterCue = !TextUtils.isEmpty(nextText) && Pattern.compile(SPEECH_VERBS).matcher(nextText).find();
+                    if (!hasAfterCue) {
+                        prevText = sLastNarrationText;
+                    }
+                }
 
                 // Legado MD3 规则：内心独白或 <6 字且无句末标点的引用词，退回旁白
                 if (isInnerThoughtCue(prevText) || (filterEmphasis && isLikelyEmphasisQuote(segText, prevText))) {

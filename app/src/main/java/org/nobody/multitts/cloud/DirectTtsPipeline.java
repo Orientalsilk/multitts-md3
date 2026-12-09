@@ -290,7 +290,20 @@ public final class DirectTtsPipeline {
             boolean shortEnough = plan.text != null && plan.text.length() <= 600;
             this.allowPrefetch = enableCache && !isBlankSpeak && shortEnough;
             if (enableCache && shortEnough && (useCloud || useEdgeV2 || isOnlineJsEngine(plan.engine)) && !isBlankSpeak) {
-                String spkKey = plan.speaker != null && !TextUtils.isEmpty(plan.speaker.id) ? plan.speaker.id : spkDisplayName;
+                String baseSpk = plan.speaker != null && !TextUtils.isEmpty(plan.speaker.id) ? plan.speaker.id : spkDisplayName;
+                String engName = (plan.engine != null && !TextUtils.isEmpty(plan.engine.name)) ? plan.engine.name : "";
+                String spkParam = (plan.speaker != null && !TextUtils.isEmpty(plan.speaker.param)) ? plan.speaker.param : "";
+                String engIdentity = engName + "|" + spkParam;
+                if (useCloud && plan.engine != null) {
+                    CloudTtsConfig cfg = CloudTtsPrefs.loadConfig(ctx, plan.engine);
+                    if (cfg != null) {
+                        String prov = cfg.providerType != null ? cfg.providerType.name() : "";
+                        String mod = cfg.model != null ? cfg.model.trim() : "";
+                        String vox = cfg.voice != null ? cfg.voice.trim() : "";
+                        engIdentity = engName + "|" + prov + "|" + mod + "|" + vox + "|" + spkParam;
+                    }
+                }
+                String spkKey = baseSpk + "@" + engIdentity;
                 this.cacheKey = CloudPcmCache.buildKey(spkKey, effSpeed, effPitch, targetRate, emo.styleHint, emo.instructionHint, plan.text);
             } else {
                 this.cacheKey = null;
@@ -490,7 +503,7 @@ public final class DirectTtsPipeline {
                     }
                     if (readyPcm == null && prefetches[idx] != null) {
                         try {
-                            PrefetchResult pr = prefetches[idx].get();
+                            PrefetchResult pr = prefetches[idx].get(25_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
                             if (pr != null && pr.pcm != null && pr.pcm.length > 0) {
                                 readyPcm = pr.pcm;
                                 hitTag = "并发预取命中";
@@ -500,6 +513,9 @@ public final class DirectTtsPipeline {
                             } else if (pr != null) {
                                 prefetchErr = pr.error;
                             }
+                        } catch (java.util.concurrent.TimeoutException te) {
+                            try { prefetches[idx].cancel(true); } catch (Throwable ignored) {}
+                            prefetchErr = "预取超时 (25s)";
                         } catch (Throwable pt) {
                             prefetchErr = pt.getMessage();
                         }

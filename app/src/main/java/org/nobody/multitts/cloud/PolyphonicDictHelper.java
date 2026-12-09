@@ -120,6 +120,14 @@ public final class PolyphonicDictHelper {
         titleTv.setTextColor(CloudThemeHelper.textPrimary(activity));
         topRow.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        Button btnSwitchAi = makePillBtn(activity, "切换 AI 模型", false);
+        btnSwitchAi.setTextSize(12f);
+        btnSwitchAi.setPadding(dp(activity, 12), dp(activity, 6), dp(activity, 12), dp(activity, 6));
+        btnSwitchAi.setMinHeight(0);
+        btnSwitchAi.setMinimumHeight(0);
+        topRow.addView(btnSwitchAi, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         outer.addView(topRow);
 
         ScrollView scroll = new ScrollView(activity);
@@ -150,13 +158,19 @@ public final class PolyphonicDictHelper {
                 tvAiSource.setText("当前未配置 AI（点此前往配置，或在「软件设置」中统一配置）");
                 tvAiSource.setOnClickListener(v -> AiConfigHelper.showConfigDialog(activity, null));
             } else {
-                tvAiSource.setText("当前 AI：" + label);
-                tvAiSource.setOnClickListener(null);
+                tvAiSource.setText("当前 AI：" + label + "（点击切换）");
+                tvAiSource.setOnClickListener(v -> showQuickAiSwitcher(activity, () -> {
+                    String nextLabel = AiConfigHelper.getActiveSourceLabel(activity);
+                    tvAiSource.setText(TextUtils.isEmpty(nextLabel)
+                            ? "当前未配置 AI（点此前往配置，或在「软件设置」中统一配置）"
+                            : "当前 AI：" + nextLabel + "（点击切换）");
+                }));
             }
             int rules = countReplacesYamlRules(activity);
             tvDictStat.setText("当前 replaces.yaml 已生效规则：" + rules + " 条 · 朗读时零延迟本地替换");
         };
         refreshMeta.run();
+        btnSwitchAi.setOnClickListener(v -> showQuickAiSwitcher(activity, refreshMeta));
 
         // 卡片 2：待扫描文本输入
         LinearLayout inputCard = makeCard(activity);
@@ -307,6 +321,27 @@ public final class PolyphonicDictHelper {
                 act.runOnUiThread(() -> Toast.makeText(act, "生成失败: " + t.getMessage(), Toast.LENGTH_SHORT).show());
             }
         }, "MultiTTS-PolyAI").start();
+    }
+
+    private static void showQuickAiSwitcher(final Activity activity, final Runnable onSwitched) {
+        final java.util.List<AiConfigHelper.SwitchProfile> profiles = AiConfigHelper.getSwitchableProfiles(activity);
+        String[] items = new String[profiles.size() + 1];
+        for (int i = 0; i < profiles.size(); i++) {
+            items[i] = profiles.get(i).label;
+        }
+        items[profiles.size()] = "打开完整 AI 服务配置...";
+        new AlertDialog.Builder(activity)
+                .setTitle("快速切换多音字 AI 模型")
+                .setItems(items, (d, idx) -> {
+                    if (idx < profiles.size()) {
+                        AiConfigHelper.applySwitchProfile(activity, profiles.get(idx));
+                        if (onSwitched != null) onSwitched.run();
+                        Toast.makeText(activity, "已切换: " + profiles.get(idx).label, Toast.LENGTH_SHORT).show();
+                    } else {
+                        AiConfigHelper.showConfigDialog(activity, onSwitched);
+                    }
+                })
+                .show();
     }
 
     private static void appendToReplacesYaml(Context ctx, String entries) {

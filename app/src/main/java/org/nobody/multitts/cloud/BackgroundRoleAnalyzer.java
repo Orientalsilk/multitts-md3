@@ -42,6 +42,7 @@ public final class BackgroundRoleAnalyzer {
     private static final StringBuilder BUFFER = new StringBuilder();
     private static int sCharsSinceLast = 0;
     private static long sLastRunMs = 0L;
+    private static long sLastUtteranceMs = 0L;
 
     private static final String LEADING_MODIFIERS =
             "(?:轻声|低声|大声|冷声|沉声|笑着|冷笑|苦笑|微笑|怒|叹|急忙|连忙|赶忙|突然|忽然|回身|转身|起身|低头|抬头|摇头|点头|满脸|满心|惊奇地|愤怒地|无奈地|淡淡地|缓缓地|冷冷地|轻轻地|默默地)?";
@@ -55,7 +56,7 @@ public final class BackgroundRoleAnalyzer {
             "[”\"」][，,]?" + LEADING_MODIFIERS + "([\\u4e00-\\u9fa5]{2,4}?)" + LEADING_MODIFIERS + SPEECH_VERBS
     );
     private static final Pattern STOP_NAMES = Pattern.compile(
-            "^(?:他们|她们|我们|你们|自己|众人|大家|别人|有人|无人|此时|这时|那人|此人|对方|什么|怎么|为什么|因为|所以|但是|可是|不过|然而|如果|虽然|已经|正在|忽然|突然|连忙|立刻|马上|顿时|只见|听见|看见|说道|问道|笑道|冷笑|一声|片刻|随后|接着|低声|大声|轻声|冷声|沉声|回身|转身|满心|抱怨|招呼|招乎|的人|自圆自说|骂骂咧咧|头盖脸地|劈头盖脸|存心逗|见状乐|惊奇的反)$"
+            "^(?:他们|她们|我们|你们|自己|众人|大家|别人|有人|无人|此时|这时|那人|此人|对方|什么|怎么|为什么|因为|所以|但是|可是|不过|然而|如果|虽然|已经|正在|忽然|突然|连忙|立刻|马上|顿时|只见|听见|看见|说道|问道|笑道|冷笑|一声|片刻|随后|接着|低声|大声|轻声|冷声|沉声|回身|转身|满心|抱怨|招呼|招乎|的人|自圆自说|骂骂咧咧|头盖脸地|劈头盖脸|存心逗|见状乐|惊奇的反|继续|父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿)$"
     );
     private static final Pattern BAD_PARTICLES = Pattern.compile(".*[的得地着了过么呢吧啊呀哦吗].*");
     private static final Pattern BAD_SUFFIXES = Pattern.compile(".*(?:笑|问|喊|叫|骂|说|道|反|逗|乐|叹|喝|哭|嚷|喃|语|言|声|气|意|味)$");
@@ -86,7 +87,14 @@ public final class BackgroundRoleAnalyzer {
         if (clean.length() < 8) return;
 
         final String snapshot;
+        long nowUtter = System.currentTimeMillis();
         synchronized (BUFFER) {
+            if ((sLastUtteranceMs > 0L && (nowUtter - sLastUtteranceMs) > 180_000L)
+                    || DialogueContextTracker.isChapterBreak(clean)) {
+                BUFFER.setLength(0);
+                sCharsSinceLast = 0;
+            }
+            sLastUtteranceMs = nowUtter;
             if (BUFFER.length() > 0) BUFFER.append('\n');
             BUFFER.append(clean);
             if (BUFFER.length() > MAX_BUFFER_CHARS) {

@@ -28,7 +28,7 @@ public final class SynthesisLimiter {
                 r -> {
                     Thread t = new Thread(() -> {
                         try {
-                            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+                            Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE);
                         } catch (Throwable ignored) {
                         }
                         r.run();

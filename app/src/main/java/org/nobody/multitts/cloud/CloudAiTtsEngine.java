@@ -380,6 +380,11 @@ public class CloudAiTtsEngine implements h {
                 if (isPlainHttpEngine(engine) && tryStreamPlainHttpWav(speed, pitch, speakable, sink, myEpoch)) {
                     return;
                 }
+                if (config.providerType == CloudTtsProviderType.FISHAUDIO
+                        && !isPlainHttpEngine(engine)
+                        && tryStreamFishAudioPcm(speed, speakable, sink, myEpoch)) {
+                    return;
+                }
                 byte[] audioBytes = synthesizeInternal(speed, pitch, speakable, myEpoch);
                 if (isCancelled(myEpoch)) return;
                 if (audioBytes == null || audioBytes.length == 0) {
@@ -1070,6 +1075,158 @@ public class CloudAiTtsEngine implements h {
             conn.disconnect();
         }
     }
+    private boolean tryStreamFishAudioPcm(float speed, String text, DirectSink sink, long epoch) throws Exception {
+        java.util.List<String> keys = config.getApiKeyList();
+        if (keys.isEmpty()) return false;
+        String base = cleanBaseUrl(config.effectiveBaseUrl());
+        String url = base.endsWith("/tts") ? base : base + "/tts";
+        String voice = resolveVoice(CloudTtsProviderType.FISHAUDIO);
+        float clampedSpeed = Math.max(0.5f, Math.min(2.0f, normalizeHttpSpeed(speed)));
+        String fishModel = !TextUtils.isEmpty(config.model) ? config.model.trim() : CloudTtsProviderType.FISHAUDIO.defaultModel;
+
+        final int fishSampleRate = 24000;
+        JSONObject bodyObj = new JSONObject();
+        bodyObj.put("text", text);
+        bodyObj.put("format", "pcm");
+        bodyObj.put("sample_rate", fishSampleRate);
+        bodyObj.put("latency", "balanced");
+        bodyObj.put("prosody", new JSONObject().put("speed", clampedSpeed).put("volume", 0));
+        if (!TextUtils.isEmpty(voice)) {
+            bodyObj.put("reference_id", voice);
+        }
+        byte[] payload = bodyObj.toString().getBytes(StandardCharsets.UTF_8);
+
+        String slotKey = (engine != null && !TextUtils.isEmpty(engine.code)) ? engine.code : config.providerType.engineType;
+        Integer stored = ACTIVE_KEY_INDEX.get(slotKey);
+        int startIdx = stored != null ? Math.floorMod(stored, keys.size()) : 0;
+        long deadlineMs = System.currentTimeMillis() + 22_000L;
+        int timeoutFailures = 0;
+
+        for (int offset = 0; offset < keys.size(); offset++) {
+            if (isCancelled(epoch)) return true;
+            int keyIdx = (startIdx + offset) % keys.size();
+            String apiKey = keys.get(keyIdx);
+            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(10_000);
+            conn.setReadTimeout(20_000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("model", fishModel);
+            activeConns.add(conn);
+            try {
+                try (java.io.OutputStream os = conn.getOutputStream()) {
+                    os.write(payload);
+                    os.flush();
+                }
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    String errBody = readErrorStream(conn);
+                    IOException httpEx = new IOException("HTTP " + code + (TextUtils.isEmpty(errBody) ? "" : ": " + errBody));
+                    if (isQuotaOrAuthError(httpEx) && offset < keys.size() - 1) {
+                        continue;
+                    }
+                    throw httpEx;
+                }
+                ACTIVE_KEY_INDEX.put(slotKey, keyIdx);
+                long t0 = System.currentTimeMillis();
+                int targetRate = Math.max(8000, sink.getTargetSampleRate(fishSampleRate));
+                if (speaker != null && speaker.sampleRate != targetRate) speaker.sampleRate = targetRate;
+                int fadeTailBytes = Math.max(32, ((targetRate * 4) / 1000) * 2);
+
+                byte[] readBuf = new byte[8192];
+                byte[] carry = new byte[2];
+                int carryLen = 0;
+                byte[] tailHold = new byte[0];
+                boolean sentAny = false;
+                try (java.io.InputStream is = conn.getInputStream()) {
+                    int n;
+                    while ((n = is.read(readBuf)) >= 0) {
+                        if (isCancelled(epoch)) return true;
+                        if (n == 0) continue;
+                        byte[] combined = new byte[carryLen + n];
+                        if (carryLen > 0) System.arraycopy(carry, 0, combined, 0, carryLen);
+                        System.arraycopy(readBuf, 0, combined, carryLen, n);
+                        int usable = combined.length & ~1;
+                        carryLen = combined.length - usable;
+                        if (carryLen > 0) carry[0] = combined[usable];
+                        if (usable <= 0) continue;
+
+                        byte[] pcm = Arrays.copyOf(combined, usable);
+                        if (fishSampleRate != targetRate && pcm.length >= 4) {
+                            pcm = resamplePcm16Mono(pcm, fishSampleRate, targetRate);
+                        }
+                        byte[] merged = new byte[tailHold.length + pcm.length];
+                        if (tailHold.length > 0) System.arraycopy(tailHold, 0, merged, 0, tailHold.length);
+                        System.arraycopy(pcm, 0, merged, tailHold.length, pcm.length);
+                        if (merged.length > fadeTailBytes) {
+                            int emitLen = (merged.length - fadeTailBytes) & ~1;
+                            if (emitLen > 0) {
+                                byte[] emit = Arrays.copyOfRange(merged, 0, emitLen);
+                                tailHold = Arrays.copyOfRange(merged, emitLen, merged.length);
+                                if (!sentAny) {
+                                    if (isAllZeroPcm16(emit)) continue;
+                                    applyEdgeFadePcm16Mono(emit, targetRate, true, false);
+                                    if (!isCancelled(epoch)) sink.onStart(targetRate);
+                                    sentAny = true;
+                                }
+                                if (!isCancelled(epoch)) sink.onPcmAvailable(emit, 0, emit.length);
+                            } else {
+                                tailHold = merged;
+                            }
+                        } else {
+                            tailHold = merged;
+                        }
+                    }
+                }
+                if (!isCancelled(epoch) && tailHold.length >= 2) {
+                    int evenTail = tailHold.length & ~1;
+                    byte[] finalPcm = evenTail == tailHold.length ? tailHold : Arrays.copyOf(tailHold, evenTail);
+                    if (!sentAny && isAllZeroPcm16(finalPcm)) {
+                        sink.onError("云端返回全静音无效音频");
+                        return true;
+                    }
+                    if (!sentAny) sink.onStart(targetRate);
+                    applyEdgeFadePcm16Mono(finalPcm, targetRate, !sentAny, true);
+                    sink.onPcmAvailable(finalPcm, 0, finalPcm.length);
+                    sentAny = true;
+                }
+                if (!isCancelled(epoch)) {
+                    if (!sentAny) {
+                        sink.onError("云端返回空音频");
+                        return true;
+                    }
+                    sink.onDone();
+                }
+                STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
+                return true;
+            } catch (java.net.SocketTimeoutException tex) {
+                timeoutFailures++;
+                if (timeoutFailures >= 2 || System.currentTimeMillis() >= deadlineMs || offset == keys.size() - 1) {
+                    throw tex;
+                }
+            } finally {
+                activeConns.remove(conn);
+                conn.disconnect();
+            }
+        }
+        return false;
+    }
+
+    private static boolean isTimeoutException(Throwable t) {
+        while (t != null) {
+            if (t instanceof java.net.SocketTimeoutException) return true;
+            String m = t.getMessage();
+            if (m != null) {
+                String low = m.toLowerCase(Locale.US);
+                if (low.contains("timeout") || low.contains("timed out")) return true;
+            }
+            t = t.getCause();
+        }
+        return false;
+    }
+
     private byte[] synthesizeDirect(float speed, float pitch, String text, long epoch) throws Exception {
         if (isPlainHttpEngine(engine)) {
             return callPlainHttp(speed, text);
@@ -1088,8 +1245,13 @@ public class CloudAiTtsEngine implements h {
         Integer stored = ACTIVE_KEY_INDEX.get(slotKey);
         int startIdx = stored != null ? Math.floorMod(stored, keys.size()) : 0;
         Exception lastEx = null;
+        final long deadlineMs = System.currentTimeMillis() + 22_000L;
+        int timeoutFailures = 0;
         for (int offset = 0; offset < keys.size(); offset++) {
             if (isCancelled(epoch)) throw new IOException("Cancelled");
+            if (offset > 0 && System.currentTimeMillis() >= deadlineMs) {
+                throw lastEx != null ? lastEx : new java.net.SocketTimeoutException("Multi-key timeout budget exceeded");
+            }
             int idx = (startIdx + offset) % keys.size();
             try {
                 byte[] out = synthesizeOnceWithKey(speed, pitch, text, epoch, keys.get(idx));
@@ -1097,6 +1259,13 @@ public class CloudAiTtsEngine implements h {
                 return out;
             } catch (Exception ex) {
                 lastEx = ex;
+                if (isTimeoutException(ex)) {
+                    timeoutFailures++;
+                    if (timeoutFailures >= 2 || System.currentTimeMillis() >= deadlineMs || offset == keys.size() - 1) {
+                        throw ex;
+                    }
+                    continue;
+                }
                 if (!isQuotaOrAuthError(ex) || offset == keys.size() - 1) {
                     throw ex;
                 }
