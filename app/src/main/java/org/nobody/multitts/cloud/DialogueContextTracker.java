@@ -179,7 +179,7 @@ public final class DialogueContextTracker {
         return THOUGHT_CUE.matcher(tail).matches();
     }
 
-    private static final Pattern EXTRACT_PREV_SPEAKER = Pattern.compile("(?:^|[，。！？；：\\s])(?:轻声|低声|大声|冷声|沉声|笑着|冷笑|淡淡|缓缓|微)?([\\u4e00-\\u9fa5]{2,8}?)(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|道|说|问|喊|叫|叹)[：:，,]?$");
+    private static final Pattern EXTRACT_PREV_SPEAKER = Pattern.compile("(?:^|[，。！？；：\\s])(?:轻声|低声|大声|冷声|沉声|笑着|冷笑|淡淡|缓缓|退让|无奈|犹豫|迟疑|勉强|微)?([\\u4e00-\\u9fa5]{2,8}?)(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|道|说|问|喊|叫|叹)[：:，,]?$");
 
     public static String extractSpeakerNameFromPrev(String prevText) {
         if (prevText == null) return null;
@@ -671,11 +671,14 @@ public final class DialogueContextTracker {
                     continue;
                 }
 
-                // 1.5) 借鉴 Legado LocalCastGuesser：无预设分配表时，从紧邻引导语临时提取说话人并按性别/年龄动态挑池
+                // 1.5) 借鉴 Legado LocalCastGuesser：从紧邻引导语提取说话人，先查分配表再按性别/年龄动态挑池
                 if (ignoreExplicit || TextUtils.isEmpty(explicitSpk)) {
                     String transientRole = guessTransientSpeakerName(prevText, nextText);
                     if (!TextUtils.isEmpty(transientRole)) {
-                        String transientVoice = resolveTransientVoice(ctx, transientRole, prevText, nextText);
+                        String transientVoice = resolveMappedVoiceForRole(transientRole);
+                        if (TextUtils.isEmpty(transientVoice)) {
+                            transientVoice = resolveTransientVoice(ctx, transientRole, prevText, nextText);
+                        }
                         if (!TextUtils.isEmpty(transientVoice)) {
                             fB.setBoolean(seg, true);
                             fE.set(seg, transientVoice);
