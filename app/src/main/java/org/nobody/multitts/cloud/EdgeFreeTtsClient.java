@@ -112,6 +112,10 @@ public final class EdgeFreeTtsClient {
     }
 
     public void synthesizeToSink(Context ctx, Speaker speaker, float speed, float pitch, String text, CloudAiTtsEngine.DirectSink sink) {
+        synthesizeToSink(ctx, speaker, speed, pitch, 50.0f, text, sink);
+    }
+
+    public void synthesizeToSink(Context ctx, Speaker speaker, float speed, float pitch, float volume, String text, CloudAiTtsEngine.DirectSink sink) {
         if (sink == null) return;
         if (TextUtils.isEmpty(text)) {
             sink.onDone();
@@ -125,8 +129,9 @@ public final class EdgeFreeTtsClient {
         String voiceShort = resolveEdgeVoiceName(speaker);
         String rateStr = formatRate(speed);
         String pitchStr = formatPitch(pitch);
+        String volumeStr = formatVolume(volume);
         try {
-            byte[] mp3 = synthesizeWithRetry(ctx, voiceShort, rateStr, pitchStr, text);
+            byte[] mp3 = synthesizeWithRetry(ctx, voiceShort, rateStr, pitchStr, volumeStr, text);
             if (cancelled.get()) {
                 sink.onError("Cancelled");
                 return;
@@ -174,13 +179,13 @@ public final class EdgeFreeTtsClient {
         }
     }
 
-    private byte[] synthesizeWithRetry(Context ctx, String voice, String rate, String pitch, String text) throws Exception {
+    private byte[] synthesizeWithRetry(Context ctx, String voice, String rate, String pitch, String volume, String text) throws Exception {
         boolean refreshedEdgeVer = false;
         for (int attempt = 0; attempt < 3; attempt++) {
             if (cancelled.get()) return null;
             String ver = getActiveEdgeVersion(ctx);
             try {
-                return synthesizeOnce(ver, voice, rate, pitch, text);
+                return synthesizeOnce(ver, voice, rate, pitch, volume, text);
             } catch (HttpStatusException e) {
                 if (e.statusCode == 403 && attempt < 2) {
                     boolean retriedSomething = false;
@@ -310,7 +315,7 @@ public final class EdgeFreeTtsClient {
         return "zh-CN";
     }
 
-    private byte[] synthesizeOnce(String edgeVersion, String voice, String rate, String pitch, String text) throws Exception {
+    private byte[] synthesizeOnce(String edgeVersion, String voice, String rate, String pitch, String volume, String text) throws Exception {
         String connId = UUID.randomUUID().toString().replace("-", "");
         long nowSec = (System.currentTimeMillis() / 1000L) + CLOCK_SKEW_SEC.get();
         String secMsGec = generateSecMsGecV2(nowSec);
@@ -377,7 +382,7 @@ public final class EdgeFreeTtsClient {
             String xmlLang = resolveXmlLang(voice);
             String ssmlBody = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='" + escapeXml(xmlLang) + "'>"
                     + "<voice name='" + escapeXml(voice) + "'>"
-                    + "<prosody pitch='" + pitch + "' rate='" + rate + "' volume='+0%'>"
+                    + "<prosody pitch='" + pitch + "' rate='" + rate + "' volume='" + volume + "'>"
                     + escapeXml(text)
                     + "</prosody></voice></speak>";
             String ssmlFrame = "X-RequestId:" + connId + "\r\n"
@@ -449,6 +454,12 @@ public final class EdgeFreeTtsClient {
         float hz = (pitch - 50.0f) * 1.0f;
         int rounded = Math.max(-50, Math.min(50, Math.round(hz)));
         return (rounded >= 0 ? "+" : "") + rounded + "Hz";
+    }
+
+    private static String formatVolume(float volume) {
+        float pct = (volume - 50.0f) * 2.0f;
+        int rounded = Math.max(-90, Math.min(100, Math.round(pct)));
+        return (rounded >= 0 ? "+" : "") + rounded + "%";
     }
 
     /**

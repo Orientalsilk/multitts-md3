@@ -313,6 +313,7 @@ public final class DirectTtsPipeline {
         String text = "";
         float speed = 50.0f;
         float pitch = 50.0f;
+        float volume = 50.0f;
         int sampleRate = 24000;
         String[] narrators;
         String[] dialogues;
@@ -328,8 +329,10 @@ public final class DirectTtsPipeline {
             if (hVal instanceof Context) p.ctx = (Context) hVal;
             Object gVal = cls.getField("g").get(riObj);
             if (gVal instanceof String) p.text = (String) gVal;
-            p.speed = cls.getField("e").getFloat(riObj);
-            p.pitch = cls.getField("d").getFloat(riObj);
+            float rawC = cls.getField("c").getFloat(riObj);
+            p.pitch = (rawC > 0.0f) ? (rawC <= 2.5f ? rawC * 50.0f : rawC) : 50.0f;
+            p.speed = cls.getField("d").getFloat(riObj);
+            p.volume = cls.getField("e").getFloat(riObj);
             int r = cls.getField("f").getInt(riObj);
             if (r >= 8000 && r <= 96000) p.sampleRate = r;
             Object aVal = cls.getField("a").get(riObj);
@@ -533,7 +536,10 @@ public final class DirectTtsPipeline {
                 String spkKey = baseSpk + "@" + engIdentity;
                 float keySpeed = (cfg != null) ? CloudAiTtsEngine.cacheKeySpeed(plan.engine, cfg, effSpeed) : effSpeed;
                 float keyPitch = (cfg != null) ? CloudAiTtsEngine.cacheKeyPitch(plan.engine, cfg, effPitch) : effPitch;
-                this.cacheKey = CloudPcmCache.buildKey(spkKey, keySpeed, keyPitch, targetRate, emo.styleHint, emo.instructionHint, plan.text);
+                String edgeStyleKey = (useEdgeV2 && Math.abs(host.volume - 50.0f) >= 0.5f)
+                        ? (emo.styleHint + "|vol=" + Math.round(host.volume))
+                        : emo.styleHint;
+                this.cacheKey = CloudPcmCache.buildKey(spkKey, keySpeed, keyPitch, targetRate, edgeStyleKey, emo.instructionHint, plan.text);
             } else {
                 this.cacheKey = null;
             }
@@ -624,7 +630,7 @@ public final class DirectTtsPipeline {
                         }
                     };
                     if (edgeClient != null) {
-                        edgeClient.synthesizeToSink(ctx, prep.plan.speaker, prep.effSpeed, prep.effPitch, prep.plan.text, sink);
+                        edgeClient.synthesizeToSink(ctx, prep.plan.speaker, prep.effSpeed, prep.effPitch, host.volume, prep.plan.text, sink);
                     } else {
                         ttsEngine.synthesizeToSink(prep.effSpeed, prep.effPitch, prep.plan.text, sink);
                     }
@@ -977,7 +983,7 @@ public final class DirectTtsPipeline {
                             segAudioWritten.set(true);
                             sink.onDone();
                         } else if (edgeClient != null) {
-                            edgeClient.synthesizeToSink(host.ctx, plan.speaker, effSpeed, effPitch, plan.text, sink);
+                            edgeClient.synthesizeToSink(host.ctx, plan.speaker, effSpeed, effPitch, host.volume, plan.text, sink);
                         } else {
                             ttsEngine.synthesizeToSink(effSpeed, effPitch, plan.text, sink);
                         }
@@ -993,8 +999,8 @@ public final class DirectTtsPipeline {
                 long mBytes = (m != null && m.pcmBytes > 0L) ? m.pcmBytes : (cacheTee != null ? cacheTee.size() : -1L);
                 boolean mKeySwitched = m != null && m.keySwitched;
                 if (!segFailed.get() && segAudioWritten.get()) {
-                    String prosodyTag = String.format(java.util.Locale.US, "d=%.1f→%.2fx e=%.1f",
-                            host.pitch, CloudAiTtsEngine.normalizePitchRatio(effPitch), host.speed);
+                    String prosodyTag = String.format(java.util.Locale.US, "语速=%.1f→%.2fx 音高=%.1f 音量=%.1f",
+                            host.speed, CloudAiTtsEngine.normalizeHttpSpeed(effSpeed), effPitch, host.volume);
                     String okNote = ("平稳".equals(emo.label) ? "" : ("情绪:" + emo.label + " · "))
                             + (extraPauseMs > 0 ? ("停顿 +" + extraPauseMs + "ms · ") : "")
                             + prosodyTag;
@@ -1305,7 +1311,7 @@ public final class DirectTtsPipeline {
                         err.set(message);
                     }
                 };
-                if (ec != null) ec.synthesizeToSink(host.ctx, fbSpeaker, effSpeed, effPitch, text, sink);
+                if (ec != null) ec.synthesizeToSink(host.ctx, fbSpeaker, effSpeed, effPitch, host.volume, text, sink);
                 else eng.synthesizeToSink(effSpeed, effPitch, text, sink);
             } finally {
                 if (eng != null) ACTIVE_ENGINES.remove(eng);
@@ -1378,13 +1384,13 @@ public final class DirectTtsPipeline {
             Class<?> rpCls = Class.forName("R6.p");
             Class<?> riCls = riObj.getClass();
             float origSpeed = host.speed;
-            float origPitch = host.pitch;
+            float origPitchRaw = host.pitch / 50.0f;
             boolean restoredProsody = false;
             try {
-                origSpeed = riCls.getField("e").getFloat(riObj);
-                origPitch = riCls.getField("d").getFloat(riObj);
-                riCls.getField("e").setFloat(riObj, effSpeed);
-                riCls.getField("d").setFloat(riObj, effPitch);
+                origSpeed = riCls.getField("d").getFloat(riObj);
+                origPitchRaw = riCls.getField("c").getFloat(riObj);
+                riCls.getField("d").setFloat(riObj, effSpeed);
+                riCls.getField("c").setFloat(riObj, effPitch / 50.0f);
                 restoredProsody = true;
             } catch (Throwable ignored) {}
             try { riCls.getField("f").setInt(riObj, targetRate); } catch (Throwable ignored) {}
@@ -1471,8 +1477,8 @@ public final class DirectTtsPipeline {
             } finally {
                 if (restoredProsody) {
                     try {
-                        riCls.getField("e").setFloat(riObj, origSpeed);
-                        riCls.getField("d").setFloat(riObj, origPitch);
+                        riCls.getField("d").setFloat(riObj, origSpeed);
+                        riCls.getField("c").setFloat(riObj, origPitchRaw);
                     } catch (Throwable ignored) {}
                 }
             }

@@ -45,7 +45,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         if (!next.equals(this.activeSpeakerKey)) {
             this.activeSpeakerKey = next;
             if (started) {
-                resetStreamState();
+                resetForNextSegment();
             }
         }
     }
@@ -81,6 +81,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private boolean started = false;
     private boolean finished = false;
     private boolean hasAudioSinceReset = false;
+    private float lastAppliedGain = 1.0f;
+    private boolean hasAppliedGain = false;
     private byte[] scratchBuf;
 
     // 1-pole DC blocker + anti-click fade-in. 立体声左右各一份，避免交织采样互相污染。
@@ -225,6 +227,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         dcPrevYR = 0.0f;
         samplesProcessed = 0;
         hasAudioSinceReset = false;
+        lastAppliedGain = 1.0f;
+        hasAppliedGain = false;
         lsX1 = lsX2 = lsY1 = lsY2 = 0.0f;
         prX1 = prX2 = prY1 = prY2 = 0.0f;
         hsX1 = hsX2 = hsY1 = hsY2 = 0.0f;
@@ -297,6 +301,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             }
         }
 
+        final float targetGain = gain;
+        final float startGain = hasAppliedGain ? lastAppliedGain : targetGain;
         final int fadeInSamples = Math.max(1, (sampleRate * 6) / 1000);
         for (int i = 0; i < samples; i++) {
             int idx = srcOff + (i * 2);
@@ -327,7 +333,10 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                 hsX2 = hsX1; hsX1 = y2; hsY2 = hsY1; hsY1 = y3;
                 x = y3;
             }
-            x *= gain;
+            float sampleGain = (samples > 1)
+                    ? (startGain + (targetGain - startGain) * ((float) i / (float) (samples - 1)))
+                    : targetGain;
+            x *= sampleGain;
             if (samplesProcessed < fadeInSamples) {
                 x *= ((float) samplesProcessed / (float) fadeInSamples);
             }
@@ -344,6 +353,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             scratchBuf[i * 2] = (byte) (out & 0xFF);
             scratchBuf[i * 2 + 1] = (byte) ((out >> 8) & 0xFF);
         }
+        lastAppliedGain = targetGain;
+        hasAppliedGain = true;
         return delegate.audioAvailable(scratchBuf, 0, evenLen);
     }
 
