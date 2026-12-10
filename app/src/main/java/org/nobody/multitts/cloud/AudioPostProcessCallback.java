@@ -292,11 +292,11 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         } else if (!autoLoudness) {
             gain = 1.0f;
         }
-        // 常驻峰值余量保护（独立于音质开关）：留足安全余量，避免高电平模型撞顶系统 ~29300 硬限幅器产生嘶哑/刺啦失真
+        // 常驻峰值余量保护（独立于音质开关）：目标峰值 18500，给系统混音与扬声器调音留足余量，防止擦顶 32768
         if (maxAbs > 0) {
-            float safePeakGain = 24000.0f / (float) maxAbs;
+            float safePeakGain = 18500.0f / (float) maxAbs;
             if (gain > safePeakGain) {
-                gain = Math.max(0.55f, safePeakGain);
+                gain = Math.max(0.50f, safePeakGain);
             }
         }
 
@@ -340,11 +340,11 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                 x *= ((float) samplesProcessed / (float) fadeInSamples);
             }
             samplesProcessed++;
-            // Soft-knee limiter above 23500 to stay clear of system DRC ceiling (~29300)
-            if (x > 23500.0f) {
-                x = 23500.0f + 5500.0f * (float) Math.tanh((x - 23500.0f) / 5500.0f);
-            } else if (x < -23500.0f) {
-                x = -23500.0f - 5500.0f * (float) Math.tanh((-x - 23500.0f) / 5500.0f);
+            // Soft-knee limiter above 18000 to stay well clear of system mixer/DRC clipping
+            if (x > 18000.0f) {
+                x = 18000.0f + 5500.0f * (float) Math.tanh((x - 18000.0f) / 5500.0f);
+            } else if (x < -18000.0f) {
+                x = -18000.0f - 5500.0f * (float) Math.tanh((-x - 18000.0f) / 5500.0f);
             }
             int out = Math.round(x);
             if (out > 32767) out = 32767;
