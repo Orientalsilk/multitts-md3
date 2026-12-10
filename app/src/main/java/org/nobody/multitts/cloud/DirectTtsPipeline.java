@@ -46,6 +46,7 @@ public final class DirectTtsPipeline {
     private static final int PREFETCH_AHEAD = 1;
     private static final int MAX_CACHEABLE_PCM_BYTES = 8 * 1024 * 1024;
     private static final long HOST_JS_FIRST_AUDIO_TIMEOUT_MS = 13_000L;
+    private static final long CUSTOM_REMOTE_JS_FIRST_AUDIO_TIMEOUT_MS = 20_000L;
     private static final ExecutorService HOST_JS_EXEC = Executors.newCachedThreadPool(new ThreadFactory() {
         @Override
         public Thread newThread(Runnable r) {
@@ -124,6 +125,31 @@ public final class DirectTtsPipeline {
         return false;
     }
 
+    private static long resolveHostJsTimeoutMs(Engine engine, Speaker speaker) {
+        String url = (engine != null && engine.url != null) ? engine.url.toLowerCase(java.util.Locale.US) : "";
+        if (url.contains("127.0.0.1") || url.contains("localhost") || url.contains("[::1]")) {
+            return 0L;
+        }
+        String code = (engine != null && engine.code != null) ? engine.code.toLowerCase(java.util.Locale.US) : "";
+        String name = (engine != null && engine.name != null) ? engine.name.toLowerCase(java.util.Locale.US) : "";
+        String grp = (speaker != null && speaker.group != null) ? speaker.group.toLowerCase(java.util.Locale.US) : "";
+        String id = (speaker != null && speaker.id != null) ? speaker.id.toLowerCase(java.util.Locale.US) : "";
+        if (code.contains("xfpeiyin") || name.contains("讯飞") || grp.contains("xfpeiyin") || id.startsWith("xfpeiyin_")
+                || code.contains("bdotts") || name.contains("bdotts") || grp.contains("bdotts") || id.startsWith("bdotts_")) {
+            return HOST_JS_FIRST_AUDIO_TIMEOUT_MS;
+        }
+        return CUSTOM_REMOTE_JS_FIRST_AUDIO_TIMEOUT_MS;
+    }
+
+    private static void ensureHostRoleListNonNull() {
+        try {
+            Field fk = Class.forName("O6.d").getField("k");
+            if (fk.get(null) == null) {
+                fk.set(null, new ArrayList<>());
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private static String jsHealthKey(Engine engine, Speaker speaker) {
         String code = (engine != null && !TextUtils.isEmpty(engine.code)) ? engine.code.trim().toLowerCase(java.util.Locale.US) : "";
         if (!code.isEmpty()) return "host_js:" + code;
@@ -148,11 +174,12 @@ public final class DirectTtsPipeline {
     }
 
     private static boolean isOrphanSpeaker(Speaker spk, Engine eng, String spkKey) {
-        if (spk == null) return true;
+        if (spk == null) return !TextUtils.isEmpty(spkKey);
         if (eng != null) return false;
-        return (spk.group != null && spk.group.startsWith("cloud_"))
-                || (spk.id != null && spk.id.startsWith("cloud_"))
-                || (spkKey != null && spkKey.startsWith("cloud_"));
+        if (EdgeFreeTtsClient.isBuiltInEdgeEngine(null, spk) || isOfflineBuiltInEngine(null, spk)) {
+            return false;
+        }
+        return true;
     }
 
     private static Speaker pickHealthyPoolReplacement(HostParams host, boolean isDialogue, String badKey) {
@@ -246,7 +273,7 @@ public final class DirectTtsPipeline {
                                     Field fSpkId = rcCls.getField("speakerId");
                                     Object sidObj = fSpkId.get(rc);
                                     String sid = sidObj != null ? String.valueOf(sidObj) : "";
-                                    if (badKey.equals(sid) || (sid.startsWith("cloud_") && resolveSpeakerByName(sid) == null)) {
+                                    if (badKey.equals(sid) || (!TextUtils.isEmpty(sid) && resolveSpeakerByName(sid) == null)) {
                                         if (!TextUtils.isEmpty(repKey)) {
                                             fSpkId.set(rc, repKey);
                                             try {
@@ -341,6 +368,7 @@ public final class DirectTtsPipeline {
         if (riObj == null || speaker == null || callback == null) {
             return UNHANDLED;
         }
+        ensureHostRoleListNonNull();
         Engine engine = resolveEngine(speaker);
         if (!CloudAiTtsEngine.shouldUseCloudEngine(engine)
                 && !EdgeFreeTtsClient.isBuiltInEdgeEngine(engine, speaker)
@@ -361,6 +389,7 @@ public final class DirectTtsPipeline {
         if (riObj == null || segments == null || segments.isEmpty() || callback == null) {
             return UNHANDLED;
         }
+        ensureHostRoleListNonNull();
         HostParams host = readHostParams(riObj);
         if (host == null) return UNHANDLED;
         DialogueContextTracker.enhanceSegments(host.ctx, segments);
@@ -728,7 +757,7 @@ public final class DirectTtsPipeline {
                         if (prep.useOnlineJs && EngineHealthMonitor.isCircuitOpen(jsHk)) {
                             offErr = jsHk + " 熔断冷却中";
                         } else {
-                            long timeoutMs = prep.useOnlineJs ? HOST_JS_FIRST_AUDIO_TIMEOUT_MS : 0L;
+                            long timeoutMs = prep.useOnlineJs ? resolveHostJsTimeoutMs(plan.engine, plan.speaker) : 0L;
                             offErr = runFallbackSegment(riObj, host, plan.text, plan.speaker, effSpeed, effPitch,
                                     targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration,
                                     enablePrefetchCache ? prep.cacheKey : null, timeoutMs);

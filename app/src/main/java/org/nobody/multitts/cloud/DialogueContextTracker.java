@@ -711,30 +711,8 @@ public final class DialogueContextTracker {
                     }
                 }
 
-                // 2) 若宿主已指定具体角色音色，保留；若只是通用池默认音色且正处于双人对话 [A↔B] 中，则按双人交替接续
-                if (!ignoreExplicit && !TextUtils.isEmpty(explicitSpk)) {
-                    String directMapped = resolveMappedVoiceForRole(explicitSpk);
-                    if (!TextUtils.isEmpty(directMapped)) {
-                        fB.setBoolean(seg, true);
-                        fE.set(seg, directMapped);
-                        fC.setBoolean(seg, false);
-                        recordActiveSpeaker(directMapped);
-                    } else if (!PREV_SPEECH_CUE.matcher(prevText).matches()
-                            && sSpeakerA != null && sSpeakerB != null
-                            && !explicitSpk.equals(sSpeakerA) && !explicitSpk.equals(sSpeakerB)) {
-                        String inferred = inferNextSpeaker();
-                        if (!TextUtils.isEmpty(inferred)) {
-                            fB.setBoolean(seg, true);
-                            fE.set(seg, inferred);
-                            fC.setBoolean(seg, false);
-                            sLastDialogueSpeaker = inferred;
-                        } else {
-                            recordActiveSpeaker(explicitSpk);
-                        }
-                    } else {
-                        recordActiveSpeaker(explicitSpk);
-                    }
-                } else if (TextUtils.isEmpty(explicitSpk) && !PREV_SPEECH_CUE.matcher(prevText).matches()) {
+                // 2) 若无显式音色且无前文说话引导语，且正处于双人对话 [A↔B] 中，则按双人交替接续
+                if (TextUtils.isEmpty(explicitSpk) && !PREV_SPEECH_CUE.matcher(prevText).matches()) {
                     String inferred = inferNextSpeaker();
                     if (!TextUtils.isEmpty(inferred)) {
                         fB.setBoolean(seg, true);
