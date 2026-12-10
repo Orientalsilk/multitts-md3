@@ -147,6 +147,15 @@ public final class EdgeFreeTtsClient {
                 pcm = CloudAiTtsEngine.resamplePcm16Mono(pcm, detectedRate, targetRate);
             }
             int rate = targetRate > 0 ? targetRate : detectedRate;
+            int evenLen = pcm.length & ~1;
+            if (evenLen <= 0 || Pcm16Framer.isAllZeroPcm16(pcm)) {
+                sink.onError("Edge TTS returned silent audio");
+                return;
+            }
+            if (evenLen != pcm.length) {
+                pcm = java.util.Arrays.copyOf(pcm, evenLen);
+            }
+            Pcm16Framer.applyEdgeFadePcm16Mono(pcm, rate, true, true);
             sink.onStart(rate);
             sink.onPcmAvailable(pcm, 0, pcm.length);
             EngineHealthMonitor.recordSuccess("EdgeTTS", System.currentTimeMillis() - startMs);

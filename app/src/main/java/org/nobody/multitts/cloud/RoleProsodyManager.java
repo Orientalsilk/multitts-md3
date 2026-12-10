@@ -213,8 +213,8 @@ public final class RoleProsodyManager {
             dialog.dismiss();
             showEditDialog(activity, "", new Override());
         });
-        btnClose.setOnClickListener(v -> dialog.dismiss());
-        dialog.show();
+        btnClose.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dialog));
+        CloudThemeHelper.safeShowDialog(activity, dialog);
     }
 
     private static String fmtSigned(float v) {
@@ -311,7 +311,7 @@ public final class RoleProsodyManager {
             dialog.dismiss();
             showManageDialog(activity);
         });
-        dialog.show();
+        CloudThemeHelper.safeShowDialog(activity, dialog);
     }
 
     private static float parseFloatSafe(String s, float def) {

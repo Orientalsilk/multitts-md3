@@ -569,25 +569,25 @@ public final class AiConfigHelper {
                 try {
                     String out = chatCompletionDirect(tmpUrl, tmpKeys, tmpModel, "Reply OK only.", "ping", 16);
                     long ms = System.currentTimeMillis() - t0;
-                    activity.runOnUiThread(() -> {
+                    CloudThemeHelper.safeRunOnUi(activity, () -> {
                         tvStatus.setTextColor(CloudThemeHelper.primary(activity));
                         tvStatus.setText("连接成功 (" + ms + "ms): " + out.trim());
                     });
                 } catch (Throwable e) {
-                    activity.runOnUiThread(() -> {
+                    CloudThemeHelper.safeRunOnUi(activity, () -> {
                         tvStatus.setTextColor(CloudThemeHelper.onErrorContainer(activity));
                         tvStatus.setText("连接失败: " + e.getMessage());
                     });
                 }
             }).start();
         });
-        btnCancel.setOnClickListener(v -> dialog.dismiss());
+        btnCancel.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dialog));
         btnSave.setOnClickListener(v -> {
             save(activity, etUrl.getText().toString(), etKey.getText().toString(), etModel.getText().toString());
             Toast.makeText(activity, "AI 配置已保存（三方共用 · 支持多 Key 轮换）", Toast.LENGTH_SHORT).show();
             dialog.dismiss();
             if (onSaved != null) onSaved.run();
         });
-        dialog.show();
+        CloudThemeHelper.safeShowDialog(activity, dialog);
     }
 }

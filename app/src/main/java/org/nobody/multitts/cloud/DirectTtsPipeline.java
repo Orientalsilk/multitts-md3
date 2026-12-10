@@ -1351,7 +1351,15 @@ public final class DirectTtsPipeline {
                 }
                 @Override public int done() {
                     if (ok.get() && !offOverflow.get() && offTee != null && offTee.size() > 0 && cacheKey != null) {
-                        CloudPcmCache.put(host.ctx, cacheKey, offTee.toByteArray());
+                        byte[] cachedBytes = offTee.toByteArray();
+                        int evenLen = cachedBytes.length & ~1;
+                        if (evenLen > 0) {
+                            if (evenLen != cachedBytes.length) {
+                                cachedBytes = java.util.Arrays.copyOf(cachedBytes, evenLen);
+                            }
+                            Pcm16Framer.applyEdgeFadePcm16Mono(cachedBytes, targetRate, true, true);
+                            CloudPcmCache.put(host.ctx, cacheKey, cachedBytes);
+                        }
                     }
                     if (ok.get() && extraPauseMs > 0) {
                         writeSilencePause(mainCallback, targetRate, extraPauseMs, myEpoch, new AtomicBoolean(false), clientStopped);

@@ -340,14 +340,14 @@ public class AiRoleAnalyzerActivity extends Activity {
                 }
                 final String finalName = name;
                 final String finalText = extracted;
-                runOnUiThread(() -> {
+                CloudThemeHelper.safeRunOnUi(this, () -> {
                     currentBookName = extractBookTitleFromName(finalName);
                     etPreviewText.setText(finalText);
                     tvSourceInfo.setText("已导入: " + finalName + "（采样 " + finalText.length() + " 字）");
                     refreshStatus();
                 });
             } catch (Throwable e) {
-                runOnUiThread(() -> {
+                CloudThemeHelper.safeRunOnUi(this, () -> {
                     tvStatus.setText("读取失败: " + e.getMessage());
                     Toast.makeText(this, "文件解析失败: " + e.getMessage(), Toast.LENGTH_SHORT).show();
                 });
@@ -511,7 +511,7 @@ public class AiRoleAnalyzerActivity extends Activity {
                     roles = analyzeLocally(text);
                 }
                 assignVoicesFromPool(roles);
-                runOnUiThread(() -> {
+                CloudThemeHelper.safeRunOnUi(this, () -> {
                     analyzedRoles.clear();
                     analyzedRoles.addAll(roles);
                     renderRoles();
@@ -520,7 +520,7 @@ public class AiRoleAnalyzerActivity extends Activity {
             } catch (Throwable e) {
                 List<AnalyzedRole> fallback = analyzeLocally(text);
                 assignVoicesFromPool(fallback);
-                runOnUiThread(() -> {
+                CloudThemeHelper.safeRunOnUi(this, () -> {
                     analyzedRoles.clear();
                     analyzedRoles.addAll(fallback);
                     renderRoles();
@@ -1026,7 +1026,7 @@ public class AiRoleAnalyzerActivity extends Activity {
                 }
                 final int finalSaved = saved;
                 final String finalCacheErr = cacheErr;
-                runOnUiThread(() -> {
+                CloudThemeHelper.safeRunOnUi(this, () -> {
                     loadExistingRolesFromDb();
                     String msg = "已写入 " + finalSaved + " 条到「声音池 → 分配表」（" + bookPrefix + "）";
                     if (!finalCacheErr.isEmpty()) msg += " · 缓存异常: " + finalCacheErr;
@@ -1034,7 +1034,7 @@ public class AiRoleAnalyzerActivity extends Activity {
                     Toast.makeText(this, "已成功写入 " + finalSaved + " 条映射（可在「声音池 → 分配表」查看）", Toast.LENGTH_LONG).show();
                 });
             } catch (Throwable e) {
-                runOnUiThread(() -> Toast.makeText(this, "写入失败: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                CloudThemeHelper.safeRunOnUi(this, () -> CloudThemeHelper.safeToast(this, "写入失败: " + e.getMessage(), Toast.LENGTH_LONG));
             }
         }).start();
     }

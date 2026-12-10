@@ -201,7 +201,7 @@ public final class CloudDrawerHelper {
                     final View root = a.getWindow() != null ? a.getWindow().getDecorView() : null;
                     if (root != null) {
                         final int color = CloudThemeHelper.onTopBar(a);
-                        Runnable task = () -> tintToolbarIcons(root, color);
+                        Runnable task = () -> { if (CloudThemeHelper.isActivityAlive(a)) tintToolbarIcons(root, color); };
                         root.post(task);
                         root.postDelayed(task, 120L);
                         root.postDelayed(task, 400L);

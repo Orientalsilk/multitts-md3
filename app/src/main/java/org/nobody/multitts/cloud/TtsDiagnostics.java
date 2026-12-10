@@ -327,7 +327,7 @@ public final class TtsDiagnostics {
                 }
             } catch (Throwable ignored) {}
         });
-        btnClose.setOnClickListener(v -> dialog.dismiss());
-        dialog.show();
+        btnClose.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dialog));
+        CloudThemeHelper.safeShowDialog(activity, dialog);
     }
 }

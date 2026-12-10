@@ -234,6 +234,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     public int audioAvailable(byte[] buffer, int offset, int length) {
         if (buffer == null || length <= 0 || audioFormat != AudioFormat.ENCODING_PCM_16BIT
                 || (!autoLoudness && !warmEq)) {
+            if (length > 0) hasAudioSinceReset = true;
             return delegate.audioAvailable(buffer, offset, length);
         }
         byte[] src = buffer;
@@ -477,6 +478,6 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             dialog.dismiss();
             Toast.makeText(activity, "听书增强设置已保存并立即生效", Toast.LENGTH_SHORT).show();
         });
-        dialog.show();
+        CloudThemeHelper.safeShowDialog(activity, dialog);
     }
 }

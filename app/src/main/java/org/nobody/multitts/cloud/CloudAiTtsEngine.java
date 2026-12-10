@@ -136,6 +136,7 @@ public class CloudAiTtsEngine implements h {
         long now = System.currentTimeMillis();
         Long prev = WARMED_HOSTS.get(origin);
         if (prev != null && now - prev < 60_000L) return;
+        if (WARMED_HOSTS.size() > 32) WARMED_HOSTS.clear();
         WARMED_HOSTS.put(origin, now);
         WARMUP_EXEC.submit(() -> {
             HttpURLConnection conn = null;

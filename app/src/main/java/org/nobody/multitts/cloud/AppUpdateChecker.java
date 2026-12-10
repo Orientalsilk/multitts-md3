@@ -12,6 +12,7 @@ import android.os.Build;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.widget.Toast;
+import org.nobody.multitts.cloud.ui.CloudThemeHelper;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -101,7 +102,7 @@ public final class AppUpdateChecker {
     }
 
     public static void checkAndPrompt(final Activity activity) {
-        if (activity == null || activity.isFinishing()) return;
+        if (!CloudThemeHelper.isActivityAlive(activity)) return;
         Toast.makeText(activity, "正在检查更新 (" + getCurrentVersionDisplay(activity) + ")…", Toast.LENGTH_SHORT).show();
         new Thread(new Runnable() {
             @Override
@@ -109,11 +110,8 @@ public final class AppUpdateChecker {
                 try {
                     final JSONObject json = fetchLatestReleaseJson();
                     if (json == null) {
-                        activity.runOnUiThread(() -> {
-                            if (!activity.isFinishing()) {
-                                Toast.makeText(activity, "检查更新失败，请检查网络", Toast.LENGTH_SHORT).show();
-                            }
-                        });
+                        CloudThemeHelper.safeRunOnUi(activity, () ->
+                                CloudThemeHelper.safeToast(activity, "检查更新失败，请检查网络", Toast.LENGTH_SHORT));
                         return;
                     }
                     final String tagName = json.optString("tag_name", "").trim();
@@ -146,18 +144,17 @@ public final class AppUpdateChecker {
 
                     final String finalApkUrl = apkUrl;
                     final String finalApkName = apkName;
-                    activity.runOnUiThread(new Runnable() {
+                    CloudThemeHelper.safeRunOnUi(activity, new Runnable() {
                         @Override
                         public void run() {
-                            if (activity.isFinishing()) return;
+                            if (!CloudThemeHelper.isActivityAlive(activity)) return;
                             if (!hasNewer) {
-                                new AlertDialog.Builder(activity)
+                                CloudThemeHelper.safeShowAlert(activity, new AlertDialog.Builder(activity)
                                         .setTitle("已是最新版本")
                                         .setMessage("当前版本：" + getCurrentVersionDisplay(activity)
                                                 + "\n远端最新：" + (TextUtils.isEmpty(tagName) ? "暂无 Release" : tagName))
                                         .setNeutralButton("查看所有历史版本", (d, w) -> openUrl(activity, RELEASES_PAGE))
-                                        .setPositiveButton("确定", null)
-                                        .show();
+                                        .setPositiveButton("确定", null));
                                 return;
                             }
                             AlertDialog.Builder b = new AlertDialog.Builder(activity)
@@ -172,15 +169,12 @@ public final class AppUpdateChecker {
                             } else {
                                 b.setPositiveButton("前往下载页", (d, w) -> openUrl(activity, htmlUrl));
                             }
-                            b.show();
+                            CloudThemeHelper.safeShowAlert(activity, b);
                         }
                     });
                 } catch (final Throwable t) {
-                    activity.runOnUiThread(() -> {
-                        if (!activity.isFinishing()) {
-                            Toast.makeText(activity, "检查更新异常: " + t.getMessage(), Toast.LENGTH_SHORT).show();
-                        }
-                    });
+                    CloudThemeHelper.safeRunOnUi(activity, () ->
+                            CloudThemeHelper.safeToast(activity, "检查更新异常: " + t.getMessage(), Toast.LENGTH_SHORT));
                 }
             }
         }, "MultiTTS-ManualUpdateCheck").start();
@@ -399,8 +393,9 @@ public final class AppUpdateChecker {
     }
 
     private static void downloadAndInstall(final Activity activity, final String apkUrl, final String fileName, final String fallbackPage) {
+        if (!CloudThemeHelper.isActivityAlive(activity)) return;
         if (Build.VERSION.SDK_INT >= 26 && !activity.getPackageManager().canRequestPackageInstalls()) {
-            new AlertDialog.Builder(activity)
+            CloudThemeHelper.safeShowAlert(activity, new AlertDialog.Builder(activity)
                     .setTitle("需要安装权限")
                     .setMessage("请先允许 MultiTTS 安装未知应用，授权后再次点击安装。")
                     .setPositiveButton("去授权", (d, w) -> {
@@ -410,8 +405,7 @@ public final class AppUpdateChecker {
                             activity.startActivity(intent);
                         } catch (Throwable ignored) {}
                     })
-                    .setNegativeButton("取消", null)
-                    .show();
+                    .setNegativeButton("取消", null));
             return;
         }
 
@@ -421,7 +415,7 @@ public final class AppUpdateChecker {
         pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
         pd.setMax(100);
         pd.setCancelable(false);
-        pd.show();
+        CloudThemeHelper.safeShowDialog(activity, pd);
 
         new Thread(new Runnable() {
             @Override
@@ -470,7 +464,7 @@ public final class AppUpdateChecker {
                         downloaded += n;
                         if (total > 0) {
                             final int pct = (int) ((downloaded * 100L) / total);
-                            activity.runOnUiThread(() -> { if (pd.isShowing()) pd.setProgress(pct); });
+                            CloudThemeHelper.safeRunOnUi(activity, () -> { if (pd.isShowing()) pd.setProgress(pct); });
                         }
                     }
                     outStream.flush();
@@ -486,21 +480,18 @@ public final class AppUpdateChecker {
 
                     final Uri finalMediaUri = mediaUri;
                     final File finalApk = outFile;
-                    activity.runOnUiThread(() -> {
-                        if (pd.isShowing()) pd.dismiss();
+                    CloudThemeHelper.safeRunOnUi(activity, () -> {
+                        CloudThemeHelper.safeDismissDialog(pd);
                         installApkTarget(activity, finalMediaUri, finalApk, apkUrl, fallbackPage);
                     });
                 } catch (final Throwable t) {
-                    activity.runOnUiThread(() -> {
-                        if (pd.isShowing()) pd.dismiss();
-                        if (!activity.isFinishing()) {
-                            new AlertDialog.Builder(activity)
-                                    .setTitle("下载失败")
-                                    .setMessage("直接下载出错：" + t.getMessage() + "\n你可以改用浏览器下载安装。")
-                                    .setPositiveButton("浏览器下载", (d, w) -> openUrl(activity, apkUrl))
-                                    .setNegativeButton("取消", null)
-                                    .show();
-                        }
+                    CloudThemeHelper.safeRunOnUi(activity, () -> {
+                        CloudThemeHelper.safeDismissDialog(pd);
+                        CloudThemeHelper.safeShowAlert(activity, new AlertDialog.Builder(activity)
+                                .setTitle("下载失败")
+                                .setMessage("直接下载出错：" + t.getMessage() + "\n你可以改用浏览器下载安装。")
+                                .setPositiveButton("浏览器下载", (d, w) -> openUrl(activity, apkUrl))
+                                .setNegativeButton("取消", null));
                     });
                 }
             }
@@ -537,12 +528,11 @@ public final class AppUpdateChecker {
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             activity.startActivity(intent);
         } catch (Throwable t) {
-            new AlertDialog.Builder(activity)
+            CloudThemeHelper.safeShowAlert(activity, new AlertDialog.Builder(activity)
                     .setTitle("调起安装失败")
                     .setMessage("系统未允许直接安装：" + t.getMessage() + "\n安装包已保存到系统「Download/MultiTTS」目录，或点击用浏览器打开下载。")
                     .setPositiveButton("浏览器打开", (d, w) -> openUrl(activity, !TextUtils.isEmpty(apkUrl) ? apkUrl : fallbackPage))
-                    .setNegativeButton("取消", null)
-                    .show();
+                    .setNegativeButton("取消", null));
         }
     }
 
@@ -550,13 +540,12 @@ public final class AppUpdateChecker {
         bindClick(disclaimerPref, new ActivityAction() {
             @Override
             public void run(Activity act) {
-                new AlertDialog.Builder(act)
+                CloudThemeHelper.safeShowAlert(act, new AlertDialog.Builder(act)
                         .setTitle("免责声明")
                         .setMessage("1. 本软件仅为文本转语音（TTS）工具框架，不内置或提供任何第三方付费语音服务账号与侵权内容。\n"
                                 + "2. 用户自行配置的云端 API Key、语音包及本地文本仅保存在设备本地，请妥善保管并遵守各服务商使用规范。\n"
                                 + "3. 本增强版已移除设置内误触“拒绝”即清空数据的危险逻辑，可放心查阅。")
-                        .setPositiveButton("我知道了", null)
-                        .show();
+                        .setPositiveButton("我知道了", null));
             }
         });
     }

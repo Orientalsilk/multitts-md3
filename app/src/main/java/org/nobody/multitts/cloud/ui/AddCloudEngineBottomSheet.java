@@ -92,7 +92,7 @@ public class AddCloudEngineBottomSheet {
                     new Thread(() -> {
                         try {
                             String enrolledId = CloudAiTtsEngine.enrollAlibabaVoice(aliCfg, dataUrl, baseName);
-                            activity.runOnUiThread(() -> {
+                            CloudThemeHelper.safeRunOnUi(activity, () -> {
                                 aliVoiceEdit.setText(enrolledId);
                                 if (aliNameEdit != null && TextUtils.isEmpty(aliNameEdit.getText().toString().trim())) {
                                     aliNameEdit.setText(baseName);
@@ -100,7 +100,7 @@ public class AddCloudEngineBottomSheet {
                                 Toast.makeText(activity, "阿里云复刻成功！Voice ID 已自动填入", Toast.LENGTH_LONG).show();
                             });
                         } catch (Throwable t) {
-                            activity.runOnUiThread(() -> { if (!activity.isFinishing() && !activity.isDestroyed()) Toast.makeText(activity, "阿里云复刻失败：" + t.getMessage(), Toast.LENGTH_LONG).show(); });
+                            CloudThemeHelper.safeRunOnUi(activity, () -> { if (!activity.isFinishing() && !activity.isDestroyed()) Toast.makeText(activity, "阿里云复刻失败：" + t.getMessage(), Toast.LENGTH_LONG).show(); });
                         }
                     }).start();
                 } catch (Throwable t) {
@@ -764,7 +764,7 @@ public class AddCloudEngineBottomSheet {
                 refreshDynamicViews.run();
                 return true;
             });
-            menu.show();
+            CloudThemeHelper.safeShowPopup(activity, menu);
         });
 
         modelSelectBtn.setOnClickListener(v -> {
@@ -785,7 +785,7 @@ public class AddCloudEngineBottomSheet {
                 refreshDynamicViews.run();
                 return true;
             });
-            menu.show();
+            CloudThemeHelper.safeShowPopup(activity, menu);
         });
 
         quickStyleBtn.setOnClickListener(v -> {
@@ -807,7 +807,7 @@ public class AddCloudEngineBottomSheet {
                 styleEdit.setText(chosen);
                 return true;
             });
-            pm.show();
+            CloudThemeHelper.safeShowPopup(activity, pm);
         });
 
         aliEnrollBtn.setOnClickListener(v -> {
@@ -843,7 +843,7 @@ public class AddCloudEngineBottomSheet {
                 voiceEdit.setText(chosen);
                 return true;
             });
-            menu.show();
+            CloudThemeHelper.safeShowPopup(activity, menu);
         });
 
         pickAudioBtn.setOnClickListener(v -> {
@@ -879,7 +879,7 @@ public class AddCloudEngineBottomSheet {
             testBtn.setEnabled(false);
             new Thread(() -> {
                 String res = CloudAiTtsEngine.testConnection(activity, config);
-                activity.runOnUiThread(() -> {
+                CloudThemeHelper.safeRunOnUi(activity, () -> {
                     if (activity.isFinishing() || activity.isDestroyed() || !dialog.isShowing()) return;
                     testBtn.setEnabled(true);
                     statusTv.setTextColor(res.startsWith("连接成功")
@@ -932,7 +932,7 @@ public class AddCloudEngineBottomSheet {
             if (listener != null) {
                 listener.onSaved(target);
             }
-            dialog.dismiss();
+            CloudThemeHelper.safeDismissDialog(dialog);
         });
 
         ScrollView scroll = new ScrollView(activity);
@@ -944,7 +944,7 @@ public class AddCloudEngineBottomSheet {
             win.setGravity(Gravity.BOTTOM);
             win.setBackgroundDrawable(sheetBg(activity));
         }
-        dialog.show();
+        CloudThemeHelper.safeShowDialog(activity, dialog);
     }
 
     private static void sync(
@@ -1269,7 +1269,7 @@ public class AddCloudEngineBottomSheet {
             if (listener != null) {
                 listener.onSaved(target);
             }
-            dialog.dismiss();
+            CloudThemeHelper.safeDismissDialog(dialog);
         });
 
         ScrollView scroll = new ScrollView(activity);
@@ -1281,7 +1281,7 @@ public class AddCloudEngineBottomSheet {
             win.setGravity(Gravity.BOTTOM);
             win.setBackgroundDrawable(sheetBg(activity));
         }
-        dialog.show();
+        CloudThemeHelper.safeShowDialog(activity, dialog);
     }
 
     public static void showSpeakerDialog(Activity activity, Engine engine, Speaker existingSp, Runnable onSaved) {
@@ -1437,7 +1437,7 @@ public class AddCloudEngineBottomSheet {
                         }
                         return true;
                     });
-                    pm.show();
+                    CloudThemeHelper.safeShowPopup(activity, pm);
                 });
             }
 
@@ -1473,7 +1473,7 @@ public class AddCloudEngineBottomSheet {
                     refreshSpMode.run();
                     return true;
                 });
-                pm.show();
+                CloudThemeHelper.safeShowPopup(activity, pm);
             });
         } else {
             if (!isHttp && cfg.providerType == CloudTtsProviderType.ALIBABA && cfg.model != null && cfg.model.trim().startsWith("qwen-audio-")) {
@@ -1505,7 +1505,7 @@ public class AddCloudEngineBottomSheet {
                         }
                         return true;
                     });
-                    pm.show();
+                    CloudThemeHelper.safeShowPopup(activity, pm);
                 });
             }
         }
@@ -1643,7 +1643,7 @@ public class AddCloudEngineBottomSheet {
                 if (onSaved != null) {
                     onSaved.run();
                 }
-                dialog.dismiss();
+                CloudThemeHelper.safeDismissDialog(dialog);
             } catch (Throwable t) {
                 Throwable cause = t.getCause() != null ? t.getCause() : t;
                 Toast.makeText(activity, "保存音色失败：" + cause.getMessage(), Toast.LENGTH_LONG).show();
@@ -1659,7 +1659,7 @@ public class AddCloudEngineBottomSheet {
             win.setGravity(Gravity.BOTTOM);
             win.setBackgroundDrawable(sheetBg(activity));
         }
-        dialog.show();
+        CloudThemeHelper.safeShowDialog(activity, dialog);
     }
 
     private static EditText addInput(Activity activity, LinearLayout parent, String label, String val, boolean password) {

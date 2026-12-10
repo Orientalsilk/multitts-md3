@@ -1,8 +1,11 @@
 package org.nobody.multitts.cloud.ui;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
+import android.widget.PopupMenu;
+import android.widget.Toast;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -208,5 +211,67 @@ public final class CloudThemeHelper {
         }
         outer.addView(topRow);
         return outer;
+    }
+
+    public static boolean isActivityAlive(Activity activity) {
+        return activity != null && !activity.isFinishing() && !activity.isDestroyed();
+    }
+
+    public static boolean isContextAlive(Context ctx) {
+        if (ctx == null) return false;
+        if (ctx instanceof Activity) {
+            return isActivityAlive((Activity) ctx);
+        }
+        return true;
+    }
+
+    public static void safeRunOnUi(Activity activity, Runnable action) {
+        if (!isActivityAlive(activity) || action == null) return;
+        activity.runOnUiThread(() -> {
+            if (isActivityAlive(activity)) {
+                action.run();
+            }
+        });
+    }
+
+    public static void safeShowDialog(Activity activity, Dialog dialog) {
+        if (!isActivityAlive(activity) || dialog == null) return;
+        try {
+            if (!dialog.isShowing()) {
+                dialog.show();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static void safeDismissDialog(Dialog dialog) {
+        if (dialog == null) return;
+        try {
+            if (dialog.isShowing()) {
+                dialog.dismiss();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static AlertDialog safeShowAlert(Activity activity, AlertDialog.Builder builder) {
+        if (!isActivityAlive(activity) || builder == null) return null;
+        try {
+            return builder.show();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static void safeShowPopup(Activity activity, PopupMenu menu) {
+        if (!isActivityAlive(activity) || menu == null) return;
+        try {
+            menu.show();
+        } catch (Throwable ignored) {}
+    }
+
+    public static void safeToast(Context ctx, String msg, int duration) {
+        if (!isContextAlive(ctx) || msg == null) return;
+        try {
+            Toast.makeText(ctx, msg, duration).show();
+        } catch (Throwable ignored) {}
     }
 }

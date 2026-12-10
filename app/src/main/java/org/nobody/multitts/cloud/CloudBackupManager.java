@@ -123,7 +123,7 @@ public final class CloudBackupManager {
 
         final Dialog dlg = CloudThemeHelper.createMd3Dialog(activity, outer);
         btnClip.setOnClickListener(v -> exportToClipboard(activity));
-        btnClose.setOnClickListener(v -> dlg.dismiss());
+        btnClose.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dlg));
         btnLocalSave.setOnClickListener(v -> exportToLocalFile(activity));
         btnLocalRestore.setOnClickListener(v -> showLocalRestorePicker(activity, dlg, onRestored));
         btnCloudRestore.setOnClickListener(v -> {
@@ -138,7 +138,7 @@ public final class CloudBackupManager {
             uploadWebDav(activity, etUrl.getText().toString().trim(),
                     etUser.getText().toString().trim(), etPass.getText().toString().trim());
         });
-        dlg.show();
+        CloudThemeHelper.safeShowDialog(activity, dlg);
     }
 
     private static void exportToLocalFile(Activity activity) {
@@ -513,11 +513,11 @@ public final class CloudBackupManager {
                 }
                 int code = conn.getResponseCode();
                 final boolean ok = (code >= 200 && code < 300);
-                act.runOnUiThread(() -> Toast.makeText(act,
+                CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act,
                         ok ? "WebDAV 备份上传成功" : ("WebDAV 上传失败 (HTTP " + code + ")"),
-                        Toast.LENGTH_SHORT).show());
+                        Toast.LENGTH_SHORT));
             } catch (final Throwable t) {
-                act.runOnUiThread(() -> Toast.makeText(act, "WebDAV 上传异常: " + t.getMessage(), Toast.LENGTH_SHORT).show());
+                CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "WebDAV 上传异常: " + t.getMessage(), Toast.LENGTH_SHORT));
             }
         }, "MultiTTS-WebDavUp").start();
     }
@@ -540,7 +540,7 @@ public final class CloudBackupManager {
                 }
                 int code = conn.getResponseCode();
                 if (code < 200 || code >= 300) {
-                    act.runOnUiThread(() -> Toast.makeText(act, "拉取失败 (HTTP " + code + ")", Toast.LENGTH_SHORT).show());
+                    CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "拉取失败 (HTTP " + code + ")", Toast.LENGTH_SHORT));
                     return;
                 }
                 ByteArrayOutputStream bos = new ByteArrayOutputStream();
@@ -550,12 +550,12 @@ public final class CloudBackupManager {
                     while ((n = is.read(buf)) != -1) bos.write(buf, 0, n);
                 }
                 final boolean ok = importFullBackupJson(act, new String(bos.toByteArray(), StandardCharsets.UTF_8));
-                act.runOnUiThread(() -> {
-                    Toast.makeText(act, ok ? "WebDAV 备份已恢复" : "备份格式无效", Toast.LENGTH_SHORT).show();
+                CloudThemeHelper.safeRunOnUi(act, () -> {
+                    CloudThemeHelper.safeToast(act, ok ? "WebDAV 备份已恢复" : "备份格式无效", Toast.LENGTH_SHORT);
                     if (ok && onRestored != null) onRestored.run();
                 });
             } catch (final Throwable t) {
-                act.runOnUiThread(() -> Toast.makeText(act, "WebDAV 恢复异常: " + t.getMessage(), Toast.LENGTH_SHORT).show());
+                CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "WebDAV 恢复异常: " + t.getMessage(), Toast.LENGTH_SHORT));
             }
         }, "MultiTTS-WebDavDown").start();
     }

@@ -217,7 +217,7 @@ public class CloudEngineActivity extends Activity {
                 }
                 return true;
             });
-            menu.show();
+            CloudThemeHelper.safeShowPopup(this, menu);
         });
 
         FrameLayout.LayoutParams fabLp = new FrameLayout.LayoutParams(
@@ -292,7 +292,7 @@ public class CloudEngineActivity extends Activity {
                 if (changedAny) {
                     try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
                     try { Class.forName("R6.i").getMethod("e").invoke(null); } catch (Throwable ignored) {}
-                    runOnUiThread(this::reloadContent);
+                    CloudThemeHelper.safeRunOnUi(this, this::reloadContent);
                 }
             } catch (Throwable ignored) {}
         }).start();
@@ -320,7 +320,7 @@ public class CloudEngineActivity extends Activity {
             }
             return true;
         });
-        pm.show();
+        CloudThemeHelper.safeShowPopup(this, pm);
     }
 
     private void showStatsAndCacheDialog() {
@@ -364,7 +364,7 @@ public class CloudEngineActivity extends Activity {
                 }
             } catch (Throwable ignored) {}
             final int dCount = deleted;
-            runOnUiThread(() -> Toast.makeText(this, "已清理 " + dCount + " 个孤立克隆音频文件", Toast.LENGTH_SHORT).show());
+            CloudThemeHelper.safeRunOnUi(this, () -> CloudThemeHelper.safeToast(this, "已清理 " + dCount + " 个孤立克隆音频文件", Toast.LENGTH_SHORT));
         }).start();
     }
 
@@ -448,7 +448,7 @@ public class CloudEngineActivity extends Activity {
                 }
                 final String json = root.toString(2);
                 final int cnt = arr.length();
-                runOnUiThread(() -> {
+                CloudThemeHelper.safeRunOnUi(this, () -> {
                     if (isFinishing() || isDestroyed()) return;
                     android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                     if (cm != null) {
@@ -458,7 +458,7 @@ public class CloudEngineActivity extends Activity {
                     Toast.makeText(this, "已导出 " + cnt + " 个引擎配置到剪贴板" + modeLabel, Toast.LENGTH_SHORT).show();
                 });
             } catch (Throwable t) {
-                runOnUiThread(() -> {
+                CloudThemeHelper.safeRunOnUi(this, () -> {
                     if (isFinishing() || isDestroyed()) return;
                     Toast.makeText(this, "备份失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
                 });
@@ -574,12 +574,12 @@ public class CloudEngineActivity extends Activity {
                 try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
                 try { Class.forName("R6.i").getMethod("e").invoke(null); } catch (Throwable ignored) {}
                 final int count = imported;
-                runOnUiThread(() -> {
+                CloudThemeHelper.safeRunOnUi(this, () -> {
                     Toast.makeText(this, "已恢复 " + count + " 个云引擎配置", Toast.LENGTH_LONG).show();
                     reloadContent();
                 });
             } catch (Throwable t) {
-                runOnUiThread(() -> Toast.makeText(this, "恢复失败：" + t.getMessage(), Toast.LENGTH_LONG).show());
+                CloudThemeHelper.safeRunOnUi(this, () -> CloudThemeHelper.safeToast(this, "恢复失败：" + t.getMessage(), Toast.LENGTH_LONG));
             }
         }).start();
     }
@@ -652,7 +652,7 @@ public class CloudEngineActivity extends Activity {
                 cloudEngines.add(e);
                 groups.add(loadSpeakersForGroupViaReflection(e.code));
             }
-            runOnUiThread(() -> {
+            CloudThemeHelper.safeRunOnUi(this, () -> {
                 if (!showingVoices || isFinishing()) return;
                 listContainer.removeAllViews();
                 addBannerHint("点引擎右侧「+ 添加音色」可挂载多个音色；回到主界面下拉列表或重启即可同步顶栏。");
@@ -819,14 +819,14 @@ public class CloudEngineActivity extends Activity {
                     } catch (Throwable ignored) {}
                 }
                 playWavBytes(wav);
-                runOnUiThread(() -> {
+                CloudThemeHelper.safeRunOnUi(this, () -> {
                     if (isFinishing() || isDestroyed()) return;
                     btn.setEnabled(true);
                     btn.setText("试听");
                 });
             } catch (Throwable t) {
                 Throwable cause = t.getCause() != null ? t.getCause() : t;
-                runOnUiThread(() -> {
+                CloudThemeHelper.safeRunOnUi(this, () -> {
                     if (isFinishing() || isDestroyed()) return;
                     btn.setEnabled(true);
                     btn.setText("试听");
@@ -1076,12 +1076,12 @@ public class CloudEngineActivity extends Activity {
                 if (codes.isEmpty()) {
                     throw new IllegalStateException("未从接口解析到任何音色");
                 }
-                runOnUiThread(() -> {
+                CloudThemeHelper.safeRunOnUi(this, () -> {
                     if (isFinishing() || isDestroyed()) return;
                     showBatchImportDialog(engine, codes, names, genders);
                 });
             } catch (Throwable t) {
-                runOnUiThread(() -> {
+                CloudThemeHelper.safeRunOnUi(this, () -> {
                     if (isFinishing() || isDestroyed()) return;
                     Toast.makeText(this, "拉取音色失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
                 });
@@ -1321,7 +1321,7 @@ public class CloudEngineActivity extends Activity {
                         .show();
                 return true;
             });
-            pm.show();
+            CloudThemeHelper.safeShowPopup(this, pm);
         });
         LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1694,7 +1694,7 @@ public class CloudEngineActivity extends Activity {
                 }
             }
             CloudTtsConfig.applyTopBarSort(sortable);
-            runOnUiThread(() -> {
+            CloudThemeHelper.safeRunOnUi(this, () -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (sortable.isEmpty()) {
                     Toast.makeText(this, "暂无可排序的已挂载音色引擎", Toast.LENGTH_SHORT).show();
@@ -1833,17 +1833,17 @@ public class CloudEngineActivity extends Activity {
 
         final android.app.Dialog dlg = CloudThemeHelper.createMd3Dialog(this, outer);
         btnDiag.setOnClickListener(v -> {
-            dlg.dismiss();
+            CloudThemeHelper.safeDismissDialog(dlg);
             org.nobody.multitts.cloud.TtsDiagnostics.showDialog(this);
         });
         btnReset.setOnClickListener(v -> {
             org.nobody.multitts.cloud.EngineHealthMonitor.resetAll();
             reloadContent();
-            dlg.dismiss();
+            CloudThemeHelper.safeDismissDialog(dlg);
             Toast.makeText(this, "已重置所有引擎熔断状态", Toast.LENGTH_SHORT).show();
         });
         btnClose.setOnClickListener(v -> dlg.dismiss());
-        dlg.show();
+        CloudThemeHelper.safeShowDialog(this, dlg);
     }
 
 }

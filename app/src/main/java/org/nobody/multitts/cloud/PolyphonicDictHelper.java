@@ -250,14 +250,14 @@ public final class PolyphonicDictHelper {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cLp.topMargin = dp(activity, 8);
         outer.addView(btnClose, cLp);
-        btnClose.setOnClickListener(v -> dialog.dismiss());
+        btnClose.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dialog));
 
         dialog.setContentView(outer);
         Window win = dialog.getWindow();
         if (win != null) {
             win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         }
-        dialog.show();
+        CloudThemeHelper.safeShowDialog(activity, dialog);
     }
 
     private static void runExtraction(final Activity act, final String sample, final Runnable onSaved) {
@@ -269,7 +269,7 @@ public final class PolyphonicDictHelper {
                         + "不要输出Markdown或多余解释。如果没有易错词返回 {}。";
                 String content = AiConfigHelper.chatCompletion(act, sys, sample, 1000);
                 if (TextUtils.isEmpty(content)) {
-                    act.runOnUiThread(() -> Toast.makeText(act, "AI 返回为空", Toast.LENGTH_SHORT).show());
+                    CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "AI 返回为空", Toast.LENGTH_SHORT));
                     return;
                 }
                 int sIdx = content.indexOf('{');
@@ -279,7 +279,7 @@ public final class PolyphonicDictHelper {
                 }
                 final JSONObject dict = new JSONObject(content);
                 if (dict.length() == 0) {
-                    act.runOnUiThread(() -> Toast.makeText(act, "未发现高风险多音词", Toast.LENGTH_SHORT).show());
+                    CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "未发现高风险多音词", Toast.LENGTH_SHORT));
                     return;
                 }
 
@@ -297,9 +297,8 @@ public final class PolyphonicDictHelper {
                     preview.append(k).append("  →  ").append(v).append("\n");
                 }
 
-                act.runOnUiThread(() -> {
-                    if (act.isFinishing()) return;
-                    new AlertDialog.Builder(act)
+                CloudThemeHelper.safeRunOnUi(act, () -> {
+                    CloudThemeHelper.safeShowAlert(act, new AlertDialog.Builder(act)
                             .setTitle("提取到 " + dict.length() + " 条纠错词")
                             .setMessage(preview.toString().trim())
                             .setPositiveButton("写入 MultiTTS 词库", (d, w) -> {
@@ -314,11 +313,10 @@ public final class PolyphonicDictHelper {
                                     Toast.makeText(act, "已复制到剪贴板", Toast.LENGTH_SHORT).show();
                                 }
                             })
-                            .setNegativeButton("取消", null)
-                            .show();
+                            .setNegativeButton("取消", null));
                 });
             } catch (final Throwable t) {
-                act.runOnUiThread(() -> Toast.makeText(act, "生成失败: " + t.getMessage(), Toast.LENGTH_SHORT).show());
+                CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "生成失败: " + t.getMessage(), Toast.LENGTH_SHORT));
             }
         }, "MultiTTS-PolyAI").start();
     }

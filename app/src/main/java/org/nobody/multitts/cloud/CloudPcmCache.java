@@ -21,7 +21,7 @@ public final class CloudPcmCache {
 
     private static final int MAX_MEM_BYTES = 16 * 1024 * 1024;
     private static final long MAX_DISK_BYTES = 80L * 1024L * 1024L;
-    private static final int MAX_ENTRY_BYTES = 4 * 1024 * 1024;
+    private static final int MAX_ENTRY_BYTES = 8 * 1024 * 1024;
     private static final String CACHE_DIR_NAME = "tts_pcm_cache";
 
     private static final LinkedHashMap<String, byte[]> MEM_LRU = new LinkedHashMap<>(64, 0.75f, true);
