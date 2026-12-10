@@ -51,8 +51,22 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     }
 
     public void resetForNextSegment() {
-        if (started) {
+        if (started && !finished) {
+            if (hasAudioSinceReset && audioFormat == AudioFormat.ENCODING_PCM_16BIT) {
+                try {
+                    int padBytes = ((sampleRate * 12) / 1000) * channelCount * 2;
+                    if (padBytes > 0) {
+                        delegate.audioAvailable(new byte[padBytes], 0, padBytes);
+                    }
+                } catch (Throwable ignored) {}
+            }
             resetStreamState();
+        }
+    }
+
+    public static void onHostSegmentBoundary(SynthesisCallback cb) {
+        if (cb instanceof AudioPostProcessCallback) {
+            ((AudioPostProcessCallback) cb).resetForNextSegment();
         }
     }
 
@@ -66,6 +80,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private int channelCount = 1;
     private boolean started = false;
     private boolean finished = false;
+    private boolean hasAudioSinceReset = false;
     private byte[] scratchBuf;
 
     // 1-pole DC blocker + anti-click fade-in. 立体声左右各一份，避免交织采样互相污染。
@@ -209,6 +224,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         dcPrevXR = 0.0f;
         dcPrevYR = 0.0f;
         samplesProcessed = 0;
+        hasAudioSinceReset = false;
         lsX1 = lsX2 = lsY1 = lsY2 = 0.0f;
         prX1 = prX2 = prY1 = prY2 = 0.0f;
         hsX1 = hsX2 = hsY1 = hsY2 = 0.0f;
@@ -239,6 +255,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         if (evenLen <= 0) {
             return TextToSpeech.SUCCESS;
         }
+        hasAudioSinceReset = true;
         if (scratchBuf == null || scratchBuf.length < evenLen) {
             scratchBuf = new byte[evenLen];
         }
@@ -269,7 +286,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             gain = 1.0f;
         }
 
-        final int fadeInSamples = Math.max(1, (sampleRate * 4) / 1000);
+        final int fadeInSamples = Math.max(1, (sampleRate * 6) / 1000);
         for (int i = 0; i < samples; i++) {
             int idx = srcOff + (i * 2);
             float raw = (short) ((src[idx] & 0xFF) | ((src[idx + 1] & 0xFF) << 8));
