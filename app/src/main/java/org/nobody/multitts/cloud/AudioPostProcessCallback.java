@@ -36,7 +36,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     public static final String KEY_CONTEXT_EMOTION = "context_emotion_prosody";
     public static final String KEY_CLOUD_PREFETCH_CACHE = "cloud_prefetch_cache";
 
-    private static final float TARGET_RMS = 4200.0f;
+    private static final float TARGET_RMS = 3200.0f;
     private static final java.util.concurrent.ConcurrentHashMap<String, Float> SPEAKER_GAINS = new java.util.concurrent.ConcurrentHashMap<>();
     private volatile String activeSpeakerKey = "default";
 
@@ -172,9 +172,9 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         // Band 1: 平直低频（0 dB @ 160 Hz），避免低中频增厚发闷
         lsB0 = 1.0f; lsB1 = 0.0f; lsB2 = 0.0f; lsA1 = 0.0f; lsA2 = 0.0f;
 
-        // Band 2: Presence +2.5 dB @ 3000 Hz (Q = 0.9) 提亮人声通透度与唇齿清晰度
+        // Band 2: Presence +1.0 dB @ 3000 Hz (Q = 0.9) 温和提亮人声且不发尖破音
         double fcPr = Math.min(3000.0, fs * 0.36);
-        double aPr = Math.pow(10.0, 2.5 / 40.0);
+        double aPr = Math.pow(10.0, 1.0 / 40.0);
         double w0Pr = 2.0 * Math.PI * fcPr / fs;
         double cosPr = Math.cos(w0Pr);
         double alphaPr = Math.sin(w0Pr) / (2.0 * 0.9);
@@ -262,9 +262,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         }
         int samples = evenLen / 2;
         double sumSq = 0.0;
+        int maxAbs = 0;
         for (int i = 0; i < samples; i++) {
             int idx = srcOff + (i * 2);
             short s = (short) ((src[idx] & 0xFF) | ((src[idx + 1] & 0xFF) << 8));
+            int abs = s == Short.MIN_VALUE ? 32768 : Math.abs((int) s);
+            if (abs > maxAbs) maxAbs = abs;
             sumSq += (double) s * (double) s;
         }
         float rms = (float) Math.sqrt(sumSq / Math.max(1, samples));
@@ -273,18 +276,25 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         float gain = prevGain != null ? prevGain : 1.0f;
         if (autoLoudness && rms > 450.0f) {
             float desired = TARGET_RMS / rms;
-            // 轻度拉平：正常音量区间 (0.82~1.18x) 保留自然强弱起伏，只托底偏轻语音包并温和防过响
+            // 轻度拉平：正常音量区间 (0.82~1.18x) 保留自然强弱起伏，避免过猛放大顶破峰值
             if (desired >= 0.82f && desired <= 1.18f) {
                 desired = 1.0f;
             }
             if (desired < 0.72f) desired = 0.72f;
-            if (desired > 1.95f) desired = 1.95f;
+            if (desired > 1.35f) desired = 1.35f;
             float alpha = (prevGain == null) ? 0.45f : ((desired < gain) ? 0.16f : 0.15f);
             gain = gain * (1.0f - alpha) + desired * alpha;
             if (SPEAKER_GAINS.size() > 64) SPEAKER_GAINS.clear();
             SPEAKER_GAINS.put(spkKey, gain);
         } else if (!autoLoudness) {
             gain = 1.0f;
+        }
+        // 峰值防削波保护：确保当前块放大后留出余量，不冲破 16-bit PCM 上限造成破音
+        if (maxAbs > 0) {
+            float safePeakGain = 26500.0f / (float) maxAbs;
+            if (gain > safePeakGain) {
+                gain = Math.max(0.55f, safePeakGain);
+            }
         }
 
         final int fadeInSamples = Math.max(1, (sampleRate * 6) / 1000);

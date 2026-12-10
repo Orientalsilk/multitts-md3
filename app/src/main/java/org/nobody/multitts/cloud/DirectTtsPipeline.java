@@ -1270,6 +1270,7 @@ public final class DirectTtsPipeline {
 
         if (isCloudOrEdge) {
             final AtomicBoolean ok = new AtomicBoolean(false);
+            final java.util.concurrent.atomic.AtomicLong lastAudioMs = new java.util.concurrent.atomic.AtomicLong(0L);
             final AtomicReference<String> err = new AtomicReference<>(null);
             final boolean useEdge = !CloudAiTtsEngine.shouldUseCloudEngine(fbEng)
                     && EdgeFreeTtsClient.isBuiltInEdgeEngine(fbEng, fbSpeaker);
@@ -1336,6 +1337,7 @@ public final class DirectTtsPipeline {
                     if (!started.get()) start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1);
                     if (length > 0) {
                         ok.set(true);
+                        lastAudioMs.set(System.currentTimeMillis());
                         if (offTee != null && !offOverflow.get()) {
                             if (offTee.size() + length <= MAX_CACHEABLE_PCM_BYTES) {
                                 offTee.write(buffer, offset, length);
@@ -1428,7 +1430,17 @@ public final class DirectTtsPipeline {
                             fut.cancel(true);
                             break;
                         }
-                        if (ok.get() && waited >= firstAudioTimeoutMs + 45_000L) {
+                        long lastChunk = lastAudioMs.get();
+                        if (ok.get() && lastChunk > 0L && (System.currentTimeMillis() - lastChunk) >= 8_000L) {
+                            timedOut = true;
+                            err.compareAndSet(null, "在线JS流式停顿(>8s)，已中止降级");
+                            abortHostRp(rpInstance);
+                            fut.cancel(true);
+                            break;
+                        }
+                        if (ok.get() && waited >= firstAudioTimeoutMs + 20_000L) {
+                            timedOut = true;
+                            err.compareAndSet(null, "在线JS总耗时超时，已中止降级");
                             abortHostRp(rpInstance);
                             fut.cancel(true);
                             break;
