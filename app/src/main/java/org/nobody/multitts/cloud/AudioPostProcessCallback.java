@@ -236,8 +236,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     @Override
     public int audioAvailable(byte[] buffer, int offset, int length) {
-        if (buffer == null || length <= 0 || audioFormat != AudioFormat.ENCODING_PCM_16BIT
-                || (!autoLoudness && !warmEq)) {
+        if (buffer == null || length <= 0 || audioFormat != AudioFormat.ENCODING_PCM_16BIT) {
             if (length > 0) hasAudioSinceReset = true;
             return delegate.audioAvailable(buffer, offset, length);
         }
@@ -293,9 +292,9 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         } else if (!autoLoudness) {
             gain = 1.0f;
         }
-        // 峰值防削波保护：确保当前块放大后留出余量，不冲破 16-bit PCM 上限造成破音
+        // 常驻峰值余量保护（独立于音质开关）：留足安全余量，避免高电平模型撞顶系统 ~29300 硬限幅器产生嘶哑/刺啦失真
         if (maxAbs > 0) {
-            float safePeakGain = 26500.0f / (float) maxAbs;
+            float safePeakGain = 24000.0f / (float) maxAbs;
             if (gain > safePeakGain) {
                 gain = Math.max(0.55f, safePeakGain);
             }
@@ -341,11 +340,11 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                 x *= ((float) samplesProcessed / (float) fadeInSamples);
             }
             samplesProcessed++;
-            // Soft-knee limiter above 26000 to eliminate clipping
-            if (x > 26000.0f) {
-                x = 26000.0f + 6767.0f * (float) Math.tanh((x - 26000.0f) / 6767.0f);
-            } else if (x < -26000.0f) {
-                x = -26000.0f - 6767.0f * (float) Math.tanh((-x - 26000.0f) / 6767.0f);
+            // Soft-knee limiter above 23500 to stay clear of system DRC ceiling (~29300)
+            if (x > 23500.0f) {
+                x = 23500.0f + 5500.0f * (float) Math.tanh((x - 23500.0f) / 5500.0f);
+            } else if (x < -23500.0f) {
+                x = -23500.0f - 5500.0f * (float) Math.tanh((-x - 23500.0f) / 5500.0f);
             }
             int out = Math.round(x);
             if (out > 32767) out = 32767;
