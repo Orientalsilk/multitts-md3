@@ -730,7 +730,7 @@ public final class DirectTtsPipeline {
                         long offMs = System.currentTimeMillis() - segStartMs;
                         if (offErr == null) {
                             if (prep.useOnlineJs && jsHk != null) {
-                                EngineHealthMonitor.recordSuccess(jsHk);
+                                EngineHealthMonitor.recordSuccess(jsHk, offMs);
                             }
                             String offTag = prep.useOnlineJs
                                     ? (prep.cacheKey != null ? "在线JS直通(已写入缓存)" : "在线JS直通")
