@@ -723,7 +723,9 @@ public final class DirectTtsPipeline {
                         String offLabel = plan.diagRoleLabel + " → " + plan.speaker.name;
                         String offEng = plan.engine != null ? plan.engine.name : "离线";
                         if (callback instanceof AudioPostProcessCallback) {
-                            ((AudioPostProcessCallback) callback).setActiveSpeakerKey(plan.speaker.name);
+                            AudioPostProcessCallback apc = (AudioPostProcessCallback) callback;
+                            apc.setActiveSpeakerKey(plan.speaker.name);
+                            apc.resetForNextSegment();
                         }
                         byte[] offCached = (enablePrefetchCache && prep.cacheKey != null) ? CloudPcmCache.get(host.ctx, prep.cacheKey) : null;
                         if (enablePrefetchCache && prep.cacheKey != null && (offCached == null || offCached.length == 0)) {
@@ -854,7 +856,9 @@ public final class DirectTtsPipeline {
                 }
 
                 if (callback instanceof AudioPostProcessCallback) {
-                    ((AudioPostProcessCallback) callback).setActiveSpeakerKey(!TextUtils.isEmpty(spkDisplayName) ? spkDisplayName : "cloud");
+                    AudioPostProcessCallback apc = (AudioPostProcessCallback) callback;
+                    apc.setActiveSpeakerKey(!TextUtils.isEmpty(spkDisplayName) ? spkDisplayName : "cloud");
+                    apc.resetForNextSegment();
                 }
                 if (readyPcm != null && readyPcm.length > 0) {
                     if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) break;

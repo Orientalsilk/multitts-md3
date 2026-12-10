@@ -41,7 +41,19 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private volatile String activeSpeakerKey = "default";
 
     public void setActiveSpeakerKey(String key) {
-        this.activeSpeakerKey = (key != null && !key.trim().isEmpty()) ? key.trim() : "default";
+        String next = (key != null && !key.trim().isEmpty()) ? key.trim() : "default";
+        if (!next.equals(this.activeSpeakerKey)) {
+            this.activeSpeakerKey = next;
+            if (started) {
+                resetStreamState();
+            }
+        }
+    }
+
+    public void resetForNextSegment() {
+        if (started) {
+            resetStreamState();
+        }
     }
 
     private final SynthesisCallback delegate;
