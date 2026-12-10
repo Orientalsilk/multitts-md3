@@ -31,7 +31,7 @@ public final class DialogueContextTracker {
     private static final int CONTEXT_LENGTH = 64;
 
     private static final String SPEECH_VERBS =
-            "(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|低声道|大声道|怒道|开口道|质疑道|呼道|叱道|说|问|答|喊|叫|叹|道)";
+            "(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|低声道|大声道|怒道|开口道|质问道|质疑道|反问道|追问道|冷笑道|苦笑道|微笑道|朗声道|高声道|低喝道|轻哼道|喃喃道|补充道|解释道|提醒道|感叹道|惊呼道|怒吼道|呼道|叱道|说|问|答|喊|叫|叹|道)";
     private static final Pattern END_SPEECH_PUNC = Pattern.compile(".*[。！？…?!~]$");
     private static final Pattern HAS_SENTENCE_PUNC = Pattern.compile(".*[。！？…!?].*");
     private static final Pattern PREV_SPEECH_CUE = Pattern.compile(".*" + SPEECH_VERBS + "\\s*[：:，,]?$");
@@ -610,6 +610,26 @@ public final class DialogueContextTracker {
                 boolean ignoreExplicit = fC.getBoolean(seg);
                 String explicitSpk = (String) fE.get(seg);
                 if (!ignoreExplicit && explicitSpk != null && !explicitSpk.isEmpty()) {
+                    String hostRoleTag = null;
+                    try {
+                        Object fObj = sc.getField("f").get(seg);
+                        if (fObj instanceof String) hostRoleTag = (String) fObj;
+                    } catch (Throwable ignored) {}
+                    if (trackDialogue && isAbstractHostRole(hostRoleTag)) {
+                        String specificRole = resolveSingleSpeakerFromContext(prevText, nextText);
+                        if (specificRole != null && !specificRole.isEmpty()) {
+                            String specificVoice = resolveMappedVoiceForRole(specificRole);
+                            if (specificVoice != null && !specificVoice.isEmpty()) {
+                                fB.setBoolean(seg, true);
+                                fE.set(seg, specificVoice);
+                                fC.setBoolean(seg, false);
+                                SEG_ROLE_HINTS.put(seg, specificRole);
+                                recordActiveSpeaker(specificVoice);
+                                updateQuoteCarryAfterDialogue(segText, specificVoice, specificRole);
+                                continue;
+                            }
+                        }
+                    }
                     if (trackDialogue) {
                         String directMapped = resolveMappedVoiceForRole(explicitSpk);
                         boolean hasMapped = directMapped != null && !directMapped.isEmpty();
@@ -729,6 +749,85 @@ public final class DialogueContextTracker {
                 }
             } catch (Throwable ignored) {}
         }
+    }
+
+    private static boolean isAbstractHostRole(String roleTag) {
+        if (roleTag == null) return false;
+        String t = roleTag.trim();
+        if (t.isEmpty()) return false;
+        return t.contains("主角") || t.contains("女童") || t.contains("男童")
+                || t.contains("少年") || t.contains("青年") || t.contains("中年")
+                || t.contains("老年") || t.contains("旁白") || t.contains("未知")
+                || t.contains("龙套") || t.contains("路人") || t.contains("配角");
+    }
+
+    private static String resolveSingleSpeakerFromContext(String beforeRaw, String afterRaw) {
+        ensureVoicePairCache();
+        List<String> candidates = sSortedRoleNames;
+        if (candidates.isEmpty()) return null;
+
+        String before = beforeRaw == null ? "" : beforeRaw.trim();
+        if (before.length() > CONTEXT_LENGTH) {
+            before = before.substring(before.length() - CONTEXT_LENGTH);
+        }
+        String after = afterRaw == null ? "" : afterRaw.trim();
+        if (after.length() > CONTEXT_LENGTH) {
+            after = after.substring(0, CONTEXT_LENGTH);
+        }
+
+        String matchedName = null;
+        for (String name : candidates) {
+            String esc = Pattern.quote(name);
+            boolean hitBefore = !before.isEmpty() && (
+                    Pattern.compile("(?<![\\p{L}\\p{N}_])" + esc + "\\s*(?:" + SPEECH_VERBS + ")?\\s*[：:]\\s*$").matcher(before).find()
+                    || Pattern.compile("(?<![\\p{L}\\p{N}_])" + esc + "\\s*" + SPEECH_VERBS + "\\s*[，,\\s]*$").matcher(before).find()
+            );
+            boolean hitAfter = false;
+            if (!after.isEmpty()) {
+                if (Pattern.compile("^[，,。.!！?？\\s]*(?<![\\p{L}\\p{N}_])" + esc + "\\s*" + SPEECH_VERBS).matcher(after).find()) {
+                    hitAfter = true;
+                } else {
+                    String[] afterClauses = CLAUSE_SPLIT.split(after, 3);
+                    if (afterClauses.length >= 1) {
+                        String firstCl = afterClauses[0].trim();
+                        if (!firstCl.isEmpty()
+                                && Pattern.compile("^(?:只见|却见|但见)?(?<![\\p{L}\\p{N}_])" + esc + "(?![\\p{L}\\p{N}_])").matcher(firstCl).find()
+                                && Pattern.compile(SPEECH_VERBS).matcher(after).find()) {
+                            hitAfter = true;
+                        }
+                    }
+                }
+            }
+            if (hitBefore || hitAfter) {
+                if (matchedName != null && !matchedName.equals(name)) {
+                    if (matchedName.contains(name)) continue;
+                    return null;
+                }
+                matchedName = name;
+            }
+        }
+        if (matchedName != null) return matchedName;
+
+        if (!before.isEmpty() && PREV_SPEECH_CUE.matcher(before).matches()) {
+            String uniqueSubject = null;
+            for (String name : candidates) {
+                Matcher bm = Pattern.compile("(?<![\\p{L}\\p{N}_])" + Pattern.quote(name) + "(?![\\p{L}\\p{N}_])").matcher(before);
+                int pos = -1;
+                while (bm.find()) pos = bm.start();
+                if (pos >= 0) {
+                    if (pos > 0 && OBJECT_MARKERS.indexOf(before.charAt(pos - 1)) >= 0) {
+                        continue;
+                    }
+                    if (uniqueSubject != null) {
+                        if (uniqueSubject.contains(name)) continue;
+                        return null;
+                    }
+                    uniqueSubject = name;
+                }
+            }
+            return uniqueSubject;
+        }
+        return null;
     }
 
     static boolean startsWithOpenQuote(String s) {

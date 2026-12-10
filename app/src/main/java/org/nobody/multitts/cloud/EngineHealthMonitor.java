@@ -6,7 +6,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 引擎健康度监控与轻量熔断器：
- * 连续失败 3 次自动进入 20 秒熔断冷却（半开探测），避免单次波动或切章取消导致整引擎长时失效。
+ * 连续失败 2 次自动进入 20 秒熔断冷却（半开探测），避免单次波动或切章取消导致整引擎长时失效。
  */
 public final class EngineHealthMonitor {
 

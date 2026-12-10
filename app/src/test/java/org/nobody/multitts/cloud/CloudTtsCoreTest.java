@@ -131,6 +131,40 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testSplitBySentenceStrategy() {
+        String medium = "第一句话有点长，包含几个逗号，用来验证流式引擎不会在三百五十字以内被切碎，"
+                + "而且非流式引擎也只在句末标点切分，绝不在九十字硬切。"
+                + "第二句话紧接着出现，同样包含逗号，测试按句切分的边界表现。";
+        // Streaming: <= 350 chars should stay 1 single chunk
+        java.util.List<String> streamChunks = CloudAiTtsEngine.splitBySentence(medium, 350, false, 350);
+        assertEquals(1, streamChunks.size());
+
+        // Non-streaming: cut only at hard sentence breaks under 150 chars
+        java.util.List<String> batchChunks = CloudAiTtsEngine.splitBySentence(medium, 150, true, 150);
+        assertEquals(2, batchChunks.size());
+        assertTrue(batchChunks.get(0).endsWith("。"));
+        assertTrue(batchChunks.get(1).endsWith("。"));
+
+        // Non-streaming single long sentence > 150 chars with commas: allows comma fallback instead of 90-char hard cut
+        String longCommaSentence = "这段话没有任何句号只有逗号，用来模拟中文网文里经常出现的一长串动作描写，"
+                + "如果完全不允许在逗号处切开，非流式引擎就必须等整整一百七十多个字全部合成完毕才出声，"
+                + "这样首字延迟会明显变差，所以在超过一百五十字时允许在逗号处安全切分一次。";
+        java.util.List<String> commaFallback = CloudAiTtsEngine.splitBySentence(longCommaSentence, 150, true, 150);
+        assertTrue(commaFallback.size() >= 1);
+        assertTrue(commaFallback.get(0).length() >= 120);
+
+        // Streaming > 350 chars: 4 sentences of ~130 chars (~520 chars total) should pack into 2 chunks <= 350 chars each
+        String s130 = "这是一段用来测试流式贪心合并的完整句子，长度大约一百三十个字左右，"
+                + "里面包含了一些日常叙事和逗号分隔，用来确保切分器不会在刚过一百二十字时就急着切开，"
+                + "而是尽量把多句完整的话拼在一起，直到接近三百五十字上限再于句号处切分完成。";
+        String fourSentences = s130 + s130 + s130 + s130;
+        java.util.List<String> packedStream = CloudAiTtsEngine.splitBySentence(fourSentences, 350, false, 350);
+        assertEquals(2, packedStream.size());
+        assertTrue(packedStream.get(0).length() <= 350);
+        assertTrue(packedStream.get(1).length() <= 350);
+    }
+
+    @Test
     public void testSplitLongTextNeverEmitsPunctuationOnlyChunk() {
         String text = "第一句话很长很长用来触发分段逻辑，后面跟着一个引号。”"
                 + "……"

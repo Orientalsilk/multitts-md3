@@ -419,15 +419,21 @@ public class CloudAiTtsEngine implements h {
         activeJobs.incrementAndGet();
         try {
             String engineKey = resolveLimiterKey();
-            int effConcurrency = (isPlainHttpEngine(engine) && engine != null && engine.url != null
-                    && (engine.url.contains("127.0.0.1") || engine.url.contains("localhost")))
-                    ? 1 : config.maxConcurrency;
-            java.util.List<String> chunks = splitLongTextForConcurrency(speakable, 90);
+            final boolean isLocal = isLocalLoopbackEngine(engine, config);
+            int effConcurrency = isLocal ? 1 : config.maxConcurrency;
+            final boolean canStreamChunk0 = isPlainHttpEngine(engine)
+                    || config.providerType == CloudTtsProviderType.FISHAUDIO
+                    || config.providerType == CloudTtsProviderType.GEMINI;
+            java.util.List<String> chunks;
+            if (isLocal) {
+                chunks = splitBySentence(speakable, 250, true, 250);
+            } else if (canStreamChunk0) {
+                chunks = splitBySentence(speakable, 350, false, 350);
+            } else {
+                chunks = splitBySentence(speakable, 150, true, 150);
+            }
             if (chunks.size() > 1) {
-                int winSize = Math.max(2, Math.min(4, config.maxConcurrency + 1));
-                final boolean canStreamChunk0 = isPlainHttpEngine(engine)
-                        || config.providerType == CloudTtsProviderType.FISHAUDIO
-                        || config.providerType == CloudTtsProviderType.GEMINI;
+                int winSize = 2;
                 java.util.List<java.util.concurrent.Future<byte[]>> futures = new java.util.ArrayList<>(chunks.size());
                 int nextSubmit = canStreamChunk0 ? 1 : 0;
                 if (canStreamChunk0) {
@@ -720,6 +726,88 @@ public class CloudAiTtsEngine implements h {
             }
         });
     }
+    static java.util.List<String> splitBySentence(String text, int maxChunkLen, boolean splitEverySentence, int commaFallbackLen) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (TextUtils.isEmpty(text)) return out;
+        String trimmed = text.trim();
+        if (trimmed.isEmpty()) return out;
+        int hardLimit = maxChunkLen > 0 ? maxChunkLen : 350;
+        int softLimit = commaFallbackLen > 0 ? commaFallbackLen : hardLimit;
+        if (!splitEverySentence) {
+            if (trimmed.length() <= hardLimit) {
+                out.add(trimmed);
+                return out;
+            }
+            java.util.List<String> sentences = splitBySentence(trimmed, hardLimit, true, softLimit);
+            java.util.List<String> packed = new java.util.ArrayList<>();
+            StringBuilder buf = new StringBuilder();
+            for (String s : sentences) {
+                if (buf.length() == 0) {
+                    buf.append(s);
+                } else if (buf.length() + s.length() <= hardLimit) {
+                    buf.append(s);
+                } else {
+                    packed.add(buf.toString());
+                    buf.setLength(0);
+                    buf.append(s);
+                }
+            }
+            if (buf.length() > 0) {
+                packed.add(buf.toString());
+            }
+            if (packed.isEmpty()) packed.add(trimmed);
+            return packed;
+        }
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < trimmed.length(); i++) {
+            char ch = trimmed.charAt(i);
+            cur.append(ch);
+            boolean isHardBreak = (ch == '。' || ch == '！' || ch == '？' || ch == '\n' || ch == '；' || ch == '!' || ch == '?');
+            boolean isSoftBreak = (ch == '，' || ch == ',' || ch == '、');
+            boolean shouldCut = (isHardBreak && cur.length() >= 12)
+                    || (isSoftBreak && cur.length() >= softLimit)
+                    || cur.length() >= softLimit + 50;
+            if (shouldCut) {
+                while (i + 1 < trimmed.length()) {
+                    char nextCh = trimmed.charAt(i + 1);
+                    if (nextCh == '”' || nextCh == '」' || nextCh == '』' || nextCh == '"' || nextCh == '’'
+                            || nextCh == '…' || nextCh == '。' || nextCh == '！' || nextCh == '？'
+                            || nextCh == '!' || nextCh == '?') {
+                        cur.append(nextCh);
+                        i++;
+                    } else {
+                        break;
+                    }
+                }
+                String seg = cur.toString().trim();
+                if (!seg.isEmpty()) {
+                    if (sanitizeSpeakable(seg).isEmpty()) {
+                        if (!out.isEmpty()) {
+                            int last = out.size() - 1;
+                            out.set(last, out.get(last) + seg);
+                        }
+                    } else {
+                        out.add(seg);
+                    }
+                }
+                cur.setLength(0);
+            }
+        }
+        if (cur.length() > 0) {
+            String tail = cur.toString().trim();
+            if (!tail.isEmpty()) {
+                if (!out.isEmpty() && (tail.length() < 12 || sanitizeSpeakable(tail).isEmpty())) {
+                    int last = out.size() - 1;
+                    out.set(last, out.get(last) + tail);
+                } else if (!sanitizeSpeakable(tail).isEmpty()) {
+                    out.add(tail);
+                }
+            }
+        }
+        if (out.isEmpty()) out.add(trimmed);
+        return out;
+    }
+
     static java.util.List<String> splitLongTextForConcurrency(String text, int maxChunkLen) {
         java.util.List<String> out = new java.util.ArrayList<>();
         if (TextUtils.isEmpty(text)) return out;
