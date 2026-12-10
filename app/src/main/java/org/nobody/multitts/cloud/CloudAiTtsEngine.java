@@ -307,6 +307,7 @@ public class CloudAiTtsEngine implements h {
     public void cancel() {
         cancelled = true;
         runEpoch.incrementAndGet();
+        DialogueContextTracker.reset();
         for (HttpURLConnection conn : activeConns) {
             try {
                 conn.disconnect();
@@ -1015,26 +1016,9 @@ public class CloudAiTtsEngine implements h {
         if (isCancelled(epoch)) throw new IOException("Cancelled");
         long t0 = System.currentTimeMillis();
         STAT_REQUESTS.incrementAndGet();
-        String cacheKey = null;
-        if (context != null && !isLocalLoopbackEngine(engine, config) && !TextUtils.isEmpty(text) && text.length() <= 240) {
-            cacheKey = buildCacheKey(speed, pitch, text);
-            byte[] cached = readCacheAudio(context, cacheKey);
-            if (cached != null && cached.length > 0) {
-                STAT_CACHE_HITS.incrementAndGet();
-                threadLastCacheKey.set(cacheKey);
-                return cached;
-            }
-        }
         try {
             byte[] out = synthesizeDirect(speed, pitch, text, epoch);
             STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
-            if (cacheKey != null && out != null && out.length > 0 && out.length <= 2_000_000) {
-                WavData wd = tryParseWavToPcm16Mono(out);
-                if (wd == null || !isAllZeroPcm16(wd.pcm)) {
-                    writeCacheAudio(context, cacheKey, out);
-                    threadLastCacheKey.set(cacheKey);
-                }
-            }
             return out;
         } catch (Exception ex) {
             STAT_ERRORS.incrementAndGet();
@@ -1217,20 +1201,6 @@ public class CloudAiTtsEngine implements h {
     private boolean tryStreamPlainHttpWav(float speed, float pitch, String text, final DirectSink sink, final long epoch, boolean fadeOutOnEnd) throws Exception {
         if (isCancelled(epoch)) return true;
         PlainHttpSpec spec = buildPlainHttpSpec(speed, text);
-        String cacheKey = null;
-        if (context != null && !spec.isLocal && text.length() <= 240) {
-            cacheKey = buildCacheKey(speed, pitch, text);
-            byte[] cached = readCacheAudio(context, cacheKey);
-            if (cached != null && cached.length > 0) {
-                STAT_REQUESTS.incrementAndGet();
-                STAT_CACHE_HITS.incrementAndGet();
-                threadLastCacheKey.set(cacheKey);
-                if (deliverAudioChunkToSink(sink, cached, true, fadeOutOnEnd, epoch, false)) {
-                    return true;
-                }
-                deleteCacheAudio(context, cacheKey);
-            }
-        }
         long t0 = System.currentTimeMillis();
         STAT_REQUESTS.incrementAndGet();
         HttpURLConnection conn = (HttpURLConnection) new URL(spec.url).openConnection();
@@ -1261,7 +1231,7 @@ public class CloudAiTtsEngine implements h {
                 throw new IOException("HTTP " + code + ": " + msg);
             }
             try (InputStream is = conn.getInputStream()) {
-                completedCleanly = streamWavInputStream(is, t0, cacheKey, sink, epoch, fadeOutOnEnd);
+                completedCleanly = streamWavInputStream(is, t0, sink, epoch, fadeOutOnEnd);
             }
             return true;
         } catch (java.net.ConnectException | java.net.SocketTimeoutException netEx) {
@@ -1279,7 +1249,7 @@ public class CloudAiTtsEngine implements h {
         }
     }
 
-    private boolean streamWavInputStream(InputStream is, long t0, String cacheKey, final DirectSink sink,
+    private boolean streamWavInputStream(InputStream is, long t0, final DirectSink sink,
                                          final long epoch, boolean fadeOutOnEnd) throws Exception {
             byte[] hdr = new byte[512];
             int hdrRead = 0;
@@ -1303,11 +1273,7 @@ public class CloudAiTtsEngine implements h {
                 }
                 byte[] full = rest.toByteArray();
                 STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
-                if (deliverAudioChunkToSink(sink, full, true, fadeOutOnEnd, epoch, true)) {
-                    if (cacheKey != null && full.length > 0 && full.length <= 2_000_000) {
-                        writeCacheAudio(context, cacheKey, full);
-                    }
-                }
+                deliverAudioChunkToSink(sink, full, true, fadeOutOnEnd, epoch, true);
                 return true;
             }
 
@@ -1354,9 +1320,7 @@ public class CloudAiTtsEngine implements h {
             final int targetRate = sink.getTargetSampleRate(sampleRate);
             int frameBytes = channels * (bitsPerSample / 8);
 
-            ByteArrayOutputStream cacheRaw = (cacheKey != null) ? new ByteArrayOutputStream() : null;
-            boolean cacheTruncated = false;
-            if (cacheRaw != null) cacheRaw.write(hdr, 0, hdrRead);
+
 
             final Pcm16Framer framer = new Pcm16Framer(sampleRate, targetRate);
             final boolean[] sentAnyRef = {false};
@@ -1385,13 +1349,6 @@ public class CloudAiTtsEngine implements h {
                     if (isCancelled(epoch)) return true;
                     int n = is.read(readBuf);
                     if (n < 0) break;
-                    if (cacheRaw != null && !cacheTruncated) {
-                        if (cacheRaw.size() + n > 2_000_000) {
-                            cacheTruncated = true;
-                        } else {
-                            cacheRaw.write(readBuf, 0, n);
-                        }
-                    }
                     rawChunk = Arrays.copyOf(readBuf, n);
                 }
                 if (rawChunk.length == 0 && carryLen == 0) continue;
@@ -1433,9 +1390,6 @@ public class CloudAiTtsEngine implements h {
                 sink.onDone();
             }
             STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
-            if (!cacheTruncated && cacheKey != null && cacheRaw != null && cacheRaw.size() > 44 && cacheRaw.size() <= 2_000_000) {
-                writeCacheAudio(context, cacheKey, cacheRaw.toByteArray());
-            }
             return !isCancelled(epoch);
     }
 
@@ -1493,7 +1447,7 @@ public class CloudAiTtsEngine implements h {
                 throw new IOException("HTTP " + code + ": " + msg);
             }
             try (InputStream is = conn.getInputStream()) {
-                completedCleanly = streamWavInputStream(is, t0, null, sink, epoch, fadeOutOnEnd);
+                completedCleanly = streamWavInputStream(is, t0, sink, epoch, fadeOutOnEnd);
             }
             return true;
         } finally {

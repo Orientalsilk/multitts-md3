@@ -33,6 +33,7 @@ import java.util.Collections;
 import java.util.List;
 import org.nobody.multitts.cloud.CloudAiTtsEngine;
 import org.nobody.multitts.cloud.CloudTtsConfig;
+import org.nobody.multitts.cloud.DialogueContextTracker;
 import org.nobody.multitts.cloud.CloudTtsProviderType;
 import org.nobody.multitts.tts.engine.Engine;
 import org.nobody.multitts.tts.speaker.Speaker;
@@ -789,6 +790,7 @@ public class CloudEngineActivity extends Activity {
         btn.setEnabled(false);
         btn.setText("合成中...");
         new Thread(() -> {
+            DialogueContextTracker.reset();
             try {
                 String customTxt = getSharedPreferences("cloud_tts_ui", MODE_PRIVATE)
                         .getString("audition_text", "你好，这是云端音色试听测试。");
@@ -832,6 +834,8 @@ public class CloudEngineActivity extends Activity {
                     btn.setText("试听");
                     Toast.makeText(this, "试听失败：" + cause.getMessage(), Toast.LENGTH_LONG).show();
                 });
+            } finally {
+                DialogueContextTracker.reset();
             }
         }).start();
     }

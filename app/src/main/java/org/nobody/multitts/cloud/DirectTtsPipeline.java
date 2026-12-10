@@ -454,8 +454,6 @@ public final class DirectTtsPipeline {
                             if (!flagC && !TextUtils.isEmpty(explicitSpk)) {
                                 try { sc.getField("e").set(seg, repKey); } catch (Throwable ignored) {}
                             }
-                            replaceOrphanInHostPools(riObj, host, spkName, repKey);
-                            cleanupOrphanAsync(host.ctx, spkName, repKey);
                             spk = repSpk;
                             eng = repEng;
                         }

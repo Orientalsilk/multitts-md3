@@ -585,7 +585,10 @@ public final class DialogueContextTracker {
                         fE.set(seg, null);
                     }
                     String trimmed = segText != null ? segText.trim() : "";
-                    if (isChapterBreak(trimmed) || trimmed.length() > SCENE_BREAK_NARRATION_LEN) {
+                    if (isChapterBreak(trimmed)) {
+                        reset();
+                        sLastTimeMs = now;
+                    } else if (trimmed.length() > SCENE_BREAK_NARRATION_LEN) {
                         resetSceneAlternation();
                         sLastTimeMs = now;
                     }
