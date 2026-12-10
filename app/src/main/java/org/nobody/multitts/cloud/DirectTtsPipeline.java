@@ -1270,7 +1270,6 @@ public final class DirectTtsPipeline {
 
         if (isCloudOrEdge) {
             final AtomicBoolean ok = new AtomicBoolean(false);
-            final java.util.concurrent.atomic.AtomicLong lastAudioMs = new java.util.concurrent.atomic.AtomicLong(0L);
             final AtomicReference<String> err = new AtomicReference<>(null);
             final boolean useEdge = !CloudAiTtsEngine.shouldUseCloudEngine(fbEng)
                     && EdgeFreeTtsClient.isBuiltInEdgeEngine(fbEng, fbSpeaker);
@@ -1319,6 +1318,7 @@ public final class DirectTtsPipeline {
         // 注：R6/p 内部已按 riObj.f 重采样输出，桥接回调直接透传 PCM 避免二次重采样变调
         try {
             final AtomicBoolean ok = new AtomicBoolean(false);
+            final java.util.concurrent.atomic.AtomicLong lastAudioMs = new java.util.concurrent.atomic.AtomicLong(0L);
             final AtomicReference<String> err = new AtomicReference<>(null);
             final ByteArrayOutputStream offTee = (cacheKey != null) ? new ByteArrayOutputStream(32768) : null;
             final AtomicBoolean offOverflow = new AtomicBoolean(false);
