@@ -367,6 +367,65 @@ public final class DirectTtsPipeline {
         }
     }
 
+    private static boolean sameSpeakerIdentity(Speaker a, Speaker b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        if (!TextUtils.isEmpty(a.id) && !TextUtils.isEmpty(b.id)) {
+            return a.id.equals(b.id);
+        }
+        return TextUtils.equals(a.name, b.name) && TextUtils.equals(a.group, b.group);
+    }
+
+    private static boolean sameEngineIdentity(Engine a, Engine b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        if (!TextUtils.isEmpty(a.code) && !TextUtils.isEmpty(b.code)) {
+            return a.code.equals(b.code);
+        }
+        return TextUtils.equals(a.name, b.name) && TextUtils.equals(a.type, b.type);
+    }
+
+    private static String joinMergedSegmentText(String prevText, String curText) {
+        String a = prevText != null ? prevText : "";
+        String b = curText != null ? curText : "";
+        if (a.isEmpty()) return b;
+        if (b.isEmpty()) return a;
+        char last = a.charAt(a.length() - 1);
+        char first = b.charAt(0);
+        if (last <= 0x7F && first <= 0x7F && !Character.isWhitespace(last) && !Character.isWhitespace(first)) {
+            return a + " " + b;
+        }
+        return a + b;
+    }
+
+    private static List<SegmentPlan> mergeAdjacentSameVoicePlans(List<SegmentPlan> rawPlans) {
+        if (rawPlans == null || rawPlans.size() <= 1) return rawPlans;
+        List<SegmentPlan> merged = new ArrayList<>(rawPlans.size());
+        for (SegmentPlan cur : rawPlans) {
+            if (cur == null) continue;
+            if (merged.isEmpty()) {
+                merged.add(cur);
+                continue;
+            }
+            SegmentPlan prev = merged.get(merged.size() - 1);
+            boolean canMerge = prev.speaker != null && cur.speaker != null
+                    && prev.isNarration == cur.isNarration
+                    && TextUtils.equals(prev.roleName, cur.roleName)
+                    && sameSpeakerIdentity(prev.speaker, cur.speaker)
+                    && sameEngineIdentity(prev.engine, cur.engine)
+                    && (prev.text.length() + cur.text.length()) <= 480;
+            if (canMerge) {
+                String combinedText = joinMergedSegmentText(prev.text, cur.text);
+                merged.set(merged.size() - 1, new SegmentPlan(
+                        combinedText, prev.speaker, prev.engine,
+                        prev.roleName, prev.diagRoleLabel, prev.modeLabel, prev.isNarration));
+            } else {
+                merged.add(cur);
+            }
+        }
+        return merged;
+    }
+
     public static String tryHandle(Object riObj, Speaker speaker, final SynthesisCallback callback) {
         if (riObj == null || speaker == null || callback == null) {
             return UNHANDLED;
@@ -464,6 +523,7 @@ public final class DirectTtsPipeline {
                 }
                 plans.add(new SegmentPlan(segText != null ? segText : "", spk, eng, roleLabel, diagRoleLabel, "多角色分段", !isDialogue));
             }
+            plans = mergeAdjacentSameVoicePlans(plans);
             boolean hasCloudOrEdge = false;
             boolean hasOnlineJs = false;
             for (SegmentPlan p : plans) {
