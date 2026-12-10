@@ -1526,7 +1526,7 @@ public class CloudAiTtsEngine implements h {
         String slotKey = (engine != null && !TextUtils.isEmpty(engine.code)) ? engine.code : config.providerType.engineType;
         Integer stored = ACTIVE_KEY_INDEX.get(slotKey);
         int startIdx = stored != null ? Math.floorMod(stored, keys.size()) : 0;
-        long deadlineMs = System.currentTimeMillis() + 22_000L;
+        long deadlineMs = System.currentTimeMillis() + 12_000L;
         int ioFailures = 0;
         final long reqStartMs = System.currentTimeMillis();
 
@@ -1540,8 +1540,8 @@ public class CloudAiTtsEngine implements h {
             String apiKey = keys.get(keyIdx);
             HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(8_000);
-            conn.setReadTimeout(10_000);
+            conn.setConnectTimeout(5_000);
+            conn.setReadTimeout(8_000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Authorization", "Bearer " + apiKey);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
@@ -1622,6 +1622,7 @@ public class CloudAiTtsEngine implements h {
                 ACTIVE_KEY_INDEX.put(slotKey, keyIdx);
                 lastMetrics.failPhase = "NONE";
                 lastMetrics.endReason = "OK";
+                completedCleanly = true;
                 sink.onDone();
                 STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
                 return true;
@@ -1671,7 +1672,7 @@ public class CloudAiTtsEngine implements h {
         Integer stored = ACTIVE_KEY_INDEX.get(slotKey);
         int startIdx = stored != null ? Math.floorMod(stored, keys.size()) : 0;
         Exception lastEx = null;
-        final long deadlineMs = System.currentTimeMillis() + 22_000L;
+        final long deadlineMs = System.currentTimeMillis() + 14_000L;
         int timeoutFailures = 0;
         for (int offset = 0; offset < keys.size(); offset++) {
             if (isCancelled(epoch)) throw new IOException("Cancelled");
@@ -2155,8 +2156,8 @@ public class CloudAiTtsEngine implements h {
             String apiKey = keys.get(keyIdx);
             HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(8_000);
-            conn.setReadTimeout(12_000);
+            conn.setConnectTimeout(5_000);
+            conn.setReadTimeout(10_000);
             conn.setDoOutput(true);
             conn.setRequestProperty("x-goog-api-key", apiKey);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
@@ -2252,6 +2253,7 @@ public class CloudAiTtsEngine implements h {
                 lastMetrics.totalMs = System.currentTimeMillis() - reqStartMs;
                 lastMetrics.failPhase = "NONE";
                 lastMetrics.endReason = "OK";
+                completedCleanly = true;
                 sink.onDone();
                 STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
                 return true;
@@ -2845,7 +2847,7 @@ public class CloudAiTtsEngine implements h {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod(method);
         int readMs = Math.max(10, Math.min(180, config != null ? config.timeoutSeconds : 60)) * 1000;
-        conn.setConnectTimeout(15000);
+        conn.setConnectTimeout(8000);
         conn.setReadTimeout(readMs);
         if ("POST".equals(method)) {
             conn.setDoOutput(true);
