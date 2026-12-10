@@ -638,6 +638,12 @@ public final class DirectTtsPipeline {
         }
 
         final PrefetchHandle[] prefetches = new PrefetchHandle[total];
+        for (SegmentPrep sp : preps) {
+            if (sp.useCloud && sp.plan.engine != null) {
+                CloudAiTtsEngine.warmupConnectionAsync(sp.plan.engine);
+                break;
+            }
+        }
 
         try {
             for (int idx = 0; idx < total; idx++) {

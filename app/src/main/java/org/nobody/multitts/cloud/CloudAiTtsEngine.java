@@ -106,6 +106,61 @@ public class CloudAiTtsEngine implements h {
     private volatile boolean cancelled = false;
     private final java.util.concurrent.atomic.AtomicLong runEpoch = new java.util.concurrent.atomic.AtomicLong(0);
     private final AtomicInteger activeJobs = new AtomicInteger(0);
+    private static final ConcurrentHashMap<String, Long> WARMED_HOSTS = new ConcurrentHashMap<>();
+    private static final java.util.concurrent.ExecutorService WARMUP_EXEC =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "CloudMD3-Warmup");
+                t.setDaemon(true);
+                return t;
+            });
+
+    public static void warmupConnectionAsync(final Engine engine) {
+        if (!shouldUseCloudEngine(engine)) return;
+        String rawUrl = null;
+        if (isPlainHttpEngine(engine)) {
+            rawUrl = engine.url != null ? engine.url.trim() : null;
+        } else {
+            CloudTtsConfig cfg = CloudTtsConfig.fromEngine(engine);
+            if (cfg != null) rawUrl = cfg.effectiveBaseUrl();
+        }
+        if (TextUtils.isEmpty(rawUrl)) return;
+        final String targetUrl = rawUrl;
+        final String origin;
+        try {
+            URL u = new URL(targetUrl);
+            int port = u.getPort();
+            origin = u.getProtocol() + "://" + u.getHost() + (port > 0 ? (":" + port) : "");
+        } catch (Throwable t) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        Long prev = WARMED_HOSTS.get(origin);
+        if (prev != null && now - prev < 60_000L) return;
+        WARMED_HOSTS.put(origin, now);
+        WARMUP_EXEC.submit(() -> {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(origin).openConnection();
+                conn.setRequestMethod("HEAD");
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(5000);
+                int code = conn.getResponseCode();
+                InputStream is = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
+                if (is != null) {
+                    try {
+                        byte[] buf = new byte[1024];
+                        while (is.read(buf) >= 0) {}
+                    } finally {
+                        try { is.close(); } catch (Throwable ignored) {}
+                    }
+                }
+            } catch (Throwable ignored) {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Throwable ignored2) {}
+                }
+            }
+        });
+    }
 
     private boolean isCancelled(long epoch) {
         return cancelled || (epoch >= 0 && runEpoch.get() != epoch);
@@ -423,7 +478,9 @@ public class CloudAiTtsEngine implements h {
             int effConcurrency = isLocal ? 1 : config.maxConcurrency;
             final boolean canStreamChunk0 = isPlainHttpEngine(engine)
                     || config.providerType == CloudTtsProviderType.FISHAUDIO
-                    || config.providerType == CloudTtsProviderType.GEMINI;
+                    || config.providerType == CloudTtsProviderType.GEMINI
+                    || config.providerType == CloudTtsProviderType.OPENAI
+                    || config.providerType == CloudTtsProviderType.OPENAI_COMPAT;
             java.util.List<String> chunks;
             if (isLocal) {
                 chunks = splitBySentence(speakable, 250, true, 250);
@@ -490,6 +547,9 @@ public class CloudAiTtsEngine implements h {
                                 handled = tryStreamFishAudioPcm(speed, chunk0, c0Sink, myEpoch, false);
                             } else if (config.providerType == CloudTtsProviderType.GEMINI) {
                                 handled = tryStreamGeminiPcm(chunk0, c0Sink, myEpoch, false);
+                            } else if (config.providerType == CloudTtsProviderType.OPENAI
+                                    || config.providerType == CloudTtsProviderType.OPENAI_COMPAT) {
+                                handled = tryStreamOpenAiWav(speed, chunk0, c0Sink, myEpoch, false);
                             }
                         } finally {
                             SynthesisLimiter.releasePool(pool0);
@@ -596,6 +656,12 @@ public class CloudAiTtsEngine implements h {
                 if (config.providerType == CloudTtsProviderType.GEMINI
                         && !isPlainHttpEngine(engine)
                         && tryStreamGeminiPcm(speakable, sink, myEpoch, true)) {
+                    return;
+                }
+                if ((config.providerType == CloudTtsProviderType.OPENAI
+                        || config.providerType == CloudTtsProviderType.OPENAI_COMPAT)
+                        && !isPlainHttpEngine(engine)
+                        && tryStreamOpenAiWav(speed, speakable, sink, myEpoch, true)) {
                     return;
                 }
                 byte[] audioBytes = synthesizeInternal(speed, pitch, speakable, myEpoch);
@@ -1064,6 +1130,7 @@ public class CloudAiTtsEngine implements h {
         boolean isLocal = isLocalLoopbackUrl(finalUrl);
         HttpURLConnection conn = (HttpURLConnection) new URL(finalUrl).openConnection();
         activeConns.add(conn);
+        boolean completedCleanly = false;
         try {
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(isLocal ? 2000 : 10000);
@@ -1079,8 +1146,11 @@ public class CloudAiTtsEngine implements h {
                 } catch (Throwable ignored) {}
             }
             int code = conn.getResponseCode();
-            InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
-            byte[] resp = is != null ? readAllBytes(is) : new byte[0];
+            byte[] resp;
+            try (InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream()) {
+                resp = is != null ? readAllBytes(is) : new byte[0];
+            }
+            completedCleanly = true;
             if (code < 200 || code >= 300) {
                 String msg = resp.length > 0 ? new String(resp, StandardCharsets.UTF_8) : ("HTTP " + code);
                 throw new IOException("HTTP " + code + ": " + msg);
@@ -1088,7 +1158,9 @@ public class CloudAiTtsEngine implements h {
             return resp;
         } finally {
             activeConns.remove(conn);
-            conn.disconnect();
+            if (!completedCleanly) {
+                try { conn.disconnect(); } catch (Throwable ignored) {}
+            }
         }
     }
 
@@ -1162,6 +1234,7 @@ public class CloudAiTtsEngine implements h {
         STAT_REQUESTS.incrementAndGet();
         HttpURLConnection conn = (HttpURLConnection) new URL(spec.url).openConnection();
         activeConns.add(conn);
+        boolean completedCleanly = false;
         try {
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(spec.isLocal ? 2000 : 10000);
@@ -1178,12 +1251,35 @@ public class CloudAiTtsEngine implements h {
             }
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
-                InputStream err = conn.getErrorStream();
-                byte[] resp = err != null ? readAllBytes(err) : new byte[0];
+                byte[] resp;
+                try (InputStream err = conn.getErrorStream()) {
+                    resp = err != null ? readAllBytes(err) : new byte[0];
+                }
+                completedCleanly = true;
                 String msg = resp.length > 0 ? new String(resp, StandardCharsets.UTF_8) : ("HTTP " + code);
                 throw new IOException("HTTP " + code + ": " + msg);
             }
-            InputStream is = conn.getInputStream();
+            try (InputStream is = conn.getInputStream()) {
+                completedCleanly = streamWavInputStream(is, t0, cacheKey, sink, epoch, fadeOutOnEnd);
+            }
+            return true;
+        } catch (java.net.ConnectException | java.net.SocketTimeoutException netEx) {
+            STAT_ERRORS.incrementAndGet();
+            String msg = spec.isLocal
+                    ? ("无法连接本地 TTS 服务，请确认服务已启动（" + netEx.getMessage() + "）")
+                    : (netEx.getMessage() != null ? netEx.getMessage() : netEx.getClass().getSimpleName());
+            LAST_ERROR = msg;
+            throw new IOException(msg, netEx);
+        } finally {
+            activeConns.remove(conn);
+            if (!completedCleanly || isCancelled(epoch)) {
+                try { conn.disconnect(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private boolean streamWavInputStream(InputStream is, long t0, String cacheKey, final DirectSink sink,
+                                         final long epoch, boolean fadeOutOnEnd) throws Exception {
             byte[] hdr = new byte[512];
             int hdrRead = 0;
             while (hdrRead < 44) {
@@ -1339,17 +1435,71 @@ public class CloudAiTtsEngine implements h {
             if (!cacheTruncated && cacheKey != null && cacheRaw != null && cacheRaw.size() > 44 && cacheRaw.size() <= 2_000_000) {
                 writeCacheAudio(context, cacheKey, cacheRaw.toByteArray());
             }
+            return !isCancelled(epoch);
+    }
+
+    private boolean tryStreamOpenAiWav(float speed, String text, final DirectSink sink, final long epoch, boolean fadeOutOnEnd) throws Exception {
+        boolean isCompat = (config.providerType == CloudTtsProviderType.OPENAI_COMPAT);
+        String base = cleanBaseUrl(config.effectiveBaseUrl());
+        if (isCompat && TextUtils.isEmpty(base)) {
+            return false;
+        }
+        String url = base.endsWith("/audio/speech") ? base : base + "/audio/speech";
+        float clampedSpeed = normalizeHttpSpeed(speed);
+        String voice = resolveVoice(config.providerType);
+        String model = config.model != null ? config.model.trim() : "";
+        if (TextUtils.isEmpty(model) && !isCompat) {
+            model = CloudTtsProviderType.OPENAI.defaultModel;
+        }
+
+        JSONObject body = new JSONObject();
+        body.put("model", !TextUtils.isEmpty(model) ? model : "default");
+        body.put("input", text);
+        if (voice.startsWith("voice_")) {
+            body.put("voice", new JSONObject().put("id", voice));
+        } else {
+            body.put("voice", voice);
+        }
+        body.put("response_format", "wav");
+        body.put("speed", clampedSpeed);
+        if (!model.startsWith("tts-1") && !TextUtils.isEmpty(config.instructions)) {
+            body.put("instructions", config.instructions);
+        }
+
+        long t0 = System.currentTimeMillis();
+        STAT_REQUESTS.incrementAndGet();
+        HttpURLConnection conn = openConnection("POST", url);
+        activeConns.add(conn);
+        boolean completedCleanly = false;
+        try {
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            if (!TextUtils.isEmpty(activeApiKey())) {
+                conn.setRequestProperty("Authorization", "Bearer " + activeApiKey());
+            }
+            byte[] bodyBytes = body.toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(bodyBytes);
+            }
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                byte[] resp;
+                try (InputStream err = conn.getErrorStream()) {
+                    resp = err != null ? readAllBytes(err) : new byte[0];
+                }
+                completedCleanly = true;
+                String msg = resp.length > 0 ? new String(resp, StandardCharsets.UTF_8) : ("HTTP " + code);
+                throw new IOException("HTTP " + code + ": " + msg);
+            }
+            try (InputStream is = conn.getInputStream()) {
+                completedCleanly = streamWavInputStream(is, t0, null, sink, epoch, fadeOutOnEnd);
+            }
             return true;
-        } catch (java.net.ConnectException | java.net.SocketTimeoutException netEx) {
-            STAT_ERRORS.incrementAndGet();
-            String msg = spec.isLocal
-                    ? ("无法连接本地 TTS 服务，请确认服务已启动（" + netEx.getMessage() + "）")
-                    : (netEx.getMessage() != null ? netEx.getMessage() : netEx.getClass().getSimpleName());
-            LAST_ERROR = msg;
-            throw new IOException(msg, netEx);
         } finally {
             activeConns.remove(conn);
-            conn.disconnect();
+            if (!completedCleanly || isCancelled(epoch)) {
+                try { conn.disconnect(); } catch (Throwable ignored) {}
+            }
         }
     }
     private boolean tryStreamFishAudioPcm(float speed, String text, final DirectSink sink, final long epoch, boolean fadeOutOnEnd) throws Exception {
@@ -1398,6 +1548,7 @@ public class CloudAiTtsEngine implements h {
             conn.setRequestProperty("model", fishModel);
             activeConns.add(conn);
             final boolean[] sentAnyRef = {false};
+            boolean completedCleanly = false;
             try {
                 try (java.io.OutputStream os = conn.getOutputStream()) {
                     os.write(payload);
@@ -1494,7 +1645,9 @@ public class CloudAiTtsEngine implements h {
                 }
             } finally {
                 activeConns.remove(conn);
-                conn.disconnect();
+                if (!completedCleanly || isCancelled(epoch)) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
             }
         }
         return false;
@@ -2010,6 +2163,7 @@ public class CloudAiTtsEngine implements h {
             conn.setRequestProperty("Accept", "text/event-stream");
             activeConns.add(conn);
             final boolean[] sentAnyRef = {false};
+            boolean completedCleanly = false;
             try {
                 try (java.io.OutputStream os = conn.getOutputStream()) {
                     os.write(payload);
@@ -2121,7 +2275,9 @@ public class CloudAiTtsEngine implements h {
                 }
             } finally {
                 activeConns.remove(conn);
-                conn.disconnect();
+                if (!completedCleanly || isCancelled(epoch)) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
             }
         }
         return false;
@@ -2290,6 +2446,7 @@ public class CloudAiTtsEngine implements h {
             conn.setRequestProperty("api-key", activeApiKey());
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             activeConns.add(conn);
+            boolean completedCleanly = false;
             try {
                 try (OutputStream os = conn.getOutputStream()) {
                     os.write(payloadBytes);
@@ -2332,6 +2489,7 @@ public class CloudAiTtsEngine implements h {
                     }
                 }
                 lastSseErr = null;
+                completedCleanly = !isCancelled(epoch);
                 break;
             } catch (IOException ioe) {
                 lastSseErr = ioe;
@@ -2343,7 +2501,9 @@ public class CloudAiTtsEngine implements h {
                 sleepQuietly(attempt == 0 ? 450L : 1100L);
             } finally {
                 activeConns.remove(conn);
-                conn.disconnect();
+                if (!completedCleanly || isCancelled(epoch)) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
             }
         }
         if (lastSseErr != null && pcmOut.size() == 0) throw lastSseErr;
@@ -2494,6 +2654,7 @@ public class CloudAiTtsEngine implements h {
             conn.setRequestProperty("X-DashScope-SSE", "enable");
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             activeConns.add(conn);
+            boolean completedCleanly = false;
             try {
                 try (OutputStream os = conn.getOutputStream()) {
                     os.write(payloadBytes);
@@ -2531,6 +2692,7 @@ public class CloudAiTtsEngine implements h {
                     }
                 }
                 lastAliErr = null;
+                completedCleanly = !isCancelled(epoch);
                 break;
             } catch (IOException ioe) {
                 lastAliErr = ioe;
@@ -2542,7 +2704,9 @@ public class CloudAiTtsEngine implements h {
                 sleepQuietly(attempt == 0 ? 450L : 1100L);
             } finally {
                 activeConns.remove(conn);
-                conn.disconnect();
+                if (!completedCleanly || isCancelled(epoch)) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
             }
         }
         if (lastAliErr != null && pcmOut.size() == 0 && TextUtils.isEmpty(fallbackUrl)) throw lastAliErr;
