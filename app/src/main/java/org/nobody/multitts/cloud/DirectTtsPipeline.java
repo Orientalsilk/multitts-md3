@@ -500,6 +500,7 @@ public final class DirectTtsPipeline {
         final String spkDisplayName;
         final float effSpeed;
         final float effPitch;
+        final float effVolume;
         final int extraPauseMs;
         final boolean useCloud;
         final boolean useEdgeV2;
@@ -523,6 +524,7 @@ public final class DirectTtsPipeline {
                     RoleProsodyManager.getEffectiveSpeed(ctx, plan.roleName, spkDisplayName, host.speed) + emo.speedDelta));
             this.effPitch = Math.max(0.0f, Math.min(100.0f,
                     RoleProsodyManager.getEffectivePitch(ctx, plan.roleName, spkDisplayName, host.pitch) + emo.pitchDelta));
+            this.effVolume = host != null ? host.volume : 50.0f;
             this.extraPauseMs = RoleProsodyManager.getExtraPauseMs(ctx, plan.roleName, spkDisplayName);
             String cleanSpeak = plan.text == null ? "" : plan.text.replaceAll("[\\s\\p{P}\\p{S}]", "");
             this.isBlankSpeak = cleanSpeak.isEmpty();
@@ -630,7 +632,7 @@ public final class DirectTtsPipeline {
                         }
                     };
                     if (edgeClient != null) {
-                        edgeClient.synthesizeToSink(ctx, prep.plan.speaker, prep.effSpeed, prep.effPitch, host.volume, prep.plan.text, sink);
+                        edgeClient.synthesizeToSink(ctx, prep.plan.speaker, prep.effSpeed, prep.effPitch, prep.effVolume, prep.plan.text, sink);
                     } else {
                         ttsEngine.synthesizeToSink(prep.effSpeed, prep.effPitch, prep.plan.text, sink);
                     }
