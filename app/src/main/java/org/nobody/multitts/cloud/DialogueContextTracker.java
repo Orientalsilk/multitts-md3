@@ -88,11 +88,17 @@ public final class DialogueContextTracker {
         if (s == null || pos <= 0 || pos > s.length()) return false;
         char prevCh = s.charAt(pos - 1);
         if (OBJECT_MARKERS.indexOf(prevCh) >= 0 || POSSESSIVE_OR_ATTR_MARKERS.indexOf(prevCh) >= 0) return true;
+        // Prefixes include both two- and three-character constructions (e.g. "告诉" and "对着").
+        // Compare each complete suffix; truncating every candidate to two chars makes all
+        // three-character markers impossible to match and can misattribute an object as speaker.
+        for (String marker : OBJECT_PREFIXES_2) {
+            int markerLength = marker.length();
+            if (pos >= markerLength && s.regionMatches(pos - markerLength, marker, 0, markerLength)) {
+                return true;
+            }
+        }
         if (pos >= 2) {
             String two = s.substring(pos - 2, pos);
-            for (String p2 : OBJECT_PREFIXES_2) {
-                if (p2.equals(two)) return true;
-            }
             if ("没有".equals(two) || "不如".equals(two) || "不像".equals(two)) return true;
         }
         return false;

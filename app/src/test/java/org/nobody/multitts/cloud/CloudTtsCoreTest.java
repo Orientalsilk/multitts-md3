@@ -611,5 +611,16 @@ public class CloudTtsCoreTest {
         String possessiveLine = "父亲的林若川并没有因此退让。";
         assertTrue(DialogueContextTracker.hasObjectMarkerBefore(
                 possessiveLine, possessiveLine.indexOf("林若川")));
+
+        // Two- and three-character object markers must both be recognized.
+        String directedLine = "他对着林若川说道：";
+        assertTrue(DialogueContextTracker.hasObjectMarkerBefore(
+                directedLine, directedLine.indexOf("林若川")));
+        String towardLine = "众人朝着林若川看去。";
+        assertTrue(DialogueContextTracker.hasObjectMarkerBefore(
+                towardLine, towardLine.indexOf("林若川")));
+        String gazeLine = "他盯着林若川，没有说话。";
+        assertTrue(DialogueContextTracker.hasObjectMarkerBefore(
+                gazeLine, gazeLine.indexOf("林若川")));
     }
 }
