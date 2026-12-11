@@ -150,9 +150,10 @@ public final class CloudPcmCache {
             if (data.length > 0) {
                 f.setLastModified(System.currentTimeMillis());
                 synchronized (MEM_LRU) {
-                    if (generation == sCacheGeneration) putMemoryLocked(key, data);
+                    if (generation != sCacheGeneration) return null;
+                    putMemoryLocked(key, data);
+                    return data;
                 }
-                return data;
             }
         } catch (Throwable ignored) {}
         return null;
