@@ -40,6 +40,8 @@ public final class TtsDiagnostics {
     public static void incFallbackOffline() { FALLBACK_OFFLINE.incrementAndGet(); }
     public static void incCacheHit() { CACHE_HITS.incrementAndGet(); }
     public static void incCacheMiss() { CACHE_MISSES.incrementAndGet(); }
+    public static long getCacheHits() { return CACHE_HITS.get(); }
+    public static long getCacheMisses() { return CACHE_MISSES.get(); }
 
     public static final class Entry {
         public final long timeMs;
