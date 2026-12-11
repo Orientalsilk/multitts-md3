@@ -20,7 +20,12 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -52,22 +57,49 @@ public final class DirectTtsPipeline {
     private static final long OFFLINE_HOST_FIRST_AUDIO_TIMEOUT_MS = 15_000L;
     private static final long OFFLINE_HOST_STALL_TIMEOUT_MS = 10_000L;
     private static final long OFFLINE_HOST_TOTAL_TIMEOUT_MS = 45_000L;
-    private static final ExecutorService HOST_JS_EXEC = Executors.newCachedThreadPool(new ThreadFactory() {
-        @Override
-        public Thread newThread(Runnable r) {
+    private static final int PREFETCH_QUEUE_CAPACITY = 8;
+    private static final int HOST_JS_MAX_THREADS = 4;
+    private static final ThreadPoolExecutor HOST_JS_EXEC = createHostJsExecutor(new ThreadFactory() {
+        @Override public Thread newThread(Runnable r) {
             Thread t = new Thread(r, "CloudMD3-HostJs");
             t.setDaemon(true);
             return t;
         }
     });
-    private static final ExecutorService PREFETCH_POOL = Executors.newFixedThreadPool(2, new ThreadFactory() {
-        @Override
-        public Thread newThread(Runnable r) {
+    private static final ThreadPoolExecutor PREFETCH_POOL = createPrefetchExecutor(new ThreadFactory() {
+        @Override public Thread newThread(Runnable r) {
             Thread t = new Thread(r, "multitts-prefetch");
             t.setDaemon(true);
             return t;
         }
     });
+
+    static ThreadPoolExecutor createHostJsExecutor(ThreadFactory factory) {
+        return new ThreadPoolExecutor(0, HOST_JS_MAX_THREADS, 30L, TimeUnit.SECONDS,
+                new SynchronousQueue<Runnable>(), factory, new ThreadPoolExecutor.AbortPolicy());
+    }
+
+    static ThreadPoolExecutor createPrefetchExecutor(ThreadFactory factory) {
+        return new ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<Runnable>(PREFETCH_QUEUE_CAPACITY), factory,
+                new ThreadPoolExecutor.AbortPolicy());
+    }
+
+    private static Future<PrefetchResult> submitPrefetchTask(Callable<PrefetchResult> task) {
+        try {
+            return PREFETCH_POOL.submit(task);
+        } catch (RejectedExecutionException rejected) {
+            FutureTask<PrefetchResult> failed = new FutureTask<>(new Callable<PrefetchResult>() {
+                @Override public PrefetchResult call() {
+                    PrefetchResult result = new PrefetchResult();
+                    result.error = "prefetch capacity reached";
+                    return result;
+                }
+            });
+            failed.run();
+            return failed;
+        }
+    }
 
     private DirectTtsPipeline() {
     }
@@ -249,7 +281,8 @@ public final class DirectTtsPipeline {
 
     private static void cleanupOrphanAsync(final Context ctx, final String badKey, final String repKey) {
         if (ctx == null || TextUtils.isEmpty(badKey) || !CLEANED_ORPHANS.add(badKey)) return;
-        PREFETCH_POOL.submit(new Runnable() {
+        try {
+            PREFETCH_POOL.execute(new Runnable() {
             @Override
             public void run() {
                 try {
@@ -310,6 +343,9 @@ public final class DirectTtsPipeline {
                 } catch (Throwable ignored) {}
             }
         });
+        } catch (RejectedExecutionException rejected) {
+            CLEANED_ORPHANS.remove(badKey);
+        }
     }
 
     private static Speaker resolveSpeakerByName(String name) {
@@ -869,7 +905,7 @@ public final class DirectTtsPipeline {
                                                  final int targetRate, final long myEpoch,
                                                  final AtomicBoolean errored, final AtomicBoolean clientStopped) {
         final PrefetchHandle handle = new PrefetchHandle();
-        handle.future = PREFETCH_POOL.submit(new Callable<PrefetchResult>() {
+        handle.future = submitPrefetchTask(new Callable<PrefetchResult>() {
             @Override
             public PrefetchResult call() {
                 PrefetchResult res = new PrefetchResult();
@@ -963,7 +999,7 @@ public final class DirectTtsPipeline {
                 localAborted.set(true);
             }
         });
-        handle.future = PREFETCH_POOL.submit(new Callable<PrefetchResult>() {
+        handle.future = submitPrefetchTask(new Callable<PrefetchResult>() {
             @Override
             public PrefetchResult call() {
                 PrefetchResult res = new PrefetchResult();
