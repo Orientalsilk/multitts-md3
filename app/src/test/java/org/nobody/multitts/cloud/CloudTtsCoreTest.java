@@ -662,6 +662,26 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testPcmCallbackChunkSizesAlwaysPreserve16BitSampleAlignment() {
+        int[] preferred = { 2049, 4097, 8191, 8192, 1 };
+        for (int configured : preferred) {
+            int remaining = 20003;
+            int total = 0;
+            while (remaining >= 2) {
+                int chunk = DirectTtsPipeline.alignedPcmChunkSize(configured, remaining, 2048);
+                assertTrue("chunk must be positive", chunk > 0);
+                assertEquals("chunk must preserve PCM16 alignment", 0, chunk & 1);
+                assertTrue("chunk must not exceed callback limit", chunk <= Math.max(2048, Math.min(8192, configured)) & ~1);
+                total += chunk;
+                remaining -= chunk;
+            }
+            assertEquals(20002, total);
+            assertEquals(1, remaining);
+        }
+        assertEquals(0, DirectTtsPipeline.alignedPcmChunkSize(4096, 1, 2));
+    }
+
+    @Test
     public void testLocalServerSocketOddByteChunkedPcmStream() throws Exception {
         final byte[] expected = new byte[1024];
         for (int i = 0; i < expected.length; i += 2) {
