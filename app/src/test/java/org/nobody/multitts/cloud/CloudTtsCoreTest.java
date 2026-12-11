@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.net.Socket;
 
 import static org.junit.Assert.*;
 
@@ -44,6 +45,25 @@ public class CloudTtsCoreTest {
         assertFalse(CloudAiTtsEngine.registerConnection(active, conn, true, 1L, 0L));
         assertTrue(conn.disconnected.get());
         assertTrue(active.isEmpty());
+    }
+
+
+    @Test
+    public void testEdgeSocketRegisteredBeforeCancelIsClosed() throws Exception {
+        EdgeFreeTtsClient client = new EdgeFreeTtsClient();
+        Socket socket = new Socket();
+        assertTrue(client.registerActiveSocket(socket));
+        client.cancel();
+        assertTrue(socket.isClosed());
+    }
+
+    @Test
+    public void testEdgeSocketRegisteredAfterCancelIsClosedImmediately() throws Exception {
+        EdgeFreeTtsClient client = new EdgeFreeTtsClient();
+        client.cancel();
+        Socket socket = new Socket();
+        assertFalse(client.registerActiveSocket(socket));
+        assertTrue(socket.isClosed());
     }
 
     @Test
