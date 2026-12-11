@@ -1305,7 +1305,9 @@ public final class DirectTtsPipeline {
                         }
                         String jsHk = prep.useOnlineJs ? jsHealthKey(plan.engine, plan.speaker) : null;
                         String offErr;
-                        if (prep.useOnlineJs && EngineHealthMonitor.isCircuitOpen(jsHk)) {
+                        boolean jsRequestAllowed = !prep.useOnlineJs
+                                || (jsHk != null && EngineHealthMonitor.tryAcquireRequest(jsHk));
+                        if (prep.useOnlineJs && !jsRequestAllowed) {
                             offErr = jsHk + " 熔断冷却中";
                         } else {
                             long timeoutMs = prep.useOnlineJs ? resolveHostJsTimeoutMs(plan.engine, plan.speaker) : 0L;
@@ -1324,7 +1326,7 @@ public final class DirectTtsPipeline {
                             TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel, offEng, offMs, true, offTag);
                             continue;
                         }
-                        if (prep.useOnlineJs && jsHk != null && !EngineHealthMonitor.isCircuitOpen(jsHk)) {
+                        if (prep.useOnlineJs && jsHk != null && jsRequestAllowed) {
                             EngineHealthMonitor.recordFailure(jsHk, offErr);
                         }
                         if (PIPELINE_EPOCH.get() == myEpoch && !clientStopped.get()
