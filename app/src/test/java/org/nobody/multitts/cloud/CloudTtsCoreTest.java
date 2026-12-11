@@ -110,6 +110,19 @@ public class CloudTtsCoreTest {
 
 
     @Test
+    public void testDialogueSegmentReflectionMetadataIsReused() {
+        DialogueContextTracker.SegmentFields first =
+                DialogueContextTracker.getSegmentFields(FakeSeg.class);
+        DialogueContextTracker.SegmentFields second =
+                DialogueContextTracker.getSegmentFields(FakeSeg.class);
+        assertNotNull(first);
+        assertSame(first, second);
+        assertEquals("b", first.dialogue.getName());
+        assertEquals("d", first.text.getName());
+        assertNull(first.hostRoleTag);
+    }
+
+    @Test
     public void testSonicPcmProcessorChunkedAndOffsetInputMatchWholeBuffer() throws Exception {
         int sampleCount = 24000;
         byte[] source = new byte[sampleCount * 2];
