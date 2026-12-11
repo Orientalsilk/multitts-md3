@@ -743,6 +743,12 @@ public class CloudAiTtsEngine implements h {
                             sink.onError(c0Err[0] != null ? c0Err[0] : "Cloud TTS Error");
                             return;
                         }
+                        if (isCancelled(myEpoch)) {
+                            for (int j = 1; j < futures.size(); j++) {
+                                if (futures.get(j) != null) futures.get(j).cancel(true);
+                            }
+                            return;
+                        }
                         if (handled) {
                             if (!isUsableStreamedFirstChunk(c0Started[0], c0PcmBytes[0], c0Failed[0])) {
                                 for (int j = 1; j < futures.size(); j++) {
@@ -2390,7 +2396,13 @@ public class CloudAiTtsEngine implements h {
                             if (eventData.length() > 0) {
                                 processGeminiSseEvent(eventData.toString().trim(), sink, st, framerOut);
                                 eventData.setLength(0);
-                                if (st.unsupportedCodec) return false;
+                                if (st.unsupportedCodec) {
+                                    if (sentAnyRef[0]) {
+                                        sink.onError("Gemini stream changed to an unsupported audio codec after PCM output began");
+                                        return true;
+                                    }
+                                    return false;
+                                }
                             }
                             continue;
                         }
@@ -2401,7 +2413,13 @@ public class CloudAiTtsEngine implements h {
                     }
                     if (eventData.length() > 0 && !isCancelled(epoch)) {
                         processGeminiSseEvent(eventData.toString().trim(), sink, st, framerOut);
-                        if (st.unsupportedCodec) return false;
+                        if (st.unsupportedCodec) {
+                            if (sentAnyRef[0]) {
+                                sink.onError("Gemini stream changed to an unsupported audio codec after PCM output began");
+                                return true;
+                            }
+                            return false;
+                        }
                     }
                 }
 
