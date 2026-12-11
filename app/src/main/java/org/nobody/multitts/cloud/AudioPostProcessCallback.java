@@ -39,6 +39,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private static final float TARGET_RMS = 3200.0f;
     private static final java.util.concurrent.ConcurrentHashMap<String, Float> SPEAKER_GAINS = new java.util.concurrent.ConcurrentHashMap<>();
     private volatile String activeSpeakerKey = "default";
+    private volatile float volumeScale = 1.0f;
+
+    public void setVolumeScale(float scale) {
+        if (Float.isNaN(scale) || Float.isInfinite(scale)) return;
+        this.volumeScale = Math.max(0.0f, Math.min(3.0f, scale));
+    }
 
     public void setActiveSpeakerKey(String key) {
         String next = (key != null && !key.trim().isEmpty()) ? key.trim() : "default";
@@ -121,6 +127,24 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             }
         }
         this.trailingPauseMs = pause;
+        float initScale = 1.0f;
+        try {
+            float rawVol = -1.0f;
+            if (req != null && req.getParams() != null && req.getParams().containsKey("volume")) {
+                rawVol = req.getParams().getFloat("volume", -1.0f);
+            }
+            if (rawVol >= 0.0f) {
+                initScale = rawVol <= 2.0f ? rawVol : (rawVol / 50.0f);
+            } else {
+                Class<?> zaCls = Class.forName("z6.a");
+                Object za = zaCls.getField("a0").get(null);
+                if (za != null) {
+                    float hostVol = zaCls.getField("d").getFloat(za);
+                    if (hostVol >= 0.0f) initScale = hostVol / 50.0f;
+                }
+            }
+        } catch (Throwable ignored) {}
+        this.volumeScale = Math.max(0.0f, Math.min(3.0f, initScale));
     }
 
     public static SynthesisCallback wrap(Context ctx, SynthesisRequest req, SynthesisCallback delegate) {
@@ -300,7 +324,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             }
         }
 
-        final float targetGain = gain;
+        final float targetGain = gain * volumeScale;
         final float startGain = hasAppliedGain ? lastAppliedGain : targetGain;
         final int fadeInSamples = Math.max(1, (sampleRate * 6) / 1000);
         for (int i = 0; i < samples; i++) {

@@ -355,6 +355,12 @@ public final class DirectTtsPipeline {
         }
     }
 
+    private static float resolveVolumeScale(HostParams host, Speaker speaker) {
+        float hv = (host != null && host.volume >= 0.0f) ? (host.volume / 50.0f) : 1.0f;
+        float sv = (speaker != null && speaker.volume >= 0.0f) ? speaker.volume : 1.0f;
+        return Math.max(0.0f, Math.min(3.0f, hv * sv));
+    }
+
     private static final class SegmentPlan {
         final String text;
         final Speaker speaker;
@@ -695,9 +701,7 @@ public final class DirectTtsPipeline {
                 String spkKey = baseSpk + "@" + engIdentity;
                 float keySpeed = (cfg != null) ? CloudAiTtsEngine.cacheKeySpeed(plan.engine, cfg, effSpeed) : effSpeed;
                 float keyPitch = (cfg != null) ? CloudAiTtsEngine.cacheKeyPitch(plan.engine, cfg, effPitch) : effPitch;
-                String edgeStyleKey = (useEdgeV2 && Math.abs(host.volume - 50.0f) >= 0.5f)
-                        ? (emo.styleHint + "|vol=" + Math.round(host.volume))
-                        : emo.styleHint;
+                String edgeStyleKey = emo.styleHint;
                 this.cacheKey = CloudPcmCache.buildKey(spkKey, keySpeed, keyPitch, targetRate, edgeStyleKey, emo.instructionHint, plan.text);
             } else {
                 this.cacheKey = null;
@@ -789,7 +793,7 @@ public final class DirectTtsPipeline {
                         }
                     };
                     if (edgeClient != null) {
-                        edgeClient.synthesizeToSink(ctx, prep.plan.speaker, prep.effSpeed, prep.effPitch, prep.effVolume, prep.plan.text, sink);
+                        edgeClient.synthesizeToSink(ctx, prep.plan.speaker, prep.effSpeed, prep.effPitch, 50.0f, prep.plan.text, sink);
                     } else {
                         ttsEngine.synthesizeToSink(prep.effSpeed, prep.effPitch, prep.plan.text, sink);
                     }
@@ -878,87 +882,11 @@ public final class DirectTtsPipeline {
                         res.error = "cancelled";
                         return res;
                     }
-                    Class<?> rpCls;
-                    Class<?> riCls = riObj.getClass();
-                    float origSpeed = host.speed;
-                    float origPitchRaw = host.pitch / 50.0f;
-                    boolean restoredProsody = false;
-                    Object rpInstance = null;
                     try {
-                        rpCls = Class.forName("R6.p");
-                        try {
-                            origSpeed = riCls.getField("d").getFloat(riObj);
-                            origPitchRaw = riCls.getField("c").getFloat(riObj);
-                            riCls.getField("d").setFloat(riObj, prep.effSpeed);
-                            riCls.getField("c").setFloat(riObj, prep.effPitch / 50.0f);
-                            restoredProsody = true;
-                        } catch (Throwable ignored) {}
-                        try { riCls.getField("f").setInt(riObj, targetRate); } catch (Throwable ignored) {}
-                        Object segItem = prep.plan.text;
-                        try {
-                            Class<?> scCls = Class.forName("S6.c");
-                            String spLookupKey = !TextUtils.isEmpty(prep.plan.speaker.id) ? prep.plan.speaker.id : prep.plan.speaker.name;
-                            if (!TextUtils.isEmpty(spLookupKey)) {
-                                segItem = scCls.getConstructor(String.class, String.class)
-                                        .newInstance(prep.plan.text != null ? prep.plan.text : "", spLookupKey);
-                            }
-                        } catch (Throwable ignored) {}
-                        Constructor<?> rpCtor = rpCls.getConstructor(List.class, SynthesisCallback.class, int.class, Speaker.class, riCls);
-                        rpInstance = rpCtor.newInstance(Collections.singletonList(segItem), memCb, 1, prep.plan.speaker, riObj);
-                        final Object rpFinal = rpInstance;
-                        final Method cMethod = riCls.getMethod("c", rpCls, SynthesisCallback.class);
-                        ACTIVE_HOST_RPS.add(rpFinal);
-                        try {
-                            Future<?> fut = HOST_JS_EXEC.submit(new Runnable() {
-                                @Override public void run() {
-                                    try {
-                                        cMethod.invoke(riObj, rpFinal, memCb);
-                                    } catch (Throwable t) {
-                                        errRef.compareAndSet(null, t.getMessage());
-                                    }
-                                }
-                            });
-                            long waitStart = System.currentTimeMillis();
-                            while (!fut.isDone()) {
-                                if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
-                                    localAborted.set(true);
-                                    abortHostRp(rpFinal);
-                                    fut.cancel(true);
-                                    break;
-                                }
-                                long waited = System.currentTimeMillis() - waitStart;
-                                if (!ok.get() && waited >= effFirstMs) {
-                                    localAborted.set(true);
-                                    errRef.compareAndSet(null, "在线JS预取超时");
-                                    abortHostRp(rpFinal);
-                                    fut.cancel(true);
-                                    break;
-                                }
-                                long lastChunk = lastAudioMs.get();
-                                if (ok.get() && lastChunk > 0L && (System.currentTimeMillis() - lastChunk) >= 8_000L) {
-                                    localAborted.set(true);
-                                    errRef.compareAndSet(null, "在线JS预取停顿超时");
-                                    abortHostRp(rpFinal);
-                                    fut.cancel(true);
-                                    break;
-                                }
-                                if (ok.get() && waited >= effFirstMs + 20_000L) {
-                                    localAborted.set(true);
-                                    errRef.compareAndSet(null, "在线JS预取总耗时超时");
-                                    abortHostRp(rpFinal);
-                                    fut.cancel(true);
-                                    break;
-                                }
-                                try { Thread.sleep(100L); } catch (InterruptedException ie) {
-                                    localAborted.set(true);
-                                    abortHostRp(rpFinal);
-                                    fut.cancel(true);
-                                    break;
-                                }
-                            }
-                        } finally {
-                            ACTIVE_HOST_RPS.remove(rpFinal);
-                        }
+                        invokeHostRpWithWatchdog(riObj, host, prep.plan.text, prep.plan.speaker,
+                                prep.effSpeed, prep.effPitch, targetRate, prep.plan.isNarration,
+                                memCb, myEpoch, clientStopped, localAborted, ok, lastAudioMs, errRef,
+                                effFirstMs, 8_000L, effFirstMs + 20_000L, "在线JS预取");
                         if (overflow.get()) {
                             res.pcm = null;
                             res.error = null;
@@ -977,12 +905,6 @@ public final class DirectTtsPipeline {
                         res.error = t.getMessage();
                     } finally {
                         localAborted.set(true);
-                        if (restoredProsody) {
-                            try {
-                                riCls.getField("d").setFloat(riObj, origSpeed);
-                                riCls.getField("c").setFloat(riObj, origPitchRaw);
-                            } catch (Throwable ignored) {}
-                        }
                     }
                 }
                 return res;
@@ -1073,6 +995,7 @@ public final class DirectTtsPipeline {
                         String offEng = plan.engine != null ? plan.engine.name : "离线";
                         if (callback instanceof AudioPostProcessCallback) {
                             AudioPostProcessCallback apc = (AudioPostProcessCallback) callback;
+                            apc.setVolumeScale(resolveVolumeScale(host, plan.speaker));
                             apc.setActiveSpeakerKey(plan.speaker.name);
                             apc.resetForNextSegment();
                         }
@@ -1225,6 +1148,7 @@ public final class DirectTtsPipeline {
 
                 if (callback instanceof AudioPostProcessCallback) {
                     AudioPostProcessCallback apc = (AudioPostProcessCallback) callback;
+                    apc.setVolumeScale(resolveVolumeScale(host, plan.speaker));
                     apc.setActiveSpeakerKey(!TextUtils.isEmpty(spkDisplayName) ? spkDisplayName : "cloud");
                     apc.resetForNextSegment();
                 }
@@ -1347,7 +1271,7 @@ public final class DirectTtsPipeline {
                             segAudioWritten.set(true);
                             sink.onDone();
                         } else if (edgeClient != null) {
-                            edgeClient.synthesizeToSink(host.ctx, plan.speaker, effSpeed, effPitch, host.volume, plan.text, sink);
+                            edgeClient.synthesizeToSink(host.ctx, plan.speaker, effSpeed, effPitch, 50.0f, plan.text, sink);
                         } else {
                             ttsEngine.synthesizeToSink(effSpeed, effPitch, plan.text, sink);
                         }
@@ -1629,6 +1553,127 @@ public final class DirectTtsPipeline {
                 mainCallback, started, clientStopped, myEpoch, isLast, extraPauseMs, isNarration, cacheKey, 0L);
     }
 
+    private static void invokeHostRpWithWatchdog(final Object riObj, final HostParams host, final String text,
+                                                 final Speaker speaker, final float effSpeed, final float effPitch,
+                                                 final int targetRate, final boolean isNarration,
+                                                 final SynthesisCallback bridge, final long myEpoch,
+                                                 final AtomicBoolean clientStopped, final AtomicBoolean aborted,
+                                                 final AtomicBoolean ok, final AtomicLong lastAudioMs,
+                                                 final AtomicReference<String> err,
+                                                 final long firstTimeoutMs, final long stallTimeoutMs,
+                                                 final long totalTimeoutMs, final String timeoutLabel) throws Exception {
+        Class<?> rpCls = Class.forName("R6.p");
+        Class<?> riCls = riObj.getClass();
+        float origSpeed = host.speed;
+        float origPitchRaw = host.pitch / 50.0f;
+        boolean restoredProsody = false;
+        try {
+            origSpeed = riCls.getField("d").getFloat(riObj);
+            origPitchRaw = riCls.getField("c").getFloat(riObj);
+            riCls.getField("d").setFloat(riObj, effSpeed);
+            riCls.getField("c").setFloat(riObj, effPitch / 50.0f);
+            restoredProsody = true;
+        } catch (Throwable ignored) {}
+        try { riCls.getField("f").setInt(riObj, targetRate); } catch (Throwable ignored) {}
+
+        Object segItem = text;
+        try {
+            Class<?> scCls = Class.forName("S6.c");
+            String spLookupKey = !TextUtils.isEmpty(speaker.id) ? speaker.id : speaker.name;
+            if (!TextUtils.isEmpty(spLookupKey)) {
+                segItem = scCls.getConstructor(String.class, String.class)
+                        .newInstance(text != null ? text : "", spLookupKey);
+            } else {
+                segItem = scCls.getConstructor(StringBuilder.class, boolean.class, boolean.class)
+                        .newInstance(new StringBuilder(text != null ? text : ""), !isNarration, true);
+            }
+        } catch (Throwable ignored) {}
+
+        try {
+            Constructor<?> rpCtor = rpCls.getConstructor(List.class, SynthesisCallback.class, int.class, Speaker.class, riCls);
+            final Object rpInstance = rpCtor.newInstance(Collections.singletonList(segItem), bridge, 1, speaker, riObj);
+            final Method cMethod = riCls.getMethod("c", rpCls, SynthesisCallback.class);
+            ACTIVE_HOST_RPS.add(rpInstance);
+            try {
+                Future<?> fut = HOST_JS_EXEC.submit(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            cMethod.invoke(riObj, rpInstance, bridge);
+                        } catch (Throwable t) {
+                            err.compareAndSet(null, t.getMessage());
+                        }
+                    }
+                });
+                long waitStart = System.currentTimeMillis();
+                boolean timedOut = false;
+                while (!fut.isDone()) {
+                    if (aborted.get() || PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) {
+                        aborted.set(true);
+                        abortHostRp(rpInstance);
+                        fut.cancel(true);
+                        break;
+                    }
+                    long waited = System.currentTimeMillis() - waitStart;
+                    if (!ok.get() && waited >= firstTimeoutMs) {
+                        timedOut = true;
+                        aborted.set(true);
+                        err.compareAndSet(null, timeoutLabel + "超时(>" + (firstTimeoutMs / 1000L) + "s)，已中止重试");
+                        abortHostRp(rpInstance);
+                        fut.cancel(true);
+                        break;
+                    }
+                    long lastChunk = lastAudioMs.get();
+                    if (ok.get() && lastChunk > 0L && (System.currentTimeMillis() - lastChunk) >= stallTimeoutMs) {
+                        timedOut = true;
+                        aborted.set(true);
+                        err.compareAndSet(null, timeoutLabel + "流式停顿(>" + (stallTimeoutMs / 1000L) + "s)，已中止降级");
+                        abortHostRp(rpInstance);
+                        fut.cancel(true);
+                        break;
+                    }
+                    if (ok.get() && waited >= totalTimeoutMs) {
+                        timedOut = true;
+                        aborted.set(true);
+                        err.compareAndSet(null, timeoutLabel + "总耗时超时，已中止降级");
+                        abortHostRp(rpInstance);
+                        fut.cancel(true);
+                        break;
+                    }
+                    try { Thread.sleep(100L); } catch (InterruptedException ie) {
+                        aborted.set(true);
+                        abortHostRp(rpInstance);
+                        fut.cancel(true);
+                        break;
+                    }
+                }
+                if (!timedOut && fut.isDone() && !fut.isCancelled()) {
+                    try { fut.get(); } catch (Throwable ignored) {}
+                }
+            } finally {
+                ACTIVE_HOST_RPS.remove(rpInstance);
+            }
+            if (!ok.get()) {
+                try {
+                    Object jField = rpCls.getField("j").get(rpInstance);
+                    if (jField instanceof AtomicReference<?>) {
+                        Object innerErr = ((AtomicReference<?>) jField).get();
+                        if (innerErr != null && !TextUtils.isEmpty(String.valueOf(innerErr))) {
+                            err.compareAndSet(null, "Offline fallback: " + String.valueOf(innerErr));
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        } finally {
+            aborted.set(true);
+            if (restoredProsody) {
+                try {
+                    riCls.getField("d").setFloat(riObj, origSpeed);
+                    riCls.getField("c").setFloat(riObj, origPitchRaw);
+                } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     private static void abortHostRp(Object rpInstance) {
         if (rpInstance == null) return;
         try { rpInstance.getClass().getField("f").setBoolean(rpInstance, true); } catch (Throwable ignored) {}
@@ -1687,7 +1732,7 @@ public final class DirectTtsPipeline {
                         err.set(message);
                     }
                 };
-                if (ec != null) ec.synthesizeToSink(host.ctx, fbSpeaker, effSpeed, effPitch, host.volume, text, sink);
+                if (ec != null) ec.synthesizeToSink(host.ctx, fbSpeaker, effSpeed, effPitch, 50.0f, text, sink);
                 else eng.synthesizeToSink(effSpeed, effPitch, text, sink);
             } finally {
                 if (eng != null) ACTIVE_ENGINES.remove(eng);
@@ -1774,118 +1819,13 @@ public final class DirectTtsPipeline {
                 @Override public boolean hasFinished() { return mainCallback.hasFinished(); }
             };
 
-            Class<?> rpCls = Class.forName("R6.p");
-            Class<?> riCls = riObj.getClass();
-            float origSpeed = host.speed;
-            float origPitchRaw = host.pitch / 50.0f;
-            boolean restoredProsody = false;
-            try {
-                origSpeed = riCls.getField("d").getFloat(riObj);
-                origPitchRaw = riCls.getField("c").getFloat(riObj);
-                riCls.getField("d").setFloat(riObj, effSpeed);
-                riCls.getField("c").setFloat(riObj, effPitch / 50.0f);
-                restoredProsody = true;
-            } catch (Throwable ignored) {}
-            try { riCls.getField("f").setInt(riObj, targetRate); } catch (Throwable ignored) {}
-            Object segItem = text;
-            try {
-                Class<?> scCls = Class.forName("S6.c");
-                String spLookupKey = !TextUtils.isEmpty(fbSpeaker.id) ? fbSpeaker.id : fbSpeaker.name;
-                if (!TextUtils.isEmpty(spLookupKey)) {
-                    Constructor<?> scCtor = scCls.getConstructor(String.class, String.class);
-                    segItem = scCtor.newInstance(text != null ? text : "", spLookupKey);
-                } else {
-                    Constructor<?> scCtor = scCls.getConstructor(StringBuilder.class, boolean.class, boolean.class);
-                    segItem = scCtor.newInstance(new StringBuilder(text != null ? text : ""), !isNarration, true);
-                }
-            } catch (Throwable ignored) {}
-            try {
-                Constructor<?> rpCtor = rpCls.getConstructor(List.class, SynthesisCallback.class, int.class, Speaker.class, riCls);
-                final Object rpInstance = rpCtor.newInstance(Collections.singletonList(segItem), bridge, 1, fbSpeaker, riObj);
-                final Method cMethod = riCls.getMethod("c", rpCls, SynthesisCallback.class);
-                final long effFirstTimeoutMs = firstAudioTimeoutMs > 0L ? firstAudioTimeoutMs : OFFLINE_HOST_FIRST_AUDIO_TIMEOUT_MS;
-                final long effStallTimeoutMs = firstAudioTimeoutMs > 0L ? 8_000L : OFFLINE_HOST_STALL_TIMEOUT_MS;
-                final long effTotalTimeoutMs = firstAudioTimeoutMs > 0L ? (firstAudioTimeoutMs + 20_000L) : OFFLINE_HOST_TOTAL_TIMEOUT_MS;
-                final String timeoutLabel = firstAudioTimeoutMs > 0L ? "在线JS" : "离线/本地宿主";
-                ACTIVE_HOST_RPS.add(rpInstance);
-                try {
-                    Future<?> fut = HOST_JS_EXEC.submit(new Runnable() {
-                        @Override public void run() {
-                            try {
-                                cMethod.invoke(riObj, rpInstance, bridge);
-                            } catch (Throwable t) {
-                                err.compareAndSet(null, t.getMessage());
-                            }
-                        }
-                    });
-                    long waitStart = System.currentTimeMillis();
-                    boolean timedOut = false;
-                    while (!fut.isDone()) {
-                        if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) {
-                            bridgeAborted.set(true);
-                            abortHostRp(rpInstance);
-                            fut.cancel(true);
-                            break;
-                        }
-                        long waited = System.currentTimeMillis() - waitStart;
-                        if (!ok.get() && waited >= effFirstTimeoutMs) {
-                            timedOut = true;
-                            bridgeAborted.set(true);
-                            err.compareAndSet(null, timeoutLabel + "超时(>" + (effFirstTimeoutMs / 1000L) + "s)，已中止重试");
-                            abortHostRp(rpInstance);
-                            fut.cancel(true);
-                            break;
-                        }
-                        long lastChunk = lastAudioMs.get();
-                        if (ok.get() && lastChunk > 0L && (System.currentTimeMillis() - lastChunk) >= effStallTimeoutMs) {
-                            timedOut = true;
-                            bridgeAborted.set(true);
-                            err.compareAndSet(null, timeoutLabel + "流式停顿(>" + (effStallTimeoutMs / 1000L) + "s)，已中止降级");
-                            abortHostRp(rpInstance);
-                            fut.cancel(true);
-                            break;
-                        }
-                        if (ok.get() && waited >= effTotalTimeoutMs) {
-                            timedOut = true;
-                            bridgeAborted.set(true);
-                            err.compareAndSet(null, timeoutLabel + "总耗时超时，已中止降级");
-                            abortHostRp(rpInstance);
-                            fut.cancel(true);
-                            break;
-                        }
-                        try { Thread.sleep(100L); } catch (InterruptedException ie) {
-                            bridgeAborted.set(true);
-                            abortHostRp(rpInstance);
-                            fut.cancel(true);
-                            break;
-                        }
-                    }
-                    if (!timedOut && fut.isDone() && !fut.isCancelled()) {
-                        try { fut.get(); } catch (Throwable ignored) {}
-                    }
-                } finally {
-                    ACTIVE_HOST_RPS.remove(rpInstance);
-                }
-                if (!ok.get()) {
-                    try {
-                        Object jField = rpCls.getField("j").get(rpInstance);
-                        if (jField instanceof AtomicReference<?>) {
-                            Object innerErr = ((AtomicReference<?>) jField).get();
-                            if (innerErr != null && !TextUtils.isEmpty(String.valueOf(innerErr))) {
-                                err.set("Offline fallback: " + String.valueOf(innerErr));
-                            }
-                        }
-                    } catch (Throwable ignored) {}
-                }
-            } finally {
-                bridgeAborted.set(true);
-                if (restoredProsody) {
-                    try {
-                        riCls.getField("d").setFloat(riObj, origSpeed);
-                        riCls.getField("c").setFloat(riObj, origPitchRaw);
-                    } catch (Throwable ignored) {}
-                }
-            }
+            final long effFirstTimeoutMs = firstAudioTimeoutMs > 0L ? firstAudioTimeoutMs : OFFLINE_HOST_FIRST_AUDIO_TIMEOUT_MS;
+            final long effStallTimeoutMs = firstAudioTimeoutMs > 0L ? 8_000L : OFFLINE_HOST_STALL_TIMEOUT_MS;
+            final long effTotalTimeoutMs = firstAudioTimeoutMs > 0L ? (firstAudioTimeoutMs + 20_000L) : OFFLINE_HOST_TOTAL_TIMEOUT_MS;
+            final String timeoutLabel = firstAudioTimeoutMs > 0L ? "在线JS" : "离线/本地宿主";
+            invokeHostRpWithWatchdog(riObj, host, text, fbSpeaker, effSpeed, effPitch, targetRate, isNarration,
+                    bridge, myEpoch, clientStopped, bridgeAborted, ok, lastAudioMs, err,
+                    effFirstTimeoutMs, effStallTimeoutMs, effTotalTimeoutMs, timeoutLabel);
             return ok.get() ? null : (err.get() != null ? err.get() : "Offline fallback returned empty");
         } catch (Throwable t) {
             return t.getMessage();
