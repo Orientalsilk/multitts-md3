@@ -92,6 +92,14 @@ public final class DirectTtsPipeline {
                 new ThreadPoolExecutor.AbortPolicy());
     }
 
+    static void cancelPrefetchFuture(ThreadPoolExecutor executor, Future<?> task) {
+        if (task == null) return;
+        try { task.cancel(true); } catch (Throwable ignored) {}
+        if (executor != null && task instanceof Runnable) {
+            try { executor.remove((Runnable) task); } catch (Throwable ignored) {}
+        }
+    }
+
     private static Future<PrefetchResult> submitPrefetchTask(Callable<PrefetchResult> task) {
         try {
             return PREFETCH_POOL.submit(task);
@@ -906,9 +914,7 @@ public final class DirectTtsPipeline {
             Runnable hook = cancelHook.getAndSet(null);
             if (hook != null) runCancelHook(hook);
             Future<PrefetchResult> task = future;
-            if (task != null) {
-                try { task.cancel(true); } catch (Throwable ignored) {}
-            }
+            cancelPrefetchFuture(PREFETCH_POOL, task);
         }
 
         private static void runCancelHook(Runnable hook) {
