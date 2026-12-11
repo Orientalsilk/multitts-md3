@@ -1817,8 +1817,11 @@ public class CloudAiTtsEngine implements h {
             String sty = cfg.style != null ? cfg.style.trim() : "";
             String inst = cfg.instructions != null ? cfg.instructions.trim() : "";
             String ref = cfg.referenceAudioBase64 != null ? cfg.referenceAudioBase64.trim() : "";
+            String region = cfg.region != null ? cfg.region.trim() : "";
+            String appId = cfg.appId != null ? cfg.appId.trim() : "";
             return engName + "|" + engineMeta + "|" + prov + "|" + endpoint + "|" + mod + "|" + vox
-                    + "|" + spkParam + "|" + spkLocale + "|" + speakerMeta + "|" + sty + "|" + inst + "|" + ref;
+                    + "|" + spkParam + "|" + spkLocale + "|" + speakerMeta + "|" + sty + "|" + inst
+                    + "|" + ref + "|" + region + "|" + appId;
         }
         String engUrl = (eng != null && eng.url != null) ? normalizeEndpointForCache(eng.url) : "";
         return engName + "|" + engineMeta + "|" + engUrl + "|" + spkParam + "|" + spkLocale + "|" + speakerMeta;
