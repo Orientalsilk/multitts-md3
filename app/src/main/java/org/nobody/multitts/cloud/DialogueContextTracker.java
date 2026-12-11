@@ -111,6 +111,58 @@ public final class DialogueContextTracker {
     private static final Pattern YOUTH_TITLE = Pattern.compile("(?:少年|少女|孩|童|小姑娘|丫头|小子|小[男女]|公主|幼|娃|徒弟|道童|小厮)");
     private static final Pattern MIDDLE_TITLE = Pattern.compile("(?:大叔|大婶|大妈|阿姨|掌柜|员外|老板|夫人|太太|妈|爸|父|母|叔|伯|婶|姨|中年|师父|师傅)");
 
+    private static final Object SEGMENT_FIELDS_LOCK = new Object();
+
+    static final class SegmentFields {
+        final Field dialogue;
+        final Field ignoreExplicit;
+        final Field text;
+        final Field explicitSpeaker;
+        final Field hostRoleTag;
+
+        SegmentFields(Class<?> type) throws NoSuchFieldException {
+            dialogue = type.getField("b");
+            ignoreExplicit = type.getField("c");
+            text = type.getField("d");
+            explicitSpeaker = type.getField("e");
+            hostRoleTag = optionalPublicField(type, "f");
+            dialogue.setAccessible(true);
+            ignoreExplicit.setAccessible(true);
+            text.setAccessible(true);
+            explicitSpeaker.setAccessible(true);
+            if (hostRoleTag != null) hostRoleTag.setAccessible(true);
+        }
+    }
+
+    private static volatile Class<?> sSegmentFieldsClass;
+    private static volatile SegmentFields sSegmentFields;
+
+    static SegmentFields getSegmentFields(Class<?> type) {
+        if (type == null) return null;
+        SegmentFields cached = sSegmentFields;
+        if (cached != null && sSegmentFieldsClass == type) return cached;
+        synchronized (SEGMENT_FIELDS_LOCK) {
+            cached = sSegmentFields;
+            if (cached != null && sSegmentFieldsClass == type) return cached;
+            try {
+                SegmentFields loaded = new SegmentFields(type);
+                sSegmentFieldsClass = type;
+                sSegmentFields = loaded;
+                return loaded;
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    }
+
+    private static Field optionalPublicField(Class<?> type, String name) {
+        try {
+            return type.getField(name);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static volatile Map<String, String> sVoicePairByPureName = new HashMap<>();
     private static volatile List<String> sSortedRoleNames = new ArrayList<>();
     private static volatile Map<String, RolePatterns> sRolePatterns = new HashMap<>();
@@ -586,10 +638,10 @@ public final class DialogueContextTracker {
         try {
             Class<?> sc = rawList.get(0).getClass();
             Constructor<?> ctor = sc.getConstructor(StringBuilder.class, boolean.class, boolean.class);
-            Field fB = sc.getField("b");
-            Field fD = sc.getField("d");
-            fB.setAccessible(true);
-            fD.setAccessible(true);
+            SegmentFields fields = getSegmentFields(sc);
+            if (fields == null) return;
+            Field fB = fields.dialogue;
+            Field fD = fields.text;
             for (int i = 0; i < rawList.size(); i++) {
                 Object seg = rawList.get(i);
                 if (seg == null || fB.getBoolean(seg)) continue;
@@ -645,14 +697,12 @@ public final class DialogueContextTracker {
             if (seg == null) continue;
             try {
                 Class<?> sc = seg.getClass();
-                Field fB = sc.getField("b"); // true = dialogue, false = narration
-                Field fC = sc.getField("c"); // true = ignore explicitSpk
-                Field fD = sc.getField("d"); // segText
-                Field fE = sc.getField("e"); // explicitSpk name
-                fB.setAccessible(true);
-                fC.setAccessible(true);
-                fD.setAccessible(true);
-                fE.setAccessible(true);
+                SegmentFields fields = getSegmentFields(sc);
+                if (fields == null) continue;
+                Field fB = fields.dialogue; // true = dialogue, false = narration
+                Field fC = fields.ignoreExplicit; // true = ignore explicitSpk
+                Field fD = fields.text; // segText
+                Field fE = fields.explicitSpeaker; // explicitSpk name
                 boolean isDialogue = fB.getBoolean(seg);
                 String segText = (String) fD.get(seg);
 
@@ -698,7 +748,8 @@ public final class DialogueContextTracker {
                 if (!ignoreExplicit && explicitSpk != null && !explicitSpk.isEmpty()) {
                     String hostRoleTag = null;
                     try {
-                        Object fObj = sc.getField("f").get(seg);
+                        Field roleField = fields.hostRoleTag;
+                        Object fObj = roleField != null ? roleField.get(seg) : null;
                         if (fObj instanceof String) hostRoleTag = (String) fObj;
                     } catch (Throwable ignored) {}
                     if (trackDialogue && isAbstractHostRole(hostRoleTag)) {
@@ -903,7 +954,8 @@ public final class DialogueContextTracker {
         Object seg = segments.get(idx);
         if (seg == null) return false;
         try {
-            return seg.getClass().getField("b").getBoolean(seg);
+            SegmentFields fields = getSegmentFields(seg.getClass());
+            return fields != null && fields.dialogue.getBoolean(seg);
         } catch (Throwable ignored) {
             return false;
         }
@@ -914,7 +966,9 @@ public final class DialogueContextTracker {
         Object seg = segments.get(idx);
         if (seg == null) return "";
         try {
-            Object v = seg.getClass().getField("d").get(seg);
+            SegmentFields fields = getSegmentFields(seg.getClass());
+            if (fields == null) return "";
+            Object v = fields.text.get(seg);
             return v instanceof String ? ((String) v).trim() : "";
         } catch (Throwable ignored) {
             return "";
