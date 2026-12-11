@@ -28,6 +28,64 @@ public class CloudTtsCoreTest {
 
 
     @Test
+    public void testHalfOpenCircuitAllowsOnlyOneConcurrentProbe() throws Exception {
+        EngineHealthMonitor.resetAll();
+        EngineHealthMonitor.recordFailure("HalfOpen", "timeout");
+        EngineHealthMonitor.recordFailure("HalfOpen", "timeout");
+        EngineHealthMonitor.Status status = EngineHealthMonitor.getStatus("HalfOpen");
+        assertNotNull(status);
+        synchronized (status) {
+            status.circuitOpenUntilMs = System.currentTimeMillis() - 1L;
+        }
+
+        final int workers = 24;
+        final java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(workers);
+        final java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        final AtomicInteger acquired = new AtomicInteger();
+        java.util.List<Thread> threads = new java.util.ArrayList<>();
+        for (int i = 0; i < workers; i++) {
+            Thread thread = new Thread(() -> {
+                ready.countDown();
+                try {
+                    start.await();
+                    if (EngineHealthMonitor.tryAcquireRequest("HalfOpen")) acquired.incrementAndGet();
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            threads.add(thread);
+            thread.start();
+        }
+        assertTrue(ready.await(5, TimeUnit.SECONDS));
+        start.countDown();
+        for (Thread thread : threads) thread.join(5000L);
+        assertEquals(1, acquired.get());
+        assertTrue(EngineHealthMonitor.isCircuitOpen("HalfOpen"));
+
+        EngineHealthMonitor.recordFailure("HalfOpen", "probe failed");
+        assertTrue(EngineHealthMonitor.isCircuitOpen("HalfOpen"));
+        assertTrue(EngineHealthMonitor.getRemainingCooldownSeconds("HalfOpen") > 0L);
+    }
+
+    @Test
+    public void testHalfOpenProbeSuccessClosesCircuitAndBenignFailureReleasesProbe() {
+        EngineHealthMonitor.resetAll();
+        EngineHealthMonitor.recordFailure("HalfOpenSuccess", "timeout");
+        EngineHealthMonitor.recordFailure("HalfOpenSuccess", "timeout");
+        EngineHealthMonitor.Status status = EngineHealthMonitor.getStatus("HalfOpenSuccess");
+        synchronized (status) {
+            status.circuitOpenUntilMs = System.currentTimeMillis() - 1L;
+        }
+        assertTrue(EngineHealthMonitor.tryAcquireRequest("HalfOpenSuccess"));
+        assertFalse(EngineHealthMonitor.tryAcquireRequest("HalfOpenSuccess"));
+        EngineHealthMonitor.recordFailure("HalfOpenSuccess", "Cancelled");
+        assertFalse(EngineHealthMonitor.isCircuitOpen("HalfOpenSuccess"));
+        assertTrue(EngineHealthMonitor.tryAcquireRequest("HalfOpenSuccess"));
+        EngineHealthMonitor.recordSuccess("HalfOpenSuccess", 120L);
+        assertFalse(EngineHealthMonitor.isCircuitOpen("HalfOpenSuccess"));
+    }
+
+    @Test
     public void testPcmCacheStatsIgnoreTemporaryAndLegacyFiles() throws Exception {
         File dir = new File(System.getProperty("java.io.tmpdir"), "pcm-cache-stats-" + System.nanoTime());
         assertTrue(dir.mkdirs());
