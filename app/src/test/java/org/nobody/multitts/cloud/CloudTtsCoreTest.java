@@ -12,6 +12,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.net.Socket;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.Callable;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.SynchronousQueue;
 
 import static org.junit.Assert.*;
@@ -94,6 +98,24 @@ public class CloudTtsCoreTest {
             assertEquals(4, executor.getMaximumPoolSize());
             assertTrue(executor.getQueue() instanceof SynchronousQueue);
             assertTrue(executor.getRejectedExecutionHandler() instanceof ThreadPoolExecutor.AbortPolicy);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+
+    @Test
+    public void testCancelledPrefetchFutureIsRemovedFromQueue() {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<Runnable>(2));
+        try {
+            FutureTask<Void> queued = new FutureTask<>(new Callable<Void>() {
+                @Override public Void call() { return null; }
+            });
+            assertTrue(executor.getQueue().offer(queued));
+            DirectTtsPipeline.cancelPrefetchFuture(executor, queued);
+            assertTrue(queued.isCancelled());
+            assertTrue(executor.getQueue().isEmpty());
         } finally {
             executor.shutdownNow();
         }
