@@ -1257,7 +1257,7 @@ public class CloudTtsCoreTest {
         assertFalse(beforeCancel.startsWith("当前无活跃对话记忆"));
 
         CloudAiTtsEngine prefetchEngine = new CloudAiTtsEngine(null, null, null);
-        prefetchEngine.cancel();
+        prefetchEngine.cancelWithoutReset();
         assertEquals(beforeCancel, DialogueContextTracker.getTrackerSummary());
 
         DirectTtsPipeline.cancelAll();
