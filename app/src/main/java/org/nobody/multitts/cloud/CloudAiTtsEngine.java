@@ -2744,7 +2744,7 @@ public class CloudAiTtsEngine implements h {
             conn.setRequestProperty("Authorization", "Bearer " + activeApiKey());
             conn.setRequestProperty("X-DashScope-SSE", "enable");
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            if (!registerConnection(conn, requestEpoch)) throw new IOException("Cancelled");
+            if (!registerConnection(conn, epoch)) return true;
             boolean completedCleanly = false;
             try {
                 try (OutputStream os = conn.getOutputStream()) {
@@ -2980,7 +2980,6 @@ public class CloudAiTtsEngine implements h {
             for (Map.Entry<String, String> e : headers.entrySet()) {
                 conn.setRequestProperty(e.getKey(), e.getValue());
             }
-            if (!registerConnection(conn, epoch)) return true;
             boolean transportOk = false;
             try {
                 if (body != null) {
