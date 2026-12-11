@@ -10,6 +10,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.net.Socket;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.SynchronousQueue;
 
 import static org.junit.Assert.*;
 
@@ -64,6 +67,36 @@ public class CloudTtsCoreTest {
         Socket socket = new Socket();
         assertFalse(client.registerActiveSocket(socket));
         assertTrue(socket.isClosed());
+    }
+
+
+    @Test
+    public void testPrefetchExecutorHasBoundedQueue() {
+        ThreadPoolExecutor executor = DirectTtsPipeline.createPrefetchExecutor(new ThreadFactory() {
+            @Override public Thread newThread(Runnable r) { return new Thread(r); }
+        });
+        try {
+            assertEquals(2, executor.getCorePoolSize());
+            assertEquals(2, executor.getMaximumPoolSize());
+            assertEquals(8, executor.getQueue().remainingCapacity());
+            assertTrue(executor.getRejectedExecutionHandler() instanceof ThreadPoolExecutor.AbortPolicy);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    public void testHostJsExecutorHasHardThreadLimitAndNoBacklogQueue() {
+        ThreadPoolExecutor executor = DirectTtsPipeline.createHostJsExecutor(new ThreadFactory() {
+            @Override public Thread newThread(Runnable r) { return new Thread(r); }
+        });
+        try {
+            assertEquals(4, executor.getMaximumPoolSize());
+            assertTrue(executor.getQueue() instanceof SynchronousQueue);
+            assertTrue(executor.getRejectedExecutionHandler() instanceof ThreadPoolExecutor.AbortPolicy);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     @Test
