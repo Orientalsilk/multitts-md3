@@ -46,6 +46,30 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testPcmCacheClearRejectsOlderInFlightWriter() throws Exception {
+        File dir = new File(System.getProperty("java.io.tmpdir"), "pcm-cache-generation-" + System.nanoTime());
+        assertTrue(dir.mkdirs());
+        try {
+            long oldGeneration = CloudPcmCache.cacheGeneration();
+            File tmp = new File(dir, "pending.tmp");
+            File target = new File(dir, "stale.pcm");
+            writeTestFile(tmp, new byte[] {1, 2, 3, 4});
+
+            CloudPcmCache.clear(null);
+            assertFalse(CloudPcmCache.publishTempFileIfCurrent(tmp, target, oldGeneration));
+            assertTrue(tmp.exists());
+            assertFalse(target.exists());
+
+            long currentGeneration = CloudPcmCache.cacheGeneration();
+            assertTrue(CloudPcmCache.publishTempFileIfCurrent(tmp, target, currentGeneration));
+            assertFalse(tmp.exists());
+            assertTrue(target.exists());
+        } finally {
+            deleteTestTree(dir);
+        }
+    }
+
+    @Test
     public void testPcmCacheClearPreservesActiveTemporaryFiles() throws Exception {
         File dir = new File(System.getProperty("java.io.tmpdir"), "pcm-cache-clear-" + System.nanoTime());
         assertTrue(dir.mkdirs());
