@@ -112,7 +112,7 @@ public class CloudTtsCoreTest {
         final AtomicInteger active = new AtomicInteger(0);
         final AtomicInteger maxActive = new AtomicInteger(0);
         final CountDownLatch start = new CountDownLatch(2);
-        Runnable invocation = () -> DirectTtsPipeline.runHostInvocationLocked(runtime, () -> {
+        Runnable invocation = () -> DirectTtsPipeline.runHostInvocationLocked(runtime, new AtomicBoolean(false), () -> {
             int now = active.incrementAndGet();
             maxActive.updateAndGet(previous -> Math.max(previous, now));
             start.countDown();
@@ -129,6 +129,32 @@ public class CloudTtsCoreTest {
         assertFalse(second.isAlive());
         assertEquals(1, maxActive.get());
         assertEquals(0, active.get());
+    }
+
+    @Test
+    public void testCancelledHostInvocationWaitingForRuntimeLockIsSkipped() throws Exception {
+        final Object runtime = new Object();
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final AtomicBoolean invoked = new AtomicBoolean(false);
+        final CountDownLatch waiting = new CountDownLatch(1);
+        Thread holder = new Thread(() -> {
+            synchronized (runtime) {
+                waiting.countDown();
+                try { Thread.sleep(150L); } catch (InterruptedException ignored) {}
+            }
+        });
+        holder.start();
+        assertTrue(waiting.await(1, TimeUnit.SECONDS));
+        Thread queued = new Thread(() -> DirectTtsPipeline.runHostInvocationLocked(
+                runtime, cancelled, () -> invoked.set(true)));
+        queued.start();
+        Thread.sleep(30L);
+        cancelled.set(true);
+        holder.join(1000L);
+        queued.join(1000L);
+        assertFalse(holder.isAlive());
+        assertFalse(queued.isAlive());
+        assertFalse("cancelled invocation must not start after acquiring the runtime lock", invoked.get());
     }
 
     @Test
