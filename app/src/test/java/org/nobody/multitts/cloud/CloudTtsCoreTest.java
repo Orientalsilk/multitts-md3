@@ -2156,4 +2156,71 @@ public class CloudTtsCoreTest {
         java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(true);
         assertNull(CloudAudioDecoder.decodeCompressedAudioToPcm(null, new byte[] { 1, 2, 3 }, new int[] { 24000 }, cancelled));
     }
+
+    @Test
+    public void testAutoLoudnessLevelsQuietAndLoudSpeakersWithoutClipping() throws Exception {
+        final java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        android.speech.tts.SynthesisCallback delegate = (android.speech.tts.SynthesisCallback)
+                java.lang.reflect.Proxy.newProxyInstance(
+                        android.speech.tts.SynthesisCallback.class.getClassLoader(),
+                        new Class<?>[]{android.speech.tts.SynthesisCallback.class},
+                        (proxy, method, args) -> {
+                            String name = method.getName();
+                            if ("getMaxBufferSize".equals(name)) return 8192;
+                            if ("audioAvailable".equals(name)) {
+                                out.write((byte[]) args[0], (Integer) args[1], (Integer) args[2]);
+                                return android.speech.tts.TextToSpeech.SUCCESS;
+                            }
+                            if ("start".equals(name) || "done".equals(name)) return android.speech.tts.TextToSpeech.SUCCESS;
+                            if (method.getReturnType() == boolean.class) return false;
+                            return null;
+                        });
+        java.lang.reflect.Constructor<AudioPostProcessCallback> ctor =
+                AudioPostProcessCallback.class.getDeclaredConstructor(
+                        android.content.Context.class,
+                        android.speech.tts.SynthesisRequest.class,
+                        android.speech.tts.SynthesisCallback.class);
+        ctor.setAccessible(true);
+        AudioPostProcessCallback cb = ctor.newInstance(null, null, delegate);
+        cb.setAutoLoudnessForTest(true);
+        cb.setActiveSpeakerKey("test_quiet_speaker");
+        cb.start(24000, android.media.AudioFormat.ENCODING_PCM_16BIT, 1);
+
+        // 1. Quiet speaker (amp=1000) should be gently boosted (> 1000) without distortion
+        byte[] quiet = new byte[480];
+        for (int i = 0; i < 240; i++) {
+            short v = (short) Math.round(Math.sin(2.0 * Math.PI * 300.0 * i / 24000.0) * 1000.0);
+            quiet[i * 2] = (byte) (v & 0xFF);
+            quiet[i * 2 + 1] = (byte) ((v >>> 8) & 0xFF);
+        }
+        cb.audioAvailable(quiet, 0, quiet.length);
+        byte[] quietOut = out.toByteArray();
+        assertEquals(quiet.length, quietOut.length);
+        int quietOutPeak = 0;
+        for (int i = 0; i < quietOut.length; i += 2) {
+            short s = (short) ((quietOut[i] & 0xFF) | ((quietOut[i + 1] & 0xFF) << 8));
+            quietOutPeak = Math.max(quietOutPeak, Math.abs((int) s));
+        }
+        assertTrue("Quiet voice should be boosted", quietOutPeak > 1100 && quietOutPeak <= 1700);
+
+        // 2. Loud speaker (amp=32000) must be attenuated/soft-limited below 32761 (no hard clip)
+        out.reset();
+        cb.setActiveSpeakerKey("test_loud_speaker");
+        byte[] loud = new byte[480];
+        for (int i = 0; i < 240; i++) {
+            short v = (short) Math.round(Math.sin(2.0 * Math.PI * 300.0 * i / 24000.0) * 32000.0);
+            loud[i * 2] = (byte) (v & 0xFF);
+            loud[i * 2 + 1] = (byte) ((v >>> 8) & 0xFF);
+        }
+        cb.audioAvailable(loud, 0, loud.length);
+        byte[] loudOut = out.toByteArray();
+        assertEquals(loud.length, loudOut.length);
+        int loudOutPeak = 0;
+        for (int i = 0; i < loudOut.length; i += 2) {
+            short s = (short) ((loudOut[i] & 0xFF) | ((loudOut[i + 1] & 0xFF) << 8));
+            loudOutPeak = Math.max(loudOutPeak, Math.abs((int) s));
+        }
+        assertTrue("Loud voice peak must stay below 32761", loudOutPeak < 32761);
+        cb.done();
+    }
 }

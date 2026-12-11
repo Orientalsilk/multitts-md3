@@ -149,6 +149,13 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private int samplesProcessed = 0;
     private boolean hasPendingByte = false;
     private byte pendingByte = 0;
+    private final byte[] frameCarry = new byte[4];
+    private int frameCarryLen = 0;
+    private boolean autoLoudnessRuntime = false;
+
+    synchronized void setAutoLoudnessForTest(boolean enabled) {
+        this.autoLoudnessRuntime = enabled;
+    }
 
     // 2-band voice EQ states (mono channel: presence + de-esser)
     private float prX1, prX2, prY1, prY2;
@@ -161,8 +168,9 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         this.delegate = delegate;
         SharedPreferences sp = ctx != null ? ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) : null;
         this.postProcessEnabled = sp != null && sp.getBoolean(KEY_POST_PROCESS_V2, false);
-        this.autoLoudness = this.postProcessEnabled && sp.getBoolean(KEY_AUTO_LOUDNESS, false);
-        this.warmEq = this.postProcessEnabled && sp.getBoolean(KEY_WARM_EQ, false);
+        this.autoLoudness = sp != null && sp.getBoolean(KEY_AUTO_LOUDNESS, true);
+        this.autoLoudnessRuntime = this.autoLoudness;
+        this.warmEq = false;
         boolean breath = this.postProcessEnabled && sp.getBoolean(KEY_BREATH_PAUSE, false);
         int pause = 0;
         if (breath && req != null && req.getCharSequenceText() != null) {
@@ -298,6 +306,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private void resetStreamState() {
         hasPendingByte = false;
         pendingByte = 0;
+        frameCarryLen = 0;
         dcPrevX = 0.0f;
         dcPrevY = 0.0f;
         dcPrevXR = 0.0f;
@@ -314,10 +323,100 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     @Override
     public synchronized int audioAvailable(byte[] buffer, int offset, int length) {
-        if (buffer != null && length > 0) {
-            hasAudioSinceReset = true;
+        if (buffer == null || length <= 0 || offset < 0 || offset + length > buffer.length) {
+            return delegate.audioAvailable(buffer, offset, length);
         }
-        return delegate.audioAvailable(buffer, offset, length);
+        hasAudioSinceReset = true;
+        boolean pcm16 = (audioFormat == AudioFormat.ENCODING_PCM_16BIT || audioFormat == AudioFormat.ENCODING_DEFAULT);
+        if (!autoLoudnessRuntime || !pcm16 || (channelCount != 1 && channelCount != 2)) {
+            return delegate.audioAvailable(buffer, offset, length);
+        }
+
+        int frameBytes = channelCount * 2;
+        byte[] work;
+        int workOff;
+        int workLen;
+        if (frameCarryLen > 0) {
+            int total = frameCarryLen + length;
+            work = new byte[total];
+            System.arraycopy(frameCarry, 0, work, 0, frameCarryLen);
+            System.arraycopy(buffer, offset, work, frameCarryLen, length);
+            workOff = 0;
+            workLen = total;
+            frameCarryLen = 0;
+        } else {
+            work = buffer;
+            workOff = offset;
+            workLen = length;
+        }
+
+        int usable = (workLen / frameBytes) * frameBytes;
+        int rem = workLen - usable;
+        if (rem > 0) {
+            System.arraycopy(work, workOff + usable, frameCarry, 0, rem);
+            frameCarryLen = rem;
+        }
+        if (usable <= 0) {
+            return TextToSpeech.SUCCESS;
+        }
+
+        int sampleValues = usable / 2;
+        int frames = usable / frameBytes;
+        double sumSq = 0.0;
+        for (int i = 0; i < sampleValues; i++) {
+            int bi = workOff + (i * 2);
+            short s = (short) ((work[bi] & 0xFF) | ((work[bi + 1] & 0xFF) << 8));
+            sumSq += (double) s * (double) s;
+        }
+        float rms = (float) Math.sqrt(sumSq / Math.max(1, sampleValues));
+
+        String key = normalizeSpeakerKey(activeSpeakerKey);
+        Float cached = SPEAKER_GAINS.get(key);
+        float targetGain = cached != null ? cached : 1.0f;
+        if (rms >= 420.0f) {
+            float rawDesired = TARGET_RMS / rms;
+            if (rawDesired < 0.65f) rawDesired = 0.65f;
+            if (rawDesired > 1.65f) rawDesired = 1.65f;
+            targetGain = (cached == null)
+                    ? (1.0f * 0.6f + rawDesired * 0.4f)
+                    : (cached * 0.82f + rawDesired * 0.18f);
+            if (targetGain < 0.65f) targetGain = 0.65f;
+            if (targetGain > 1.65f) targetGain = 1.65f;
+            SPEAKER_GAINS.put(key, targetGain);
+        }
+
+        float startGain = hasAppliedGain ? lastAppliedGain : targetGain;
+        float endGain = smoothRmsGain(startGain, targetGain, sampleValues, sampleRate, channelCount, hasAppliedGain);
+        lastAppliedGain = endGain;
+        hasAppliedGain = true;
+
+        if (scratchBuf == null || scratchBuf.length < usable) {
+            scratchBuf = new byte[usable];
+        }
+        final float limiterThresh = 28500.0f;
+        final float limiterHeadroom = 4260.0f; // 32760 - 28500
+        for (int f = 0; f < frames; f++) {
+            float t = frames > 1 ? ((float) f / (float) (frames - 1)) : 1.0f;
+            float g = startGain + (endGain - startGain) * t;
+            for (int ch = 0; ch < channelCount; ch++) {
+                int rel = (f * channelCount + ch) * 2;
+                int inIdx = workOff + rel;
+                short s = (short) ((work[inIdx] & 0xFF) | ((work[inIdx + 1] & 0xFF) << 8));
+                float scaled = s * g;
+                float abs = Math.abs(scaled);
+                if (abs > limiterThresh) {
+                    float excess = abs - limiterThresh;
+                    float limited = limiterThresh + limiterHeadroom * (excess / (excess + limiterHeadroom));
+                    scaled = scaled >= 0.0f ? limited : -limited;
+                }
+                int outSample = Math.round(scaled);
+                if (outSample > 32767) outSample = 32767;
+                if (outSample < -32768) outSample = -32768;
+                scratchBuf[rel] = (byte) (outSample & 0xFF);
+                scratchBuf[rel + 1] = (byte) ((outSample >>> 8) & 0xFF);
+            }
+        }
+        return delegate.audioAvailable(scratchBuf, 0, usable);
     }
 
     static byte[] buildFadeOutSilence(int sampleRate, int channelCount, int totalBytes,
@@ -414,12 +513,14 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         // 卡片 1：智能语速、多角色与弱网兜底
         LinearLayout cardRole = CloudThemeHelper.createCard(activity);
         cardRole.addView(CloudThemeHelper.createSectionTitle(activity, "智能语速、多角色与弱网兜底"));
+        final CheckBox cbAutoLoudness = makeStyledCheck(activity, "自动平衡不同音色音量（慢速响度对齐 + 防破音限幅）", sp.getBoolean(KEY_AUTO_LOUDNESS, true));
         final CheckBox cbEmotion = makeStyledCheck(activity, "上下文情绪与语速自适应（紧张加快/悲伤放缓）", sp.getBoolean(KEY_CONTEXT_EMOTION, true));
         final CheckBox cbTracker = makeStyledCheck(activity, "跨句对话记忆（双人/多人交替 + 章节重置）", sp.getBoolean(KEY_DIALOGUE_TRACKER, true));
         final CheckBox cbEmp = makeStyledCheck(activity, "表强调双引号按旁白朗读（不乱切配角）", sp.getBoolean(KEY_FILTER_EMPHASIS_QUOTES, true));
         final CheckBox cbAutoRole = makeStyledCheck(activity, "边读边静默分析新人物（后台自动入表）", sp.getBoolean(KEY_AUTO_ROLE_ANALYZE, false));
         final CheckBox cbFallback = makeStyledCheck(activity, "弱网/熔断自动降级本地兜底音色（不断流）", sp.getBoolean(KEY_AUTO_FALLBACK, true));
         final CheckBox cbPrefetch = makeStyledCheck(activity, "云端分段并发预取 + 本地 PCM 缓存（大幅降低换角色延迟）", sp.getBoolean(KEY_CLOUD_PREFETCH_CACHE, true));
+        cardRole.addView(cbAutoLoudness);
         cardRole.addView(cbEmotion);
         cardRole.addView(cbTracker);
         cardRole.addView(cbEmp);
@@ -453,7 +554,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         btnSave.setOnClickListener(v -> {
             sp.edit()
                     .putBoolean(KEY_POST_PROCESS_V2, false)
-                    .putBoolean(KEY_AUTO_LOUDNESS, false)
+                    .putBoolean(KEY_AUTO_LOUDNESS, cbAutoLoudness.isChecked())
                     .putBoolean(KEY_WARM_EQ, false)
                     .putBoolean(KEY_BREATH_PAUSE, false)
                     .putBoolean(KEY_CONTEXT_EMOTION, cbEmotion.isChecked())
