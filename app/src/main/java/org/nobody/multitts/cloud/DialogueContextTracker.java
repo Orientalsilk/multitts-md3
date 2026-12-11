@@ -249,7 +249,7 @@ public final class DialogueContextTracker {
 
     private static void ensureVoicePairCache() {
         long now = System.currentTimeMillis();
-        if (now - sVoicePairLoadMs < 2000L && !sVoicePairByPureName.isEmpty()) {
+        if (now - sVoicePairLoadMs < 2000L) {
             return;
         }
         Map<String, String> map = new HashMap<>();
