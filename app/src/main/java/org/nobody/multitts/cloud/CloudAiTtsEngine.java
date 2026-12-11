@@ -1474,6 +1474,20 @@ public class CloudAiTtsEngine implements h {
         }
     }
 
+    static final int MAX_BUFFERED_STREAM_AUDIO_BYTES = 32 * 1024 * 1024;
+
+    static void writeBoundedStreamAudio(ByteArrayOutputStream out, byte[] data,
+                                        int offset, int length) throws IOException {
+        if (out == null || data == null || offset < 0 || length < 0
+                || offset > data.length - length) {
+            throw new IOException("Invalid streamed audio buffer");
+        }
+        if (length > MAX_BUFFERED_STREAM_AUDIO_BYTES - out.size()) {
+            throw new IOException("Streamed audio exceeds 32 MiB safety limit");
+        }
+        out.write(data, offset, length);
+    }
+
     private boolean streamWavInputStream(InputStream is, long t0, final DirectSink sink,
                                          final long epoch, boolean fadeOutOnEnd) throws Exception {
             byte[] hdr = new byte[512];
@@ -1489,12 +1503,12 @@ public class CloudAiTtsEngine implements h {
                     && hdr[8] == 'W' && hdr[9] == 'A' && hdr[10] == 'V' && hdr[11] == 'E';
             if (!isWav) {
                 ByteArrayOutputStream rest = new ByteArrayOutputStream();
-                rest.write(hdr, 0, hdrRead);
+                writeBoundedStreamAudio(rest, hdr, 0, hdrRead);
                 byte[] buf = new byte[8192];
                 int n;
                 while ((n = is.read(buf)) >= 0) {
                     if (isCancelled(epoch)) return true;
-                    rest.write(buf, 0, n);
+                    if (n > 0) writeBoundedStreamAudio(rest, buf, 0, n);
                 }
                 byte[] full = rest.toByteArray();
                 STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
@@ -1529,12 +1543,12 @@ public class CloudAiTtsEngine implements h {
             }
             if (dataOffset < 0 || (audioFormat != 1 && audioFormat != 3) || (audioFormat == 1 && bitsPerSample != 16) || (audioFormat == 3 && bitsPerSample != 32)) {
                 ByteArrayOutputStream rest = new ByteArrayOutputStream();
-                rest.write(hdr, 0, hdrRead);
+                writeBoundedStreamAudio(rest, hdr, 0, hdrRead);
                 byte[] buf = new byte[8192];
                 int n;
                 while ((n = is.read(buf)) >= 0) {
                     if (isCancelled(epoch)) return true;
-                    rest.write(buf, 0, n);
+                    if (n > 0) writeBoundedStreamAudio(rest, buf, 0, n);
                 }
                 byte[] full = rest.toByteArray();
                 STAT_TOTAL_MS.addAndGet(System.currentTimeMillis() - t0);
