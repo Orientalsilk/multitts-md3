@@ -2744,7 +2744,7 @@ public class CloudAiTtsEngine implements h {
             conn.setRequestProperty("Authorization", "Bearer " + activeApiKey());
             conn.setRequestProperty("X-DashScope-SSE", "enable");
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            if (!registerConnection(conn, epoch)) return true;
+            if (!registerConnection(conn, epoch)) throw new IOException("Cancelled");
             boolean completedCleanly = false;
             try {
                 try (OutputStream os = conn.getOutputStream()) {
