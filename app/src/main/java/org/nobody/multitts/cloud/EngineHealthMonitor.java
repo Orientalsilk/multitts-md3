@@ -19,6 +19,7 @@ public final class EngineHealthMonitor {
         public long lastFailAtMs = 0L;
         public long circuitOpenUntilMs = 0L;
         public int consecutiveFails = 0;
+        public boolean halfOpenProbeInFlight = false;
         public int successCount = 0;
         public int failCount = 0;
         public String lastError = "";
@@ -51,20 +52,37 @@ public final class EngineHealthMonitor {
         return s;
     }
 
+    /**
+     * Passive status check only. It never claims the half-open probe slot.
+     * Use tryAcquireRequest() immediately before starting real synthesis.
+     */
     public static boolean isCircuitOpen(String key) {
         Status s = STATS.get(normKey(key));
         if (s == null) return false;
         synchronized (s) {
+            return s.circuitOpenUntilMs > System.currentTimeMillis()
+                    || s.halfOpenProbeInFlight;
+        }
+    }
+
+    /**
+     * Acquires permission to start a request. After cooldown, exactly one
+     * caller is allowed through as the half-open probe; concurrent callers
+     * are rejected until that probe succeeds or fails.
+     */
+    public static boolean tryAcquireRequest(String key) {
+        Status s = STATS.get(normKey(key));
+        if (s == null) return true;
+        synchronized (s) {
             long now = System.currentTimeMillis();
-            if (s.circuitOpenUntilMs > now) {
+            if (s.circuitOpenUntilMs > now) return false;
+            if (s.circuitOpenUntilMs > 0L) {
+                if (s.halfOpenProbeInFlight) return false;
+                s.consecutiveFails = Math.max(s.consecutiveFails, FAIL_THRESHOLD - 1);
+                s.halfOpenProbeInFlight = true;
                 return true;
             }
-            if (s.circuitOpenUntilMs > 0L) {
-                // 冷却期结束，进入半开探测
-                s.circuitOpenUntilMs = 0L;
-                s.consecutiveFails = Math.max(0, FAIL_THRESHOLD - 1);
-            }
-            return false;
+            return !s.halfOpenProbeInFlight;
         }
     }
 
@@ -84,6 +102,7 @@ public final class EngineHealthMonitor {
             s.lastSuccessAtMs = System.currentTimeMillis();
             s.consecutiveFails = 0;
             s.circuitOpenUntilMs = 0L;
+            s.halfOpenProbeInFlight = false;
             s.successCount++;
             s.lastError = "";
         }
@@ -92,11 +111,16 @@ public final class EngineHealthMonitor {
     public static void recordFailure(String key, String errorMsg) {
         Status s = getOrCreate(key);
         synchronized (s) {
+            if (isBenignFailure(errorMsg)) {
+                s.halfOpenProbeInFlight = false;
+                return;
+            }
             long now = System.currentTimeMillis();
             s.lastFailAtMs = now;
             s.failCount++;
             s.consecutiveFails++;
             s.lastError = errorMsg != null ? errorMsg : "error";
+            s.halfOpenProbeInFlight = false;
             if (s.consecutiveFails >= FAIL_THRESHOLD) {
                 s.circuitOpenUntilMs = now + COOLDOWN_MS;
             }
