@@ -704,6 +704,14 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testSpeakerKeyChangeDetectionNormalizesKeys() {
+        assertFalse(AudioPostProcessCallback.hasSpeakerKeyChanged("Alice", " Alice "));
+        assertFalse(AudioPostProcessCallback.hasSpeakerKeyChanged(null, "default"));
+        assertTrue(AudioPostProcessCallback.hasSpeakerKeyChanged("Alice", "Bob"));
+        assertTrue(AudioPostProcessCallback.hasSpeakerKeyChanged("default", "Alice"));
+    }
+
+    @Test
     public void testTrailingSilenceChunksPreservePcm16Alignment() {
         int[] limits = { 1024, 2049, 4097, 8191, 8192, 1 };
         for (int limit : limits) {
