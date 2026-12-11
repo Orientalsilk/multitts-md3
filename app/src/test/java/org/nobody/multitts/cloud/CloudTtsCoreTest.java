@@ -139,8 +139,15 @@ public class CloudTtsCoreTest {
         FutureTask<Void> running = new FutureTask<>(new Runnable() {
             @Override public void run() {
                 started.countDown();
-                try { release.await(2, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
-                finally { active.remove(marker); }
+                try {
+                    // Model a host/JS call that does not stop merely because its worker is interrupted.
+                    while (release.getCount() > 0L) {
+                        try { release.await(100, TimeUnit.MILLISECONDS); }
+                        catch (InterruptedException ignored) {}
+                    }
+                } finally {
+                    active.remove(marker);
+                }
             }
         }, null);
         active.add(marker);
