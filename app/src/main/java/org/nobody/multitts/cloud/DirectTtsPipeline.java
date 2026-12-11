@@ -1700,8 +1700,8 @@ public final class DirectTtsPipeline {
     }
 
     static boolean isOfflineFallbackComplete(boolean completed, boolean audioWritten, String error,
-                                             boolean aborted, boolean clientStopped, boolean epochCurrent) {
-        return completed && audioWritten && error == null && !aborted && !clientStopped && epochCurrent;
+                                             boolean clientStopped, boolean epochCurrent) {
+        return completed && audioWritten && error == null && !clientStopped && epochCurrent;
     }
 
     private static String safeMsg(String m) {
@@ -2335,7 +2335,7 @@ public final class DirectTtsPipeline {
             invokeHostRpWithWatchdog(riObj, host, text, fbSpeaker, effSpeed, effPitch, targetRate, isNarration,
                     bridge, myEpoch, clientStopped, bridgeAborted, ok, lastAudioMs, err,
                     effFirstTimeoutMs, effStallTimeoutMs, effTotalTimeoutMs, timeoutLabel);
-            if (isOfflineFallbackComplete(completed.get(), ok.get(), err.get(), bridgeAborted.get(),
+            if (isOfflineFallbackComplete(completed.get(), ok.get(), err.get(),
                     clientStopped.get(), PIPELINE_EPOCH.get() == myEpoch)) {
                 if (!offOverflow.get() && offTee != null && offTee.size() > 0 && cacheKey != null) {
                     byte[] cachedBytes = prepareHostPcmForCache(offTee.toByteArray());
