@@ -90,7 +90,7 @@ public class CloudTtsCoreTest {
         Engine engine = new Engine("config-cache", "Cache test");
         engine.type = "http";
         engine.url = "https://api.example.test/v1";
-        engine.param = "{\"providerType\":\"openai\",\"apiKey\":\"first-key\",\"model\":\"model-a\"}";
+        engine.param = "{\"providerType\":\"cloud_openai\",\"apiKey\":\"first-key\",\"model\":\"model-a\"}";
 
         CloudTtsConfig first = CloudTtsConfig.fromEngine(engine);
         assertEquals("first-key", first.apiKey);
@@ -102,7 +102,7 @@ public class CloudTtsCoreTest {
         assertEquals("model-a", second.model);
         assertNotSame(first, second);
 
-        engine.param = "{\"providerType\":\"openai\",\"apiKey\":\"second-key\",\"model\":\"model-b\"}";
+        engine.param = "{\"providerType\":\"cloud_openai\",\"apiKey\":\"second-key\",\"model\":\"model-b\"}";
         CloudTtsConfig updated = CloudTtsConfig.fromEngine(engine);
         assertEquals("second-key", updated.apiKey);
         assertEquals("model-b", updated.model);
