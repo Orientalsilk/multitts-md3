@@ -1660,6 +1660,14 @@ public class CloudTtsCoreTest {
         assertEquals("f", first.f.getName());
     }
 
+    @Test
+    public void testFallbackCloudRequiresAudioAndSuccessfulTerminalCallback() {
+        assertTrue(DirectTtsPipeline.isFallbackCloudComplete(true, true, null));
+        assertFalse(DirectTtsPipeline.isFallbackCloudComplete(false, true, null));
+        assertFalse(DirectTtsPipeline.isFallbackCloudComplete(true, false, null));
+        assertFalse(DirectTtsPipeline.isFallbackCloudComplete(true, true, "late provider error"));
+    }
+
     public static final class FakeHostEngineResolver {
         public static Engine e(String group) { return null; }
     }
