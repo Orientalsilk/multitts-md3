@@ -1554,7 +1554,7 @@ public class CloudAiTtsEngine implements h {
                     }
                     pcm = pcm16;
                 }
-                if (channels == 2 && pcm.length >= 4) pcm = stereoToMonoPcm16(pcm);
+                if (channels == 2 && pcm.length >= 4) pcm = CloudAudioDecoder.stereoToMonoPcm16(pcm);
                 if (pcm.length > 0) {
                     framer.push(pcm, 0, pcm.length, framerOut);
                 }
