@@ -19,6 +19,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -29,6 +30,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -49,6 +51,7 @@ public final class DirectTtsPipeline {
     private static final Set<CloudAiTtsEngine> ACTIVE_ENGINES = ConcurrentHashMap.newKeySet();
     private static final Set<EdgeFreeTtsClient> ACTIVE_EDGE_CLIENTS = ConcurrentHashMap.newKeySet();
     private static final Set<Object> ACTIVE_HOST_RPS = ConcurrentHashMap.newKeySet();
+    private static final Map<Object, ReentrantLock> HOST_RUNTIME_LOCKS = Collections.synchronizedMap(new WeakHashMap<Object, ReentrantLock>());
     private static final int MAX_ORPHAN_CLEANUP_KEYS = 256;
     private static final Map<String, Boolean> CLEANED_ORPHANS = Collections.synchronizedMap(
             new LinkedHashMap<String, Boolean>(64, 0.75f, true) {
@@ -1895,9 +1898,27 @@ public final class DirectTtsPipeline {
 
     static void runHostInvocationLocked(Object hostInstance, AtomicBoolean cancelled, Runnable invocation) {
         if (hostInstance == null || invocation == null || (cancelled != null && cancelled.get())) return;
-        synchronized (hostInstance) {
+        final ReentrantLock lock;
+        synchronized (HOST_RUNTIME_LOCKS) {
+            ReentrantLock existing = HOST_RUNTIME_LOCKS.get(hostInstance);
+            if (existing == null) {
+                existing = new ReentrantLock();
+                HOST_RUNTIME_LOCKS.put(hostInstance, existing);
+            }
+            lock = existing;
+        }
+        boolean acquired = false;
+        try {
+            // Unlike monitor entry, lockInterruptibly lets FutureTask.cancel(true)
+            // release a worker that is waiting behind a stuck host invocation.
+            lock.lockInterruptibly();
+            acquired = true;
             if (cancelled != null && cancelled.get()) return;
             invocation.run();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } finally {
+            if (acquired) lock.unlock();
         }
     }
 
