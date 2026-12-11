@@ -35,8 +35,10 @@ public final class CloudPcmCache {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             String raw = (speakerId != null ? speakerId : "")
-                    + "|" + Math.round(speed * 10f)
-                    + "|" + Math.round(pitch * 10f)
+                    // Match CloudAiTtsEngine's 0.01 precision. Coarser rounding can
+                    // reuse PCM generated with a visibly different speed or pitch.
+                    + "|" + Math.round(speed * 100f)
+                    + "|" + Math.round(pitch * 100f)
                     + "|" + sampleRate
                     + "|" + (styleHint != null ? styleHint : "")
                     + "|" + (instructionHint != null ? instructionHint : "")
