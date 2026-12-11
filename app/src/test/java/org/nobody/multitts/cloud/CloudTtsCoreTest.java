@@ -419,6 +419,32 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testInsertedSilenceFadesOutPreviousPcmSampleWithoutHardCut() {
+        int sampleRate = 24000;
+        int channels = 2;
+        int totalBytes = sampleRate * 12 / 1000 * channels * 2;
+        byte[] silence = AudioPostProcessCallback.buildFadeOutSilence(
+                sampleRate, channels, totalBytes, 12000, -8000);
+
+        int firstLeft = (short) ((silence[0] & 0xFF) | ((silence[1] & 0xFF) << 8));
+        int firstRight = (short) ((silence[2] & 0xFF) | ((silence[3] & 0xFF) << 8));
+        assertTrue("first left sample should remain close to the previous sample",
+                firstLeft > 11000 && firstLeft < 12000);
+        assertTrue("first right sample should remain close to the previous sample",
+                firstRight < -7300 && firstRight > -8000);
+
+        int lastFadeFrame = (sampleRate * 6 / 1000) - 1;
+        int lastFadeOffset = lastFadeFrame * channels * 2;
+        assertEquals(0, silence[lastFadeOffset]);
+        assertEquals(0, silence[lastFadeOffset + 1]);
+        assertEquals(0, silence[lastFadeOffset + 2]);
+        assertEquals(0, silence[lastFadeOffset + 3]);
+        for (int i = sampleRate * 6 / 1000 * channels * 2; i < silence.length; i++) {
+            assertEquals("remaining pause must be digital silence", 0, silence[i]);
+        }
+    }
+
+    @Test
     public void testRmsGainSmoothingIsIndependentOfCallbackChunkSize() {
         float tenMs = applyGainChunks(1.0f, 0.70f, 240, 20);
         float twentyMs = applyGainChunks(1.0f, 0.70f, 480, 10);
