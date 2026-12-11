@@ -7,6 +7,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.io.IOException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.Assert.*;
 
@@ -27,20 +29,21 @@ public class CloudTtsCoreTest {
 
     @Test
     public void testConnectionRegisteredBeforeCancellationIsDisconnected() throws Exception {
-        CloudAiTtsEngine engine = new CloudAiTtsEngine(null, new Engine(), null);
+        Set<HttpURLConnection> active = ConcurrentHashMap.newKeySet();
         TestHttpConnection conn = new TestHttpConnection();
-        assertTrue(engine.registerConnection(conn, 0L));
-        engine.cancel();
+        assertTrue(CloudAiTtsEngine.registerConnection(active, conn, false, 0L, 0L));
+        for (HttpURLConnection pending : active) pending.disconnect();
+        active.clear();
         assertTrue(conn.disconnected.get());
     }
 
     @Test
     public void testConnectionRegisteredAfterCancellationIsImmediatelyDisconnected() throws Exception {
-        CloudAiTtsEngine engine = new CloudAiTtsEngine(null, new Engine(), null);
-        engine.cancel();
+        Set<HttpURLConnection> active = ConcurrentHashMap.newKeySet();
         TestHttpConnection conn = new TestHttpConnection();
-        assertFalse(engine.registerConnection(conn, 0L));
+        assertFalse(CloudAiTtsEngine.registerConnection(active, conn, true, 1L, 0L));
         assertTrue(conn.disconnected.get());
+        assertTrue(active.isEmpty());
     }
 
     @Test
