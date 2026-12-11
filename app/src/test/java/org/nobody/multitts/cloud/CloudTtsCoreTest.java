@@ -86,6 +86,29 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testCloudTtsConfigCacheReturnsIndependentSnapshotsAndTracksEngineMutation() {
+        Engine engine = new Engine("config-cache", "Cache test");
+        engine.type = "http";
+        engine.url = "https://api.example.test/v1";
+        engine.param = "{\"providerType\":\"openai\",\"apiKey\":\"first-key\",\"model\":\"model-a\"}";
+
+        CloudTtsConfig first = CloudTtsConfig.fromEngine(engine);
+        assertEquals("first-key", first.apiKey);
+        first.apiKey = "mutated-caller-value";
+        first.model = "mutated-caller-model";
+
+        CloudTtsConfig second = CloudTtsConfig.fromEngine(engine);
+        assertEquals("first-key", second.apiKey);
+        assertEquals("model-a", second.model);
+        assertNotSame(first, second);
+
+        engine.param = "{\"providerType\":\"openai\",\"apiKey\":\"second-key\",\"model\":\"model-b\"}";
+        CloudTtsConfig updated = CloudTtsConfig.fromEngine(engine);
+        assertEquals("second-key", updated.apiKey);
+        assertEquals("model-b", updated.model);
+    }
+
+    @Test
     public void testPcmCacheStatsIgnoreTemporaryAndLegacyFiles() throws Exception {
         File dir = new File(System.getProperty("java.io.tmpdir"), "pcm-cache-stats-" + System.nanoTime());
         assertTrue(dir.mkdirs());
