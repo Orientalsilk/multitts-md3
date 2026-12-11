@@ -1572,6 +1572,42 @@ public final class DirectTtsPipeline {
         return m.length() > 48 ? m.substring(0, 48) + "…" : m;
     }
 
+    interface Pcm16ChunkConsumer {
+        void onPcm(byte[] pcm, int offset, int length);
+    }
+
+    static final class Pcm16ChunkAligner {
+        private byte pendingByte;
+        private boolean hasPendingByte;
+
+        synchronized void push(byte[] pcm, int offset, int length, Pcm16ChunkConsumer consumer) {
+            if (pcm == null || length <= 0 || consumer == null) return;
+            byte[] input = pcm;
+            int inputOffset = offset;
+            int inputLength = length;
+            if (hasPendingByte) {
+                input = new byte[length + 1];
+                input[0] = pendingByte;
+                System.arraycopy(pcm, offset, input, 1, length);
+                inputOffset = 0;
+                inputLength = input.length;
+                hasPendingByte = false;
+            }
+            int evenLength = inputLength & ~1;
+            if ((inputLength & 1) != 0) {
+                pendingByte = input[inputOffset + evenLength];
+                hasPendingByte = true;
+            }
+            if (evenLength > 0) consumer.onPcm(input, inputOffset, evenLength);
+        }
+
+        synchronized void finish() {
+            // A final unmatched byte is an incomplete PCM16 sample and is discarded.
+            hasPendingByte = false;
+            pendingByte = 0;
+        }
+    }
+
     static byte[] prepareHostPcmForCache(byte[] pcm) {
         if (pcm == null) return null;
         int evenLength = pcm.length & ~1;
@@ -2059,6 +2095,12 @@ public final class DirectTtsPipeline {
             final AtomicReference<String> err = new AtomicReference<>(null);
             final ByteArrayOutputStream offTee = (cacheKey != null) ? new ByteArrayOutputStream(32768) : null;
             final AtomicBoolean offOverflow = new AtomicBoolean(false);
+            final Pcm16ChunkAligner pcmAligner = new Pcm16ChunkAligner();
+            final Pcm16ChunkConsumer pcmConsumer = new Pcm16ChunkConsumer() {
+                @Override public void onPcm(byte[] pcm, int offset, int length) {
+                    writePcmChunked(mainCallback, pcm, offset, length, myEpoch, bridgeAborted, clientStopped, null, null);
+                }
+            };
             SynthesisCallback bridge = new SynthesisCallback() {
                 @Override public int getMaxBufferSize() { return mainCallback.getMaxBufferSize(); }
                 @Override public int start(int sampleRateInHz, int audioFormat, int channelCount) {
@@ -2092,10 +2134,11 @@ public final class DirectTtsPipeline {
                             }
                         }
                     }
-                    writePcmChunked(mainCallback, buffer, offset, length, myEpoch, bridgeAborted, clientStopped, null, null);
+                    pcmAligner.push(buffer, offset, length, pcmConsumer);
                     return (bridgeAborted.get() || clientStopped.get()) ? TextToSpeech.ERROR : TextToSpeech.SUCCESS;
                 }
                 @Override public int done() {
+                    pcmAligner.finish();
                     if (bridgeAborted.get() || PIPELINE_EPOCH.get() != myEpoch) {
                         return TextToSpeech.SUCCESS;
                     }
