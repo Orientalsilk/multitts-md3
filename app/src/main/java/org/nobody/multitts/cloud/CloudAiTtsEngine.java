@@ -1102,13 +1102,13 @@ public class CloudAiTtsEngine implements h {
         return cfg != null && isLocalLoopbackUrl(cfg.baseUrl);
     }
 
-    static float normalizeHttpSpeed(float speed) {
+    public static float normalizeHttpSpeed(float speed) {
         if (speed <= 0f) return 1.0f;
         float ratio = speed > 5.0f ? (speed / 50.0f) : speed;
         return Math.max(0.25f, Math.min(4.0f, ratio));
     }
 
-    static float normalizePitchRatio(float pitch) {
+    public static float normalizePitchRatio(float pitch) {
         if (pitch <= 0f) return 1.0f;
         float ratio = pitch > 5.0f ? (pitch / 50.0f) : pitch;
         return Math.max(0.25f, Math.min(2.0f, ratio));
