@@ -16,6 +16,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.SynchronousQueue;
 
 import static org.junit.Assert.*;
@@ -103,6 +104,59 @@ public class CloudTtsCoreTest {
         }
     }
 
+
+    @Test
+    public void testCancelledQueuedHostTaskIsRemovedAndUnregistered() throws Exception {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<Runnable>(2));
+        Set<Object> active = ConcurrentHashMap.newKeySet();
+        Object marker = new Object();
+        CountDownLatch release = new CountDownLatch(1);
+        executor.execute(() -> {
+            try { release.await(2, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+        });
+        FutureTask<Void> queued = new FutureTask<>(() -> null);
+        active.add(marker);
+        executor.execute(queued);
+
+        DirectTtsPipeline.cancelHostTask(executor, queued, active, marker);
+
+        assertTrue(queued.isCancelled());
+        assertTrue(executor.getQueue().isEmpty());
+        assertFalse(active.contains(marker));
+        release.countDown();
+        executor.shutdownNow();
+    }
+
+    @Test
+    public void testCancelledRunningHostTaskStaysRegisteredUntilWorkerExits() throws Exception {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<Runnable>(1));
+        Set<Object> active = ConcurrentHashMap.newKeySet();
+        Object marker = new Object();
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        FutureTask<Void> running = new FutureTask<>(new Runnable() {
+            @Override public void run() {
+                started.countDown();
+                try { release.await(2, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+                finally { active.remove(marker); }
+            }
+        }, null);
+        active.add(marker);
+        executor.execute(running);
+        assertTrue(started.await(1, TimeUnit.SECONDS));
+
+        DirectTtsPipeline.cancelHostTask(executor, running, active, marker);
+
+        assertTrue(running.isCancelled());
+        assertTrue("running host call must remain globally abortable until it exits", active.contains(marker));
+        release.countDown();
+        long deadline = System.currentTimeMillis() + 1000L;
+        while (active.contains(marker) && System.currentTimeMillis() < deadline) Thread.sleep(10L);
+        assertFalse(active.contains(marker));
+        executor.shutdownNow();
+    }
 
     @Test
     public void testCancelledPrefetchFutureIsRemovedFromQueue() {
