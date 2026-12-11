@@ -42,11 +42,15 @@ public final class DirectTtsPipeline {
     private static final AtomicLong PIPELINE_EPOCH = new AtomicLong(0L);
     private static final Set<CloudAiTtsEngine> ACTIVE_ENGINES = ConcurrentHashMap.newKeySet();
     private static final Set<EdgeFreeTtsClient> ACTIVE_EDGE_CLIENTS = ConcurrentHashMap.newKeySet();
+    private static final Set<Object> ACTIVE_HOST_RPS = ConcurrentHashMap.newKeySet();
     private static final Set<String> CLEANED_ORPHANS = ConcurrentHashMap.newKeySet();
     private static final int PREFETCH_AHEAD = 1;
     private static final int MAX_CACHEABLE_PCM_BYTES = 8 * 1024 * 1024;
     private static final long HOST_JS_FIRST_AUDIO_TIMEOUT_MS = 13_000L;
     private static final long CUSTOM_REMOTE_JS_FIRST_AUDIO_TIMEOUT_MS = 20_000L;
+    private static final long OFFLINE_HOST_FIRST_AUDIO_TIMEOUT_MS = 15_000L;
+    private static final long OFFLINE_HOST_STALL_TIMEOUT_MS = 10_000L;
+    private static final long OFFLINE_HOST_TOTAL_TIMEOUT_MS = 45_000L;
     private static final ExecutorService HOST_JS_EXEC = Executors.newCachedThreadPool(new ThreadFactory() {
         @Override
         public Thread newThread(Runnable r) {
@@ -79,6 +83,10 @@ public final class DirectTtsPipeline {
             try { ec.cancel(); } catch (Throwable ignored) {}
         }
         ACTIVE_EDGE_CLIENTS.clear();
+        for (Object rp : ACTIVE_HOST_RPS) {
+            abortHostRp(rp);
+        }
+        ACTIVE_HOST_RPS.clear();
     }
 
     private static boolean isOfflineBuiltInEngine(Engine engine, Speaker speaker) {
@@ -398,8 +406,32 @@ public final class DirectTtsPipeline {
         return a + b;
     }
 
-    private static List<SegmentPlan> mergeAdjacentSameVoicePlans(List<SegmentPlan> rawPlans) {
+    private static boolean hasSameRoleProsody(Context ctx, Speaker spk, String roleA, String roleB) {
+        if (TextUtils.equals(roleA, roleB)) return true;
+        if (ctx == null) return false;
+        String spkName = spk != null ? spk.name : "";
+        return Math.abs(RoleProsodyManager.getEffectiveSpeed(ctx, roleA, spkName, 50.0f)
+                - RoleProsodyManager.getEffectiveSpeed(ctx, roleB, spkName, 50.0f)) < 0.05f
+                && Math.abs(RoleProsodyManager.getEffectivePitch(ctx, roleA, spkName, 50.0f)
+                - RoleProsodyManager.getEffectivePitch(ctx, roleB, spkName, 50.0f)) < 0.05f
+                && RoleProsodyManager.getExtraPauseMs(ctx, roleA, spkName)
+                == RoleProsodyManager.getExtraPauseMs(ctx, roleB, spkName);
+    }
+
+    private static int resolveMergeCharLimit(Engine eng, Speaker spk) {
+        if (CloudAiTtsEngine.shouldUseCloudEngine(eng) || EdgeFreeTtsClient.isBuiltInEdgeEngine(eng, spk)) {
+            return 480;
+        }
+        return 180;
+    }
+
+    private static boolean isGenericRoleLabel(String label) {
+        return TextUtils.isEmpty(label) || "对话".equals(label) || "旁白".equals(label);
+    }
+
+    private static List<SegmentPlan> mergeAdjacentSameVoicePlans(HostParams host, List<SegmentPlan> rawPlans) {
         if (rawPlans == null || rawPlans.size() <= 1) return rawPlans;
+        Context ctx = host != null ? host.ctx : null;
         List<SegmentPlan> merged = new ArrayList<>(rawPlans.size());
         for (SegmentPlan cur : rawPlans) {
             if (cur == null) continue;
@@ -408,22 +440,80 @@ public final class DirectTtsPipeline {
                 continue;
             }
             SegmentPlan prev = merged.get(merged.size() - 1);
+            int maxLen = resolveMergeCharLimit(prev.engine, prev.speaker);
             boolean canMerge = prev.speaker != null && cur.speaker != null
                     && prev.isNarration == cur.isNarration
-                    && TextUtils.equals(prev.roleName, cur.roleName)
                     && sameSpeakerIdentity(prev.speaker, cur.speaker)
                     && sameEngineIdentity(prev.engine, cur.engine)
-                    && (prev.text.length() + cur.text.length()) <= 480;
+                    && hasSameRoleProsody(ctx, prev.speaker, prev.roleName, cur.roleName)
+                    && (prev.text.length() + cur.text.length()) <= maxLen;
             if (canMerge) {
                 String combinedText = joinMergedSegmentText(prev.text, cur.text);
+                String keepRole = !isGenericRoleLabel(prev.roleName) ? prev.roleName : cur.roleName;
+                String keepDiag = !isGenericRoleLabel(prev.roleName) ? prev.diagRoleLabel : cur.diagRoleLabel;
                 merged.set(merged.size() - 1, new SegmentPlan(
                         combinedText, prev.speaker, prev.engine,
-                        prev.roleName, prev.diagRoleLabel, prev.modeLabel, prev.isNarration));
+                        keepRole, keepDiag, prev.modeLabel, prev.isNarration));
             } else {
                 merged.add(cur);
             }
         }
         return merged;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void mergeRawHostSegmentsIfSafe(HostParams host, List<?> segments, List<SegmentPlan> rawPlans) {
+        if (segments == null || rawPlans == null || segments.size() != rawPlans.size() || segments.size() <= 1) {
+            return;
+        }
+        try {
+            List<Object> rawList = (List<Object>) segments;
+            List<Object> outSegs = new ArrayList<>(rawList.size());
+            List<SegmentPlan> outPlans = new ArrayList<>(rawPlans.size());
+            for (int i = 0; i < rawList.size(); i++) {
+                Object seg = rawList.get(i);
+                SegmentPlan plan = rawPlans.get(i);
+                if (seg == null || plan == null) return;
+                if (outSegs.isEmpty()) {
+                    outSegs.add(seg);
+                    outPlans.add(plan);
+                    continue;
+                }
+                Object prevSeg = outSegs.get(outSegs.size() - 1);
+                SegmentPlan prevPlan = outPlans.get(outPlans.size() - 1);
+                Class<?> sc = seg.getClass();
+                boolean curFlagA = sc.getField("a").getBoolean(seg);
+                boolean curFlagC = sc.getField("c").getBoolean(seg);
+                String curExplicit = (String) sc.getField("e").get(seg);
+                int poolLen = plan.isNarration
+                        ? (host.narrators != null ? host.narrators.length : 0)
+                        : (host.dialogues != null ? host.dialogues.length : 0);
+                boolean cursorInvariant = !curFlagA || (!curFlagC && !TextUtils.isEmpty(curExplicit)) || poolLen <= 1;
+                boolean canMerge = cursorInvariant
+                        && prevPlan.speaker != null && plan.speaker != null
+                        && prevPlan.isNarration == plan.isNarration
+                        && sameSpeakerIdentity(prevPlan.speaker, plan.speaker)
+                        && sameEngineIdentity(prevPlan.engine, plan.engine)
+                        && hasSameRoleProsody(host != null ? host.ctx : null, prevPlan.speaker, prevPlan.roleName, plan.roleName)
+                        && (prevPlan.text.length() + plan.text.length()) <= 180;
+                if (canMerge) {
+                    String combined = joinMergedSegmentText(prevPlan.text, plan.text);
+                    prevSeg.getClass().getField("d").set(prevSeg, combined);
+                    String keepRole = !isGenericRoleLabel(prevPlan.roleName) ? prevPlan.roleName : plan.roleName;
+                    String keepDiag = !isGenericRoleLabel(prevPlan.roleName) ? prevPlan.diagRoleLabel : plan.diagRoleLabel;
+                    outPlans.set(outPlans.size() - 1, new SegmentPlan(
+                            combined, prevPlan.speaker, prevPlan.engine,
+                            keepRole, keepDiag, prevPlan.modeLabel, prevPlan.isNarration));
+                } else {
+                    outSegs.add(seg);
+                    outPlans.add(plan);
+                }
+            }
+            if (outSegs.size() < rawList.size()) {
+                rawList.clear();
+                rawList.addAll(outSegs);
+            }
+        } catch (Throwable ignored) {}
     }
 
     public static String tryHandle(Object riObj, Speaker speaker, final SynthesisCallback callback) {
@@ -523,7 +613,13 @@ public final class DirectTtsPipeline {
                 }
                 plans.add(new SegmentPlan(segText != null ? segText : "", spk, eng, roleLabel, diagRoleLabel, "多角色分段", !isDialogue));
             }
-            plans = mergeAdjacentSameVoicePlans(plans);
+            List<SegmentPlan> rawPlans = plans;
+            plans = mergeAdjacentSameVoicePlans(host, rawPlans);
+            for (SegmentPlan p : plans) {
+                if (p != null && p.speaker != null && p.speaker.sampleRate > host.sampleRate) {
+                    host.sampleRate = p.speaker.sampleRate;
+                }
+            }
             boolean hasCloudOrEdge = false;
             boolean hasOnlineJs = false;
             for (SegmentPlan p : plans) {
@@ -537,6 +633,7 @@ public final class DirectTtsPipeline {
             }
             boolean takeOverOnlineJs = hasOnlineJs;
             if (!hasCloudOrEdge && !takeOverOnlineJs) {
+                mergeRawHostSegmentsIfSafe(host, segments, rawPlans);
                 for (SegmentPlan p : plans) {
                     TtsDiagnostics.record("多角色分段(原生)", p.text,
                             p.diagRoleLabel + " → " + (p.speaker != null ? p.speaker.name : "-"),
@@ -717,6 +814,183 @@ public final class DirectTtsPipeline {
         return handle;
     }
 
+    private static PrefetchHandle submitOnlineJsPrefetch(final Object riObj, final HostParams host, final SegmentPrep prep,
+                                                         final int targetRate, final long myEpoch,
+                                                         final AtomicBoolean errored, final AtomicBoolean clientStopped) {
+        final PrefetchHandle handle = new PrefetchHandle();
+        final AtomicBoolean localAborted = new AtomicBoolean(false);
+        handle.cancelHook.set(new Runnable() {
+            @Override public void run() {
+                localAborted.set(true);
+            }
+        });
+        handle.future = PREFETCH_POOL.submit(new Callable<PrefetchResult>() {
+            @Override
+            public PrefetchResult call() {
+                PrefetchResult res = new PrefetchResult();
+                if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
+                    res.error = "cancelled";
+                    return res;
+                }
+                if (riObj == null || prep == null || prep.plan == null || prep.plan.speaker == null) {
+                    res.error = "invalid";
+                    return res;
+                }
+                final long timeoutMs = resolveHostJsTimeoutMs(prep.plan.engine, prep.plan.speaker);
+                final long effFirstMs = timeoutMs > 0L ? timeoutMs : HOST_JS_FIRST_AUDIO_TIMEOUT_MS;
+                final ByteArrayOutputStream bos = new ByteArrayOutputStream(32768);
+                final AtomicBoolean overflow = new AtomicBoolean(false);
+                final AtomicBoolean ok = new AtomicBoolean(false);
+                final AtomicLong lastAudioMs = new AtomicLong(0L);
+                final AtomicReference<String> errRef = new AtomicReference<>(null);
+                final SynthesisCallback memCb = new SynthesisCallback() {
+                    @Override public int getMaxBufferSize() { return 8192; }
+                    @Override public int start(int sampleRateInHz, int audioFormat, int channelCount) {
+                        return (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get())
+                                ? TextToSpeech.ERROR : TextToSpeech.SUCCESS;
+                    }
+                    @Override public int audioAvailable(byte[] buffer, int offset, int length) {
+                        if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
+                            return TextToSpeech.ERROR;
+                        }
+                        if (length > 0) {
+                            ok.set(true);
+                            lastAudioMs.set(System.currentTimeMillis());
+                            if (!overflow.get()) {
+                                if (bos.size() + length <= MAX_CACHEABLE_PCM_BYTES) {
+                                    bos.write(buffer, offset, length);
+                                } else {
+                                    overflow.set(true);
+                                    bos.reset();
+                                }
+                            }
+                        }
+                        return TextToSpeech.SUCCESS;
+                    }
+                    @Override public int done() { return TextToSpeech.SUCCESS; }
+                    @Override public void error() { errRef.compareAndSet(null, "JS prefetch error"); }
+                    @Override public void error(int errorCode) { errRef.compareAndSet(null, "JS prefetch error " + errorCode); }
+                    @Override public boolean hasStarted() { return ok.get(); }
+                    @Override public boolean hasFinished() { return false; }
+                };
+                synchronized (riObj) {
+                    if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
+                        res.error = "cancelled";
+                        return res;
+                    }
+                    Class<?> rpCls;
+                    Class<?> riCls = riObj.getClass();
+                    float origSpeed = host.speed;
+                    float origPitchRaw = host.pitch / 50.0f;
+                    boolean restoredProsody = false;
+                    Object rpInstance = null;
+                    try {
+                        rpCls = Class.forName("R6.p");
+                        try {
+                            origSpeed = riCls.getField("d").getFloat(riObj);
+                            origPitchRaw = riCls.getField("c").getFloat(riObj);
+                            riCls.getField("d").setFloat(riObj, prep.effSpeed);
+                            riCls.getField("c").setFloat(riObj, prep.effPitch / 50.0f);
+                            restoredProsody = true;
+                        } catch (Throwable ignored) {}
+                        try { riCls.getField("f").setInt(riObj, targetRate); } catch (Throwable ignored) {}
+                        Object segItem = prep.plan.text;
+                        try {
+                            Class<?> scCls = Class.forName("S6.c");
+                            String spLookupKey = !TextUtils.isEmpty(prep.plan.speaker.id) ? prep.plan.speaker.id : prep.plan.speaker.name;
+                            if (!TextUtils.isEmpty(spLookupKey)) {
+                                segItem = scCls.getConstructor(String.class, String.class)
+                                        .newInstance(prep.plan.text != null ? prep.plan.text : "", spLookupKey);
+                            }
+                        } catch (Throwable ignored) {}
+                        Constructor<?> rpCtor = rpCls.getConstructor(List.class, SynthesisCallback.class, int.class, Speaker.class, riCls);
+                        rpInstance = rpCtor.newInstance(Collections.singletonList(segItem), memCb, 1, prep.plan.speaker, riObj);
+                        final Object rpFinal = rpInstance;
+                        final Method cMethod = riCls.getMethod("c", rpCls, SynthesisCallback.class);
+                        ACTIVE_HOST_RPS.add(rpFinal);
+                        try {
+                            Future<?> fut = HOST_JS_EXEC.submit(new Runnable() {
+                                @Override public void run() {
+                                    try {
+                                        cMethod.invoke(riObj, rpFinal, memCb);
+                                    } catch (Throwable t) {
+                                        errRef.compareAndSet(null, t.getMessage());
+                                    }
+                                }
+                            });
+                            long waitStart = System.currentTimeMillis();
+                            while (!fut.isDone()) {
+                                if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
+                                    localAborted.set(true);
+                                    abortHostRp(rpFinal);
+                                    fut.cancel(true);
+                                    break;
+                                }
+                                long waited = System.currentTimeMillis() - waitStart;
+                                if (!ok.get() && waited >= effFirstMs) {
+                                    localAborted.set(true);
+                                    errRef.compareAndSet(null, "在线JS预取超时");
+                                    abortHostRp(rpFinal);
+                                    fut.cancel(true);
+                                    break;
+                                }
+                                long lastChunk = lastAudioMs.get();
+                                if (ok.get() && lastChunk > 0L && (System.currentTimeMillis() - lastChunk) >= 8_000L) {
+                                    localAborted.set(true);
+                                    errRef.compareAndSet(null, "在线JS预取停顿超时");
+                                    abortHostRp(rpFinal);
+                                    fut.cancel(true);
+                                    break;
+                                }
+                                if (ok.get() && waited >= effFirstMs + 20_000L) {
+                                    localAborted.set(true);
+                                    errRef.compareAndSet(null, "在线JS预取总耗时超时");
+                                    abortHostRp(rpFinal);
+                                    fut.cancel(true);
+                                    break;
+                                }
+                                try { Thread.sleep(100L); } catch (InterruptedException ie) {
+                                    localAborted.set(true);
+                                    abortHostRp(rpFinal);
+                                    fut.cancel(true);
+                                    break;
+                                }
+                            }
+                        } finally {
+                            ACTIVE_HOST_RPS.remove(rpFinal);
+                        }
+                        if (overflow.get()) {
+                            res.pcm = null;
+                            res.error = null;
+                        } else if (ok.get() && !localAborted.get() && bos.size() > 0) {
+                            byte[] pcm = bos.toByteArray();
+                            int evenLen = pcm.length & ~1;
+                            if (evenLen > 0) {
+                                if (evenLen != pcm.length) pcm = java.util.Arrays.copyOf(pcm, evenLen);
+                                Pcm16Framer.applyEdgeFadePcm16Mono(pcm, targetRate, true, true);
+                                res.pcm = pcm;
+                            }
+                        } else if (res.error == null) {
+                            res.error = errRef.get();
+                        }
+                    } catch (Throwable t) {
+                        res.error = t.getMessage();
+                    } finally {
+                        localAborted.set(true);
+                        if (restoredProsody) {
+                            try {
+                                riCls.getField("d").setFloat(riObj, origSpeed);
+                                riCls.getField("c").setFloat(riObj, origPitchRaw);
+                            } catch (Throwable ignored) {}
+                        }
+                    }
+                }
+                return res;
+            }
+        });
+        return handle;
+    }
+
     private static String executePlans(Object riObj, HostParams host, List<SegmentPlan> plans, final SynthesisCallback callback) {
         final long myEpoch = PIPELINE_EPOCH.get();
         final int targetRate = host.sampleRate;
@@ -747,6 +1021,8 @@ public final class DirectTtsPipeline {
                 }
 
                 if (enablePrefetchCache) {
+                    SegmentPrep curPrepCheck = preps.get(idx);
+                    boolean curUsesRiObj = !curPrepCheck.useCloud && !curPrepCheck.useEdgeV2;
                     int limit = Math.min(total - 1, idx + PREFETCH_AHEAD);
                     for (int j = idx + 1; j <= limit; j++) {
                         if (prefetches[j] != null) continue;
@@ -754,6 +1030,13 @@ public final class DirectTtsPipeline {
                         if ((fp.useCloud || fp.useEdgeV2) && fp.allowPrefetch) {
                             if (fp.cacheKey == null || CloudPcmCache.get(host.ctx, fp.cacheKey) == null) {
                                 prefetches[j] = submitPrefetch(host.ctx, fp, targetRate, myEpoch, errored, clientStopped);
+                            }
+                        } else if (!curUsesRiObj && fp.useOnlineJs && fp.allowPrefetch
+                                && fp.plan.text != null && fp.plan.text.length() <= 180) {
+                            String jsHkPre = jsHealthKey(fp.plan.engine, fp.plan.speaker);
+                            if (!EngineHealthMonitor.isCircuitOpen(jsHkPre)
+                                    && (fp.cacheKey == null || CloudPcmCache.get(host.ctx, fp.cacheKey) == null)) {
+                                prefetches[j] = submitOnlineJsPrefetch(riObj, host, fp, targetRate, myEpoch, errored, clientStopped);
                             }
                         }
                     }
@@ -794,11 +1077,26 @@ public final class DirectTtsPipeline {
                             apc.resetForNextSegment();
                         }
                         byte[] offCached = (enablePrefetchCache && prep.cacheKey != null) ? CloudPcmCache.get(host.ctx, prep.cacheKey) : null;
+                        boolean offFromPrefetch = false;
                         if (enablePrefetchCache && prep.cacheKey != null && (offCached == null || offCached.length == 0)) {
                             TtsDiagnostics.incCacheMiss();
                         }
+                        if ((offCached == null || offCached.length == 0) && prefetches[idx] != null) {
+                            try {
+                                PrefetchResult pr = prefetches[idx].future.get(20_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+                                if (pr != null && pr.pcm != null && pr.pcm.length > 0) {
+                                    offCached = pr.pcm;
+                                    offFromPrefetch = true;
+                                    if (prep.cacheKey != null) {
+                                        CloudPcmCache.put(host.ctx, prep.cacheKey, offCached);
+                                    }
+                                }
+                            } catch (java.util.concurrent.TimeoutException te) {
+                                prefetches[idx].cancelAll();
+                            } catch (Throwable ignored) {}
+                        }
                         if (offCached != null && offCached.length > 0) {
-                            TtsDiagnostics.incCacheHit();
+                            if (!offFromPrefetch) TtsDiagnostics.incCacheHit();
                             if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) break;
                             if (started.compareAndSet(false, true)) {
                                 int ret = callback.start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1);
@@ -817,7 +1115,8 @@ public final class DirectTtsPipeline {
                             }
                             long playMs = System.currentTimeMillis() - segStartMs;
                             TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel, offEng, 0L, true,
-                                    "命中本地缓存(在线JS) · 播 " + String.format(java.util.Locale.US, "%.1fs", playMs / 1000.0));
+                                    (offFromPrefetch ? "并发预取命中(在线JS) · 播 " : "命中本地缓存(在线JS) · 播 ")
+                                            + String.format(java.util.Locale.US, "%.1fs", playMs / 1000.0));
                             continue;
                         }
                         String jsHk = prep.useOnlineJs ? jsHealthKey(plan.engine, plan.speaker) : null;
@@ -851,8 +1150,11 @@ public final class DirectTtsPipeline {
                             boolean fbOk = false;
                             for (Speaker fbSpeaker : fbList) {
                                 if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) break;
+                                Engine fbCandEng = resolveEngine(fbSpeaker);
+                                long fbTimeoutMs = isOnlineJsEngine(fbCandEng, fbSpeaker) ? resolveHostJsTimeoutMs(fbCandEng, fbSpeaker) : 0L;
                                 String fbErr = runFallbackSegment(riObj, host, plan.text, fbSpeaker, effSpeed, effPitch,
-                                        targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration);
+                                        targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration,
+                                        null, fbTimeoutMs);
                                 if (fbErr == null && !clientStopped.get()) {
                                     TtsDiagnostics.incFallbackOffline();
                                     TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel,
@@ -1083,8 +1385,11 @@ public final class DirectTtsPipeline {
                     StringBuilder fbErrAll = new StringBuilder();
                     for (Speaker fbSpeaker : fbList) {
                         if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) break;
+                        Engine fbCandEng = resolveEngine(fbSpeaker);
+                        long fbTimeoutMs = isOnlineJsEngine(fbCandEng, fbSpeaker) ? resolveHostJsTimeoutMs(fbCandEng, fbSpeaker) : 0L;
                         String fbErr = runFallbackSegment(riObj, host, plan.text, fbSpeaker, effSpeed, effPitch,
-                                targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration);
+                                targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration,
+                                null, fbTimeoutMs);
                         if (fbErr == null && !clientStopped.get()) {
                             recovered = true;
                             TtsDiagnostics.incFallbackOffline();
@@ -1128,8 +1433,17 @@ public final class DirectTtsPipeline {
         if (errored.get()) {
             return errorMsg.get() != null ? errorMsg.get() : "Cloud TTS Error";
         }
-        if (started.get() && !clientStopped.get() && !callback.hasFinished()) {
-            try { callback.done(); } catch (Throwable ignored) {}
+        if (!clientStopped.get() && PIPELINE_EPOCH.get() == myEpoch) {
+            if (!started.get()) {
+                try {
+                    if (callback.start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1) == TextToSpeech.SUCCESS) {
+                        started.set(true);
+                    }
+                } catch (Throwable ignored) {}
+            }
+            if (started.get() && !callback.hasFinished()) {
+                try { callback.done(); } catch (Throwable ignored) {}
+            }
         }
         return null;
     }
@@ -1386,6 +1700,7 @@ public final class DirectTtsPipeline {
         // 注：R6/p 内部已按 riObj.f 重采样输出，桥接回调直接透传 PCM 避免二次重采样变调
         try {
             final AtomicBoolean ok = new AtomicBoolean(false);
+            final AtomicBoolean bridgeAborted = new AtomicBoolean(false);
             final java.util.concurrent.atomic.AtomicLong lastAudioMs = new java.util.concurrent.atomic.AtomicLong(0L);
             final AtomicReference<String> err = new AtomicReference<>(null);
             final ByteArrayOutputStream offTee = (cacheKey != null) ? new ByteArrayOutputStream(32768) : null;
@@ -1393,6 +1708,9 @@ public final class DirectTtsPipeline {
             SynthesisCallback bridge = new SynthesisCallback() {
                 @Override public int getMaxBufferSize() { return mainCallback.getMaxBufferSize(); }
                 @Override public int start(int sampleRateInHz, int audioFormat, int channelCount) {
+                    if (bridgeAborted.get() || clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch) {
+                        return TextToSpeech.ERROR;
+                    }
                     if (started.compareAndSet(false, true)) {
                         int r = mainCallback.start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1);
                         if (r != TextToSpeech.SUCCESS) clientStopped.set(true);
@@ -1401,8 +1719,14 @@ public final class DirectTtsPipeline {
                     return TextToSpeech.SUCCESS;
                 }
                 @Override public int audioAvailable(byte[] buffer, int offset, int length) {
-                    if (clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch) return TextToSpeech.ERROR;
-                    if (!started.get()) start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1);
+                    if (bridgeAborted.get() || clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch) {
+                        return TextToSpeech.ERROR;
+                    }
+                    if (!started.get()) {
+                        if (start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
+                            return TextToSpeech.ERROR;
+                        }
+                    }
                     if (length > 0) {
                         ok.set(true);
                         lastAudioMs.set(System.currentTimeMillis());
@@ -1414,10 +1738,13 @@ public final class DirectTtsPipeline {
                             }
                         }
                     }
-                    writePcmChunked(mainCallback, buffer, offset, length, myEpoch, new AtomicBoolean(false), clientStopped, null, null);
-                    return clientStopped.get() ? TextToSpeech.ERROR : TextToSpeech.SUCCESS;
+                    writePcmChunked(mainCallback, buffer, offset, length, myEpoch, bridgeAborted, clientStopped, null, null);
+                    return (bridgeAborted.get() || clientStopped.get()) ? TextToSpeech.ERROR : TextToSpeech.SUCCESS;
                 }
                 @Override public int done() {
+                    if (bridgeAborted.get() || PIPELINE_EPOCH.get() != myEpoch) {
+                        return TextToSpeech.SUCCESS;
+                    }
                     if (ok.get() && !offOverflow.get() && offTee != null && offTee.size() > 0 && cacheKey != null) {
                         byte[] cachedBytes = offTee.toByteArray();
                         int evenLen = cachedBytes.length & ~1;
@@ -1430,15 +1757,19 @@ public final class DirectTtsPipeline {
                         }
                     }
                     if (ok.get() && extraPauseMs > 0) {
-                        writeSilencePause(mainCallback, targetRate, extraPauseMs, myEpoch, new AtomicBoolean(false), clientStopped);
+                        writeSilencePause(mainCallback, targetRate, extraPauseMs, myEpoch, bridgeAborted, clientStopped);
                     }
-                    if (isLast && ok.get() && started.get() && !clientStopped.get()) {
+                    if (isLast && ok.get() && started.get() && !bridgeAborted.get() && !clientStopped.get()) {
                         return mainCallback.done();
                     }
                     return TextToSpeech.SUCCESS;
                 }
-                @Override public void error() { err.set("Offline fallback error"); }
-                @Override public void error(int errorCode) { err.set("Offline fallback error " + errorCode); }
+                @Override public void error() {
+                    if (!bridgeAborted.get()) err.set("Offline fallback error");
+                }
+                @Override public void error(int errorCode) {
+                    if (!bridgeAborted.get()) err.set("Offline fallback error " + errorCode);
+                }
                 @Override public boolean hasStarted() { return started.get(); }
                 @Override public boolean hasFinished() { return mainCallback.hasFinished(); }
             };
@@ -1472,7 +1803,12 @@ public final class DirectTtsPipeline {
                 Constructor<?> rpCtor = rpCls.getConstructor(List.class, SynthesisCallback.class, int.class, Speaker.class, riCls);
                 final Object rpInstance = rpCtor.newInstance(Collections.singletonList(segItem), bridge, 1, fbSpeaker, riObj);
                 final Method cMethod = riCls.getMethod("c", rpCls, SynthesisCallback.class);
-                if (firstAudioTimeoutMs > 0L) {
+                final long effFirstTimeoutMs = firstAudioTimeoutMs > 0L ? firstAudioTimeoutMs : OFFLINE_HOST_FIRST_AUDIO_TIMEOUT_MS;
+                final long effStallTimeoutMs = firstAudioTimeoutMs > 0L ? 8_000L : OFFLINE_HOST_STALL_TIMEOUT_MS;
+                final long effTotalTimeoutMs = firstAudioTimeoutMs > 0L ? (firstAudioTimeoutMs + 20_000L) : OFFLINE_HOST_TOTAL_TIMEOUT_MS;
+                final String timeoutLabel = firstAudioTimeoutMs > 0L ? "在线JS" : "离线/本地宿主";
+                ACTIVE_HOST_RPS.add(rpInstance);
+                try {
                     Future<?> fut = HOST_JS_EXEC.submit(new Runnable() {
                         @Override public void run() {
                             try {
@@ -1486,34 +1822,39 @@ public final class DirectTtsPipeline {
                     boolean timedOut = false;
                     while (!fut.isDone()) {
                         if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) {
+                            bridgeAborted.set(true);
                             abortHostRp(rpInstance);
                             fut.cancel(true);
                             break;
                         }
                         long waited = System.currentTimeMillis() - waitStart;
-                        if (!ok.get() && waited >= firstAudioTimeoutMs) {
+                        if (!ok.get() && waited >= effFirstTimeoutMs) {
                             timedOut = true;
-                            err.compareAndSet(null, "在线JS超时(>" + (firstAudioTimeoutMs / 1000L) + "s)，已中止重试");
+                            bridgeAborted.set(true);
+                            err.compareAndSet(null, timeoutLabel + "超时(>" + (effFirstTimeoutMs / 1000L) + "s)，已中止重试");
                             abortHostRp(rpInstance);
                             fut.cancel(true);
                             break;
                         }
                         long lastChunk = lastAudioMs.get();
-                        if (ok.get() && lastChunk > 0L && (System.currentTimeMillis() - lastChunk) >= 8_000L) {
+                        if (ok.get() && lastChunk > 0L && (System.currentTimeMillis() - lastChunk) >= effStallTimeoutMs) {
                             timedOut = true;
-                            err.compareAndSet(null, "在线JS流式停顿(>8s)，已中止降级");
+                            bridgeAborted.set(true);
+                            err.compareAndSet(null, timeoutLabel + "流式停顿(>" + (effStallTimeoutMs / 1000L) + "s)，已中止降级");
                             abortHostRp(rpInstance);
                             fut.cancel(true);
                             break;
                         }
-                        if (ok.get() && waited >= firstAudioTimeoutMs + 20_000L) {
+                        if (ok.get() && waited >= effTotalTimeoutMs) {
                             timedOut = true;
-                            err.compareAndSet(null, "在线JS总耗时超时，已中止降级");
+                            bridgeAborted.set(true);
+                            err.compareAndSet(null, timeoutLabel + "总耗时超时，已中止降级");
                             abortHostRp(rpInstance);
                             fut.cancel(true);
                             break;
                         }
                         try { Thread.sleep(100L); } catch (InterruptedException ie) {
+                            bridgeAborted.set(true);
                             abortHostRp(rpInstance);
                             fut.cancel(true);
                             break;
@@ -1522,8 +1863,8 @@ public final class DirectTtsPipeline {
                     if (!timedOut && fut.isDone() && !fut.isCancelled()) {
                         try { fut.get(); } catch (Throwable ignored) {}
                     }
-                } else {
-                    cMethod.invoke(riObj, rpInstance, bridge);
+                } finally {
+                    ACTIVE_HOST_RPS.remove(rpInstance);
                 }
                 if (!ok.get()) {
                     try {
@@ -1537,6 +1878,7 @@ public final class DirectTtsPipeline {
                     } catch (Throwable ignored) {}
                 }
             } finally {
+                bridgeAborted.set(true);
                 if (restoredProsody) {
                     try {
                         riCls.getField("d").setFloat(riObj, origSpeed);

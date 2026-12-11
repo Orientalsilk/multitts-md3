@@ -595,7 +595,7 @@ public class CloudAiTtsEngine implements h {
                             }
                             return;
                         }
-                        byte[] audioBytes = futures.get(i).get();
+                        byte[] audioBytes = futures.get(i).get(45_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
                         if (nextSubmit < chunks.size() && !isCancelled(myEpoch)) {
                             final String chunk = chunks.get(nextSubmit++);
                             futures.add(SynthesisLimiter.submitPreSynthesis(engineKey, effConcurrency, () -> {
@@ -630,6 +630,13 @@ public class CloudAiTtsEngine implements h {
                             if (started) sink.onDone();
                             else sink.onError("Cloud TTS returned empty audio");
                         }
+                    }
+                } catch (java.util.concurrent.TimeoutException te) {
+                    for (java.util.concurrent.Future<byte[]> fut : futures) {
+                        if (fut != null) fut.cancel(true);
+                    }
+                    if (!isCancelled(myEpoch)) {
+                        sink.onError("云端分段合成超时 (45s)");
                     }
                 } catch (Exception e) {
                     for (java.util.concurrent.Future<byte[]> fut : futures) {
