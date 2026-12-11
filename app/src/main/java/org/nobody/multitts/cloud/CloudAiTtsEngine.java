@@ -527,14 +527,14 @@ public class CloudAiTtsEngine implements h {
                         rawSink.onPcmAvailable(tail, 0, tail.length);
                     }
                 }
-                EngineHealthMonitor.recordSuccess(healthKey, System.currentTimeMillis() - healthStartMs, this);
+                EngineHealthMonitor.recordSuccess(healthKey, System.currentTimeMillis() - healthStartMs, CloudAiTtsEngine.this);
                 rawSink.onDone();
             }
             @Override public void onError(String message) {
                 if (!cancelled && runEpoch.get() == myEpoch && !EngineHealthMonitor.isBenignFailure(message)) {
-                    EngineHealthMonitor.recordFailure(healthKey, message, this);
+                    EngineHealthMonitor.recordFailure(healthKey, message, CloudAiTtsEngine.this);
                 } else {
-                    EngineHealthMonitor.releaseProbe(healthKey, this);
+                    EngineHealthMonitor.releaseProbe(healthKey, CloudAiTtsEngine.this);
                     TtsDiagnostics.incCancelIgnoredFail();
                 }
                 rawSink.onError(message);
