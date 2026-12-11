@@ -831,17 +831,37 @@ public final class DirectTtsPipeline {
         String error;
     }
 
-    private static final class PrefetchHandle {
-        Future<PrefetchResult> future;
-        final AtomicReference<Runnable> cancelHook = new AtomicReference<>();
+    static final class PrefetchHandle {
+        volatile Future<PrefetchResult> future;
+        private final AtomicReference<Runnable> cancelHook = new AtomicReference<>();
+        private final AtomicBoolean cancelled = new AtomicBoolean(false);
+
+        void setCancelHook(Runnable hook) {
+            if (hook == null) return;
+            cancelHook.set(hook);
+            // Close the race where cancellation happens before the worker
+            // creates its engine/client and registers the cancellation hook.
+            if (cancelled.get() && cancelHook.compareAndSet(hook, null)) {
+                runCancelHook(hook);
+            }
+        }
+
+        boolean isCancelled() {
+            return cancelled.get();
+        }
+
         void cancelAll() {
-            Runnable r = cancelHook.get();
-            if (r != null) {
-                try { r.run(); } catch (Throwable ignored) {}
+            cancelled.set(true);
+            Runnable hook = cancelHook.getAndSet(null);
+            if (hook != null) runCancelHook(hook);
+            Future<PrefetchResult> task = future;
+            if (task != null) {
+                try { task.cancel(true); } catch (Throwable ignored) {}
             }
-            if (future != null) {
-                try { future.cancel(true); } catch (Throwable ignored) {}
-            }
+        }
+
+        private static void runCancelHook(Runnable hook) {
+            try { hook.run(); } catch (Throwable ignored) {}
         }
     }
 
@@ -864,12 +884,18 @@ public final class DirectTtsPipeline {
                     ACTIVE_ENGINES.add(ttsEngine);
                 }
                 if (edgeClient != null) ACTIVE_EDGE_CLIENTS.add(edgeClient);
-                handle.cancelHook.set(new Runnable() {
+                handle.setCancelHook(new Runnable() {
                     @Override public void run() {
                         if (ttsEngine != null) ttsEngine.cancel();
                         if (edgeClient != null) edgeClient.cancel();
                     }
                 });
+                if (handle.isCancelled()) {
+                    res.error = "cancelled";
+                    if (ttsEngine != null) ACTIVE_ENGINES.remove(ttsEngine);
+                    if (edgeClient != null) ACTIVE_EDGE_CLIENTS.remove(edgeClient);
+                    return res;
+                }
 
                 final ByteArrayOutputStream bos = new ByteArrayOutputStream(32768);
                 final AtomicBoolean cacheOverflow = new AtomicBoolean(false);
