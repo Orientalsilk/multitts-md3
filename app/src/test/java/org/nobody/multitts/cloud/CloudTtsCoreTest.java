@@ -1669,6 +1669,15 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testGeminiMp3CodecIsRejectedWithoutTreatingItAsPcm() {
+        assertTrue(CloudAiTtsEngine.isUnsupportedGeminiCodec("audio/mpeg"));
+        assertTrue(CloudAiTtsEngine.isUnsupportedGeminiCodec("audio/mp3"));
+        assertFalse(CloudAiTtsEngine.isUnsupportedGeminiCodec("audio/pcm;rate=24000"));
+        assertFalse(CloudAiTtsEngine.isUnsupportedGeminiCodec("audio/L16"));
+        assertFalse(CloudAiTtsEngine.isUnsupportedGeminiCodec(null));
+    }
+
+    @Test
     public void testGeminiUnsupportedCodecFallbackStopsAfterPartialPcm() {
         assertTrue(CloudAiTtsEngine.canFallbackAfterUnsupportedGeminiCodec(false));
         assertFalse(CloudAiTtsEngine.canFallbackAfterUnsupportedGeminiCodec(true));
