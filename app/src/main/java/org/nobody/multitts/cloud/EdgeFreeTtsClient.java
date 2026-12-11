@@ -182,10 +182,12 @@ public final class EdgeFreeTtsClient {
                 if (!EngineHealthMonitor.isBenignFailure(t.getMessage())) {
                     EngineHealthMonitor.recordFailure("EdgeTTS", t.getMessage());
                 } else {
+                    EngineHealthMonitor.releaseProbe("EdgeTTS");
                     TtsDiagnostics.incCancelIgnoredFail();
                 }
                 sink.onError("EdgeTTS v2 失败: " + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName()));
             } else {
+                EngineHealthMonitor.releaseProbe("EdgeTTS");
                 TtsDiagnostics.incCancelIgnoredFail();
             }
         }
