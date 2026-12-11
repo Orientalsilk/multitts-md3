@@ -28,6 +28,36 @@ public class CloudTtsCoreTest {
 
 
     @Test
+    public void testCancelledPreSynthesisTaskIsRemovedFromQueue() throws Exception {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<Runnable>(4));
+        CountDownLatch workerStarted = new CountDownLatch(1);
+        CountDownLatch releaseWorker = new CountDownLatch(1);
+        try {
+            executor.execute(() -> {
+                workerStarted.countDown();
+                try {
+                    releaseWorker.await();
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(workerStarted.await(5, TimeUnit.SECONDS));
+            FutureTask<Void> queued = new FutureTask<>(() -> null);
+            executor.execute(queued);
+            assertEquals(1, executor.getQueue().size());
+
+            assertTrue(SynthesisLimiter.cancelAndRemove(queued, executor));
+            assertTrue(queued.isCancelled());
+            assertEquals(0, executor.getQueue().size());
+        } finally {
+            releaseWorker.countDown();
+            executor.shutdownNow();
+            executor.awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
     public void testHalfOpenCircuitAllowsOnlyOneConcurrentProbe() throws Exception {
         EngineHealthMonitor.resetAll();
         EngineHealthMonitor.recordFailure("HalfOpen", "timeout");
