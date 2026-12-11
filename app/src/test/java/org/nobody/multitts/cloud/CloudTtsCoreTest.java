@@ -537,6 +537,75 @@ public class CloudTtsCoreTest {
                 CloudAiTtsEngine.resolveMimoEffectiveModel("mimo-v2.5-tts", "design:温柔青年音", ""));
     }
 
+
+    @Test
+    public void testPermitPoolShrinkingWaitsForActiveTasks() throws Exception {
+        final SynthesisLimiter.PermitPool pool = new SynthesisLimiter.PermitPool(2);
+        pool.acquire();
+        pool.acquire();
+        pool.setLimit(1);
+
+        java.util.concurrent.ExecutorService executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            java.util.concurrent.Future<?> waiting = executor.submit(() -> {
+                try {
+                    pool.acquire();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new RuntimeException(e);
+                }
+            });
+            try {
+                waiting.get(100, java.util.concurrent.TimeUnit.MILLISECONDS);
+                fail("A third task must wait while two permits are active and the limit is one");
+            } catch (java.util.concurrent.TimeoutException expected) {
+                // Expected: shrinking does not revoke permits already held.
+            }
+            pool.release();
+            try {
+                waiting.get(100, java.util.concurrent.TimeUnit.MILLISECONDS);
+                fail("A new task must still wait until active work falls below the new limit");
+            } catch (java.util.concurrent.TimeoutException expected) {
+                // One active task remains, exactly at the new limit.
+            }
+            pool.release();
+            waiting.get(2, java.util.concurrent.TimeUnit.SECONDS);
+            pool.release();
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    public void testPermitPoolIncreasingLimitWakesWaitingTask() throws Exception {
+        final SynthesisLimiter.PermitPool pool = new SynthesisLimiter.PermitPool(1);
+        pool.acquire();
+
+        java.util.concurrent.ExecutorService executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            java.util.concurrent.Future<?> waiting = executor.submit(() -> {
+                try {
+                    pool.acquire();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new RuntimeException(e);
+                }
+            });
+            try {
+                waiting.get(100, java.util.concurrent.TimeUnit.MILLISECONDS);
+                fail("Second task must wait at a limit of one");
+            } catch (java.util.concurrent.TimeoutException expected) {
+                // Expected.
+            }
+            pool.setLimit(2);
+            waiting.get(2, java.util.concurrent.TimeUnit.SECONDS);
+            pool.release();
+            pool.release();
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
     public static final class FakeSeg {
         public boolean a;
         public boolean b;
