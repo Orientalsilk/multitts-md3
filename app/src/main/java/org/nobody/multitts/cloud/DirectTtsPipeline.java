@@ -1158,10 +1158,15 @@ public final class DirectTtsPipeline {
                             prep.effSpeed, prep.effPitch, targetRate, prep.plan.isNarration,
                             memCb, myEpoch, clientStopped, localAborted, ok, lastAudioMs, errRef,
                             effFirstMs, 8_000L, effFirstMs + 20_000L, "在线JS预取");
-                    if (overflow.get()) {
+                    if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch
+                            || errored.get() || clientStopped.get()) {
+                        bos.reset();
+                        res.pcm = null;
+                        res.error = "cancelled";
+                    } else if (overflow.get()) {
                         res.pcm = null;
                         res.error = null;
-                    } else if (ok.get() && !localAborted.get() && bos.size() > 0) {
+                    } else if (ok.get() && bos.size() > 0) {
                         byte[] pcm = bos.toByteArray();
                         byte[] cachePcm = prepareHostPcmForCache(pcm);
                         if (cachePcm != null && cachePcm.length > 0) {
