@@ -7,6 +7,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.io.IOException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.net.Socket;
@@ -104,6 +105,31 @@ public class CloudTtsCoreTest {
         }
     }
 
+
+    @Test
+    public void testHostInvocationsOnSameRuntimeObjectAreSerialized() throws Exception {
+        final Object runtime = new Object();
+        final AtomicInteger active = new AtomicInteger(0);
+        final AtomicInteger maxActive = new AtomicInteger(0);
+        final CountDownLatch start = new CountDownLatch(2);
+        Runnable invocation = () -> DirectTtsPipeline.runHostInvocationLocked(runtime, () -> {
+            int now = active.incrementAndGet();
+            maxActive.updateAndGet(previous -> Math.max(previous, now));
+            start.countDown();
+            try { Thread.sleep(80L); } catch (InterruptedException ignored) {}
+            active.decrementAndGet();
+        });
+        Thread first = new Thread(invocation);
+        Thread second = new Thread(invocation);
+        first.start();
+        second.start();
+        first.join(2000L);
+        second.join(2000L);
+        assertFalse(first.isAlive());
+        assertFalse(second.isAlive());
+        assertEquals(1, maxActive.get());
+        assertEquals(0, active.get());
+    }
 
     @Test
     public void testCancelledQueuedHostTaskIsRemovedAndUnregistered() throws Exception {
