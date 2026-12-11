@@ -167,7 +167,7 @@ public class CloudAiTtsEngine implements h {
         return cancelled || (epoch >= 0 && runEpoch.get() != epoch);
     }
 
-    private boolean registerConnection(HttpURLConnection conn, long epoch) {
+    boolean registerConnection(HttpURLConnection conn, long epoch) {
         if (conn == null) return false;
         activeConns.add(conn);
         if (!isCancelled(epoch)) return true;
