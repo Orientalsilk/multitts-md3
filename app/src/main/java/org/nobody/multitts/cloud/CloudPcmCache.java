@@ -29,6 +29,59 @@ public final class CloudPcmCache {
 
     private CloudPcmCache() {}
 
+    static final class DiskStats {
+        final int entries;
+        final long bytes;
+
+        DiskStats(int entries, long bytes) {
+            this.entries = entries;
+            this.bytes = bytes;
+        }
+    }
+
+    static DiskStats getDiskStats(File dir) {
+        if (dir == null) return new DiskStats(0, 0L);
+        File[] listed = dir.listFiles();
+        if (listed == null || listed.length == 0) return new DiskStats(0, 0L);
+        int entries = 0;
+        long bytes = 0L;
+        for (File file : listed) {
+            if (file.isFile() && file.getName().endsWith(".pcm")) {
+                entries++;
+                bytes += file.length();
+            }
+        }
+        return new DiskStats(entries, bytes);
+    }
+
+    public static DiskStats getDiskStats(Context ctx) {
+        return ctx == null ? new DiskStats(0, 0L) : getDiskStats(getCacheDir(ctx));
+    }
+
+    static int clearDiskFiles(File dir) {
+        if (dir == null) return 0;
+        File[] listed = dir.listFiles();
+        if (listed == null || listed.length == 0) return 0;
+        int deleted = 0;
+        for (File file : listed) {
+            if (file.isFile() && file.getName().endsWith(".pcm") && file.delete()) {
+                deleted++;
+            }
+        }
+        return deleted;
+    }
+
+    public static int clear(Context ctx) {
+        int memoryEntries;
+        synchronized (MEM_LRU) {
+            memoryEntries = MEM_LRU.size();
+            MEM_LRU.clear();
+            sMemBytes = 0;
+        }
+        int diskEntries = ctx != null ? clearDiskFiles(getCacheDir(ctx)) : 0;
+        return Math.max(memoryEntries, diskEntries);
+    }
+
     public static String buildKey(String speakerId, float speed, float pitch, int sampleRate,
                                   String styleHint, String instructionHint, String text) {
         if (TextUtils.isEmpty(text) || text.length() > 2500) return null;
