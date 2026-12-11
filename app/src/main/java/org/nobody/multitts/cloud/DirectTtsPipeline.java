@@ -1060,7 +1060,16 @@ public final class DirectTtsPipeline {
                     } else {
                         ttsEngine.synthesizeToSink(prep.cloudSpeed, prep.cloudPitch, prep.plan.text, sink);
                     }
-                    if (cacheOverflow.get()) {
+                    // A cancelled prefetch may have received some PCM before its
+                    // network request was interrupted. Never publish that partial audio
+                    // as a successful result: the foreground path could otherwise play
+                    // a truncated segment when it consumes the completed Future.
+                    if (handle.isCancelled() || PIPELINE_EPOCH.get() != myEpoch
+                            || errored.get() || clientStopped.get()) {
+                        bos.reset();
+                        res.pcm = null;
+                        res.error = "cancelled";
+                    } else if (cacheOverflow.get()) {
                         // Force main pipeline to synthesize fully (do not cache truncated PCM).
                         res.pcm = null;
                         res.error = null;
