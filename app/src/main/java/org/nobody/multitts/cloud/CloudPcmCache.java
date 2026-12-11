@@ -59,27 +59,33 @@ public final class CloudPcmCache {
     }
 
     static int clearDiskFiles(File dir) {
+        return clearDiskFiles(dir, new java.util.HashSet<String>());
+    }
+
+    private static int clearDiskFiles(File dir, java.util.Set<String> clearedKeys) {
         if (dir == null) return 0;
         File[] listed = dir.listFiles();
         if (listed == null || listed.length == 0) return 0;
         int deleted = 0;
         for (File file : listed) {
-            if (file.isFile() && file.getName().endsWith(".pcm") && file.delete()) {
+            String name = file.getName();
+            if (file.isFile() && name.endsWith(".pcm") && file.delete()) {
                 deleted++;
+                clearedKeys.add(name.substring(0, name.length() - 4));
             }
         }
         return deleted;
     }
 
     public static int clear(Context ctx) {
-        int memoryEntries;
+        java.util.Set<String> clearedKeys = new java.util.HashSet<>();
         synchronized (MEM_LRU) {
-            memoryEntries = MEM_LRU.size();
+            clearedKeys.addAll(MEM_LRU.keySet());
             MEM_LRU.clear();
             sMemBytes = 0;
         }
-        int diskEntries = ctx != null ? clearDiskFiles(getCacheDir(ctx)) : 0;
-        return Math.max(memoryEntries, diskEntries);
+        if (ctx != null) clearDiskFiles(getCacheDir(ctx), clearedKeys);
+        return clearedKeys.size();
     }
 
     public static String buildKey(String speakerId, float speed, float pitch, int sampleRate,
