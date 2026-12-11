@@ -60,7 +60,7 @@ public final class DirectTtsPipeline {
                     return size() > MAX_ORPHAN_CLEANUP_KEYS;
                 }
             });
-    private static final int PREFETCH_AHEAD = 1;
+    private static final int PREFETCH_AHEAD = 2;
     private static final int MAX_CACHEABLE_PCM_BYTES = 8 * 1024 * 1024;
     private static final java.util.regex.Pattern NON_SPEAKABLE_CHARS = java.util.regex.Pattern.compile("[\\s\\p{P}\\p{S}]");
     private static final long HOST_JS_FIRST_AUDIO_TIMEOUT_MS = 13_000L;
@@ -2541,12 +2541,13 @@ public final class DirectTtsPipeline {
                     int nativeRate = (sampleRateInHz >= 8000 && sampleRateInHz <= 96000)
                             ? sampleRateInHz : (activeRate.get() > 0 ? activeRate.get() : fallbackRate);
                     if (started.compareAndSet(false, true)) {
-                        activeRate.set(nativeRate);
-                        if (!pcmNormalizer.configureWithTarget(nativeRate, audioFormat, channelCount, nativeRate)) {
+                        int targetStartRate = resolveUpwardTargetRate(nativeRate, fallbackRate, !isLast);
+                        activeRate.set(targetStartRate);
+                        if (!pcmNormalizer.configureWithTarget(nativeRate, audioFormat, channelCount, targetStartRate)) {
                             err.compareAndSet(null, "Unsupported offline PCM format");
                             return TextToSpeech.ERROR;
                         }
-                        int r = mainCallback.start(nativeRate, AudioFormat.ENCODING_PCM_16BIT, 1);
+                        int r = mainCallback.start(targetStartRate, AudioFormat.ENCODING_PCM_16BIT, 1);
                         if (r != TextToSpeech.SUCCESS) clientStopped.set(true);
                         return r;
                     }

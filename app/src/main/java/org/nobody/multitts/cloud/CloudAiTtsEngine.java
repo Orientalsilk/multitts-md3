@@ -867,7 +867,7 @@ public class CloudAiTtsEngine implements h {
                 return false;
             }
             int[] decodedRate = new int[] { sampleRate };
-            byte[] decodedPcm = decodeCompressedAudioToPcm(context, wavOrPcm, decodedRate);
+            byte[] decodedPcm = CloudAudioDecoder.decodeCompressedAudioToPcm(context, wavOrPcm, decodedRate, cancelled);
             if (decodedPcm == null || decodedPcm.length == 0) {
                 if (reportError) sink.onError("云端音频解码失败");
                 return false;
@@ -1424,7 +1424,7 @@ public class CloudAiTtsEngine implements h {
 
     private boolean streamWavInputStream(InputStream is, long t0, final DirectSink sink,
                                          final long epoch, boolean fadeOutOnEnd) throws Exception {
-            byte[] hdr = new byte[512];
+            byte[] hdr = new byte[4096];
             int hdrRead = 0;
             while (hdrRead < 44) {
                 if (isCancelled(epoch)) return true;
@@ -1476,6 +1476,10 @@ public class CloudAiTtsEngine implements h {
                     bitsPerSample = hbb.getShort(pos + 22) & 0xFFFF;
                 }
                 pos += 8 + cSize + (cSize & 1);
+                if (pos + 8 > hdrRead && hdrRead < hdr.length) {
+                    int n = is.read(hdr, hdrRead, hdr.length - hdrRead);
+                    if (n > 0) hdrRead += n;
+                }
             }
             if (dataOffset < 0 || (audioFormat != 1 && audioFormat != 3) || (audioFormat == 1 && bitsPerSample != 16) || (audioFormat == 3 && bitsPerSample != 32)) {
                 ByteArrayOutputStream rest = new ByteArrayOutputStream();

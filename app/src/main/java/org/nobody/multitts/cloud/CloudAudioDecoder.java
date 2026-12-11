@@ -13,6 +13,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 音频编解码与 PCM/WAV 转换工具类：
@@ -21,7 +23,7 @@ import java.util.Arrays;
  */
 public final class CloudAudioDecoder {
 
-    private static final Object DECODER_LOCK = new Object();
+    private static final Semaphore DECODER_PERMITS = new Semaphore(2, true);
 
     private CloudAudioDecoder() {
     }
@@ -298,13 +300,29 @@ public final class CloudAudioDecoder {
     }
 
     public static byte[] decodeCompressedAudioToPcm(Context ctx, byte[] encoded, int[] outSampleRate) {
+        return decodeCompressedAudioToPcm(ctx, encoded, outSampleRate, null);
+    }
+
+    public static byte[] decodeCompressedAudioToPcm(Context ctx, byte[] encoded, int[] outSampleRate, AtomicBoolean cancelled) {
         if (ctx == null || encoded == null || encoded.length == 0) return null;
-        synchronized (DECODER_LOCK) {
-            return decodeCompressedAudioToPcmLocked(ctx, encoded, outSampleRate);
+        if (cancelled != null && cancelled.get()) return null;
+        boolean acquired = false;
+        try {
+            DECODER_PERMITS.acquire();
+            acquired = true;
+            if (cancelled != null && cancelled.get()) return null;
+            return decodeCompressedAudioToPcmLocked(ctx, encoded, outSampleRate, cancelled);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return null;
+        } finally {
+            if (acquired) {
+                DECODER_PERMITS.release();
+            }
         }
     }
 
-    private static byte[] decodeCompressedAudioToPcmLocked(Context ctx, byte[] encoded, int[] outSampleRate) {
+    private static byte[] decodeCompressedAudioToPcmLocked(Context ctx, byte[] encoded, int[] outSampleRate, AtomicBoolean cancelled) {
         File tmp = null;
         MediaExtractor extractor = new MediaExtractor();
         MediaCodec codec = null;
@@ -353,7 +371,9 @@ public final class CloudAudioDecoder {
             long decodeStartMs = System.currentTimeMillis();
             int idlePolls = 0;
             while (!outputDone) {
-                if (System.currentTimeMillis() - decodeStartMs > 12000L || idlePolls > 1200) {
+                if ((cancelled != null && cancelled.get())
+                        || System.currentTimeMillis() - decodeStartMs > 12000L || idlePolls > 1200) {
+                    if (cancelled != null && cancelled.get()) return null;
                     break;
                 }
                 if (!inputDone) {

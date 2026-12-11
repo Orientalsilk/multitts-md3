@@ -176,7 +176,7 @@ public final class EdgeFreeTtsClient {
                 return;
             }
             int[] outRate = new int[] { 24000 };
-            byte[] pcm = CloudAiTtsEngine.decodeCompressedAudioToPcm(ctx, mp3, outRate);
+            byte[] pcm = CloudAudioDecoder.decodeCompressedAudioToPcm(ctx, mp3, outRate, cancelled);
             if (cancelled.get()) {
                 EngineHealthMonitor.releaseProbe("EdgeTTS", this);
                 return;

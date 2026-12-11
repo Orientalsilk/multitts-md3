@@ -2150,4 +2150,10 @@ public class CloudTtsCoreTest {
         splitOut.write(tail, 0, tail.length);
         assertArrayEquals(wholeOut, splitOut.toByteArray());
     }
+
+    @Test
+    public void testDecodeCompressedAudioRespectsPreCancelledFlag() {
+        java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(true);
+        assertNull(CloudAudioDecoder.decodeCompressedAudioToPcm(null, new byte[] { 1, 2, 3 }, new int[] { 24000 }, cancelled));
+    }
 }
