@@ -26,6 +26,7 @@ public final class CloudPcmCache {
 
     private static final LinkedHashMap<String, byte[]> MEM_LRU = new LinkedHashMap<>(64, 0.75f, true);
     private static int sMemBytes = 0;
+    private static long sCacheGeneration = 0L;
 
     private CloudPcmCache() {}
 
@@ -80,12 +81,25 @@ public final class CloudPcmCache {
     public static int clear(Context ctx) {
         java.util.Set<String> clearedKeys = new java.util.HashSet<>();
         synchronized (MEM_LRU) {
+            sCacheGeneration++;
             clearedKeys.addAll(MEM_LRU.keySet());
             MEM_LRU.clear();
             sMemBytes = 0;
+            if (ctx != null) clearDiskFiles(getCacheDir(ctx), clearedKeys);
         }
-        if (ctx != null) clearDiskFiles(getCacheDir(ctx), clearedKeys);
         return clearedKeys.size();
+    }
+
+    static long cacheGeneration() {
+        synchronized (MEM_LRU) {
+            return sCacheGeneration;
+        }
+    }
+
+    static boolean publishTempFileIfCurrent(File tmp, File target, long generation) {
+        synchronized (MEM_LRU) {
+            return generation == sCacheGeneration && tmp != null && target != null && tmp.renameTo(target);
+        }
     }
 
     public static String buildKey(String speakerId, float speed, float pitch, int sampleRate,
@@ -116,9 +130,11 @@ public final class CloudPcmCache {
 
     public static byte[] get(Context ctx, String key) {
         if (TextUtils.isEmpty(key)) return null;
+        final long generation;
         synchronized (MEM_LRU) {
             byte[] hit = MEM_LRU.get(key);
             if (hit != null && hit.length > 0) return hit;
+            generation = sCacheGeneration;
         }
         if (ctx == null) return null;
         File f = new File(getCacheDir(ctx), key + ".pcm");
@@ -133,7 +149,9 @@ public final class CloudPcmCache {
             byte[] data = bos.toByteArray();
             if (data.length > 0) {
                 f.setLastModified(System.currentTimeMillis());
-                putMemory(key, data);
+                synchronized (MEM_LRU) {
+                    if (generation == sCacheGeneration) putMemoryLocked(key, data);
+                }
                 return data;
             }
         } catch (Throwable ignored) {}
@@ -142,7 +160,11 @@ public final class CloudPcmCache {
 
     public static void put(Context ctx, String key, byte[] pcm) {
         if (TextUtils.isEmpty(key) || pcm == null || pcm.length == 0 || pcm.length > MAX_ENTRY_BYTES) return;
-        putMemory(key, pcm);
+        final long generation;
+        synchronized (MEM_LRU) {
+            generation = sCacheGeneration;
+            putMemoryLocked(key, pcm);
+        }
         if (ctx == null) return;
         File dir = getCacheDir(ctx);
         if (!dir.exists() && !dir.mkdirs()) return;
@@ -157,7 +179,7 @@ public final class CloudPcmCache {
                 fos.write(pcm);
                 fos.flush();
             }
-            if (tmp.renameTo(f)) {
+            if (publishTempFileIfCurrent(tmp, f, generation)) {
                 tmp = null;
             }
         } catch (Throwable ignored) {
@@ -170,17 +192,15 @@ public final class CloudPcmCache {
         trimDiskIfNeeded(dir);
     }
 
-    private static void putMemory(String key, byte[] pcm) {
-        synchronized (MEM_LRU) {
-            byte[] old = MEM_LRU.remove(key);
-            if (old != null) sMemBytes -= old.length;
-            MEM_LRU.put(key, pcm);
-            sMemBytes += pcm.length;
-            while (sMemBytes > MAX_MEM_BYTES && !MEM_LRU.isEmpty()) {
-                Map.Entry<String, byte[]> eldest = MEM_LRU.entrySet().iterator().next();
-                MEM_LRU.remove(eldest.getKey());
-                sMemBytes -= eldest.getValue().length;
-            }
+    private static void putMemoryLocked(String key, byte[] pcm) {
+        byte[] old = MEM_LRU.remove(key);
+        if (old != null) sMemBytes -= old.length;
+        MEM_LRU.put(key, pcm);
+        sMemBytes += pcm.length;
+        while (sMemBytes > MAX_MEM_BYTES && !MEM_LRU.isEmpty()) {
+            Map.Entry<String, byte[]> eldest = MEM_LRU.entrySet().iterator().next();
+            MEM_LRU.remove(eldest.getKey());
+            sMemBytes -= eldest.getValue().length;
         }
     }
 
