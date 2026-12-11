@@ -54,7 +54,38 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         if (alpha > 1.0f) alpha = 1.0f;
         return previousGain * (1.0f - alpha) + desiredGain * alpha;
     }
-    private static final java.util.concurrent.ConcurrentHashMap<String, Float> SPEAKER_GAINS = new java.util.concurrent.ConcurrentHashMap<>();
+    static final class SpeakerGainCache {
+        private final int maxEntries;
+        private final java.util.LinkedHashMap<String, Float> gains =
+                new java.util.LinkedHashMap<String, Float>(16, 0.75f, true);
+
+        SpeakerGainCache(int maxEntries) {
+            this.maxEntries = Math.max(1, maxEntries);
+        }
+
+        synchronized Float get(String key) {
+            return key != null ? gains.get(key) : null;
+        }
+
+        synchronized void put(String key, float gain) {
+            if (key == null) return;
+            gains.put(key, gain);
+            while (gains.size() > maxEntries) {
+                String eldest = gains.keySet().iterator().next();
+                gains.remove(eldest);
+            }
+        }
+
+        synchronized void clear() {
+            gains.clear();
+        }
+
+        synchronized int size() {
+            return gains.size();
+        }
+    }
+
+    private static final SpeakerGainCache SPEAKER_GAINS = new SpeakerGainCache(64);
     private volatile String activeSpeakerKey = "default";
     private volatile float volumeScale = 1.0f;
 
@@ -335,7 +366,6 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             if (desired < 0.72f) desired = 0.72f;
             if (desired > 1.35f) desired = 1.35f;
             gain = smoothRmsGain(gain, desired, samples, sampleRate, channelCount, prevGain != null);
-            if (SPEAKER_GAINS.size() > 64) SPEAKER_GAINS.clear();
             SPEAKER_GAINS.put(spkKey, gain);
         } else if (!autoLoudness) {
             gain = 1.0f;
