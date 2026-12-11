@@ -127,6 +127,18 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testPcmCacheRejectsWriterStartedBeforeClear() {
+        long oldGeneration = CloudPcmCache.cacheGeneration();
+        CloudPcmCache.clear(null);
+        assertFalse(CloudPcmCache.put(null, "stale-generation-key", new byte[]{1, 2}, oldGeneration));
+        assertNull(CloudPcmCache.get(null, "stale-generation-key"));
+        long currentGeneration = CloudPcmCache.cacheGeneration();
+        assertTrue(CloudPcmCache.put(null, "current-generation-key", new byte[]{3, 4}, currentGeneration));
+        assertArrayEquals(new byte[]{3, 4}, CloudPcmCache.get(null, "current-generation-key"));
+        CloudPcmCache.clear(null);
+    }
+
+    @Test
     public void testPcmCacheClearRejectsOlderInFlightWriter() throws Exception {
         File dir = new File(System.getProperty("java.io.tmpdir"), "pcm-cache-generation-" + System.nanoTime());
         assertTrue(dir.mkdirs());
