@@ -1668,6 +1668,14 @@ public class CloudTtsCoreTest {
         assertFalse(DirectTtsPipeline.isFallbackCloudComplete(true, true, "late provider error"));
     }
 
+    @Test
+    public void testEdgeHostCallbackFailureDoesNotCountAsProviderFailure() {
+        assertTrue(EdgeFreeTtsClient.shouldCountAsProviderFailure(false, false));
+        assertFalse(EdgeFreeTtsClient.shouldCountAsProviderFailure(true, false));
+        assertFalse(EdgeFreeTtsClient.shouldCountAsProviderFailure(false, true));
+        assertFalse(EdgeFreeTtsClient.shouldCountAsProviderFailure(true, true));
+    }
+
     public static final class FakeHostEngineResolver {
         public static Engine e(String group) { return null; }
     }
