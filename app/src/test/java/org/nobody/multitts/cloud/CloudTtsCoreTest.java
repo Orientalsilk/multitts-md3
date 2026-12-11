@@ -659,6 +659,18 @@ public class CloudTtsCoreTest {
     }
 
 
+
+    @Test
+    public void testAudioIdentityIncludesSpeakerType() {
+        Engine eng = new Engine("edge", "EdgeTTS");
+        org.nobody.multitts.tts.speaker.Speaker spk = new org.nobody.multitts.tts.speaker.Speaker();
+        spk.id = "same-speaker";
+        spk.type = 1;
+        String cloudIdentity = CloudAiTtsEngine.buildAudioIdentity(eng, spk, null);
+        spk.type = 0;
+        assertNotEquals(cloudIdentity, CloudAiTtsEngine.buildAudioIdentity(eng, spk, null));
+    }
+
     @Test
     public void testAudioIdentityIncludesSpeakerCodeAndNameWhenIdIsStable() {
         Engine eng = new Engine("edgetts", "EdgeTTS");
