@@ -25,6 +25,9 @@ public final class CloudPcmCache {
     private static final String CACHE_DIR_NAME = "tts_pcm_cache";
 
     private static final LinkedHashMap<String, byte[]> MEM_LRU = new LinkedHashMap<>(64, 0.75f, true);
+    // Keep slow filesystem work off the memory-cache monitor. Lock order is
+    // DISK_LOCK -> MEM_LRU; clear() never holds both in the opposite order.
+    private static final Object DISK_LOCK = new Object();
     private static int sMemBytes = 0;
     private static long sCacheGeneration = 0L;
 
@@ -85,7 +88,11 @@ public final class CloudPcmCache {
             clearedKeys.addAll(MEM_LRU.keySet());
             MEM_LRU.clear();
             sMemBytes = 0;
-            if (ctx != null) clearDiskFiles(getCacheDir(ctx), clearedKeys);
+        }
+        if (ctx != null) {
+            synchronized (DISK_LOCK) {
+                clearDiskFiles(getCacheDir(ctx), clearedKeys);
+            }
         }
         return clearedKeys.size();
     }
@@ -103,8 +110,10 @@ public final class CloudPcmCache {
     }
 
     static boolean publishTempFileIfCurrent(File tmp, File target, long generation) {
-        synchronized (MEM_LRU) {
-            return generation == sCacheGeneration && tmp != null && target != null && tmp.renameTo(target);
+        synchronized (DISK_LOCK) {
+            synchronized (MEM_LRU) {
+                return generation == sCacheGeneration && tmp != null && target != null && tmp.renameTo(target);
+            }
         }
     }
 
@@ -218,8 +227,12 @@ public final class CloudPcmCache {
      * trim; without this second check it could evict files from the new cache.
      */
     static boolean trimDiskIfNeededIfCurrent(File dir, long generation) {
-        synchronized (MEM_LRU) {
-            if (generation != sCacheGeneration) return false;
+        synchronized (DISK_LOCK) {
+            synchronized (MEM_LRU) {
+                if (generation != sCacheGeneration) return false;
+            }
+            // Sorting and deleting files can be slow. Do not hold MEM_LRU here:
+            // cache hits and memory inserts must remain responsive during eviction.
             trimDiskIfNeededLocked(dir);
             return true;
         }
