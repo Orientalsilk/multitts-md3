@@ -614,6 +614,28 @@ public class CloudTtsCoreTest {
         );
     }
 
+
+    @Test
+    public void testAudioIdentityIncludesGenericEngineAndSpeakerAudioSettings() {
+        Engine eng = new Engine("online_js", "Online JS");
+        eng.type = "javascript";
+        eng.param = "script-v1";
+        eng.header = "X-Voice: A";
+        org.nobody.multitts.tts.speaker.Speaker spk = new org.nobody.multitts.tts.speaker.Speaker();
+        spk.param = "voice-1";
+        spk.locale = "zh-CN";
+        String base = CloudAiTtsEngine.buildAudioIdentity(eng, spk, null);
+
+        eng.header = "X-Voice: B";
+        assertNotEquals(base, CloudAiTtsEngine.buildAudioIdentity(eng, spk, null));
+        eng.header = "X-Voice: A";
+        eng.param = "script-v2";
+        assertNotEquals(base, CloudAiTtsEngine.buildAudioIdentity(eng, spk, null));
+        eng.param = "script-v1";
+        spk.locale = "en-US";
+        assertNotEquals(base, CloudAiTtsEngine.buildAudioIdentity(eng, spk, null));
+    }
+
     @Test
     public void testSoftWhisperNotDroppedBySilenceDetector() {
         byte[] whisper = new byte[2048];
