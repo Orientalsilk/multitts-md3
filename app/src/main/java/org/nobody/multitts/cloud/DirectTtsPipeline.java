@@ -1776,8 +1776,9 @@ public final class DirectTtsPipeline {
             try {
                 final FutureTask<Void> hostTask = new FutureTask<Void>(new Runnable() {
                     @Override public void run() {
-                        runHostInvocationLocked(riObj, new Runnable() {
+                        runHostInvocationLocked(riObj, aborted, new Runnable() {
                             @Override public void run() {
+                            if (aborted.get() || PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) return;
                             float origSpeed = host.speed;
                             float origPitchRaw = host.pitch / 50.0f;
                             boolean restoredProsody = false;
@@ -1894,9 +1895,10 @@ public final class DirectTtsPipeline {
         }
     }
 
-    static void runHostInvocationLocked(Object hostInstance, Runnable invocation) {
-        if (hostInstance == null || invocation == null) return;
+    static void runHostInvocationLocked(Object hostInstance, AtomicBoolean cancelled, Runnable invocation) {
+        if (hostInstance == null || invocation == null || (cancelled != null && cancelled.get())) return;
         synchronized (hostInstance) {
+            if (cancelled != null && cancelled.get()) return;
             invocation.run();
         }
     }
