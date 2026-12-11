@@ -1389,20 +1389,25 @@ public class CloudAiTtsEngine implements h {
             int pass = 0;
             while (true) {
                 byte[] rawChunk;
+                int rawLength;
                 if (pass == 0) {
                     pass = 1;
                     rawChunk = initSlice;
+                    rawLength = initSlice.length;
                 } else {
                     if (isCancelled(epoch)) return true;
                     int n = is.read(readBuf);
                     if (n < 0) break;
-                    rawChunk = Arrays.copyOf(readBuf, n);
+                    // combined is built before the next read, so the reusable read buffer
+                    // can be consumed directly without allocating a per-read slice.
+                    rawChunk = readBuf;
+                    rawLength = n;
                 }
-                if (rawChunk.length == 0 && carryLen == 0) continue;
+                if (rawLength == 0 && carryLen == 0) continue;
 
-                byte[] combined = new byte[carryLen + rawChunk.length];
+                byte[] combined = new byte[carryLen + rawLength];
                 if (carryLen > 0) System.arraycopy(carry, 0, combined, 0, carryLen);
-                if (rawChunk.length > 0) System.arraycopy(rawChunk, 0, combined, carryLen, rawChunk.length);
+                if (rawLength > 0) System.arraycopy(rawChunk, 0, combined, carryLen, rawLength);
                 int usable = (combined.length / frameBytes) * frameBytes;
                 carryLen = combined.length - usable;
                 if (carryLen > 0) System.arraycopy(combined, usable, carry, 0, carryLen);
