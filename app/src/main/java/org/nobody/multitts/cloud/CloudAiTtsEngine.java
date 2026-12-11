@@ -320,6 +320,7 @@ public class CloudAiTtsEngine implements h {
 
     private void cancelInternal(boolean resetDialogueContext) {
         cancelled = true;
+        EngineHealthMonitor.releaseProbe(resolveLimiterKey());
         runEpoch.incrementAndGet();
         if (resetDialogueContext) DialogueContextTracker.reset();
         for (HttpURLConnection conn : activeConns) {
