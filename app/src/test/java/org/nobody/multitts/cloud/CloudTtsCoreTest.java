@@ -1470,4 +1470,28 @@ public class CloudTtsCoreTest {
         assertTrue(DialogueContextTracker.hasObjectMarkerBefore(
                 gazeLine, gazeLine.indexOf("林若川")));
     }
+
+    public static final class FakeHostSegmentForReflection {
+        public boolean a;
+        public boolean b;
+        public boolean c;
+        public String d;
+        public String e;
+        public String f;
+    }
+
+    @Test
+    public void testDirectPipelineHostSegmentReflectionMetadataIsReused() throws Exception {
+        DirectTtsPipeline.HostSegmentFields first =
+                DirectTtsPipeline.hostSegmentFieldsFor(FakeHostSegmentForReflection.class);
+        DirectTtsPipeline.HostSegmentFields second =
+                DirectTtsPipeline.hostSegmentFieldsFor(FakeHostSegmentForReflection.class);
+        assertSame(first, second);
+        assertEquals("a", first.a.getName());
+        assertEquals("b", first.b.getName());
+        assertEquals("c", first.c.getName());
+        assertEquals("d", first.d.getName());
+        assertEquals("e", first.e.getName());
+        assertEquals("f", first.f.getName());
+    }
 }
