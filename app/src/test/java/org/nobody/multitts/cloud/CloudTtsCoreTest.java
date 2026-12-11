@@ -169,12 +169,11 @@ public class CloudTtsCoreTest {
         final AtomicBoolean cancelled = new AtomicBoolean(false);
         final AtomicBoolean invoked = new AtomicBoolean(false);
         final CountDownLatch waiting = new CountDownLatch(1);
-        Thread holder = new Thread(() -> {
-            synchronized (runtime) {
-                waiting.countDown();
-                try { Thread.sleep(150L); } catch (InterruptedException ignored) {}
-            }
-        });
+        Thread holder = new Thread(() -> DirectTtsPipeline.runHostInvocationLocked(
+                runtime, new AtomicBoolean(false), () -> {
+                    waiting.countDown();
+                    try { Thread.sleep(150L); } catch (InterruptedException ignored) {}
+                }));
         holder.start();
         assertTrue(waiting.await(1, TimeUnit.SECONDS));
         Thread queued = new Thread(() -> DirectTtsPipeline.runHostInvocationLocked(
@@ -187,6 +186,41 @@ public class CloudTtsCoreTest {
         assertFalse(holder.isAlive());
         assertFalse(queued.isAlive());
         assertFalse("cancelled invocation must not start after acquiring the runtime lock", invoked.get());
+    }
+
+    @Test
+    public void testInterruptedHostInvocationWaitingForRuntimeLockExitsPromptly() throws Exception {
+        final Object runtime = new Object();
+        final CountDownLatch holderStarted = new CountDownLatch(1);
+        final CountDownLatch releaseHolder = new CountDownLatch(1);
+        final CountDownLatch waiterFinished = new CountDownLatch(1);
+        final AtomicBoolean waiterInvoked = new AtomicBoolean(false);
+        Thread holder = new Thread(() -> DirectTtsPipeline.runHostInvocationLocked(
+                runtime, new AtomicBoolean(false), () -> {
+                    holderStarted.countDown();
+                    try { releaseHolder.await(2, TimeUnit.SECONDS); }
+                    catch (InterruptedException ignored) {}
+                }));
+        holder.start();
+        assertTrue(holderStarted.await(1, TimeUnit.SECONDS));
+        Thread waiter = new Thread(() -> {
+            try {
+                DirectTtsPipeline.runHostInvocationLocked(runtime, new AtomicBoolean(false),
+                        () -> waiterInvoked.set(true));
+            } finally {
+                waiterFinished.countDown();
+            }
+        });
+        waiter.start();
+        Thread.sleep(40L);
+        waiter.interrupt();
+        assertTrue("cancelled lock waiter must exit without waiting for host call", waiterFinished.await(500, TimeUnit.MILLISECONDS));
+        assertFalse(waiterInvoked.get());
+        releaseHolder.countDown();
+        holder.join(1000L);
+        waiter.join(1000L);
+        assertFalse(holder.isAlive());
+        assertFalse(waiter.isAlive());
     }
 
     @Test
