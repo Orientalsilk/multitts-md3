@@ -135,12 +135,16 @@ public final class CloudPcmCache {
     }
 
     public static byte[] get(Context ctx, String key) {
+        return get(ctx, key, cacheGeneration());
+    }
+
+    static byte[] get(Context ctx, String key, long expectedGeneration) {
         if (TextUtils.isEmpty(key)) return null;
-        final long generation;
+        final long generation = expectedGeneration;
         synchronized (MEM_LRU) {
+            if (generation != sCacheGeneration) return null;
             byte[] hit = MEM_LRU.get(key);
             if (hit != null && hit.length > 0) return hit;
-            generation = sCacheGeneration;
         }
         if (ctx == null) return null;
         File f = new File(getCacheDir(ctx), key + ".pcm");
