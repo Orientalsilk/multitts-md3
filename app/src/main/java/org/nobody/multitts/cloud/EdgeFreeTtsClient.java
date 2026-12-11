@@ -114,6 +114,7 @@ public final class EdgeFreeTtsClient {
 
     public void cancel() {
         cancelled.set(true);
+        EngineHealthMonitor.releaseProbe("EdgeTTS");
         Socket s = activeSocket;
         if (s != null) {
             try { s.close(); } catch (Throwable ignored) {}
