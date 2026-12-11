@@ -1669,6 +1669,15 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testStreamedFirstChunkMustContainPcmBeforeLaterChunksPlay() {
+        assertTrue(CloudAiTtsEngine.isUsableStreamedFirstChunk(true, 2L, false));
+        assertTrue(CloudAiTtsEngine.isUsableStreamedFirstChunk(true, 4096L, false));
+        assertFalse(CloudAiTtsEngine.isUsableStreamedFirstChunk(false, 4096L, false));
+        assertFalse(CloudAiTtsEngine.isUsableStreamedFirstChunk(true, 0L, false));
+        assertFalse(CloudAiTtsEngine.isUsableStreamedFirstChunk(true, 4096L, true));
+    }
+
+    @Test
     public void testPrefetchRequiresCompleteNonEmptyAudio() {
         assertTrue(DirectTtsPipeline.isPrefetchAudioComplete(true, false, true));
         assertFalse(DirectTtsPipeline.isPrefetchAudioComplete(false, false, true));
