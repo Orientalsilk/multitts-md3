@@ -44,19 +44,32 @@ public final class Pcm16Framer {
 
     public void push(byte[] raw, int offset, int length, Output out) {
         if (raw == null || length <= 0 || out == null) return;
-        byte[] combined = new byte[carryLen + length];
+        // The common network path has no pending odd byte: use the caller's buffer directly
+        // and avoid an otherwise redundant full-chunk allocation/copy.
+        byte[] combined = raw;
         if (carryLen > 0) {
+            combined = new byte[carryLen + length];
             System.arraycopy(carry, 0, combined, 0, carryLen);
+            System.arraycopy(raw, offset, combined, carryLen, length);
+        } else if (offset != 0) {
+            combined = raw;
         }
-        System.arraycopy(raw, offset, combined, carryLen, length);
-        int usable = combined.length & ~1;
-        carryLen = combined.length - usable;
+        int combinedLength = carryLen + length;
+        int usable = combinedLength & ~1;
+        carryLen = combinedLength - usable;
         if (carryLen > 0) {
             carry[0] = combined[usable];
         }
         if (usable <= 0) return;
 
-        byte[] pcm = (usable == combined.length) ? combined : Arrays.copyOf(combined, usable);
+        byte[] pcm;
+        if (carryLen == 0 && combinedLength == usable) {
+            pcm = combined;
+        } else if (combined == raw && offset != 0) {
+            pcm = Arrays.copyOfRange(raw, offset, offset + usable);
+        } else {
+            pcm = (usable == combined.length) ? combined : Arrays.copyOf(combined, usable);
+        }
         if (srcRate != targetRate) {
             pcm = resampleStateful(pcm);
             if (pcm.length == 0) return;
@@ -71,15 +84,15 @@ public final class Pcm16Framer {
         if (merged.length > fadeTailBytes) {
             int emitLen = (merged.length - fadeTailBytes) & ~1;
             if (emitLen > 0) {
-                byte[] emit = Arrays.copyOfRange(merged, 0, emitLen);
                 tailHold = Arrays.copyOfRange(merged, emitLen, merged.length);
                 if (!sentAny) {
-                    if (isAllZeroPcm16(emit)) return;
-                    applyEdgeFadePcm16Mono(emit, targetRate, true, false);
+                    if (isAllZeroPcm16(merged, 0, emitLen)) return;
+                    applyEdgeFadePcm16Mono(merged, 0, emitLen, targetRate, true, false);
                     out.onFirstChunk(targetRate);
                     sentAny = true;
                 }
-                out.onPcm(emit, 0, emit.length);
+                // merged is newly allocated for this push and is not reused after the callback.
+                out.onPcm(merged, 0, emitLen);
             } else {
                 tailHold = merged;
             }
@@ -145,11 +158,16 @@ public final class Pcm16Framer {
     }
 
     public static boolean isAllZeroPcm16(byte[] pcm) {
-        if (pcm == null || pcm.length < 2) return true;
-        int samples = pcm.length / 2;
+        return isAllZeroPcm16(pcm, 0, pcm != null ? pcm.length : 0);
+    }
+
+    private static boolean isAllZeroPcm16(byte[] pcm, int offset, int length) {
+        if (pcm == null || length < 2) return true;
+        int samples = length / 2;
         double sumSq = 0.0;
         int loudCount = 0;
-        for (int i = 0; i + 1 < pcm.length; i += 2) {
+        int end = offset + length;
+        for (int i = offset; i + 1 < end; i += 2) {
             int s = (short) ((pcm[i] & 0xFF) | ((pcm[i + 1] & 0xFF) << 8));
             int abs = s < 0 ? -s : s;
             sumSq += (double) s * (double) s;
@@ -163,19 +181,24 @@ public final class Pcm16Framer {
     }
 
     public static void applyEdgeFadePcm16Mono(byte[] pcm, int sampleRate, boolean fadeIn, boolean fadeOut) {
-        if ((!fadeIn && !fadeOut) || pcm == null || pcm.length < 64) return;
-        int totalSamples = pcm.length / 2;
+        applyEdgeFadePcm16Mono(pcm, 0, pcm != null ? pcm.length : 0, sampleRate, fadeIn, fadeOut);
+    }
+
+    private static void applyEdgeFadePcm16Mono(byte[] pcm, int offset, int length,
+                                                int sampleRate, boolean fadeIn, boolean fadeOut) {
+        if ((!fadeIn && !fadeOut) || pcm == null || length < 64) return;
+        int totalSamples = length / 2;
         int fadeSamples = Math.min(totalSamples / 4, Math.max(16, (sampleRate * 4) / 1000));
         if (fadeSamples <= 1) return;
         ByteBuffer bb = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < fadeSamples; i++) {
             float gain = (float) i / (float) fadeSamples;
             if (fadeIn) {
-                short s = bb.getShort(i * 2);
-                bb.putShort(i * 2, (short) Math.round(s * gain));
+                short s = bb.getShort(offset + i * 2);
+                bb.putShort(offset + i * 2, (short) Math.round(s * gain));
             }
             if (fadeOut) {
-                int idx = (totalSamples - 1 - i) * 2;
+                int idx = offset + (totalSamples - 1 - i) * 2;
                 short s = bb.getShort(idx);
                 bb.putShort(idx, (short) Math.round(s * gain));
             }
