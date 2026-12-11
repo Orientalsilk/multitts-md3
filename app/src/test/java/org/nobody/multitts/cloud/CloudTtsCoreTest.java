@@ -538,6 +538,28 @@ public class CloudTtsCoreTest {
     }
 
 
+
+    @Test
+    public void testPrefetchCancelBeforeHookRegistrationRunsLateHook() {
+        final DirectTtsPipeline.PrefetchHandle handle = new DirectTtsPipeline.PrefetchHandle();
+        final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        handle.cancelAll();
+        handle.setCancelHook(calls::incrementAndGet);
+        handle.cancelAll();
+        assertEquals(1, calls.get());
+        assertTrue(handle.isCancelled());
+    }
+
+    @Test
+    public void testPrefetchCancelAfterHookRegistrationRunsHookOnce() {
+        final DirectTtsPipeline.PrefetchHandle handle = new DirectTtsPipeline.PrefetchHandle();
+        final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        handle.setCancelHook(calls::incrementAndGet);
+        handle.cancelAll();
+        handle.cancelAll();
+        assertEquals(1, calls.get());
+    }
+
     @Test
     public void testPermitPoolShrinkingWaitsForActiveTasks() throws Exception {
         final SynthesisLimiter.PermitPool pool = new SynthesisLimiter.PermitPool(2);
