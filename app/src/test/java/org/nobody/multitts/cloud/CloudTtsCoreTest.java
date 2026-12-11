@@ -1933,6 +1933,7 @@ public class CloudTtsCoreTest {
                         android.speech.tts.SynthesisCallback.class);
         ctor.setAccessible(true);
         AudioPostProcessCallback cb = ctor.newInstance(null, null, delegate);
+        cb.setVolumeScale(2.0f);
         cb.start(24000, android.media.AudioFormat.ENCODING_PCM_16BIT, 1);
 
         byte[] input = new byte[64];

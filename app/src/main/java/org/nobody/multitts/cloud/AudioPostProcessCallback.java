@@ -29,6 +29,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     public static final String KEY_AUTO_LOUDNESS = "audio_auto_loudness";
     public static final String KEY_WARM_EQ = "audio_warm_eq";
     public static final String KEY_BREATH_PAUSE = "audio_breath_pause";
+    public static final String KEY_POST_PROCESS_V2 = "audio_post_process_v2_enabled";
     public static final String KEY_DIALOGUE_TRACKER = "dialogue_context_tracker";
     public static final String KEY_FILTER_EMPHASIS_QUOTES = "filter_emphasis_quotes";
     public static final String KEY_AUTO_ROLE_ANALYZE = "auto_role_analyze_bg";
@@ -114,7 +115,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     public synchronized void resetForNextSegment() {
         if (started && !finished) {
-            if (hasAudioSinceReset && audioFormat == AudioFormat.ENCODING_PCM_16BIT) {
+            if (postProcessEnabled && hasAudioSinceReset && audioFormat == AudioFormat.ENCODING_PCM_16BIT) {
                 try {
                     int padBytes = ((sampleRate * 12) / 1000) * channelCount * 2;
                     if (padBytes > 0) {
@@ -136,6 +137,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     }
 
     private final SynthesisCallback delegate;
+    private final boolean postProcessEnabled;
     private final boolean autoLoudness;
     private final boolean warmEq;
     private final int trailingPauseMs;
@@ -169,9 +171,10 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private AudioPostProcessCallback(Context ctx, SynthesisRequest req, SynthesisCallback delegate) {
         this.delegate = delegate;
         SharedPreferences sp = ctx != null ? ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) : null;
-        this.autoLoudness = sp != null && sp.getBoolean(KEY_AUTO_LOUDNESS, false);
-        this.warmEq = sp != null && sp.getBoolean(KEY_WARM_EQ, false);
-        boolean breath = sp != null && sp.getBoolean(KEY_BREATH_PAUSE, false);
+        this.postProcessEnabled = sp != null && sp.getBoolean(KEY_POST_PROCESS_V2, false);
+        this.autoLoudness = this.postProcessEnabled && sp.getBoolean(KEY_AUTO_LOUDNESS, false);
+        this.warmEq = this.postProcessEnabled && sp.getBoolean(KEY_WARM_EQ, false);
+        boolean breath = this.postProcessEnabled && sp.getBoolean(KEY_BREATH_PAUSE, false);
         int pause = 0;
         if (breath && req != null && req.getCharSequenceText() != null) {
             String t = req.getCharSequenceText().toString().trim();
@@ -223,7 +226,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     public static boolean isBreathPauseEnabled(Context ctx) {
         if (ctx == null) return false;
-        return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_BREATH_PAUSE, false);
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        return sp.getBoolean(KEY_POST_PROCESS_V2, false) && sp.getBoolean(KEY_BREATH_PAUSE, false);
     }
 
     public static boolean isDialogueTrackerEnabled(Context ctx) {
@@ -349,8 +353,10 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         hasAudioSinceReset = true;
         int samples = evenLen / 2;
 
-        // 纯直通模式：未开启响度拉齐/EQ 且无需额外缩放音量时，bit-for-bit 透传原声，不做任何滤波、抽搐增益或削峰
-        if (!autoLoudness && !warmEq && Math.abs(volumeScale - 1.0f) < 0.005f) {
+        // 纯直通模式：未开启后处理且无需软件衰减音量时，bit-for-bit 透传原声；
+        // 当宿主音量滑块 > 50 (volumeScale > 1.0) 时也不在软件层强行放大 PCM，避免顶破 32767 产生电流破音
+        float effectiveVolScale = postProcessEnabled ? volumeScale : Math.min(1.0f, volumeScale);
+        if (!autoLoudness && !warmEq && effectiveVolScale >= 0.995f) {
             if (samples >= 1) {
                 if (channelCount == 2 && samples >= 2) {
                     int rIdx = srcOff + evenLen - 2;
@@ -396,7 +402,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             gain = 1.0f;
         }
 
-        final float targetGain = gain * volumeScale;
+        final float targetGain = gain * effectiveVolScale;
         final float startGain = hasAppliedGain ? lastAppliedGain : targetGain;
         final int fadeInSamples = Math.max(1, (sampleRate * 4) / 1000);
         for (int i = 0; i < samples; i++) {
@@ -553,9 +559,10 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         // 卡片 1：音质美化与断句
         LinearLayout cardAudio = CloudThemeHelper.createCard(activity);
         cardAudio.addView(CloudThemeHelper.createSectionTitle(activity, "音质美化与节奏（离线 / 在线全局生效）"));
-        final CheckBox cbLoud = makeStyledCheck(activity, "音量自动拉齐（默认关闭，保持原声动态）", sp.getBoolean(KEY_AUTO_LOUDNESS, false));
-        final CheckBox cbEq = makeStyledCheck(activity, "清澈播音 EQ（默认关闭，保持原声质感）", sp.getBoolean(KEY_WARM_EQ, false));
-        final CheckBox cbPause = makeStyledCheck(activity, "句末/逗号自然呼吸停顿", sp.getBoolean(KEY_BREATH_PAUSE, false));
+        boolean postV2 = sp.getBoolean(KEY_POST_PROCESS_V2, false);
+        final CheckBox cbLoud = makeStyledCheck(activity, "音量自动拉齐（默认关闭，保持原声动态）", postV2 && sp.getBoolean(KEY_AUTO_LOUDNESS, false));
+        final CheckBox cbEq = makeStyledCheck(activity, "清澈播音 EQ（默认关闭，保持原声质感）", postV2 && sp.getBoolean(KEY_WARM_EQ, false));
+        final CheckBox cbPause = makeStyledCheck(activity, "句末/逗号自然呼吸停顿", postV2 && sp.getBoolean(KEY_BREATH_PAUSE, false));
         final CheckBox cbEmotion = makeStyledCheck(activity, "上下文情绪与语速自适应（紧张加快/悲伤放缓）", sp.getBoolean(KEY_CONTEXT_EMOTION, true));
         cardAudio.addView(cbLoud);
         cardAudio.addView(cbEq);
@@ -601,7 +608,9 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         btnDiag.setOnClickListener(v -> TtsDiagnostics.showDialog(activity));
         btnCancel.setOnClickListener(v -> dialog.dismiss());
         btnSave.setOnClickListener(v -> {
+            boolean anyAudioPost = cbLoud.isChecked() || cbEq.isChecked() || cbPause.isChecked();
             sp.edit()
+                    .putBoolean(KEY_POST_PROCESS_V2, anyAudioPost)
                     .putBoolean(KEY_AUTO_LOUDNESS, cbLoud.isChecked())
                     .putBoolean(KEY_WARM_EQ, cbEq.isChecked())
                     .putBoolean(KEY_BREATH_PAUSE, cbPause.isChecked())
