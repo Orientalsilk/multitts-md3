@@ -103,6 +103,15 @@ public final class EdgeFreeTtsClient {
         return false;
     }
 
+    boolean registerActiveSocket(Socket socket) {
+        if (socket == null) return false;
+        activeSocket = socket;
+        if (!cancelled.get()) return true;
+        if (activeSocket == socket) activeSocket = null;
+        try { socket.close(); } catch (Throwable ignored) {}
+        return false;
+    }
+
     public void cancel() {
         cancelled.set(true);
         Socket s = activeSocket;
@@ -341,13 +350,13 @@ public final class EdgeFreeTtsClient {
         String muid = randomHex(16);
 
         Socket rawSocket = new Socket();
-        activeSocket = rawSocket;
+        if (!registerActiveSocket(rawSocket)) return null;
         SSLSocket socket = null;
         try {
             rawSocket.connect(new InetSocketAddress(HOST, PORT), 6000);
             if (cancelled.get()) return null;
             socket = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(rawSocket, HOST, PORT, true);
-            activeSocket = socket;
+            if (!registerActiveSocket(socket)) return null;
             socket.setSoTimeout(12000);
             socket.startHandshake();
             OutputStream out = socket.getOutputStream();
