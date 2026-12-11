@@ -119,7 +119,7 @@ public class CloudTtsCoreTest {
         assertSame(first, second);
         assertEquals("b", first.dialogue.getName());
         assertEquals("d", first.text.getName());
-        assertNull(first.hostRoleTag);
+        assertEquals("f", first.hostRoleTag.getName());
     }
 
     @Test
