@@ -2060,6 +2060,8 @@ public final class DirectTtsPipeline {
                         break;
                     }
                     try { Thread.sleep(100L); } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        err.compareAndSet(null, timeoutLabel + "等待被中断");
                         aborted.set(true);
                         abortHostRp(rpInstance);
                         cancelHostTask(HOST_JS_EXEC, hostTask, ACTIVE_HOST_RPS, rpInstance);
