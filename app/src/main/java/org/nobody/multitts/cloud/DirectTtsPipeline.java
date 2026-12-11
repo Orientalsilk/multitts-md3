@@ -134,7 +134,8 @@ public final class DirectTtsPipeline {
         for (Object rp : ACTIVE_HOST_RPS) {
             abortHostRp(rp);
         }
-        ACTIVE_HOST_RPS.clear();
+        // Do not clear this set here: cancelled host calls may ignore interruption.
+        // Their worker removes the entry only after the invocation really exits.
     }
 
     private static boolean isOfflineBuiltInEngine(Engine engine, Speaker speaker) {
