@@ -607,9 +607,7 @@ public final class DirectTtsPipeline {
                 listCommitted = true;
             } catch (Throwable commitFailure) {
                 // Restore the original list first, then restore every text field already changed.
-                if (listCommitted || rawList.size() != originalSegments.size()) {
-                    try { rawList.clear(); rawList.addAll(originalSegments); } catch (Throwable ignored) {}
-                }
+                try { rawList.clear(); rawList.addAll(originalSegments); } catch (Throwable ignored) {}
                 for (int i = applied - 1; i >= 0; i--) {
                     try { changedSegments.get(i).getClass().getField("d").set(changedSegments.get(i), oldTexts.get(i)); }
                     catch (Throwable ignored) {}
