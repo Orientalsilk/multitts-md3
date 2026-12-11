@@ -1802,7 +1802,10 @@ public class CloudAiTtsEngine implements h {
         String engHeader = (eng != null && eng.header != null) ? eng.header.trim() : "";
         String spkParam = (spk != null && spk.param != null) ? spk.param.trim() : "";
         String spkLocale = (spk != null && spk.locale != null) ? spk.locale.trim() : "";
+        String spkCode = (spk != null && spk.code != null) ? spk.code.trim() : "";
+        String spkName = (spk != null && spk.name != null) ? spk.name.trim() : "";
         String engineMeta = engCode + "|" + engType + "|" + engParam + "|" + engHeader;
+        String speakerMeta = spkCode + "|" + spkName;
         if (cfg != null) {
             String prov = cfg.providerType != null ? cfg.providerType.name() : "";
             String endpoint = normalizeEndpointForCache(cfg.effectiveBaseUrl());
@@ -1815,10 +1818,10 @@ public class CloudAiTtsEngine implements h {
             String inst = cfg.instructions != null ? cfg.instructions.trim() : "";
             String ref = cfg.referenceAudioBase64 != null ? cfg.referenceAudioBase64.trim() : "";
             return engName + "|" + engineMeta + "|" + prov + "|" + endpoint + "|" + mod + "|" + vox
-                    + "|" + spkParam + "|" + spkLocale + "|" + sty + "|" + inst + "|" + ref;
+                    + "|" + spkParam + "|" + spkLocale + "|" + speakerMeta + "|" + sty + "|" + inst + "|" + ref;
         }
         String engUrl = (eng != null && eng.url != null) ? normalizeEndpointForCache(eng.url) : "";
-        return engName + "|" + engineMeta + "|" + engUrl + "|" + spkParam + "|" + spkLocale;
+        return engName + "|" + engineMeta + "|" + engUrl + "|" + spkParam + "|" + spkLocale + "|" + speakerMeta;
     }
 
 
