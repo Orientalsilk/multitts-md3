@@ -2530,7 +2530,7 @@ public class CloudAiTtsEngine implements h {
             conn.setFixedLengthStreamingMode(payloadBytes.length);
             conn.setRequestProperty("api-key", activeApiKey());
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            if (!registerConnection(conn, epoch)) return true;
+            if (!registerConnection(conn, epoch)) throw new IOException("Cancelled");
             boolean completedCleanly = false;
             try {
                 try (OutputStream os = conn.getOutputStream()) {
