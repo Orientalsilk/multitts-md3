@@ -1669,6 +1669,12 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testGeminiUnsupportedCodecFallbackStopsAfterPartialPcm() {
+        assertTrue(CloudAiTtsEngine.canFallbackAfterUnsupportedGeminiCodec(false));
+        assertFalse(CloudAiTtsEngine.canFallbackAfterUnsupportedGeminiCodec(true));
+    }
+
+    @Test
     public void testStreamedFirstChunkMustContainPcmBeforeLaterChunksPlay() {
         assertTrue(CloudAiTtsEngine.isUsableStreamedFirstChunk(true, 2L, false));
         assertTrue(CloudAiTtsEngine.isUsableStreamedFirstChunk(true, 4096L, false));
