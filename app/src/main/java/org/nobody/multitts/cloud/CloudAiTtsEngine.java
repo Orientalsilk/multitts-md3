@@ -797,9 +797,15 @@ public class CloudAiTtsEngine implements h {
                                 return;
                             }
                             started = true;
-                        } else if (i == chunks.size() - 1) {
-                            if (started) sink.onDone();
-                            else sink.onError("Cloud TTS returned empty audio");
+                        } else {
+                            // Every text chunk is required. Skipping an empty middle
+                            // chunk would silently produce incomplete speech while the
+                            // final chunk could still report a successful completion.
+                            for (int j = i + 1; j < futures.size(); j++) {
+                                if (futures.get(j) != null) futures.get(j).cancel(true);
+                            }
+                            sink.onError("Cloud TTS returned empty audio for chunk " + (i + 1));
+                            return;
                         }
                     }
                 } catch (java.util.concurrent.TimeoutException te) {
