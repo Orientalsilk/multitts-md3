@@ -503,6 +503,13 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testCloudSinkCallbackEpochRejectsCancelledAndStaleRequests() {
+        assertTrue(CloudAiTtsEngine.isRequestCallbackCurrent(false, 7L, 7L));
+        assertFalse(CloudAiTtsEngine.isRequestCallbackCurrent(true, 7L, 7L));
+        assertFalse(CloudAiTtsEngine.isRequestCallbackCurrent(false, 8L, 7L));
+    }
+
+    @Test
     public void testHostInvocationsOnSameRuntimeObjectAreSerialized() throws Exception {
         final Object runtime = new Object();
         final AtomicInteger active = new AtomicInteger(0);
