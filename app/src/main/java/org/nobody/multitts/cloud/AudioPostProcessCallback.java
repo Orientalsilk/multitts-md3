@@ -387,6 +387,14 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         return delegate.audioAvailable(scratchBuf, 0, evenLen);
     }
 
+    static int alignedSilenceChunkSize(int preferredMax, int remaining) {
+        if (remaining < 2) return 0;
+        int max = Math.max(2, Math.min(8192, preferredMax));
+        max &= ~1;
+        if (max < 2) max = 2;
+        return Math.min(max, remaining & ~1);
+    }
+
     @Override
     public int done() {
         hasPendingByte = false;
@@ -398,10 +406,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             try {
                 int totalBytes = ((sampleRate * trailingPauseMs) / 1000) * channelCount * 2;
                 int maxChunk = Math.max(1024, Math.min(8192, delegate.getMaxBufferSize()));
-                byte[] silence = new byte[Math.min(maxChunk, totalBytes)];
+                maxChunk &= ~1;
+                byte[] silence = new byte[Math.min(maxChunk, totalBytes) & ~1];
                 int rem = totalBytes;
-                while (rem > 0) {
-                    int n = Math.min(rem, silence.length);
+                while (rem >= 2) {
+                    int n = alignedSilenceChunkSize(silence.length, rem);
+                    if (n <= 0) break;
                     delegate.audioAvailable(silence, 0, n);
                     rem -= n;
                 }
