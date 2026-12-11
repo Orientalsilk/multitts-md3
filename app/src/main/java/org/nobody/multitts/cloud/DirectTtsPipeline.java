@@ -961,6 +961,10 @@ public final class DirectTtsPipeline {
         return !cancelled && taskEpoch == currentEpoch && !errored && !clientStopped;
     }
 
+    static boolean isPrefetchAudioComplete(boolean completed, boolean failed, boolean hasAudio) {
+        return completed && !failed && hasAudio;
+    }
+
     private static final class PrefetchResult {
         byte[] pcm;
         String error;
@@ -1079,7 +1083,7 @@ public final class DirectTtsPipeline {
                         // Force main pipeline to synthesize fully (do not cache truncated PCM).
                         res.pcm = null;
                         res.error = null;
-                    } else if (completed.get() && !failed.get() && bos.size() > 0) {
+                    } else if (isPrefetchAudioComplete(completed.get(), failed.get(), bos.size() > 0)) {
                         res.pcm = bos.toByteArray();
                     } else {
                         res.error = errRef.get() != null ? errRef.get()
@@ -1212,7 +1216,7 @@ public final class DirectTtsPipeline {
                     } else if (overflow.get()) {
                         res.pcm = null;
                         res.error = null;
-                    } else if (completed.get() && ok.get() && bos.size() > 0 && TextUtils.isEmpty(jsError)) {
+                    } else if (ok.get() && isPrefetchAudioComplete(completed.get(), !TextUtils.isEmpty(jsError), bos.size() > 0)) {
                         byte[] pcm = bos.toByteArray();
                         byte[] cachePcm = prepareHostPcmForCache(pcm);
                         if (cachePcm != null && cachePcm.length > 0) {
