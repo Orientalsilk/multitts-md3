@@ -1787,7 +1787,6 @@ public final class DirectTtsPipeline {
             final Method cMethod = riCls.getMethod("c", rpCls, SynthesisCallback.class);
             ACTIVE_HOST_RPS.add(rpInstance);
             try {
-                final AtomicBoolean hostTaskStarted = new AtomicBoolean(false);
                 final FutureTask<Void> hostTask = new FutureTask<Void>(new Runnable() {
                     @Override public void run() {
                         try {
@@ -1804,7 +1803,6 @@ public final class DirectTtsPipeline {
                             ACTIVE_HOST_RPS.remove(rpInstance);
                             return;
                         }
-                        hostTaskStarted.set(true);
                         try {
                             super.run();
                         } finally {
@@ -1835,7 +1833,7 @@ public final class DirectTtsPipeline {
                         aborted.set(true);
                         err.compareAndSet(null, timeoutLabel + "超时(>" + (firstTimeoutMs / 1000L) + "s)，已中止重试");
                         abortHostRp(rpInstance);
-                        fut.cancel(true);
+                        cancelHostTask(HOST_JS_EXEC, hostTask, ACTIVE_HOST_RPS, rpInstance);
                         break;
                     }
                     long lastChunk = lastAudioMs.get();
@@ -1844,7 +1842,7 @@ public final class DirectTtsPipeline {
                         aborted.set(true);
                         err.compareAndSet(null, timeoutLabel + "流式停顿(>" + (stallTimeoutMs / 1000L) + "s)，已中止降级");
                         abortHostRp(rpInstance);
-                        fut.cancel(true);
+                        cancelHostTask(HOST_JS_EXEC, hostTask, ACTIVE_HOST_RPS, rpInstance);
                         break;
                     }
                     long dynTotalTimeoutMs = Math.max(totalTimeoutMs, Math.max(120_000L, (text != null ? text.length() : 0) * 500L));
@@ -1853,13 +1851,13 @@ public final class DirectTtsPipeline {
                         aborted.set(true);
                         err.compareAndSet(null, timeoutLabel + "总耗时超时，已中止降级");
                         abortHostRp(rpInstance);
-                        fut.cancel(true);
+                        cancelHostTask(HOST_JS_EXEC, hostTask, ACTIVE_HOST_RPS, rpInstance);
                         break;
                     }
                     try { Thread.sleep(100L); } catch (InterruptedException ie) {
                         aborted.set(true);
                         abortHostRp(rpInstance);
-                        fut.cancel(true);
+                        cancelHostTask(HOST_JS_EXEC, hostTask, ACTIVE_HOST_RPS, rpInstance);
                         break;
                     }
                 }
