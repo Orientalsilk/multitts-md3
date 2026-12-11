@@ -662,6 +662,30 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testPcm16ChunkAlignerPreservesSamplesAcrossOddHostCallbacks() {
+        final java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
+        DirectTtsPipeline.Pcm16ChunkAligner aligner = new DirectTtsPipeline.Pcm16ChunkAligner();
+        DirectTtsPipeline.Pcm16ChunkConsumer sink = new DirectTtsPipeline.Pcm16ChunkConsumer() {
+            @Override public void onPcm(byte[] pcm, int offset, int length) {
+                assertEquals(0, length & 1);
+                output.write(pcm, offset, length);
+            }
+        };
+        byte[] first = { 10, 11, 12 };
+        byte[] second = { 13, 14, 15, 16, 17 };
+        byte[] third = { 18 };
+        aligner.push(first, 0, first.length, sink);
+        assertEquals(2, output.size());
+        aligner.push(second, 0, second.length, sink);
+        assertEquals(8, output.size());
+        aligner.push(third, 0, third.length, sink);
+        aligner.finish();
+        byte[] actual = output.toByteArray();
+        assertArrayEquals(new byte[] {10, 11, 12, 13, 14, 15, 16, 17}, actual);
+        // The final unmatched byte is discarded rather than shifting PCM sample boundaries.
+    }
+
+    @Test
     public void testHostPcmCachePreparationDoesNotApplyAnExtraFade() {
         byte[] pcm = new byte[128];
         for (int i = 0; i < pcm.length; i++) pcm[i] = (byte) (i * 3);
