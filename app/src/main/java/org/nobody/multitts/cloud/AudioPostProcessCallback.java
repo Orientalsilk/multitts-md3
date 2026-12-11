@@ -102,7 +102,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         return !normalizeSpeakerKey(current).equals(normalizeSpeakerKey(next));
     }
 
-    public void setActiveSpeakerKey(String key) {
+    public synchronized void setActiveSpeakerKey(String key) {
         String next = normalizeSpeakerKey(key);
         if (hasSpeakerKeyChanged(this.activeSpeakerKey, next)) {
             this.activeSpeakerKey = next;
@@ -112,7 +112,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         }
     }
 
-    public void resetForNextSegment() {
+    public synchronized void resetForNextSegment() {
         if (started && !finished) {
             if (hasAudioSinceReset && audioFormat == AudioFormat.ENCODING_PCM_16BIT) {
                 try {
@@ -288,7 +288,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     }
 
     @Override
-    public int start(int sampleRateInHz, int audioFormat, int channelCount) {
+    public synchronized int start(int sampleRateInHz, int audioFormat, int channelCount) {
         this.sampleRate = sampleRateInHz > 0 ? sampleRateInHz : 24000;
         this.audioFormat = audioFormat;
         this.channelCount = channelCount > 0 ? channelCount : 1;
@@ -315,7 +315,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     }
 
     @Override
-    public int audioAvailable(byte[] buffer, int offset, int length) {
+    public synchronized int audioAvailable(byte[] buffer, int offset, int length) {
         if (buffer == null || length <= 0 || audioFormat != AudioFormat.ENCODING_PCM_16BIT) {
             if (length > 0) hasAudioSinceReset = true;
             return delegate.audioAvailable(buffer, offset, length);
@@ -442,7 +442,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     }
 
     @Override
-    public int done() {
+    public synchronized int done() {
         hasPendingByte = false;
         if (finished) {
             return TextToSpeech.SUCCESS;
@@ -467,13 +467,13 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     }
 
     @Override
-    public void error() {
+    public synchronized void error() {
         hasPendingByte = false;
         delegate.error();
     }
 
     @Override
-    public void error(int errorCode) {
+    public synchronized void error(int errorCode) {
         hasPendingByte = false;
         delegate.error(errorCode);
     }
