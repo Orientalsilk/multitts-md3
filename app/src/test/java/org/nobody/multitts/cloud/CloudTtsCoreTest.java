@@ -608,6 +608,8 @@ public class CloudTtsCoreTest {
         assertTrue(BackgroundRoleAnalyzer.isValidRoleName("韩道勋"));
         String line = "林若川没有长辈那么多顾虑，笑了一声，说道：";
         assertFalse(DialogueContextTracker.hasObjectMarkerBefore(line, line.indexOf("林若川")));
-        assertTrue(DialogueContextTracker.hasObjectMarkerBefore(line, line.indexOf("父亲")));
+        String possessiveLine = "父亲的林若川并没有因此退让。";
+        assertTrue(DialogueContextTracker.hasObjectMarkerBefore(
+                possessiveLine, possessiveLine.indexOf("林若川")));
     }
 }

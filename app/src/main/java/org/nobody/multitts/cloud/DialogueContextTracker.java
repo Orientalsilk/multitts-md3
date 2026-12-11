@@ -219,7 +219,12 @@ public final class DialogueContextTracker {
         return THOUGHT_CUE.matcher(tail).matches();
     }
 
-    private static final Pattern EXTRACT_PREV_SPEAKER = Pattern.compile("(?:^|[，。！？；：\\s])(?:轻声|低声|大声|冷声|沉声|笑着|冷笑|淡淡|缓缓|退让|无奈|犹豫|迟疑|勉强|微)?([\\u4e00-\\u9fa5]{2,8}?)(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|道|说|问|喊|叫|叹)[：:，,]?$");
+    private static final Pattern EXTRACT_PREV_SPEAKER = Pattern.compile(
+            "(?:^|[，。！？；：\\s])([\\u4e00-\\u9fa5]{2,6}?)"
+                    + "(?:(?:轻声|低声|大声|冷声|沉声|笑着|冷笑|淡淡|缓缓|退让|无奈|犹豫|迟疑|勉强|微"
+                    + "|撇嘴|抿嘴|摇摇头|摇头|点点头|点头|皱眉|挑眉|咧嘴|笑了一声|叹了口气|叹气|转身|低头|抬头|拱手|抱拳))*?"
+                    + "(?:说道|问道|笑问道|笑道|答道|回道|喊道|叫道|喝道|叹道|质问道|追问道|解释道|补充道|提醒道|感叹道|惊呼道|怒吼道|喃喃道|道|说|问|喊|叫|叹)[：:，,]?$"
+    );
 
     public static String extractSpeakerNameFromPrev(String prevText) {
         if (prevText == null) return null;
