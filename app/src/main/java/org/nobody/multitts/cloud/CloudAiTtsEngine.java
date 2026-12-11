@@ -167,6 +167,15 @@ public class CloudAiTtsEngine implements h {
         return cancelled || (epoch >= 0 && runEpoch.get() != epoch);
     }
 
+    private boolean registerConnection(HttpURLConnection conn, long epoch) {
+        if (conn == null) return false;
+        activeConns.add(conn);
+        if (!isCancelled(epoch)) return true;
+        activeConns.remove(conn);
+        try { conn.disconnect(); } catch (Throwable ignored) {}
+        return false;
+    }
+
     private static final ExecutorService CACHE_WRITER = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "CloudTts-CacheIO");
         t.setDaemon(true);
@@ -1115,6 +1124,7 @@ public class CloudAiTtsEngine implements h {
     }
 
     private byte[] callPlainHttp(float speed, float pitch, String text) throws Exception {
+        final long requestEpoch = runEpoch.get();
         String rawTpl = engine != null && engine.url != null ? engine.url.trim() : "";
         int readTimeoutMs = 30000;
         int optIdx = rawTpl.indexOf(",{");
@@ -1156,7 +1166,7 @@ public class CloudAiTtsEngine implements h {
         }
         boolean isLocal = isLocalLoopbackUrl(finalUrl);
         HttpURLConnection conn = (HttpURLConnection) new URL(finalUrl).openConnection();
-        activeConns.add(conn);
+        if (!registerConnection(conn, requestEpoch)) throw new IOException("Cancelled");
         boolean completedCleanly = false;
         try {
             conn.setRequestMethod("GET");
@@ -1251,7 +1261,7 @@ public class CloudAiTtsEngine implements h {
         long t0 = System.currentTimeMillis();
         STAT_REQUESTS.incrementAndGet();
         HttpURLConnection conn = (HttpURLConnection) new URL(spec.url).openConnection();
-        activeConns.add(conn);
+        if (!registerConnection(conn, epoch)) return true;
         boolean completedCleanly = false;
         try {
             conn.setRequestMethod("GET");
@@ -1484,7 +1494,7 @@ public class CloudAiTtsEngine implements h {
             long t0 = System.currentTimeMillis();
             STAT_REQUESTS.incrementAndGet();
             HttpURLConnection conn = openConnection("POST", url);
-            activeConns.add(conn);
+            if (!registerConnection(conn, epoch)) return true;
             boolean completedCleanly = false;
             boolean sentAny = false;
             try {
@@ -1582,7 +1592,7 @@ public class CloudAiTtsEngine implements h {
             conn.setRequestProperty("Authorization", "Bearer " + apiKey);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             conn.setRequestProperty("model", fishModel);
-            activeConns.add(conn);
+            if (!registerConnection(conn, epoch)) return true;
             final boolean[] sentAnyRef = {false};
             boolean completedCleanly = false;
             try {
@@ -2234,7 +2244,7 @@ public class CloudAiTtsEngine implements h {
             conn.setRequestProperty("x-goog-api-key", apiKey);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             conn.setRequestProperty("Accept", "text/event-stream");
-            activeConns.add(conn);
+            if (!registerConnection(conn, epoch)) return true;
             final boolean[] sentAnyRef = {false};
             boolean completedCleanly = false;
             try {
@@ -2520,7 +2530,7 @@ public class CloudAiTtsEngine implements h {
             conn.setFixedLengthStreamingMode(payloadBytes.length);
             conn.setRequestProperty("api-key", activeApiKey());
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            activeConns.add(conn);
+            if (!registerConnection(conn, epoch)) return true;
             boolean completedCleanly = false;
             try {
                 try (OutputStream os = conn.getOutputStream()) {
@@ -2734,7 +2744,7 @@ public class CloudAiTtsEngine implements h {
             conn.setRequestProperty("Authorization", "Bearer " + activeApiKey());
             conn.setRequestProperty("X-DashScope-SSE", "enable");
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            activeConns.add(conn);
+            if (!registerConnection(conn, requestEpoch)) throw new IOException("Cancelled");
             boolean completedCleanly = false;
             try {
                 try (OutputStream os = conn.getOutputStream()) {
@@ -2955,20 +2965,22 @@ public class CloudAiTtsEngine implements h {
     }
 
     private byte[] executeBytes(String method, String urlStr, Map<String, String> headers, byte[] body) throws IOException {
+        final long requestEpoch = runEpoch.get();
         IOException lastErr = null;
         int maxAttempts = 3;
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
-            if (cancelled) {
+            if (isCancelled(requestEpoch)) {
                 throw new IOException("Cancelled");
             }
             HttpURLConnection conn = openConnection(method, urlStr);
+            if (!registerConnection(conn, requestEpoch)) throw new IOException("Cancelled");
             if (body != null) {
                 conn.setFixedLengthStreamingMode(body.length);
             }
             for (Map.Entry<String, String> e : headers.entrySet()) {
                 conn.setRequestProperty(e.getKey(), e.getValue());
             }
-            activeConns.add(conn);
+            if (!registerConnection(conn, epoch)) return true;
             boolean transportOk = false;
             try {
                 if (body != null) {
