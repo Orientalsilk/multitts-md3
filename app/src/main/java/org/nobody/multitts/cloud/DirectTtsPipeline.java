@@ -1192,7 +1192,6 @@ public final class DirectTtsPipeline {
                             AudioPostProcessCallback apc = (AudioPostProcessCallback) callback;
                             apc.setVolumeScale(resolveVolumeScale(host, plan.speaker));
                             apc.setActiveSpeakerKey(plan.speaker.name);
-                            apc.resetForNextSegment();
                         }
                         byte[] offCached = (enablePrefetchCache && prep.cacheKey != null) ? CloudPcmCache.get(host.ctx, prep.cacheKey) : null;
                         boolean offFromPrefetch = false;
@@ -1345,7 +1344,6 @@ public final class DirectTtsPipeline {
                     AudioPostProcessCallback apc = (AudioPostProcessCallback) callback;
                     apc.setVolumeScale(resolveVolumeScale(host, plan.speaker));
                     apc.setActiveSpeakerKey(!TextUtils.isEmpty(spkDisplayName) ? spkDisplayName : "cloud");
-                    apc.resetForNextSegment();
                 }
                 if (readyPcm != null && readyPcm.length > 0) {
                     if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) break;
