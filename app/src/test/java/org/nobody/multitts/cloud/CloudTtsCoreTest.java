@@ -1669,6 +1669,17 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testOfflineFallbackRequiresSuccessfulHostCompletion() {
+        assertTrue(DirectTtsPipeline.isOfflineFallbackComplete(true, true, null, false, false, true));
+        assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(false, true, null, false, false, true));
+        assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, false, null, false, false, true));
+        assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, true, "late host error", false, false, true));
+        assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, true, null, true, false, true));
+        assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, true, null, false, true, true));
+        assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, true, null, false, false, false));
+    }
+
+    @Test
     public void testEdgeHostCallbackFailureDoesNotCountAsProviderFailure() {
         assertTrue(EdgeFreeTtsClient.shouldCountAsProviderFailure(false, false));
         assertFalse(EdgeFreeTtsClient.shouldCountAsProviderFailure(true, false));
