@@ -1188,7 +1188,9 @@ public class CloudTtsCoreTest {
         switchThread.join(5000L);
         assertFalse("audio callback thread must finish", audioThread.isAlive());
         assertFalse("speaker switch thread must finish", switchThread.isAlive());
-        assertEquals("speaker-b", callback.activeSpeakerKey);
+        java.lang.reflect.Field speakerKey = AudioPostProcessCallback.class.getDeclaredField("activeSpeakerKey");
+        speakerKey.setAccessible(true);
+        assertEquals("speaker-b", speakerKey.get(callback));
     }
 
     @Test
