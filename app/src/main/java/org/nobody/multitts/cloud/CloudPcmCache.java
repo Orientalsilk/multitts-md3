@@ -86,16 +86,26 @@ public final class CloudPcmCache {
         File dir = getCacheDir(ctx);
         if (!dir.exists() && !dir.mkdirs()) return;
         File f = new File(dir, key + ".pcm");
-        File tmp = new File(dir, key + ".tmp");
-        try (FileOutputStream fos = new FileOutputStream(tmp)) {
-            fos.write(pcm);
-            fos.flush();
-        } catch (Throwable t) {
-            try { tmp.delete(); } catch (Throwable ignored) {}
-            return;
-        }
-        if (!tmp.renameTo(f)) {
-            try { tmp.delete(); } catch (Throwable ignored) {}
+        // A fixed key.tmp collides when the same segment is cached concurrently
+        // (for example, foreground synthesis and a prefetch finishing together).
+        // Keep each writer isolated, then atomically publish the completed file.
+        File tmp = null;
+        try {
+            tmp = File.createTempFile(key + ".", ".tmp", dir);
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(pcm);
+                fos.flush();
+                fos.getFD().sync();
+            }
+            if (tmp.renameTo(f)) {
+                tmp = null;
+            }
+        } catch (Throwable ignored) {
+            // Cache failures must never interrupt audio synthesis.
+        } finally {
+            if (tmp != null) {
+                try { tmp.delete(); } catch (Throwable ignored) {}
+            }
         }
         trimDiskIfNeeded(dir);
     }
