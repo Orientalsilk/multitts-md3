@@ -16,10 +16,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
@@ -48,7 +49,13 @@ public final class DirectTtsPipeline {
     private static final Set<CloudAiTtsEngine> ACTIVE_ENGINES = ConcurrentHashMap.newKeySet();
     private static final Set<EdgeFreeTtsClient> ACTIVE_EDGE_CLIENTS = ConcurrentHashMap.newKeySet();
     private static final Set<Object> ACTIVE_HOST_RPS = ConcurrentHashMap.newKeySet();
-    private static final Set<String> CLEANED_ORPHANS = ConcurrentHashMap.newKeySet();
+    private static final int MAX_ORPHAN_CLEANUP_KEYS = 256;
+    private static final Map<String, Boolean> CLEANED_ORPHANS = Collections.synchronizedMap(
+            new LinkedHashMap<String, Boolean>(64, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                    return size() > MAX_ORPHAN_CLEANUP_KEYS;
+                }
+            });
     private static final int PREFETCH_AHEAD = 1;
     private static final int MAX_CACHEABLE_PCM_BYTES = 8 * 1024 * 1024;
     private static final java.util.regex.Pattern NON_SPEAKABLE_CHARS = java.util.regex.Pattern.compile("[\\s\\p{P}\\p{S}]");
@@ -279,8 +286,16 @@ public final class DirectTtsPipeline {
         } catch (Throwable ignored) {}
     }
 
+    private static boolean markOrphanCleanupKey(String badKey) {
+        synchronized (CLEANED_ORPHANS) {
+            if (CLEANED_ORPHANS.containsKey(badKey)) return false;
+            CLEANED_ORPHANS.put(badKey, Boolean.TRUE);
+            return true;
+        }
+    }
+
     private static void cleanupOrphanAsync(final Context ctx, final String badKey, final String repKey) {
-        if (ctx == null || TextUtils.isEmpty(badKey) || !CLEANED_ORPHANS.add(badKey)) return;
+        if (ctx == null || TextUtils.isEmpty(badKey) || !markOrphanCleanupKey(badKey)) return;
         try {
             PREFETCH_POOL.execute(new Runnable() {
             @Override
