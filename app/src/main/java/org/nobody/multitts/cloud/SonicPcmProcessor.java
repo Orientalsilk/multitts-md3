@@ -27,6 +27,9 @@ public final class SonicPcmProcessor {
     private short[] outputBuffer;
     private short[] pitchBuffer;
     private short[] downSampleBuffer;
+    private short[] readBuffer = new short[0];
+    private final int[] minDiffScratch = new int[1];
+    private final int[] maxDiffScratch = new int[1];
 
     private int inputBufferSize;
     private int outputBufferSize;
@@ -70,30 +73,42 @@ public final class SonicPcmProcessor {
             int evenLen = length & ~1;
             int nSamples = evenLen >> 1;
             if (nSamples > 0) {
-                short[] samples = new short[nSamples];
-                for (int i = 0; i < nSamples; i++) {
-                    int b0 = pcm[offset + (i << 1)] & 0xFF;
-                    int b1 = pcm[offset + (i << 1) + 1];
-                    samples[i] = (short) ((b1 << 8) | b0);
-                }
-                writeShortToStream(samples, nSamples);
+                writePcmBytesToStream(pcm, offset, evenLen);
             }
         }
-        if (flush) {
-            flushStream();
-        }
+        if (flush) flushStream();
         int avail = samplesAvailable();
         if (avail <= 0) return new byte[0];
-        short[] out = new short[avail];
-        int read = readShortFromStream(out, avail);
+        if (readBuffer.length < avail) {
+            readBuffer = new short[Math.max(avail, readBuffer.length + (readBuffer.length >> 1) + 64)];
+        }
+        int read = readShortFromStream(readBuffer, avail);
         if (read <= 0) return new byte[0];
         byte[] outBytes = new byte[read << 1];
         for (int i = 0; i < read; i++) {
-            short s = out[i];
-            outBytes[i << 1] = (byte) (s & 0xFF);
-            outBytes[(i << 1) + 1] = (byte) ((s >>> 8) & 0xFF);
+            short sample = readBuffer[i];
+            outBytes[i << 1] = (byte) (sample & 0xFF);
+            outBytes[(i << 1) + 1] = (byte) ((sample >>> 8) & 0xFF);
         }
         return outBytes;
+    }
+
+    private void writePcmBytesToStream(byte[] pcm, int offset, int length) {
+        if (pcm == null || length <= 0) return;
+        if (offset < 0 || length < 0 || offset > pcm.length - length) {
+            throw new IndexOutOfBoundsException("Invalid PCM input range");
+        }
+        int sampleCount = length >> 1;
+        allocateStreamBuffers(sampleCount, true);
+        int target = numInputSamples;
+        for (int i = 0; i < sampleCount; i++) {
+            int byteIndex = offset + (i << 1);
+            int low = pcm[byteIndex] & 0xFF;
+            int high = pcm[byteIndex + 1];
+            inputBuffer[target + i] = (short) ((high << 8) | low);
+        }
+        numInputSamples += sampleCount;
+        processStreamInput();
     }
 
     public int samplesAvailable() {
@@ -234,23 +249,24 @@ public final class SonicPcmProcessor {
 
     private int findPitchPeriod(short[] samples, int offset, boolean preferNewPeriod) {
         int skip = sampleRate > SONIC_AMDF_FREQ ? (sampleRate / SONIC_AMDF_FREQ) : 1;
-        int[] minDiff = new int[1];
-        int[] maxDiff = new int[1];
         int period;
         if (skip == 1) {
-            period = findPitchPeriodInRange(samples, offset, minPeriod, maxPeriod, minDiff, maxDiff);
+            period = findPitchPeriodInRange(samples, offset, minPeriod, maxPeriod,
+                    minDiffScratch, maxDiffScratch);
         } else {
             downSampleInput(samples, offset, skip);
-            period = findPitchPeriodInRange(downSampleBuffer, 0, minPeriod / skip, maxPeriod / skip, minDiff, maxDiff);
+            period = findPitchPeriodInRange(downSampleBuffer, 0, minPeriod / skip, maxPeriod / skip,
+                    minDiffScratch, maxDiffScratch);
             if (skip != 1) {
                 period *= skip;
                 int minP = Math.max(minPeriod, period - (skip << 2));
                 int maxP = Math.min(maxPeriod, period + (skip << 2));
-                period = findPitchPeriodInRange(samples, offset, minP, maxP, minDiff, maxDiff);
+                period = findPitchPeriodInRange(samples, offset, minP, maxP,
+                        minDiffScratch, maxDiffScratch);
             }
         }
-        int retPeriod = prevPeriodBetter(minDiff[0], maxDiff[0], preferNewPeriod) ? prevPeriod : period;
-        prevMinDiff = minDiff[0];
+        int retPeriod = prevPeriodBetter(minDiffScratch[0], maxDiffScratch[0], preferNewPeriod) ? prevPeriod : period;
+        prevMinDiff = minDiffScratch[0];
         prevPeriod = period;
         return retPeriod;
     }
