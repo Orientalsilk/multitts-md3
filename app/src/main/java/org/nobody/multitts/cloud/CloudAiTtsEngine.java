@@ -468,6 +468,10 @@ public class CloudAiTtsEngine implements h {
                 : config.providerType.engineType;
     }
 
+    static boolean isRequestCallbackCurrent(boolean cancelled, long currentEpoch, long requestEpoch) {
+        return !cancelled && currentEpoch == requestEpoch;
+    }
+
     private static String sanitizeSpeakable(String s) {
         if (s == null) return "";
         String cleaned = s.replaceAll("[\\u200B-\\u200D\\uFEFF\\u00AD]", "").trim();
@@ -504,39 +508,59 @@ public class CloudAiTtsEngine implements h {
         final DirectSink sink = new DirectSink() {
             private SonicPcmProcessor sonic;
             private int activeRate = 24000;
+            private final AtomicBoolean terminal = new AtomicBoolean(false);
+            private boolean isCurrent() {
+                return isRequestCallbackCurrent(cancelled, runEpoch.get(), myEpoch);
+            }
             @Override public int getTargetSampleRate(int detectedRate) { return rawSink.getTargetSampleRate(detectedRate); }
             @Override public void onStart(int sampleRate) {
+                if (!isCurrent() || terminal.get()) return;
                 activeRate = sampleRate > 0 ? sampleRate : 24000;
                 if (needSonic && sonic == null) {
                     sonic = new SonicPcmProcessor(activeRate, postSpeed, postPitch);
                 }
-                rawSink.onStart(sampleRate);
+                if (isCurrent() && !terminal.get()) rawSink.onStart(sampleRate);
             }
             @Override public void onPcmAvailable(byte[] pcm, int offset, int length) {
+                if (!isCurrent() || terminal.get() || pcm == null || length <= 0) return;
                 if (!needSonic) {
-                    rawSink.onPcmAvailable(pcm, offset, length);
+                    if (isCurrent() && !terminal.get()) rawSink.onPcmAvailable(pcm, offset, length);
                     return;
                 }
                 if (sonic == null) {
                     sonic = new SonicPcmProcessor(activeRate, postSpeed, postPitch);
                 }
                 byte[] out = sonic.processBytes(pcm, offset, length, false);
-                if (out.length > 0) {
+                if (out.length > 0 && isCurrent() && !terminal.get()) {
                     rawSink.onPcmAvailable(out, 0, out.length);
                 }
             }
             @Override public void onDone() {
-                if (needSonic && sonic != null) {
+                if (!isCurrent() || !terminal.compareAndSet(false, true)) {
+                    EngineHealthMonitor.releaseProbe(healthKey, CloudAiTtsEngine.this);
+                    return;
+                }
+                if (isCurrent() && needSonic && sonic != null) {
                     byte[] tail = sonic.processBytes(null, 0, 0, true);
-                    if (tail.length > 0) {
+                    if (tail.length > 0 && isCurrent()) {
                         rawSink.onPcmAvailable(tail, 0, tail.length);
                     }
+                }
+                if (!isCurrent()) {
+                    EngineHealthMonitor.releaseProbe(healthKey, CloudAiTtsEngine.this);
+                    return;
                 }
                 EngineHealthMonitor.recordSuccess(healthKey, System.currentTimeMillis() - healthStartMs, CloudAiTtsEngine.this);
                 rawSink.onDone();
             }
             @Override public void onError(String message) {
-                if (!cancelled && runEpoch.get() == myEpoch && !EngineHealthMonitor.isBenignFailure(message)) {
+                if (!terminal.compareAndSet(false, true)) return;
+                if (!isCurrent()) {
+                    EngineHealthMonitor.releaseProbe(healthKey, CloudAiTtsEngine.this);
+                    TtsDiagnostics.incCancelIgnoredFail();
+                    return;
+                }
+                if (!EngineHealthMonitor.isBenignFailure(message)) {
                     EngineHealthMonitor.recordFailure(healthKey, message, CloudAiTtsEngine.this);
                 } else {
                     EngineHealthMonitor.releaseProbe(healthKey, CloudAiTtsEngine.this);
