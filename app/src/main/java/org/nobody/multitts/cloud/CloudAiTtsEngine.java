@@ -513,16 +513,16 @@ public class CloudAiTtsEngine implements h {
             private boolean isCurrent() {
                 return isRequestCallbackCurrent(cancelled, runEpoch.get(), myEpoch);
             }
-            private void cancelForRawSinkFailure() {
-                // Host callback failures are not provider failures. Stop this request
-                // and release its health lease without feeding the circuit breaker.
+            private void cancelForLocalDeliveryFailure() {
+                // Host callback and local PCM post-processing failures are not provider
+                // failures. Stop this request and release its health lease.
                 CloudAiTtsEngine.this.cancelWithoutReset();
             }
             @Override public int getTargetSampleRate(int detectedRate) {
                 try {
                     return rawSink.getTargetSampleRate(detectedRate);
                 } catch (Throwable callbackError) {
-                    cancelForRawSinkFailure();
+                    cancelForLocalDeliveryFailure();
                     return detectedRate;
                 }
             }
@@ -533,7 +533,7 @@ public class CloudAiTtsEngine implements h {
                     try {
                         sonic = new SonicPcmProcessor(activeRate, postSpeed, postPitch);
                     } catch (Throwable processingError) {
-                        cancelForRawSinkFailure();
+                        cancelForLocalDeliveryFailure();
                         return;
                     }
                 }
@@ -541,7 +541,7 @@ public class CloudAiTtsEngine implements h {
                     try {
                         rawSink.onStart(sampleRate);
                     } catch (Throwable callbackError) {
-                        cancelForRawSinkFailure();
+                        cancelForLocalDeliveryFailure();
                     }
                 }
             }
@@ -552,7 +552,7 @@ public class CloudAiTtsEngine implements h {
                         try {
                             rawSink.onPcmAvailable(pcm, offset, length);
                         } catch (Throwable callbackError) {
-                            cancelForRawSinkFailure();
+                            cancelForLocalDeliveryFailure();
                         }
                     }
                     return;
@@ -564,14 +564,14 @@ public class CloudAiTtsEngine implements h {
                     }
                     out = sonic.processBytes(pcm, offset, length, false);
                 } catch (Throwable processingError) {
-                    cancelForRawSinkFailure();
+                    cancelForLocalDeliveryFailure();
                     return;
                 }
                 if (out.length > 0 && isCurrent() && !terminal.get()) {
                     try {
                         rawSink.onPcmAvailable(out, 0, out.length);
                     } catch (Throwable callbackError) {
-                        cancelForRawSinkFailure();
+                        cancelForLocalDeliveryFailure();
                     }
                 }
             }
@@ -585,14 +585,14 @@ public class CloudAiTtsEngine implements h {
                     try {
                         tail = sonic.processBytes(null, 0, 0, true);
                     } catch (Throwable processingError) {
-                        cancelForRawSinkFailure();
+                        cancelForLocalDeliveryFailure();
                         return;
                     }
                     if (tail.length > 0 && isCurrent()) {
                         try {
                             rawSink.onPcmAvailable(tail, 0, tail.length);
                         } catch (Throwable callbackError) {
-                            cancelForRawSinkFailure();
+                            cancelForLocalDeliveryFailure();
                             return;
                         }
                     }
@@ -605,7 +605,7 @@ public class CloudAiTtsEngine implements h {
                 try {
                     rawSink.onDone();
                 } catch (Throwable callbackError) {
-                    cancelForRawSinkFailure();
+                    cancelForLocalDeliveryFailure();
                 }
             }
             @Override public void onError(String message) {
