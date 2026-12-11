@@ -20,7 +20,7 @@ import android.widget.Toast;
 /**
  * 全局音频后处理回调包装器（同时作用于离线 .so 引擎与在线/云端引擎）：
  * 1. RMS 自动响度平衡 + 防爆音软限幅（解决离线旁白与在线配角音量忽大忽小）
- * 2. 轻量护耳暖声 EQ（180Hz 微暖 + 4.5kHz 齿音柔化）
+ * 2. 轻量人声 EQ（3kHz 轻度提亮 + 6kHz 柔化齿音）
  * 3. 句末自然呼吸停顿（句号/感叹号/问号/省略号补齐短静音帧）
  */
 public final class AudioPostProcessCallback implements SynthesisCallback {
@@ -106,11 +106,9 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private boolean hasPendingByte = false;
     private byte pendingByte = 0;
 
-    // 3-band Crystal Broadcast EQ states (mono channel: warm + presence + de-esser)
-    private float lsX1, lsX2, lsY1, lsY2;
+    // 2-band voice EQ states (mono channel: presence + de-esser)
     private float prX1, prX2, prY1, prY2;
     private float hsX1, hsX2, hsY1, hsY2;
-    private float lsB0, lsB1, lsB2, lsA1, lsA2;
     private float prB0, prB1, prB2, prA1, prA2;
     private float hsB0, hsB1, hsB2, hsA1, hsA2;
     private boolean coeffsInit = false;
@@ -208,9 +206,6 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private void initEqCoeffs(int sr) {
         if (coeffsInit && sr == this.sampleRate) return;
         float fs = Math.max(8000, sr);
-        // Band 1: 平直低频（0 dB @ 160 Hz），避免低中频增厚发闷
-        lsB0 = 1.0f; lsB1 = 0.0f; lsB2 = 0.0f; lsA1 = 0.0f; lsA2 = 0.0f;
-
         // Band 2: Presence +1.0 dB @ 3000 Hz (Q = 0.9) 温和提亮人声且不发尖破音
         double fcPr = Math.min(3000.0, fs * 0.36);
         double aPr = Math.pow(10.0, 1.0 / 40.0);
@@ -267,7 +262,6 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         hasAudioSinceReset = false;
         lastAppliedGain = 1.0f;
         hasAppliedGain = false;
-        lsX1 = lsX2 = lsY1 = lsY2 = 0.0f;
         prX1 = prX2 = prY1 = prY2 = 0.0f;
         hsX1 = hsX2 = hsY1 = hsY2 = 0.0f;
     }
@@ -362,10 +356,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             }
 
             if (warmEq && channelCount == 1) {
-                float y1 = lsB0 * x + lsB1 * lsX1 + lsB2 * lsX2 - lsA1 * lsY1 - lsA2 * lsY2;
-                lsX2 = lsX1; lsX1 = x; lsY2 = lsY1; lsY1 = y1;
-                float y2 = prB0 * y1 + prB1 * prX1 + prB2 * prX2 - prA1 * prY1 - prA2 * prY2;
-                prX2 = prX1; prX1 = y1; prY2 = prY1; prY1 = y2;
+                float y2 = prB0 * x + prB1 * prX1 + prB2 * prX2 - prA1 * prY1 - prA2 * prY2;
+                prX2 = prX1; prX1 = x; prY2 = prY1; prY1 = y2;
                 float y3 = hsB0 * y2 + hsB1 * hsX1 + hsB2 * hsX2 - hsA1 * hsY1 - hsA2 * hsY2;
                 hsX2 = hsX1; hsX1 = y2; hsY2 = hsY1; hsY1 = y3;
                 x = y3;
