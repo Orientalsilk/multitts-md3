@@ -728,7 +728,7 @@ public class CloudAiTtsEngine implements h {
                             pool0 = SynthesisLimiter.acquirePool(engineKey, effConcurrency);
                             if (isCancelled(myEpoch)) {
                                 for (int j = 1; j < futures.size(); j++) {
-                                    if (futures.get(j) != null) futures.get(j).cancel(true);
+                                    SynthesisLimiter.cancelPreSynthesis(futures.get(j));
                                 }
                                 return;
                             }
@@ -748,21 +748,21 @@ public class CloudAiTtsEngine implements h {
                         }
                         if (c0Failed[0] && !isCancelled(myEpoch)) {
                             for (int j = 1; j < futures.size(); j++) {
-                                if (futures.get(j) != null) futures.get(j).cancel(true);
+                                SynthesisLimiter.cancelPreSynthesis(futures.get(j));
                             }
                             sink.onError(c0Err[0] != null ? c0Err[0] : "Cloud TTS Error");
                             return;
                         }
                         if (isCancelled(myEpoch)) {
                             for (int j = 1; j < futures.size(); j++) {
-                                if (futures.get(j) != null) futures.get(j).cancel(true);
+                                SynthesisLimiter.cancelPreSynthesis(futures.get(j));
                             }
                             return;
                         }
                         if (handled) {
                             if (!isUsableStreamedFirstChunk(c0Started[0], c0PcmBytes[0], c0Failed[0])) {
                                 for (int j = 1; j < futures.size(); j++) {
-                                    if (futures.get(j) != null) futures.get(j).cancel(true);
+                                    SynthesisLimiter.cancelPreSynthesis(futures.get(j));
                                 }
                                 sink.onError(c0Failed[0] && !TextUtils.isEmpty(c0Err[0])
                                         ? c0Err[0] : "Cloud TTS first streamed chunk completed without PCM audio");
@@ -776,7 +776,7 @@ public class CloudAiTtsEngine implements h {
                                 boolean ok = deliverAudioChunkToSink(sink, c0Bytes, true, false, myEpoch, false);
                                 if (!ok) {
                                     for (int j = 1; j < futures.size(); j++) {
-                                        if (futures.get(j) != null) futures.get(j).cancel(true);
+                                        SynthesisLimiter.cancelPreSynthesis(futures.get(j));
                                     }
                                     return;
                                 }
@@ -784,7 +784,7 @@ public class CloudAiTtsEngine implements h {
                                 startIdx = 1;
                             } else {
                                 for (int j = 1; j < futures.size(); j++) {
-                                    if (futures.get(j) != null) futures.get(j).cancel(true);
+                                    SynthesisLimiter.cancelPreSynthesis(futures.get(j));
                                 }
                                 sink.onError("Cloud TTS returned empty audio");
                                 return;
@@ -795,7 +795,7 @@ public class CloudAiTtsEngine implements h {
                     for (int i = startIdx; i < chunks.size(); i++) {
                         if (isCancelled(myEpoch)) {
                             for (int j = i; j < futures.size(); j++) {
-                                if (futures.get(j) != null) futures.get(j).cancel(true);
+                                SynthesisLimiter.cancelPreSynthesis(futures.get(j));
                             }
                             return;
                         }
@@ -809,7 +809,7 @@ public class CloudAiTtsEngine implements h {
                         }
                         if (isCancelled(myEpoch)) {
                             for (int j = i + 1; j < futures.size(); j++) {
-                                if (futures.get(j) != null) futures.get(j).cancel(true);
+                                SynthesisLimiter.cancelPreSynthesis(futures.get(j));
                             }
                             return;
                         }
@@ -825,7 +825,7 @@ public class CloudAiTtsEngine implements h {
                             }
                             if (!ok) {
                                 for (int j = i + 1; j < futures.size(); j++) {
-                                    if (futures.get(j) != null) futures.get(j).cancel(true);
+                                    SynthesisLimiter.cancelPreSynthesis(futures.get(j));
                                 }
                                 return;
                             }
@@ -835,7 +835,7 @@ public class CloudAiTtsEngine implements h {
                             // chunk would silently produce incomplete speech while the
                             // final chunk could still report a successful completion.
                             for (int j = i + 1; j < futures.size(); j++) {
-                                if (futures.get(j) != null) futures.get(j).cancel(true);
+                                SynthesisLimiter.cancelPreSynthesis(futures.get(j));
                             }
                             sink.onError("Cloud TTS returned empty audio for chunk " + (i + 1));
                             return;
@@ -843,14 +843,14 @@ public class CloudAiTtsEngine implements h {
                     }
                 } catch (java.util.concurrent.TimeoutException te) {
                     for (java.util.concurrent.Future<byte[]> fut : futures) {
-                        if (fut != null) fut.cancel(true);
+                        SynthesisLimiter.cancelPreSynthesis(fut);
                     }
                     if (!isCancelled(myEpoch)) {
                         sink.onError("云端分段合成超时 (45s)");
                     }
                 } catch (Exception e) {
                     for (java.util.concurrent.Future<byte[]> fut : futures) {
-                        if (fut != null) fut.cancel(true);
+                        SynthesisLimiter.cancelPreSynthesis(fut);
                     }
                     if (!isCancelled(myEpoch)) {
                         Throwable cause = e.getCause() != null ? e.getCause() : e;
