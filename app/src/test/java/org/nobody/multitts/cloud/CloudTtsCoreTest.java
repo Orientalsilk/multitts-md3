@@ -128,10 +128,17 @@ public class CloudTtsCoreTest {
 
     @Test
     public void testPcmCacheRejectsReadAfterGenerationChanges() {
+        String key = "generation-read-test";
         long beforeClear = CloudPcmCache.cacheGeneration();
+        assertTrue(CloudPcmCache.put(null, key, new byte[]{1, 2, 3, 4}, beforeClear));
+        assertNotNull(CloudPcmCache.get(null, key, beforeClear));
+
         CloudPcmCache.clear(null);
+
         assertFalse(CloudPcmCache.isGenerationCurrent(beforeClear));
+        assertNull(CloudPcmCache.get(null, key, beforeClear));
         assertTrue(CloudPcmCache.isGenerationCurrent(CloudPcmCache.cacheGeneration()));
+        assertNull(CloudPcmCache.get(null, key));
     }
 
     @Test
