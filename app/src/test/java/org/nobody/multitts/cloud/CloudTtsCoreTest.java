@@ -3,9 +3,45 @@ package org.nobody.multitts.cloud;
 import org.junit.Test;
 import org.nobody.multitts.tts.engine.Engine;
 
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.io.IOException;
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import static org.junit.Assert.*;
 
 public class CloudTtsCoreTest {
+
+
+    private static final class TestHttpConnection extends HttpURLConnection {
+        final AtomicBoolean disconnected = new AtomicBoolean(false);
+
+        TestHttpConnection() throws Exception {
+            super(new URL("http://127.0.0.1/"));
+        }
+
+        @Override public void disconnect() { disconnected.set(true); }
+        @Override public boolean usingProxy() { return false; }
+        @Override public void connect() throws IOException {}
+    }
+
+    @Test
+    public void testConnectionRegisteredBeforeCancellationIsDisconnected() throws Exception {
+        CloudAiTtsEngine engine = new CloudAiTtsEngine(null, new Engine(), null);
+        TestHttpConnection conn = new TestHttpConnection();
+        assertTrue(engine.registerConnection(conn, 0L));
+        engine.cancel();
+        assertTrue(conn.disconnected.get());
+    }
+
+    @Test
+    public void testConnectionRegisteredAfterCancellationIsImmediatelyDisconnected() throws Exception {
+        CloudAiTtsEngine engine = new CloudAiTtsEngine(null, new Engine(), null);
+        engine.cancel();
+        TestHttpConnection conn = new TestHttpConnection();
+        assertFalse(engine.registerConnection(conn, 0L));
+        assertTrue(conn.disconnected.get());
+    }
 
     @Test
     public void testNormalizeHttpSpeedAndPitch() {
