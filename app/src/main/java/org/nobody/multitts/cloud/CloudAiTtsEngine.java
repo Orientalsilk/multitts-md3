@@ -444,12 +444,42 @@ public class CloudAiTtsEngine implements h {
         }
         final long myEpoch = runEpoch.incrementAndGet();
         cancelled = false;
+        final float[] postRatio = resolvePostSpeedPitch(speed, pitch);
+        final float postSpeed = postRatio[0];
+        final float postPitch = postRatio[1];
+        final boolean needSonic = !SonicPcmProcessor.isIdentity(postSpeed, postPitch);
         final long healthStartMs = System.currentTimeMillis();
         final DirectSink sink = new DirectSink() {
+            private SonicPcmProcessor sonic;
+            private int activeRate = 24000;
             @Override public int getTargetSampleRate(int detectedRate) { return rawSink.getTargetSampleRate(detectedRate); }
-            @Override public void onStart(int sampleRate) { rawSink.onStart(sampleRate); }
-            @Override public void onPcmAvailable(byte[] pcm, int offset, int length) { rawSink.onPcmAvailable(pcm, offset, length); }
+            @Override public void onStart(int sampleRate) {
+                activeRate = sampleRate > 0 ? sampleRate : 24000;
+                if (needSonic && sonic == null) {
+                    sonic = new SonicPcmProcessor(activeRate, postSpeed, postPitch);
+                }
+                rawSink.onStart(sampleRate);
+            }
+            @Override public void onPcmAvailable(byte[] pcm, int offset, int length) {
+                if (!needSonic) {
+                    rawSink.onPcmAvailable(pcm, offset, length);
+                    return;
+                }
+                if (sonic == null) {
+                    sonic = new SonicPcmProcessor(activeRate, postSpeed, postPitch);
+                }
+                byte[] out = sonic.processBytes(pcm, offset, length, false);
+                if (out.length > 0) {
+                    rawSink.onPcmAvailable(out, 0, out.length);
+                }
+            }
             @Override public void onDone() {
+                if (needSonic && sonic != null) {
+                    byte[] tail = sonic.processBytes(null, 0, 0, true);
+                    if (tail.length > 0) {
+                        rawSink.onPcmAvailable(tail, 0, tail.length);
+                    }
+                }
                 EngineHealthMonitor.recordSuccess(healthKey, System.currentTimeMillis() - healthStartMs);
                 rawSink.onDone();
             }
@@ -1084,7 +1114,7 @@ public class CloudAiTtsEngine implements h {
         return Math.max(0.25f, Math.min(2.0f, ratio));
     }
 
-    private byte[] callPlainHttp(float speed, String text) throws Exception {
+    private byte[] callPlainHttp(float speed, float pitch, String text) throws Exception {
         String rawTpl = engine != null && engine.url != null ? engine.url.trim() : "";
         int readTimeoutMs = 30000;
         int optIdx = rawTpl.indexOf(",{");
@@ -1108,12 +1138,17 @@ public class CloudAiTtsEngine implements h {
         }
         String encodedVoice = URLEncoder.encode(voiceCode, StandardCharsets.UTF_8.name());
         float normSpeed = normalizeHttpSpeed(speed);
+        float normPitch = normalizePitchRatio(pitch);
         String speedStr = String.format(Locale.US, "%.2f", normSpeed);
+        String pitchStr = String.format(Locale.US, "%.2f", normPitch);
         String finalUrl = rawTpl
                 .replace("{{java.encodeURI(speakText)}}", encodedText)
                 .replace("{{speakText}}", encodedText)
                 .replace("{{(speakSpeed/50).toFixed(2)}}", speedStr)
                 .replace("{{speakSpeed}}", speedStr)
+                .replace("{{(speakPitch/50).toFixed(2)}}", pitchStr)
+                .replace("{{speakPitch}}", pitchStr)
+                .replace("{{pitch}}", pitchStr)
                 .replace("{{voiceCode}}", encodedVoice)
                 .replace("{{voice}}", encodedVoice);
         if (!finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
@@ -1167,7 +1202,7 @@ public class CloudAiTtsEngine implements h {
         }
     }
 
-    private PlainHttpSpec buildPlainHttpSpec(float speed, String text) throws Exception {
+    private PlainHttpSpec buildPlainHttpSpec(float speed, float pitch, String text) throws Exception {
         String rawTpl = engine != null && engine.url != null ? engine.url.trim() : "";
         int readTimeoutMs = 30000;
         int optIdx = rawTpl.indexOf(",{");
@@ -1191,12 +1226,17 @@ public class CloudAiTtsEngine implements h {
         }
         String encodedVoice = URLEncoder.encode(voiceCode, "UTF-8");
         float normSpeed = normalizeHttpSpeed(speed);
+        float normPitch = normalizePitchRatio(pitch);
         String speedStr = String.format(Locale.US, "%.2f", normSpeed);
+        String pitchStr = String.format(Locale.US, "%.2f", normPitch);
         String finalUrl = rawTpl
                 .replace("{{java.encodeURI(speakText)}}", encodedText)
                 .replace("{{speakText}}", encodedText)
                 .replace("{{(speakSpeed/50).toFixed(2)}}", speedStr)
                 .replace("{{speakSpeed}}", speedStr)
+                .replace("{{(speakPitch/50).toFixed(2)}}", pitchStr)
+                .replace("{{speakPitch}}", pitchStr)
+                .replace("{{pitch}}", pitchStr)
                 .replace("{{voiceCode}}", encodedVoice)
                 .replace("{{voice}}", encodedVoice);
         if (!finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
@@ -1207,7 +1247,7 @@ public class CloudAiTtsEngine implements h {
 
     private boolean tryStreamPlainHttpWav(float speed, float pitch, String text, final DirectSink sink, final long epoch, boolean fadeOutOnEnd) throws Exception {
         if (isCancelled(epoch)) return true;
-        PlainHttpSpec spec = buildPlainHttpSpec(speed, text);
+        PlainHttpSpec spec = buildPlainHttpSpec(speed, pitch, text);
         long t0 = System.currentTimeMillis();
         STAT_REQUESTS.incrementAndGet();
         HttpURLConnection conn = (HttpURLConnection) new URL(spec.url).openConnection();
@@ -1407,7 +1447,7 @@ public class CloudAiTtsEngine implements h {
             return false;
         }
         String url = base.endsWith("/audio/speech") ? base : base + "/audio/speech";
-        float clampedSpeed = normalizeHttpSpeed(speed);
+        float clampedSpeed = Math.max(0.25f, Math.min(4.0f, normalizeHttpSpeed(speed)));
         String voice = resolveVoice(config.providerType);
         String model = config.model != null ? config.model.trim() : "";
         if (TextUtils.isEmpty(model) && !isCompat) {
@@ -1618,7 +1658,7 @@ public class CloudAiTtsEngine implements h {
 
     private byte[] synthesizeDirect(float speed, float pitch, String text, long epoch) throws Exception {
         if (isPlainHttpEngine(engine)) {
-            return callPlainHttp(speed, text);
+            return callPlainHttp(speed, pitch, text);
         }
         java.util.List<String> keys = config.getApiKeyList();
         if (keys.isEmpty()) {
@@ -1682,7 +1722,7 @@ public class CloudAiTtsEngine implements h {
                 case AZURE:
                     return callAzure(speed, pitch, text);
                 case ALIBABA:
-                    return callAlibabaDashScope(text, epoch);
+                    return callAlibabaDashScope(speed, pitch, text, epoch);
                 case POLLY:
                     return callAwsPolly(text);
                 case ZHIPU:
@@ -1727,28 +1767,63 @@ public class CloudAiTtsEngine implements h {
     }
 
 
-    /** Normalize speed for cache key: Gemini ignores client speed; others keep effective speed. */
-    public static float cacheKeySpeed(Engine engine, CloudTtsConfig cfg, float speed) {
-        String type = cfg != null && cfg.providerType != null ? cfg.providerType.engineType : "";
-        if (type == null) type = "";
-        String model = cfg != null && cfg.model != null ? cfg.model.toLowerCase(Locale.US) : "";
-        if (type.contains("gemini") || model.contains("gemini")) {
-            return 50.0f;
+    private float[] resolvePostSpeedPitch(float speed, float pitch) {
+        float normSpeed = normalizeHttpSpeed(speed);
+        float normPitch = normalizePitchRatio(pitch);
+        if (isPlainHttpEngine(engine)) {
+            String rawTpl = (engine != null && engine.url != null) ? engine.url : "";
+            boolean hasSpeed = rawTpl.contains("speakSpeed") || rawTpl.contains("{{speed}}");
+            boolean hasPitch = rawTpl.contains("speakPitch") || rawTpl.contains("{{pitch}}");
+            return new float[]{hasSpeed ? 1.0f : normSpeed, hasPitch ? 1.0f : normPitch};
         }
+        CloudTtsProviderType pt = config != null ? config.providerType : null;
+        if (pt == null) return new float[]{1.0f, normPitch};
+        switch (pt) {
+            case OPENAI:
+            case OPENAI_COMPAT: {
+                float nativeSpd = Math.max(0.25f, Math.min(4.0f, normSpeed));
+                return new float[]{normSpeed / nativeSpd, normPitch};
+            }
+            case FISHAUDIO:
+            case ZHIPU: {
+                float nativeSpd = Math.max(0.5f, Math.min(2.0f, normSpeed));
+                return new float[]{normSpeed / nativeSpd, normPitch};
+            }
+            case AZURE: {
+                float nativeSpd = Math.max(0.5f, Math.min(2.0f, normSpeed));
+                float nativePit = Math.max(0.05f, Math.min(2.0f, normPitch));
+                return new float[]{normSpeed / nativeSpd, normPitch / nativePit};
+            }
+            case VOLCENGINE: {
+                float nativeSpd = Math.max(0.2f, Math.min(3.0f, normSpeed));
+                float nativePit = Math.max(0.1f, Math.min(3.0f, normPitch));
+                return new float[]{normSpeed / nativeSpd, normPitch / nativePit};
+            }
+            case ALIBABA: {
+                String model = config.model != null ? config.model.trim().toLowerCase(Locale.US) : "";
+                if (model.startsWith("qwen-audio-") || model.startsWith("cosyvoice-")) {
+                    float nativeSpd = Math.max(0.5f, Math.min(2.0f, normSpeed));
+                    float nativePit = Math.max(0.5f, Math.min(2.0f, normPitch));
+                    return new float[]{normSpeed / nativeSpd, normPitch / nativePit};
+                }
+                return new float[]{normSpeed, normPitch};
+            }
+            case GEMINI:
+            case MIMO:
+            case POLLY:
+                return new float[]{normSpeed, normPitch};
+            default:
+                return new float[]{1.0f, normPitch};
+        }
+    }
+
+    /** All engines now honor speed (natively or via Sonic post-processing). */
+    public static float cacheKeySpeed(Engine engine, CloudTtsConfig cfg, float speed) {
         return speed;
     }
 
-    /** Normalize pitch for cache key: engines that ignore pitch always hash as 1.0. */
+    /** All engines now honor pitch (natively or via Sonic post-processing). */
     public static float cacheKeyPitch(Engine engine, CloudTtsConfig cfg, float pitch) {
-        String type = cfg != null && cfg.providerType != null ? cfg.providerType.engineType : "";
-        if (type == null) type = "";
-        String model = cfg != null && cfg.model != null ? cfg.model.toLowerCase(Locale.US) : "";
-        // Gemini / Fish / OpenAI-family / Zhipu typically do not honor client pitch the same way.
-        if (type.contains("gemini") || model.contains("gemini")
-                || type.contains("fish") || type.contains("openai") || type.contains("zhipu")
-                || type.contains("glm")) {
-            return 50.0f;
-        }
         return pitch;
     }
 
@@ -1901,7 +1976,7 @@ public class CloudAiTtsEngine implements h {
             throw new IOException("请先填写 OpenAI 兼容协议的 Base URL（例如 http://192.168.1.9:8080/v1）");
         }
         String url = base.endsWith("/audio/speech") ? base : base + "/audio/speech";
-        float clampedSpeed = normalizeHttpSpeed(speed);
+        float clampedSpeed = Math.max(0.25f, Math.min(4.0f, normalizeHttpSpeed(speed)));
         String voice = resolveVoice(config.providerType);
         String model = config.model != null ? config.model.trim() : "";
         if (TextUtils.isEmpty(model) && !isCompat) {
@@ -2558,7 +2633,7 @@ public class CloudAiTtsEngine implements h {
     }
 
     // 6. AlibabaCloudTtsProvider (Qwen-Audio SpeechSynthesizer + Qwen3 SSE fallback)
-    private byte[] callAlibabaDashScope(String text, long epoch) throws Exception {
+    private byte[] callAlibabaDashScope(float speed, float pitch, String text, long epoch) throws Exception {
         String base = cleanBaseUrl(config.effectiveBaseUrl());
         String model = TextUtils.isEmpty(config.model) ? CloudTtsProviderType.ALIBABA.defaultModel : config.model.trim();
         String voice = resolveVoice(CloudTtsProviderType.ALIBABA);
@@ -2575,7 +2650,12 @@ public class CloudAiTtsEngine implements h {
             if (!TextUtils.isEmpty(config.instructions)) {
                 input.put("instruction", config.instructions.trim());
             }
-            JSONObject body = new JSONObject().put("model", model).put("input", input);
+            float aliRate = Math.max(0.5f, Math.min(2.0f, normalizeHttpSpeed(speed)));
+            float aliPitch = Math.max(0.5f, Math.min(2.0f, normalizePitchRatio(pitch)));
+            JSONObject parameters = new JSONObject()
+                    .put("rate", aliRate)
+                    .put("pitch", aliPitch);
+            JSONObject body = new JSONObject().put("model", model).put("input", input).put("parameters", parameters);
             Map<String, String> headers = new HashMap<>();
             headers.put("Authorization", "Bearer " + activeApiKey());
             headers.put("Content-Type", "application/json; charset=utf-8");

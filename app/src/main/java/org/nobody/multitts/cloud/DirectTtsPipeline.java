@@ -98,10 +98,16 @@ public final class DirectTtsPipeline {
         if (code.contains("bdetts") || name.contains("bdetts") || grp.contains("bdetts") || id.startsWith("bdetts_")) {
             return true;
         }
-        if (code.contains("xiaomi") || name.contains("小米语音") || grp.contains("xiaomi") || id.startsWith("xiaomi_")) {
+        if (code.contains("xiaomi") || code.contains("xinghe")
+                || name.contains("小米") || name.contains("星河")
+                || grp.contains("xiaomi") || grp.contains("小米") || grp.contains("星河")
+                || id.startsWith("xiaomi_") || id.startsWith("xinghe_")) {
             return true;
         }
-        if ((code.equals("ms") || name.equals("ms") || grp.equals("ms") || id.startsWith("microsoft_"))
+        if ((code.equals("ms") || code.contains("microsoft")
+                || name.equals("ms") || name.contains("微软")
+                || grp.equals("ms") || grp.contains("微软")
+                || id.startsWith("microsoft_"))
                 && !url.contains("http://") && !url.contains("https://")) {
             return true;
         }
@@ -663,6 +669,8 @@ public final class DirectTtsPipeline {
         final String spkDisplayName;
         final float effSpeed;
         final float effPitch;
+        final float cloudSpeed;
+        final float cloudPitch;
         final float effVolume;
         final int extraPauseMs;
         final boolean useCloud;
@@ -687,6 +695,10 @@ public final class DirectTtsPipeline {
                     RoleProsodyManager.getEffectiveSpeed(ctx, plan.roleName, spkDisplayName, host.speed) + emo.speedDelta));
             this.effPitch = Math.max(0.0f, Math.min(100.0f,
                     RoleProsodyManager.getEffectivePitch(ctx, plan.roleName, spkDisplayName, host.pitch) + emo.pitchDelta));
+            float spkSpdMul = (plan.speaker != null && plan.speaker.speed > 0.0f) ? plan.speaker.speed : 1.0f;
+            float spkPitMul = (plan.speaker != null && plan.speaker.pitch > 0.0f) ? plan.speaker.pitch : 1.0f;
+            this.cloudSpeed = Math.max(5.0f, Math.min(150.0f, this.effSpeed * spkSpdMul));
+            this.cloudPitch = Math.max(10.0f, Math.min(150.0f, this.effPitch * spkPitMul));
             this.effVolume = host != null ? host.volume : 50.0f;
             this.extraPauseMs = RoleProsodyManager.getExtraPauseMs(ctx, plan.roleName, spkDisplayName);
             String cleanSpeak = plan.text == null ? "" : plan.text.replaceAll("[\\s\\p{P}\\p{S}]", "");
@@ -699,8 +711,10 @@ public final class DirectTtsPipeline {
                 CloudTtsConfig cfg = (useCloud && plan.engine != null) ? CloudTtsConfig.fromEngine(plan.engine) : null;
                 String engIdentity = buildEngineFingerprint(plan.engine, plan.speaker, cfg);
                 String spkKey = baseSpk + "@" + engIdentity;
-                float keySpeed = (cfg != null) ? CloudAiTtsEngine.cacheKeySpeed(plan.engine, cfg, effSpeed) : effSpeed;
-                float keyPitch = (cfg != null) ? CloudAiTtsEngine.cacheKeyPitch(plan.engine, cfg, effPitch) : effPitch;
+                float baseKeySpeed = (useCloud || useEdgeV2) ? cloudSpeed : effSpeed;
+                float baseKeyPitch = (useCloud || useEdgeV2) ? cloudPitch : effPitch;
+                float keySpeed = (cfg != null) ? CloudAiTtsEngine.cacheKeySpeed(plan.engine, cfg, baseKeySpeed) : baseKeySpeed;
+                float keyPitch = (cfg != null) ? CloudAiTtsEngine.cacheKeyPitch(plan.engine, cfg, baseKeyPitch) : baseKeyPitch;
                 String edgeStyleKey = emo.styleHint;
                 this.cacheKey = CloudPcmCache.buildKey(spkKey, keySpeed, keyPitch, targetRate, edgeStyleKey, emo.instructionHint, plan.text);
             } else {
@@ -793,9 +807,9 @@ public final class DirectTtsPipeline {
                         }
                     };
                     if (edgeClient != null) {
-                        edgeClient.synthesizeToSink(ctx, prep.plan.speaker, prep.effSpeed, prep.effPitch, 50.0f, prep.plan.text, sink);
+                        edgeClient.synthesizeToSink(ctx, prep.plan.speaker, prep.cloudSpeed, prep.cloudPitch, 50.0f, prep.plan.text, sink);
                     } else {
-                        ttsEngine.synthesizeToSink(prep.effSpeed, prep.effPitch, prep.plan.text, sink);
+                        ttsEngine.synthesizeToSink(prep.cloudSpeed, prep.cloudPitch, prep.plan.text, sink);
                     }
                     if (cacheOverflow.get()) {
                         // Force main pipeline to synthesize fully (do not cache truncated PCM).
@@ -1271,9 +1285,9 @@ public final class DirectTtsPipeline {
                             segAudioWritten.set(true);
                             sink.onDone();
                         } else if (edgeClient != null) {
-                            edgeClient.synthesizeToSink(host.ctx, plan.speaker, effSpeed, effPitch, 50.0f, plan.text, sink);
+                            edgeClient.synthesizeToSink(host.ctx, plan.speaker, prep.cloudSpeed, prep.cloudPitch, 50.0f, plan.text, sink);
                         } else {
-                            ttsEngine.synthesizeToSink(effSpeed, effPitch, plan.text, sink);
+                            ttsEngine.synthesizeToSink(prep.cloudSpeed, prep.cloudPitch, plan.text, sink);
                         }
                     }
                 } finally {
@@ -1288,7 +1302,7 @@ public final class DirectTtsPipeline {
                 boolean mKeySwitched = m != null && m.keySwitched;
                 if (!segFailed.get() && segAudioWritten.get()) {
                     String prosodyTag = String.format(java.util.Locale.US, "语速=%.1f→%.2fx 音高=%.1f 音量=%.1f",
-                            host.speed, CloudAiTtsEngine.normalizeHttpSpeed(effSpeed), effPitch, host.volume);
+                            host.speed, CloudAiTtsEngine.normalizeHttpSpeed(prep.cloudSpeed), prep.cloudPitch, host.volume);
                     String okNote = ("平稳".equals(emo.label) ? "" : ("情绪:" + emo.label + " · "))
                             + (extraPauseMs > 0 ? ("停顿 +" + extraPauseMs + "ms · ") : "")
                             + prosodyTag;
@@ -1631,7 +1645,8 @@ public final class DirectTtsPipeline {
                         fut.cancel(true);
                         break;
                     }
-                    if (ok.get() && waited >= totalTimeoutMs) {
+                    long dynTotalTimeoutMs = Math.max(totalTimeoutMs, Math.max(120_000L, (text != null ? text.length() : 0) * 500L));
+                    if (ok.get() && waited >= dynTotalTimeoutMs) {
                         timedOut = true;
                         aborted.set(true);
                         err.compareAndSet(null, timeoutLabel + "总耗时超时，已中止降级");
@@ -1732,8 +1747,12 @@ public final class DirectTtsPipeline {
                         err.set(message);
                     }
                 };
-                if (ec != null) ec.synthesizeToSink(host.ctx, fbSpeaker, effSpeed, effPitch, 50.0f, text, sink);
-                else eng.synthesizeToSink(effSpeed, effPitch, text, sink);
+                float fbSpdMul = (fbSpeaker != null && fbSpeaker.speed > 0.0f) ? fbSpeaker.speed : 1.0f;
+                float fbPitMul = (fbSpeaker != null && fbSpeaker.pitch > 0.0f) ? fbSpeaker.pitch : 1.0f;
+                float fbCloudSpeed = Math.max(5.0f, Math.min(150.0f, effSpeed * fbSpdMul));
+                float fbCloudPitch = Math.max(10.0f, Math.min(150.0f, effPitch * fbPitMul));
+                if (ec != null) ec.synthesizeToSink(host.ctx, fbSpeaker, fbCloudSpeed, fbCloudPitch, 50.0f, text, sink);
+                else eng.synthesizeToSink(fbCloudSpeed, fbCloudPitch, text, sink);
             } finally {
                 if (eng != null) ACTIVE_ENGINES.remove(eng);
                 if (ec != null) ACTIVE_EDGE_CLIENTS.remove(ec);
