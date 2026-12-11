@@ -1788,19 +1788,32 @@ public final class DirectTtsPipeline {
             ACTIVE_HOST_RPS.add(rpInstance);
             try {
                 final AtomicBoolean hostTaskStarted = new AtomicBoolean(false);
-                final FutureTask<Void> hostTask = new FutureTask<>(new Runnable() {
+                final FutureTask<Void> hostTask = new FutureTask<Void>(new Runnable() {
                     @Override public void run() {
-                        hostTaskStarted.set(true);
                         try {
                             cMethod.invoke(riObj, rpInstance, bridge);
                         } catch (Throwable t) {
                             err.compareAndSet(null, t.getMessage());
+                        }
+                    }
+                }, null) {
+                    @Override public void run() {
+                        // A cancelled task can be dequeued just before remove() is attempted.
+                        // FutureTask will skip its Runnable when cancelled, so clean up here too.
+                        if (isCancelled()) {
+                            ACTIVE_HOST_RPS.remove(rpInstance);
+                            return;
+                        }
+                        hostTaskStarted.set(true);
+                        try {
+                            super.run();
                         } finally {
-                            // Keep ACTIVE_HOST_RPS populated until the host invocation really exits.
+                            // Cancellation does not release the active registration until the
+                            // underlying host invocation actually returns.
                             ACTIVE_HOST_RPS.remove(rpInstance);
                         }
                     }
-                }, null);
+                };
                 try {
                     HOST_JS_EXEC.execute(hostTask);
                 } catch (RuntimeException rejected) {
