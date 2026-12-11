@@ -85,6 +85,10 @@ public class CloudAiTtsEngine implements h {
         return started && pcmBytes > 0L && !failed;
     }
 
+    static boolean canFallbackAfterUnsupportedGeminiCodec(boolean sentAnyPcm) {
+        return !sentAnyPcm;
+    }
+
     public interface DirectSink {
         void onStart(int sampleRate);
         void onPcmAvailable(byte[] pcm, int offset, int length);
@@ -2397,7 +2401,7 @@ public class CloudAiTtsEngine implements h {
                                 processGeminiSseEvent(eventData.toString().trim(), sink, st, framerOut);
                                 eventData.setLength(0);
                                 if (st.unsupportedCodec) {
-                                    if (sentAnyRef[0]) {
+                                    if (!canFallbackAfterUnsupportedGeminiCodec(sentAnyRef[0])) {
                                         sink.onError("Gemini stream changed to an unsupported audio codec after PCM output began");
                                         return true;
                                     }
@@ -2414,7 +2418,7 @@ public class CloudAiTtsEngine implements h {
                     if (eventData.length() > 0 && !isCancelled(epoch)) {
                         processGeminiSseEvent(eventData.toString().trim(), sink, st, framerOut);
                         if (st.unsupportedCodec) {
-                            if (sentAnyRef[0]) {
+                            if (!canFallbackAfterUnsupportedGeminiCodec(sentAnyRef[0])) {
                                 sink.onError("Gemini stream changed to an unsupported audio codec after PCM output began");
                                 return true;
                             }
