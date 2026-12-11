@@ -118,7 +118,10 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                 try {
                     int padBytes = ((sampleRate * 12) / 1000) * channelCount * 2;
                     if (padBytes > 0) {
-                        delegate.audioAvailable(new byte[padBytes], 0, padBytes);
+                        byte[] tail = buildFadeOutSilence(
+                                sampleRate, channelCount, padBytes,
+                                lastOutputSampleLeft, lastOutputSampleRight);
+                        delegate.audioAvailable(tail, 0, tail.length);
                     }
                 } catch (Throwable ignored) {}
             }
@@ -146,6 +149,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private float lastAppliedGain = 1.0f;
     private boolean hasAppliedGain = false;
     private byte[] scratchBuf;
+    private int lastOutputSampleLeft = 0;
+    private int lastOutputSampleRight = 0;
 
     // 1-pole DC blocker + anti-click fade-in. 立体声左右各一份，避免交织采样互相污染。
     private float dcPrevX = 0.0f, dcPrevY = 0.0f;
@@ -308,6 +313,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         dcPrevYR = 0.0f;
         samplesProcessed = 0;
         hasAudioSinceReset = false;
+        lastOutputSampleLeft = 0;
+        lastOutputSampleRight = 0;
         lastAppliedGain = 1.0f;
         hasAppliedGain = false;
         prX1 = prX2 = prY1 = prY2 = 0.0f;
@@ -425,12 +432,38 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             int out = Math.round(x);
             if (out > 32767) out = 32767;
             if (out < -32768) out = -32768;
+            if (channelCount == 2 && (i & 1) == 1) {
+                lastOutputSampleRight = out;
+            } else {
+                lastOutputSampleLeft = out;
+                if (channelCount != 2) lastOutputSampleRight = out;
+            }
             scratchBuf[i * 2] = (byte) (out & 0xFF);
             scratchBuf[i * 2 + 1] = (byte) ((out >> 8) & 0xFF);
         }
         lastAppliedGain = targetGain;
         hasAppliedGain = true;
         return delegate.audioAvailable(scratchBuf, 0, evenLen);
+    }
+
+    static byte[] buildFadeOutSilence(int sampleRate, int channelCount, int totalBytes,
+                                      int lastLeft, int lastRight) {
+        int channels = Math.max(1, channelCount);
+        int evenBytes = Math.max(0, totalBytes & ~1);
+        byte[] silence = new byte[evenBytes];
+        int frames = evenBytes / (channels * 2);
+        if (frames <= 0) return silence;
+        int fadeFrames = Math.min(frames, Math.max(1, (Math.max(1, sampleRate) * 6) / 1000));
+        for (int frame = 0; frame < fadeFrames; frame++) {
+            float gain = 1.0f - ((float) (frame + 1) / (float) fadeFrames);
+            for (int channel = 0; channel < channels; channel++) {
+                int sample = Math.round((channel == 1 ? lastRight : lastLeft) * gain);
+                int index = (frame * channels + channel) * 2;
+                silence[index] = (byte) (sample & 0xFF);
+                silence[index + 1] = (byte) ((sample >> 8) & 0xFF);
+            }
+        }
+        return silence;
     }
 
     static int alignedSilenceChunkSize(int preferredMax, int remaining) {
@@ -453,12 +486,16 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                 int totalBytes = ((sampleRate * trailingPauseMs) / 1000) * channelCount * 2;
                 int maxChunk = Math.max(1024, Math.min(8192, delegate.getMaxBufferSize()));
                 maxChunk &= ~1;
-                byte[] silence = new byte[Math.min(maxChunk, totalBytes) & ~1];
-                int rem = totalBytes;
+                byte[] silence = buildFadeOutSilence(
+                        sampleRate, channelCount, totalBytes,
+                        lastOutputSampleLeft, lastOutputSampleRight);
+                int rem = silence.length;
+                int offset = 0;
                 while (rem >= 2) {
-                    int n = alignedSilenceChunkSize(silence.length, rem);
+                    int n = alignedSilenceChunkSize(maxChunk, rem);
                     if (n <= 0) break;
-                    delegate.audioAvailable(silence, 0, n);
+                    delegate.audioAvailable(silence, offset, n);
+                    offset += n;
                     rem -= n;
                 }
             } catch (Throwable ignored) {}
