@@ -1087,11 +1087,12 @@ public final class DirectTtsPipeline {
                         res.error = null;
                     } else if (ok.get() && !localAborted.get() && bos.size() > 0) {
                         byte[] pcm = bos.toByteArray();
-                        int evenLen = pcm.length & ~1;
-                        if (evenLen > 0) {
-                            if (evenLen != pcm.length) pcm = java.util.Arrays.copyOf(pcm, evenLen);
-                            Pcm16Framer.applyEdgeFadePcm16Mono(pcm, targetRate, true, true);
-                            res.pcm = pcm;
+                        byte[] cachePcm = prepareHostPcmForCache(pcm);
+                        if (cachePcm != null && cachePcm.length > 0) {
+                            // Keep host PCM identical to the live path. AudioPostProcessCallback
+                            // applies its per-segment fade-in during playback; pre-fading here
+                            // would make cache hits quieter at the beginning.
+                            res.pcm = cachePcm;
                         }
                     } else if (res.error == null) {
                         res.error = errRef.get();
@@ -1569,6 +1570,13 @@ public final class DirectTtsPipeline {
     private static String safeMsg(String m) {
         if (TextUtils.isEmpty(m)) return "error";
         return m.length() > 48 ? m.substring(0, 48) + "…" : m;
+    }
+
+    static byte[] prepareHostPcmForCache(byte[] pcm) {
+        if (pcm == null) return null;
+        int evenLength = pcm.length & ~1;
+        if (evenLength <= 0) return new byte[0];
+        return evenLength == pcm.length ? pcm : java.util.Arrays.copyOf(pcm, evenLength);
     }
 
     static int alignedPcmChunkSize(int preferredMax, int remaining, int minimum) {
@@ -2092,13 +2100,10 @@ public final class DirectTtsPipeline {
                         return TextToSpeech.SUCCESS;
                     }
                     if (ok.get() && !offOverflow.get() && offTee != null && offTee.size() > 0 && cacheKey != null) {
-                        byte[] cachedBytes = offTee.toByteArray();
-                        int evenLen = cachedBytes.length & ~1;
-                        if (evenLen > 0) {
-                            if (evenLen != cachedBytes.length) {
-                                cachedBytes = java.util.Arrays.copyOf(cachedBytes, evenLen);
-                            }
-                            Pcm16Framer.applyEdgeFadePcm16Mono(cachedBytes, targetRate, true, true);
+                        byte[] cachedBytes = prepareHostPcmForCache(offTee.toByteArray());
+                        if (cachedBytes != null && cachedBytes.length > 0) {
+                            // Cache raw host PCM; live and cached playback both pass through
+                            // the same AudioPostProcessCallback fade/gain/EQ processing.
                             CloudPcmCache.put(host.ctx, cacheKey, cachedBytes);
                         }
                     }
