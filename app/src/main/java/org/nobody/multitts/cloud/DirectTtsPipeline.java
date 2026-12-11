@@ -2173,6 +2173,7 @@ public final class DirectTtsPipeline {
 
         if (isCloudOrEdge) {
             final AtomicBoolean ok = new AtomicBoolean(false);
+            final AtomicBoolean completed = new AtomicBoolean(false);
             final AtomicBoolean sinkTerminal = new AtomicBoolean(false);
             final AtomicReference<String> err = new AtomicReference<>(null);
             final boolean useEdge = !CloudAiTtsEngine.shouldUseCloudEngine(fbEng)
@@ -2204,6 +2205,9 @@ public final class DirectTtsPipeline {
                         if (ok.get() && extraPauseMs > 0) {
                             writeSilencePause(mainCallback, targetRate, extraPauseMs, myEpoch, new AtomicBoolean(false), clientStopped);
                         }
+                        if (ok.get() && !clientStopped.get() && PIPELINE_EPOCH.get() == myEpoch) {
+                            completed.set(true);
+                        }
                         if (isLast && ok.get() && started.get() && !clientStopped.get()) {
                             mainCallback.done();
                         }
@@ -2224,7 +2228,8 @@ public final class DirectTtsPipeline {
                 if (eng != null) ACTIVE_ENGINES.remove(eng);
                 if (ec != null) ACTIVE_EDGE_CLIENTS.remove(ec);
             }
-            return ok.get() ? null : (err.get() != null ? err.get() : "Fallback cloud failed");
+            return completed.get() && ok.get() && err.get() == null
+                    ? null : (err.get() != null ? err.get() : "Fallback cloud did not complete successfully");
         }
 
         // 离线 .so 兜底：同步 riObj.f 为 targetRate 后反射调用宿主 R6/i.c(new R6/p(...), bridge)
