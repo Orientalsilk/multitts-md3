@@ -32,6 +32,9 @@ public final class RoleProsodyManager {
 
     private static final String PREFS_NAME = "cloud_tts_role_prosody";
     private static final String KEY_OVERRIDES_JSON = "overrides_json";
+    private static final Object CACHE_LOCK = new Object();
+    private static volatile String cachedRaw;
+    private static volatile Map<String, Override> cachedOverrides = Collections.emptyMap();
 
     public static final class Override {
         public float speedOffset = 0.0f;
@@ -57,13 +60,10 @@ public final class RoleProsodyManager {
         return Math.max(min, Math.min(max, v));
     }
 
-    public static Map<String, Override> loadAll(Context ctx) {
+    private static Map<String, Override> parseOverrides(String raw) {
         Map<String, Override> map = new LinkedHashMap<>();
-        if (ctx == null) return map;
+        if (TextUtils.isEmpty(raw)) return map;
         try {
-            SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            String raw = sp.getString(KEY_OVERRIDES_JSON, "{}");
-            if (TextUtils.isEmpty(raw)) return map;
             JSONObject obj = new JSONObject(raw);
             Iterator<String> it = obj.keys();
             while (it.hasNext()) {
@@ -75,12 +75,47 @@ public final class RoleProsodyManager {
                         (float) item.optDouble("p", 0.0),
                         item.optInt("pause", 0)
                 );
-                if (!ov.isNeutral()) {
-                    map.put(k.trim(), ov);
-                }
+                if (!ov.isNeutral()) map.put(k.trim(), ov);
             }
         } catch (Throwable ignored) {}
         return map;
+    }
+
+    private static Map<String, Override> getCachedOverrides(Context ctx) {
+        if (ctx == null) return Collections.emptyMap();
+        String raw;
+        try {
+            SharedPreferences sp = ctx.getApplicationContext()
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            raw = sp.getString(KEY_OVERRIDES_JSON, "{}");
+        } catch (Throwable ignored) {
+            return Collections.emptyMap();
+        }
+        if (raw == null) raw = "{}";
+        Map<String, Override> snapshot = cachedOverrides;
+        if (raw.equals(cachedRaw)) return snapshot;
+        synchronized (CACHE_LOCK) {
+            if (!raw.equals(cachedRaw)) {
+                Map<String, Override> parsed = parseOverrides(raw);
+                cachedOverrides = Collections.unmodifiableMap(parsed);
+                cachedRaw = raw;
+            }
+            return cachedOverrides;
+        }
+    }
+
+    private static Override copyOverride(Override source) {
+        return source == null ? null
+                : new Override(source.speedOffset, source.pitchOffset, source.extraPauseMs);
+    }
+
+    public static Map<String, Override> loadAll(Context ctx) {
+        Map<String, Override> snapshot = getCachedOverrides(ctx);
+        Map<String, Override> copy = new LinkedHashMap<>();
+        for (Map.Entry<String, Override> entry : snapshot.entrySet()) {
+            copy.put(entry.getKey(), copyOverride(entry.getValue()));
+        }
+        return copy;
     }
 
     public static void saveAll(Context ctx, Map<String, Override> map) {
@@ -97,8 +132,13 @@ public final class RoleProsodyManager {
                     root.put(e.getKey().trim(), item);
                 }
             }
+            String raw = root.toString();
             ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit().putString(KEY_OVERRIDES_JSON, root.toString()).apply();
+                    .edit().putString(KEY_OVERRIDES_JSON, raw).apply();
+            synchronized (CACHE_LOCK) {
+                cachedOverrides = Collections.unmodifiableMap(parseOverrides(raw));
+                cachedRaw = raw;
+            }
         } catch (Throwable ignored) {}
     }
 
@@ -114,10 +154,8 @@ public final class RoleProsodyManager {
         saveAll(ctx, map);
     }
 
-    public static Override findOverride(Context ctx, String roleName, String speakerName) {
-        if (ctx == null) return null;
-        Map<String, Override> map = loadAll(ctx);
-        if (map.isEmpty()) return null;
+    private static Override findOverride(Map<String, Override> map, String roleName, String speakerName) {
+        if (map == null || map.isEmpty()) return null;
         if (!TextUtils.isEmpty(roleName)) {
             Override ov = map.get(roleName.trim());
             if (ov != null) return ov;
@@ -127,10 +165,32 @@ public final class RoleProsodyManager {
                 if (ov != null) return ov;
             }
         }
-        if (!TextUtils.isEmpty(speakerName)) {
-            return map.get(speakerName.trim());
-        }
+        if (!TextUtils.isEmpty(speakerName)) return map.get(speakerName.trim());
         return null;
+    }
+
+    public static Override findOverride(Context ctx, String roleName, String speakerName) {
+        return copyOverride(findOverride(getCachedOverrides(ctx), roleName, speakerName));
+    }
+
+    static boolean hasSameEffectiveProsody(Map<String, Override> map, String roleA, String roleB,
+                                           String speakerName, float baseSpeed, float basePitch) {
+        Override a = findOverride(map, roleA, speakerName);
+        Override b = findOverride(map, roleB, speakerName);
+        float speedA = a != null ? clamp(baseSpeed + a.speedOffset, 5.0f, 100.0f) : baseSpeed;
+        float speedB = b != null ? clamp(baseSpeed + b.speedOffset, 5.0f, 100.0f) : baseSpeed;
+        float pitchA = a != null ? clamp(basePitch + a.pitchOffset, 0.0f, 100.0f) : basePitch;
+        float pitchB = b != null ? clamp(basePitch + b.pitchOffset, 0.0f, 100.0f) : basePitch;
+        int pauseA = a != null ? a.extraPauseMs : 0;
+        int pauseB = b != null ? b.extraPauseMs : 0;
+        return Math.abs(speedA - speedB) < 0.05f
+                && Math.abs(pitchA - pitchB) < 0.05f && pauseA == pauseB;
+    }
+
+    public static boolean hasSameEffectiveProsody(Context ctx, String roleA, String roleB,
+                                                   String speakerName, float baseSpeed, float basePitch) {
+        return hasSameEffectiveProsody(getCachedOverrides(ctx), roleA, roleB,
+                speakerName, baseSpeed, basePitch);
     }
 
     public static float getEffectiveSpeed(Context ctx, String roleName, String speakerName, float baseSpeed) {
