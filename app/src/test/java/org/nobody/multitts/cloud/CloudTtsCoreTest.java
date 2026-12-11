@@ -586,4 +586,13 @@ public class CloudTtsCoreTest {
         byte[] capped = CloudAiTtsEngine.readAllBytesLimited(new java.io.ByteArrayInputStream(big), 256);
         assertEquals(256, capped.length);
     }
+
+    @Test
+    public void testSpeakerAttributionPossessiveAndRoleValidation() {
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("小子"));
+        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("韩道勋"));
+        String line = "韩谦才没有他父亲那么多的顾忌，阴笑了一声，说道：";
+        assertFalse(DialogueContextTracker.hasObjectMarkerBefore(line, line.indexOf("韩谦")));
+        assertTrue(DialogueContextTracker.hasObjectMarkerBefore(line, line.indexOf("父亲")));
+    }
 }

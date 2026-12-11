@@ -628,12 +628,14 @@ public final class DirectTtsPipeline {
                 } catch (Throwable ignored) {}
 
                 String spkName = null;
-                String roleLabel = !TextUtils.isEmpty(roleNameField) ? roleNameField : (isDialogue ? "对话" : "旁白");
+                String roleLabel = !isDialogue
+                        ? ((!flagC && !TextUtils.isEmpty(explicitSpk) && !TextUtils.isEmpty(roleNameField)) ? roleNameField : "旁白")
+                        : (!TextUtils.isEmpty(roleNameField) ? roleNameField : "对话");
                 String diagRoleLabel = roleLabel;
                 String hintedRole = DialogueContextTracker.getSegmentRoleHint(seg);
-                if (!TextUtils.isEmpty(hintedRole)) {
+                if (isDialogue && !TextUtils.isEmpty(hintedRole)) {
                     roleLabel = hintedRole;
-                    diagRoleLabel = (isDialogue ? "对话(" : "旁白(") + hintedRole + ")";
+                    diagRoleLabel = "对话(" + hintedRole + ")";
                 }
                 if (!flagC && !TextUtils.isEmpty(explicitSpk)) {
                     // 逐分支对齐宿主 R6/p.d()：只要 !c && e 非空，无论 b (isDialogue) 均优先使用 explicitSpk

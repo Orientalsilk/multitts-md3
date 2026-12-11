@@ -56,7 +56,7 @@ public final class BackgroundRoleAnalyzer {
             "[”\"」][，,]?" + LEADING_MODIFIERS + "([\\u4e00-\\u9fa5]{2,4}?)" + LEADING_MODIFIERS + SPEECH_VERBS
     );
     private static final Pattern STOP_NAMES = Pattern.compile(
-            "^(?:他们|她们|我们|你们|自己|众人|大家|别人|有人|无人|此时|这时|那人|此人|对方|什么|怎么|为什么|因为|所以|但是|可是|不过|然而|如果|虽然|已经|正在|忽然|突然|连忙|立刻|马上|顿时|只见|听见|看见|说道|问道|笑道|冷笑|一声|片刻|随后|接着|低声|大声|轻声|冷声|沉声|回身|转身|满心|抱怨|招呼|招乎|的人|自圆自说|骂骂咧咧|头盖脸地|劈头盖脸|存心逗|见状乐|惊奇的反|继续|父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿)$"
+            "^(?:他们|她们|我们|你们|自己|众人|大家|别人|有人|无人|此时|这时|那人|此人|对方|什么|怎么|为什么|因为|所以|但是|可是|不过|然而|如果|虽然|已经|正在|忽然|突然|连忙|立刻|马上|顿时|只见|听见|看见|说道|问道|笑道|冷笑|一声|片刻|随后|接着|低声|大声|轻声|冷声|沉声|回身|转身|满心|抱怨|招呼|招乎|的人|自圆自说|骂骂咧咧|头盖脸地|劈头盖脸|存心逗|见状乐|惊奇的反|继续|父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿|小子|丫头|家伙)$"
     );
     private static final Pattern BAD_PARTICLES = Pattern.compile(".*[的得地着了过么呢吧啊呀哦吗].*");
     private static final Pattern BAD_SUFFIXES = Pattern.compile(".*(?:笑|问|喊|叫|骂|说|道|反|逗|乐|叹|喝|哭|嚷|喃|语|言|声|气|意|味)$");
@@ -64,9 +64,12 @@ public final class BackgroundRoleAnalyzer {
 
     private static final class PoolVoice {
         String id;
+        String name = "";
+        String group = "";
         String gender = "unknown";
         String ageGroup = "通用";
         boolean isOnline;
+        boolean isNarration;
     }
 
     private static volatile List<PoolVoice> sCachedPool = null;
@@ -325,14 +328,29 @@ public final class BackgroundRoleAnalyzer {
         return "unknown";
     }
 
+    private static boolean isChildAgeGroup(String ageGroup) {
+        return "女童".equals(ageGroup) || "男童".equals(ageGroup);
+    }
+
     private static PoolVoice pickBalancedVoice(List<PoolVoice> pool, String requiredGender, Map<String, Integer> usageCount) {
+        List<PoolVoice> nonNar = new ArrayList<>();
+        for (PoolVoice pv : pool) {
+            if (!pv.isNarration) nonNar.add(pv);
+        }
+        List<PoolVoice> base = nonNar.isEmpty() ? pool : nonNar;
+        List<PoolVoice> adultBase = new ArrayList<>();
+        for (PoolVoice pv : base) {
+            if (!isChildAgeGroup(pv.ageGroup)) adultBase.add(pv);
+        }
+        List<PoolVoice> searchPool = adultBase.isEmpty() ? base : adultBase;
+
         List<PoolVoice> match = new ArrayList<>();
         if (!"unknown".equalsIgnoreCase(requiredGender)) {
-            for (PoolVoice pv : pool) {
+            for (PoolVoice pv : searchPool) {
                 if (requiredGender.equalsIgnoreCase(pv.gender)) match.add(pv);
             }
         }
-        if (match.isEmpty()) match = pool;
+        if (match.isEmpty()) match = searchPool;
         PoolVoice best = match.get(0);
         int bestCnt = usageCount.getOrDefault(best.id, 0);
         for (PoolVoice pv : match) {
@@ -449,11 +467,18 @@ public final class BackgroundRoleAnalyzer {
         }
         if (pool == null || pool.isEmpty()) return null;
 
+        boolean wantsChild = "女童".equals(targetAgeKeyword) || "男童".equals(targetAgeKeyword) || "儿童".equals(targetAgeKeyword);
         PoolVoice best = null;
         int bestScore = Integer.MIN_VALUE;
         for (PoolVoice pv : pool) {
             if (pv == null || TextUtils.isEmpty(pv.id)) continue;
             int score = 0;
+            if (pv.isNarration) {
+                score -= 500;
+            }
+            if (!wantsChild && isChildAgeGroup(pv.ageGroup)) {
+                score -= 300;
+            }
             if (excludeVoices == null || !excludeVoices.contains(pv.id)) {
                 score += 60;
             }
@@ -482,9 +507,12 @@ public final class BackgroundRoleAnalyzer {
             for (YamlVoiceItem yi : yamlItems) {
                 PoolVoice pv = new PoolVoice();
                 pv.id = yi.id;
+                pv.name = yi.name != null ? yi.name : "";
+                pv.group = yi.group != null ? yi.group : "";
                 pv.gender = inferVoiceGender(yi.name, yi.group, 0);
                 pv.ageGroup = inferAgeGroupLabel(yi.name, yi.group, pv.gender);
                 pv.isOnline = yi.id.startsWith("cloud_") || yi.id.startsWith("edgetts_") || yi.id.startsWith("xfpeiyin_") || yi.id.startsWith("bytedance_");
+                pv.isNarration = (pv.name + " " + pv.group).contains("旁白");
                 list.add(pv);
             }
             return list;
@@ -527,10 +555,12 @@ public final class BackgroundRoleAnalyzer {
                         if (!TextUtils.isEmpty(id)) {
                             PoolVoice pv = new PoolVoice();
                             pv.id = id;
+                            pv.group = grp != null ? grp : "";
                             pv.gender = spkGender.containsKey(id) ? spkGender.get(id) : inferVoiceGender(id, grp, 0);
                             pv.ageGroup = inferAgeGroupLabel(id, grp, pv.gender);
                             Boolean on = spkOnline.get(id);
                             pv.isOnline = on != null && on;
+                            pv.isNarration = (id + " " + pv.group).contains("旁白");
                             list.add(pv);
                         }
                     }
