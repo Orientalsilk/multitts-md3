@@ -1805,7 +1805,6 @@ public final class DirectTtsPipeline {
                             }
                         });
                         }
-                    }
                 }, null) {
                     @Override public void run() {
                         // A cancelled task can be dequeued just before remove() is attempted.
