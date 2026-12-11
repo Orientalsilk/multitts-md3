@@ -121,6 +121,16 @@ public final class EdgeFreeTtsClient {
         }
     }
 
+    private static void notifySinkErrorOnce(CloudAiTtsEngine.DirectSink sink, String message,
+                                             AtomicBoolean notified) {
+        if (sink == null || notified == null || !notified.compareAndSet(false, true)) return;
+        try {
+            sink.onError(message);
+        } catch (Throwable ignored) {
+            // A broken host callback must not be reclassified as a provider failure.
+        }
+    }
+
     public void synthesizeToSink(Context ctx, Speaker speaker, float speed, float pitch, String text, CloudAiTtsEngine.DirectSink sink) {
         synthesizeToSink(ctx, speaker, speed, pitch, 50.0f, text, sink);
     }
@@ -143,6 +153,8 @@ public final class EdgeFreeTtsClient {
             return;
         }
         long startMs = System.currentTimeMillis();
+        final AtomicBoolean providerAudioReady = new AtomicBoolean(false);
+        final AtomicBoolean errorCallbackSent = new AtomicBoolean(false);
         String voiceShort = resolveEdgeVoiceName(speaker);
         String rateStr = formatRate(speed);
         String pitchStr = formatPitch(pitch);
@@ -151,12 +163,12 @@ public final class EdgeFreeTtsClient {
             byte[] mp3 = synthesizeWithRetry(ctx, voiceShort, rateStr, pitchStr, volumeStr, text);
             if (cancelled.get()) {
                 EngineHealthMonitor.releaseProbe("EdgeTTS", this);
-                sink.onError("Cancelled");
+                notifySinkErrorOnce(sink, "Cancelled", errorCallbackSent);
                 return;
             }
             if (mp3 == null || mp3.length == 0) {
                 EngineHealthMonitor.recordFailure("EdgeTTS", "Edge TTS returned empty audio", this);
-                sink.onError("Edge TTS returned empty audio");
+                notifySinkErrorOnce(sink, "Edge TTS returned empty audio", errorCallbackSent);
                 return;
             }
             int[] outRate = new int[] { 24000 };
@@ -167,9 +179,14 @@ public final class EdgeFreeTtsClient {
             }
             if (pcm == null || pcm.length == 0) {
                 EngineHealthMonitor.recordFailure("EdgeTTS", "Edge TTS MP3 decode failed", this);
-                sink.onError("Edge TTS MP3 decode failed");
+                notifySinkErrorOnce(sink, "Edge TTS MP3 decode failed", errorCallbackSent);
                 return;
             }
+            // A valid decoded PCM buffer proves the provider request succeeded.
+            // Failures in rate negotiation or host audio callbacks must not trip
+            // the Edge TTS provider circuit breaker.
+            providerAudioReady.set(true);
+            EngineHealthMonitor.recordSuccess("EdgeTTS", System.currentTimeMillis() - startMs, this);
             int detectedRate = outRate[0] > 0 ? outRate[0] : 24000;
             int targetRate = sink.getTargetSampleRate(detectedRate);
             if (targetRate > 0 && detectedRate != targetRate) {
@@ -179,7 +196,7 @@ public final class EdgeFreeTtsClient {
             int evenLen = pcm.length & ~1;
             if (evenLen <= 0 || Pcm16Framer.isAllZeroPcm16(pcm)) {
                 EngineHealthMonitor.recordFailure("EdgeTTS", "Edge TTS returned silent audio", this);
-                sink.onError("Edge TTS returned silent audio");
+                notifySinkErrorOnce(sink, "Edge TTS returned silent audio", errorCallbackSent);
                 return;
             }
             if (evenLen != pcm.length) {
@@ -200,17 +217,19 @@ public final class EdgeFreeTtsClient {
                 EngineHealthMonitor.releaseProbe("EdgeTTS", this);
                 return;
             }
-            EngineHealthMonitor.recordSuccess("EdgeTTS", System.currentTimeMillis() - startMs, this);
             sink.onDone();
         } catch (Throwable t) {
             if (!cancelled.get()) {
-                if (!EngineHealthMonitor.isBenignFailure(t.getMessage())) {
+                if (!providerAudioReady.get() && !EngineHealthMonitor.isBenignFailure(t.getMessage())) {
                     EngineHealthMonitor.recordFailure("EdgeTTS", t.getMessage(), this);
                 } else {
                     EngineHealthMonitor.releaseProbe("EdgeTTS", this);
-                    TtsDiagnostics.incCancelIgnoredFail();
+                    if (!providerAudioReady.get()) TtsDiagnostics.incCancelIgnoredFail();
                 }
-                sink.onError("EdgeTTS v2 失败: " + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName()));
+                String detail = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                notifySinkErrorOnce(sink, providerAudioReady.get()
+                        ? "EdgeTTS audio delivery failed: " + detail
+                        : "EdgeTTS v2 失败: " + detail, errorCallbackSent);
             } else {
                 EngineHealthMonitor.releaseProbe("EdgeTTS", this);
                 TtsDiagnostics.incCancelIgnoredFail();
