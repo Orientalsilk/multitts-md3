@@ -636,6 +636,23 @@ public class CloudTtsCoreTest {
         assertNotEquals(base, CloudAiTtsEngine.buildAudioIdentity(eng, spk, null));
     }
 
+
+    @Test
+    public void testAudioIdentityIncludesSpeakerCodeAndNameWhenIdIsStable() {
+        Engine eng = new Engine("edgetts", "EdgeTTS");
+        org.nobody.multitts.tts.speaker.Speaker spk = new org.nobody.multitts.tts.speaker.Speaker();
+        spk.id = "edgetts_voice_id";
+        spk.code = "zh-CN-XiaoxiaoNeural";
+        spk.name = "Xiaoxiao";
+        String base = CloudAiTtsEngine.buildAudioIdentity(eng, spk, null);
+
+        spk.code = "zh-CN-YunxiNeural";
+        assertNotEquals(base, CloudAiTtsEngine.buildAudioIdentity(eng, spk, null));
+        spk.code = "zh-CN-XiaoxiaoNeural";
+        spk.name = "Yunxi";
+        assertNotEquals(base, CloudAiTtsEngine.buildAudioIdentity(eng, spk, null));
+    }
+
     @Test
     public void testSoftWhisperNotDroppedBySilenceDetector() {
         byte[] whisper = new byte[2048];
