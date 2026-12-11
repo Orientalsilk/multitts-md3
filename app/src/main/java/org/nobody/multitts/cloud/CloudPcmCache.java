@@ -159,15 +159,19 @@ public final class CloudPcmCache {
     }
 
     public static void put(Context ctx, String key, byte[] pcm) {
-        if (TextUtils.isEmpty(key) || pcm == null || pcm.length == 0 || pcm.length > MAX_ENTRY_BYTES) return;
-        final long generation;
+        put(ctx, key, pcm, cacheGeneration());
+    }
+
+    static boolean put(Context ctx, String key, byte[] pcm, long expectedGeneration) {
+        if (TextUtils.isEmpty(key) || pcm == null || pcm.length == 0 || pcm.length > MAX_ENTRY_BYTES) return false;
+        final long generation = expectedGeneration;
         synchronized (MEM_LRU) {
-            generation = sCacheGeneration;
+            if (generation != sCacheGeneration) return false;
             putMemoryLocked(key, pcm);
         }
-        if (ctx == null) return;
+        if (ctx == null) return true;
         File dir = getCacheDir(ctx);
-        if (!dir.exists() && !dir.mkdirs()) return;
+        if (!dir.exists() && !dir.mkdirs()) return true;
         File f = new File(dir, key + ".pcm");
         // A fixed key.tmp collides when the same segment is cached concurrently
         // (for example, foreground synthesis and a prefetch finishing together).
@@ -190,6 +194,7 @@ public final class CloudPcmCache {
             }
         }
         trimDiskIfNeeded(dir);
+        return true;
     }
 
     private static void putMemoryLocked(String key, byte[] pcm) {
