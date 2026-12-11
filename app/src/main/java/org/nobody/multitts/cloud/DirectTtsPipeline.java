@@ -1801,6 +1801,7 @@ public final class DirectTtsPipeline {
                                     } catch (Throwable ignored) {}
                                 }
                             }
+                            }
                         });
                         }
                     }
