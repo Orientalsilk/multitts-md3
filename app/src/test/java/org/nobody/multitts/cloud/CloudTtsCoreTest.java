@@ -86,6 +86,24 @@ public class CloudTtsCoreTest {
 
 
     @Test
+    public void testRoleProsodyComparisonUsesOneResolvedOverrideSnapshot() {
+        java.util.Map<String, RoleProsodyManager.Override> overrides = new java.util.HashMap<>();
+        overrides.put("角色甲", new RoleProsodyManager.Override(5.0f, -2.0f, 80));
+        overrides.put("角色乙", new RoleProsodyManager.Override(5.0f, -2.0f, 80));
+        assertTrue(RoleProsodyManager.hasSameEffectiveProsody(
+                overrides, "角色甲", "角色乙", "voice-a", 50.0f, 50.0f));
+
+        overrides.put("角色乙", new RoleProsodyManager.Override(5.0f, -2.0f, 120));
+        assertFalse(RoleProsodyManager.hasSameEffectiveProsody(
+                overrides, "角色甲", "角色乙", "voice-a", 50.0f, 50.0f));
+
+        overrides.remove("角色乙");
+        overrides.put("voice-a", new RoleProsodyManager.Override(0.0f, 0.0f, 0));
+        assertFalse(RoleProsodyManager.hasSameEffectiveProsody(
+                overrides, "角色甲", "角色乙", "voice-a", 50.0f, 50.0f));
+    }
+
+    @Test
     public void testSpeakerGainKeySeparatesSameNamedVoicesAcrossEngines() {
         Engine engineA = new Engine("engine-a", "Cloud A");
         engineA.type = "cloud";
