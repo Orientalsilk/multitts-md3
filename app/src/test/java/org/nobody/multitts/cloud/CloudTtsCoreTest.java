@@ -671,7 +671,7 @@ public class CloudTtsCoreTest {
                 int chunk = DirectTtsPipeline.alignedPcmChunkSize(configured, remaining, 2048);
                 assertTrue("chunk must be positive", chunk > 0);
                 assertEquals("chunk must preserve PCM16 alignment", 0, chunk & 1);
-                assertTrue("chunk must not exceed callback limit", chunk <= Math.max(2048, Math.min(8192, configured)) & ~1);
+                assertTrue("chunk must not exceed callback limit", chunk <= (Math.max(2048, Math.min(8192, configured)) & ~1));
                 total += chunk;
                 remaining -= chunk;
             }
