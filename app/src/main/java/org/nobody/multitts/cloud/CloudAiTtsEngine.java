@@ -451,7 +451,7 @@ public class CloudAiTtsEngine implements h {
         if (rawSink == null) return;
         this.lastMetrics = new StreamMetrics();
         final String healthKey = resolveLimiterKey();
-        if (EngineHealthMonitor.isCircuitOpen(healthKey)) {
+        if (!EngineHealthMonitor.tryAcquireRequest(healthKey)) {
             long cool = EngineHealthMonitor.getRemainingCooldownSeconds(healthKey);
             rawSink.onError("引擎熔断保护中 (" + cool + "s)，已快速跳过");
             return;
