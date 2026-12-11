@@ -46,9 +46,17 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         this.volumeScale = Math.max(0.0f, Math.min(3.0f, scale));
     }
 
+    static String normalizeSpeakerKey(String key) {
+        return (key != null && !key.trim().isEmpty()) ? key.trim() : "default";
+    }
+
+    static boolean hasSpeakerKeyChanged(String current, String next) {
+        return !normalizeSpeakerKey(current).equals(normalizeSpeakerKey(next));
+    }
+
     public void setActiveSpeakerKey(String key) {
-        String next = (key != null && !key.trim().isEmpty()) ? key.trim() : "default";
-        if (!next.equals(this.activeSpeakerKey)) {
+        String next = normalizeSpeakerKey(key);
+        if (hasSpeakerKeyChanged(this.activeSpeakerKey, next)) {
             this.activeSpeakerKey = next;
             if (started) {
                 resetForNextSegment();
