@@ -662,6 +662,24 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testHostPcmCachePreparationDoesNotApplyAnExtraFade() {
+        byte[] pcm = new byte[128];
+        for (int i = 0; i < pcm.length; i++) pcm[i] = (byte) (i * 3);
+        byte[] prepared = DirectTtsPipeline.prepareHostPcmForCache(pcm);
+        assertSame("even-length host PCM should be cached unchanged", pcm, prepared);
+        assertArrayEquals(pcm, prepared);
+
+        byte[] oddPcm = new byte[129];
+        System.arraycopy(pcm, 0, oddPcm, 0, pcm.length);
+        oddPcm[128] = 99;
+        byte[] trimmed = DirectTtsPipeline.prepareHostPcmForCache(oddPcm);
+        assertEquals(128, trimmed.length);
+        assertArrayEquals(pcm, trimmed);
+        assertNull(DirectTtsPipeline.prepareHostPcmForCache(null));
+        assertEquals(0, DirectTtsPipeline.prepareHostPcmForCache(new byte[1]).length);
+    }
+
+    @Test
     public void testPcmCallbackChunkSizesAlwaysPreserve16BitSampleAlignment() {
         int[] preferred = { 2049, 4097, 8191, 8192, 1 };
         for (int configured : preferred) {
