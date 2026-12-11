@@ -25,6 +25,30 @@ import static org.junit.Assert.*;
 public class CloudTtsCoreTest {
 
 
+    @Test
+    public void testRmsGainSmoothingIsIndependentOfCallbackChunkSize() {
+        float tenMs = applyGainChunks(1.0f, 0.70f, 240, 20);
+        float twentyMs = applyGainChunks(1.0f, 0.70f, 480, 10);
+        float fortyMs = applyGainChunks(1.0f, 0.70f, 960, 5);
+        assertEquals(twentyMs, tenMs, 0.00001f);
+        assertEquals(twentyMs, fortyMs, 0.00001f);
+
+        float risingTenMs = applyGainChunks(0.80f, 1.30f, 240, 20);
+        float risingFortyMs = applyGainChunks(0.80f, 1.30f, 960, 5);
+        assertEquals(risingTenMs, risingFortyMs, 0.00001f);
+    }
+
+    private static float applyGainChunks(float initialGain, float desiredGain,
+                                         int sampleValuesPerChunk, int chunks) {
+        float gain = initialGain;
+        for (int i = 0; i < chunks; i++) {
+            gain = AudioPostProcessCallback.smoothRmsGain(
+                    gain, desiredGain, sampleValuesPerChunk, 24000, 1, true);
+        }
+        return gain;
+    }
+
+
     private static final class TestHttpConnection extends HttpURLConnection {
         final AtomicBoolean disconnected = new AtomicBoolean(false);
 
