@@ -1232,14 +1232,14 @@ public final class DirectTtsPipeline {
                         if (prefetches[j] != null) continue;
                         SegmentPrep fp = preps.get(j);
                         if ((fp.useCloud || fp.useEdgeV2) && fp.allowPrefetch) {
-                            if (fp.cacheKey == null || CloudPcmCache.get(host.ctx, fp.cacheKey) == null) {
+                            if (fp.cacheKey == null || CloudPcmCache.get(host.ctx, fp.cacheKey, cacheGenerationAtStart) == null) {
                                 prefetches[j] = submitPrefetch(host.ctx, fp, targetRate, myEpoch, errored, clientStopped);
                             }
                         } else if (!curUsesRiObj && fp.useOnlineJs && fp.allowPrefetch
                                 && fp.plan.text != null && fp.plan.text.length() <= 180) {
                             String jsHkPre = jsHealthKey(fp.plan.engine, fp.plan.speaker);
                             if (!EngineHealthMonitor.isCircuitOpen(jsHkPre)
-                                    && (fp.cacheKey == null || CloudPcmCache.get(host.ctx, fp.cacheKey) == null)) {
+                                    && (fp.cacheKey == null || CloudPcmCache.get(host.ctx, fp.cacheKey, cacheGenerationAtStart) == null)) {
                                 prefetches[j] = submitOnlineJsPrefetch(riObj, host, fp, targetRate, myEpoch, errored, clientStopped);
                             }
                         }
@@ -1280,7 +1280,7 @@ public final class DirectTtsPipeline {
                             apc.setVolumeScale(resolveVolumeScale(host, plan.speaker));
                             apc.setActiveSpeakerKey(buildSpeakerGainKey(plan.engine, plan.speaker));
                         }
-                        byte[] offCached = (enablePrefetchCache && prep.cacheKey != null) ? CloudPcmCache.get(host.ctx, prep.cacheKey) : null;
+                        byte[] offCached = (enablePrefetchCache && prep.cacheKey != null) ? CloudPcmCache.get(host.ctx, prep.cacheKey, cacheGenerationAtStart) : null;
                         boolean offFromPrefetch = false;
                         if (enablePrefetchCache && prep.cacheKey != null && (offCached == null || offCached.length == 0)) {
                             TtsDiagnostics.incCacheMiss();
@@ -1398,7 +1398,7 @@ public final class DirectTtsPipeline {
                 long prefetchWaitMs = -1L;
                 if (enablePrefetchCache && !prep.isBlankSpeak) {
                     if (prep.cacheKey != null) {
-                        readyPcm = CloudPcmCache.get(host.ctx, prep.cacheKey);
+                        readyPcm = CloudPcmCache.get(host.ctx, prep.cacheKey, cacheGenerationAtStart);
                         if (readyPcm != null && readyPcm.length > 0) {
                             hitTag = "命中本地缓存";
                             TtsDiagnostics.incCacheHit();
