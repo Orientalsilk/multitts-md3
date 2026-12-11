@@ -1670,11 +1670,11 @@ public class CloudTtsCoreTest {
 
     @Test
     public void testOfflineFallbackRequiresSuccessfulHostCompletion() {
-        assertTrue(DirectTtsPipeline.isOfflineFallbackComplete(true, true, null, false, false, true));
-        assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(false, true, null, false, false, true));
-        assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, false, null, false, false, true));
-        assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, true, "late host error", false, false, true));
-        assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, true, null, true, false, true));
+        assertTrue(DirectTtsPipeline.isOfflineFallbackComplete(true, true, null, false, true));
+        assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(false, true, null, false, true));
+        assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, false, null, false, true));
+        assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, true, "late host error", false, true));
+        assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, true, null, true, true));
         assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, true, null, false, true, true));
         assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, true, null, false, false, false));
     }
