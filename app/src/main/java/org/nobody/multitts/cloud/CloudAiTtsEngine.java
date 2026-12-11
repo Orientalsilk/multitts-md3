@@ -867,7 +867,7 @@ public class CloudAiTtsEngine implements h {
                 return false;
             }
             int[] decodedRate = new int[] { sampleRate };
-            byte[] decodedPcm = CloudAudioDecoder.decodeCompressedAudioToPcm(context, wavOrPcm, decodedRate, cancelled);
+            byte[] decodedPcm = CloudAudioDecoder.decodeCompressedAudioToPcm(context, wavOrPcm, decodedRate, () -> isCancelled(epoch));
             if (decodedPcm == null || decodedPcm.length == 0) {
                 if (reportError) sink.onError("云端音频解码失败");
                 return false;

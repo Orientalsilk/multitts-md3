@@ -299,19 +299,28 @@ public final class CloudAudioDecoder {
         return wavOrCompressed;
     }
 
-    public static byte[] decodeCompressedAudioToPcm(Context ctx, byte[] encoded, int[] outSampleRate) {
-        return decodeCompressedAudioToPcm(ctx, encoded, outSampleRate, null);
+    public interface CancelCheck {
+        boolean isCancelled();
     }
 
-    public static byte[] decodeCompressedAudioToPcm(Context ctx, byte[] encoded, int[] outSampleRate, AtomicBoolean cancelled) {
+    public static byte[] decodeCompressedAudioToPcm(Context ctx, byte[] encoded, int[] outSampleRate) {
+        return decodeCompressedAudioToPcm(ctx, encoded, outSampleRate, (CancelCheck) null);
+    }
+
+    public static byte[] decodeCompressedAudioToPcm(Context ctx, byte[] encoded, int[] outSampleRate, final AtomicBoolean cancelled) {
+        return decodeCompressedAudioToPcm(ctx, encoded, outSampleRate,
+                cancelled != null ? cancelled::get : null);
+    }
+
+    public static byte[] decodeCompressedAudioToPcm(Context ctx, byte[] encoded, int[] outSampleRate, CancelCheck cancelCheck) {
         if (ctx == null || encoded == null || encoded.length == 0) return null;
-        if (cancelled != null && cancelled.get()) return null;
+        if (cancelCheck != null && cancelCheck.isCancelled()) return null;
         boolean acquired = false;
         try {
             DECODER_PERMITS.acquire();
             acquired = true;
-            if (cancelled != null && cancelled.get()) return null;
-            return decodeCompressedAudioToPcmLocked(ctx, encoded, outSampleRate, cancelled);
+            if (cancelCheck != null && cancelCheck.isCancelled()) return null;
+            return decodeCompressedAudioToPcmLocked(ctx, encoded, outSampleRate, cancelCheck);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             return null;
@@ -322,7 +331,7 @@ public final class CloudAudioDecoder {
         }
     }
 
-    private static byte[] decodeCompressedAudioToPcmLocked(Context ctx, byte[] encoded, int[] outSampleRate, AtomicBoolean cancelled) {
+    private static byte[] decodeCompressedAudioToPcmLocked(Context ctx, byte[] encoded, int[] outSampleRate, CancelCheck cancelCheck) {
         File tmp = null;
         MediaExtractor extractor = new MediaExtractor();
         MediaCodec codec = null;
@@ -371,9 +380,9 @@ public final class CloudAudioDecoder {
             long decodeStartMs = System.currentTimeMillis();
             int idlePolls = 0;
             while (!outputDone) {
-                if ((cancelled != null && cancelled.get())
+                if ((cancelCheck != null && cancelCheck.isCancelled())
                         || System.currentTimeMillis() - decodeStartMs > 12000L || idlePolls > 1200) {
-                    if (cancelled != null && cancelled.get()) return null;
+                    if (cancelCheck != null && cancelCheck.isCancelled()) return null;
                     break;
                 }
                 if (!inputDone) {
