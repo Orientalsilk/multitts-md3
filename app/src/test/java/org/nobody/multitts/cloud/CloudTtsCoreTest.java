@@ -68,6 +68,29 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testStaleRequestCannotReleaseAnotherHalfOpenProbe() {
+        EngineHealthMonitor.resetAll();
+        EngineHealthMonitor.recordFailure("ProbeOwner", "timeout");
+        EngineHealthMonitor.recordFailure("ProbeOwner", "timeout");
+        EngineHealthMonitor.Status status = EngineHealthMonitor.getStatus("ProbeOwner");
+        synchronized (status) {
+            status.circuitOpenUntilMs = System.currentTimeMillis() - 1L;
+        }
+
+        Object staleRequest = new Object();
+        Object activeProbe = new Object();
+        assertTrue(EngineHealthMonitor.tryAcquireRequest("ProbeOwner", activeProbe));
+        EngineHealthMonitor.releaseProbe("ProbeOwner", staleRequest);
+        EngineHealthMonitor.recordFailure("ProbeOwner", "Cancelled", staleRequest);
+        EngineHealthMonitor.recordSuccess("ProbeOwner", 80L, staleRequest);
+
+        assertTrue(EngineHealthMonitor.isCircuitOpen("ProbeOwner"));
+        assertFalse(EngineHealthMonitor.tryAcquireRequest("ProbeOwner", new Object()));
+        EngineHealthMonitor.releaseProbe("ProbeOwner", activeProbe);
+        assertTrue(EngineHealthMonitor.tryAcquireRequest("ProbeOwner", new Object()));
+    }
+
+    @Test
     public void testHalfOpenProbeSuccessClosesCircuitAndBenignFailureReleasesProbe() {
         EngineHealthMonitor.resetAll();
         EngineHealthMonitor.recordFailure("HalfOpenSuccess", "timeout");
