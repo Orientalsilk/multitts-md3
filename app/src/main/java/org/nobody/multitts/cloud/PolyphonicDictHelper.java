@@ -266,7 +266,7 @@ public final class PolyphonicDictHelper {
             try {
                 String sys = "你是中文语音合成校对助手。从用户提供的文本中找出TTS容易读错的多音词、古词、生僻人名地名，"
                         + "仅返回一个纯JSON对象，键为原词，值为同音常见汉字替换词（如 {\"尉迟\":\"玉迟\",\"单雄信\":\"善雄信\"}）。"
-                        + "不要输出Markdown或多余解释。如果没有易错词返回 {}。";
+                        + "注意：不要返回原词与替换词完全相同的条目，不要输出Markdown或多余解释。如果没有易错词返回 {}。";
                 String content = AiConfigHelper.chatCompletion(act, sys, sample, 1000);
                 if (TextUtils.isEmpty(content)) {
                     CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "AI 返回为空", Toast.LENGTH_SHORT));
@@ -285,22 +285,32 @@ public final class PolyphonicDictHelper {
 
                 final StringBuilder yamlAppend = new StringBuilder();
                 final StringBuilder preview = new StringBuilder();
+                int validCount = 0;
                 Iterator<String> it = dict.keys();
                 while (it.hasNext()) {
                     String k = it.next();
                     String v = dict.optString(k, "");
+                    k = k != null ? k.trim() : "";
+                    v = v != null ? v.trim() : "";
                     if (TextUtils.isEmpty(k) || TextUtils.isEmpty(v) || k.equals(v)) continue;
+                    validCount++;
                     yamlAppend.append("\n- name: AI纠错-").append(k)
                             .append("\n  pattern: ").append(k)
                             .append("\n  replacement: ").append(v)
                             .append("\n  enable: true\n");
-                    preview.append(k).append("  →  ").append(v).append("\n");
+                    preview.append(validCount).append(". ").append(k).append("  →  ").append(v).append("\n");
                 }
+                if (validCount == 0) {
+                    CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "未发现需要替换的高风险多音词", Toast.LENGTH_SHORT));
+                    return;
+                }
+                final int finalCount = validCount;
+                final String previewText = preview.toString().trim();
 
                 CloudThemeHelper.safeRunOnUi(act, () -> {
                     CloudThemeHelper.safeShowAlert(act, new AlertDialog.Builder(act)
-                            .setTitle("提取到 " + dict.length() + " 条纠错词")
-                            .setMessage(preview.toString().trim())
+                            .setTitle("提取到 " + finalCount + " 条纠错词")
+                            .setMessage(previewText)
                             .setPositiveButton("写入 MultiTTS 词库", (d, w) -> {
                                 appendToReplacesYaml(act, yamlAppend.toString());
                                 if (onSaved != null) onSaved.run();
