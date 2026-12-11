@@ -615,6 +615,28 @@ public class CloudTtsCoreTest {
     }
 
 
+
+    @Test
+    public void testAudioIdentityIncludesCloudRegionAndAppId() {
+        Engine eng = new Engine("volc_1", "Volcengine");
+        org.nobody.multitts.tts.speaker.Speaker spk = new org.nobody.multitts.tts.speaker.Speaker();
+        spk.param = "voice-a";
+        CloudTtsConfig cfg = new CloudTtsConfig();
+        cfg.providerType = CloudTtsProviderType.VOLCENGINE;
+        cfg.baseUrl = "https://openspeech.example.com";
+        cfg.model = "seed-tts";
+        cfg.voice = "voice-a";
+        cfg.region = "cn-north";
+        cfg.appId = "app-1";
+        String base = CloudAiTtsEngine.buildAudioIdentity(eng, spk, cfg);
+
+        cfg.region = "cn-east";
+        assertNotEquals(base, CloudAiTtsEngine.buildAudioIdentity(eng, spk, cfg));
+        cfg.region = "cn-north";
+        cfg.appId = "app-2";
+        assertNotEquals(base, CloudAiTtsEngine.buildAudioIdentity(eng, spk, cfg));
+    }
+
     @Test
     public void testAudioIdentityIncludesGenericEngineAndSpeakerAudioSettings() {
         Engine eng = new Engine("online_js", "Online JS");
