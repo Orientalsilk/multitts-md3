@@ -1070,35 +1070,33 @@ public final class DirectTtsPipeline {
                     @Override public boolean hasStarted() { return ok.get(); }
                     @Override public boolean hasFinished() { return false; }
                 };
-                synchronized (riObj) {
-                    if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
-                        res.error = "cancelled";
-                        return res;
-                    }
-                    try {
-                        invokeHostRpWithWatchdog(riObj, host, prep.plan.text, prep.plan.speaker,
-                                prep.effSpeed, prep.effPitch, targetRate, prep.plan.isNarration,
-                                memCb, myEpoch, clientStopped, localAborted, ok, lastAudioMs, errRef,
-                                effFirstMs, 8_000L, effFirstMs + 20_000L, "在线JS预取");
-                        if (overflow.get()) {
-                            res.pcm = null;
-                            res.error = null;
-                        } else if (ok.get() && !localAborted.get() && bos.size() > 0) {
-                            byte[] pcm = bos.toByteArray();
-                            int evenLen = pcm.length & ~1;
-                            if (evenLen > 0) {
-                                if (evenLen != pcm.length) pcm = java.util.Arrays.copyOf(pcm, evenLen);
-                                Pcm16Framer.applyEdgeFadePcm16Mono(pcm, targetRate, true, true);
-                                res.pcm = pcm;
-                            }
-                        } else if (res.error == null) {
-                            res.error = errRef.get();
+                if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
+                    res.error = "cancelled";
+                    return res;
+                }
+                try {
+                    invokeHostRpWithWatchdog(riObj, host, prep.plan.text, prep.plan.speaker,
+                            prep.effSpeed, prep.effPitch, targetRate, prep.plan.isNarration,
+                            memCb, myEpoch, clientStopped, localAborted, ok, lastAudioMs, errRef,
+                            effFirstMs, 8_000L, effFirstMs + 20_000L, "在线JS预取");
+                    if (overflow.get()) {
+                        res.pcm = null;
+                        res.error = null;
+                    } else if (ok.get() && !localAborted.get() && bos.size() > 0) {
+                        byte[] pcm = bos.toByteArray();
+                        int evenLen = pcm.length & ~1;
+                        if (evenLen > 0) {
+                            if (evenLen != pcm.length) pcm = java.util.Arrays.copyOf(pcm, evenLen);
+                            Pcm16Framer.applyEdgeFadePcm16Mono(pcm, targetRate, true, true);
+                            res.pcm = pcm;
                         }
-                    } catch (Throwable t) {
-                        res.error = t.getMessage();
-                    } finally {
-                        localAborted.set(true);
+                    } else if (res.error == null) {
+                        res.error = errRef.get();
                     }
+                } catch (Throwable t) {
+                    res.error = t.getMessage();
+                } finally {
+                    localAborted.set(true);
                 }
                 return res;
             }
@@ -1757,18 +1755,6 @@ public final class DirectTtsPipeline {
                                                  final long totalTimeoutMs, final String timeoutLabel) throws Exception {
         Class<?> rpCls = Class.forName("R6.p");
         Class<?> riCls = riObj.getClass();
-        float origSpeed = host.speed;
-        float origPitchRaw = host.pitch / 50.0f;
-        boolean restoredProsody = false;
-        try {
-            origSpeed = riCls.getField("d").getFloat(riObj);
-            origPitchRaw = riCls.getField("c").getFloat(riObj);
-            riCls.getField("d").setFloat(riObj, effSpeed);
-            riCls.getField("c").setFloat(riObj, effPitch / 50.0f);
-            restoredProsody = true;
-        } catch (Throwable ignored) {}
-        try { riCls.getField("f").setInt(riObj, targetRate); } catch (Throwable ignored) {}
-
         Object segItem = text;
         try {
             Class<?> scCls = Class.forName("S6.c");
@@ -1790,10 +1776,30 @@ public final class DirectTtsPipeline {
             try {
                 final FutureTask<Void> hostTask = new FutureTask<Void>(new Runnable() {
                     @Override public void run() {
-                        try {
-                            cMethod.invoke(riObj, rpInstance, bridge);
-                        } catch (Throwable t) {
-                            err.compareAndSet(null, t.getMessage());
+                        synchronized (riObj) {
+                            float origSpeed = host.speed;
+                            float origPitchRaw = host.pitch / 50.0f;
+                            boolean restoredProsody = false;
+                            try {
+                                try {
+                                    origSpeed = riCls.getField("d").getFloat(riObj);
+                                    origPitchRaw = riCls.getField("c").getFloat(riObj);
+                                    riCls.getField("d").setFloat(riObj, effSpeed);
+                                    riCls.getField("c").setFloat(riObj, effPitch / 50.0f);
+                                    restoredProsody = true;
+                                } catch (Throwable ignored) {}
+                                try { riCls.getField("f").setInt(riObj, targetRate); } catch (Throwable ignored) {}
+                                cMethod.invoke(riObj, rpInstance, bridge);
+                            } catch (Throwable t) {
+                                err.compareAndSet(null, t.getMessage());
+                            } finally {
+                                if (restoredProsody) {
+                                    try {
+                                        riCls.getField("d").setFloat(riObj, origSpeed);
+                                        riCls.getField("c").setFloat(riObj, origPitchRaw);
+                                    } catch (Throwable ignored) {}
+                                }
+                            }
                         }
                     }
                 }, null) {
@@ -1882,12 +1888,6 @@ public final class DirectTtsPipeline {
             }
         } finally {
             aborted.set(true);
-            if (restoredProsody) {
-                try {
-                    riCls.getField("d").setFloat(riObj, origSpeed);
-                    riCls.getField("c").setFloat(riObj, origPitchRaw);
-                } catch (Throwable ignored) {}
-            }
         }
     }
 
