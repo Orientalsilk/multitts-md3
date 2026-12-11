@@ -86,6 +86,36 @@ public class CloudTtsCoreTest {
 
 
     @Test
+    public void testSonicPcmProcessorChunkedAndOffsetInputMatchWholeBuffer() throws Exception {
+        int sampleCount = 24000;
+        byte[] source = new byte[sampleCount * 2];
+        for (int i = 0; i < sampleCount; i++) {
+            short sample = (short) (Math.sin(2.0 * Math.PI * 220.0 * i / 24000.0) * 12000.0);
+            source[i * 2] = (byte) (sample & 0xFF);
+            source[i * 2 + 1] = (byte) ((sample >>> 8) & 0xFF);
+        }
+
+        byte[] expected = new SonicPcmProcessor(24000, 1.35f, 1.1f)
+                .processBytes(source, 0, source.length, true);
+
+        byte[] wrapped = new byte[source.length + 6];
+        System.arraycopy(source, 0, wrapped, 3, source.length);
+        SonicPcmProcessor chunked = new SonicPcmProcessor(24000, 1.35f, 1.1f);
+        java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
+        int offset = 3;
+        int remaining = source.length;
+        while (remaining > 0) {
+            int length = Math.min(2048, remaining);
+            byte[] part = chunked.processBytes(wrapped, offset, length, false);
+            output.write(part);
+            offset += length;
+            remaining -= length;
+        }
+        output.write(chunked.processBytes(null, 0, 0, true));
+        assertArrayEquals(expected, output.toByteArray());
+    }
+
+    @Test
     public void testRoleProsodyComparisonUsesOneResolvedOverrideSnapshot() {
         java.util.Map<String, RoleProsodyManager.Override> overrides = new java.util.HashMap<>();
         overrides.put("角色甲", new RoleProsodyManager.Override(5.0f, -2.0f, 80));
