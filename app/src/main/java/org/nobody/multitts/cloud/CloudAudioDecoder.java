@@ -1,6 +1,7 @@
 package org.nobody.multitts.cloud;
 
 import android.content.Context;
+import android.media.AudioFormat;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
@@ -48,6 +49,134 @@ public final class CloudAudioDecoder {
         return wav;
     }
 
+    public static final int ENCODING_PCM_24BIT_PACKED = 21;
+    public static final int ENCODING_PCM_32BIT = 22;
+    private static final String KEY_PCM_ENCODING_COMPAT = "pcm-encoding";
+
+    public static boolean isSupportedPcmEncoding(int audioFormat) {
+        return audioFormat == AudioFormat.ENCODING_PCM_16BIT
+                || audioFormat == AudioFormat.ENCODING_DEFAULT
+                || audioFormat == AudioFormat.ENCODING_PCM_8BIT
+                || audioFormat == AudioFormat.ENCODING_PCM_FLOAT
+                || audioFormat == ENCODING_PCM_24BIT_PACKED
+                || audioFormat == ENCODING_PCM_32BIT;
+    }
+
+    public static int bytesPerSampleForEncoding(int audioFormat) {
+        switch (audioFormat) {
+            case AudioFormat.ENCODING_PCM_8BIT:
+                return 1;
+            case AudioFormat.ENCODING_PCM_16BIT:
+            case AudioFormat.ENCODING_DEFAULT:
+                return 2;
+            case ENCODING_PCM_24BIT_PACKED:
+                return 3;
+            case AudioFormat.ENCODING_PCM_FLOAT:
+            case ENCODING_PCM_32BIT:
+                return 4;
+            default:
+                return 0;
+        }
+    }
+
+    public static String describePcmEncoding(int audioFormat) {
+        switch (audioFormat) {
+            case AudioFormat.ENCODING_DEFAULT:
+                return "PCM_DEFAULT";
+            case AudioFormat.ENCODING_PCM_16BIT:
+                return "PCM_16BIT";
+            case AudioFormat.ENCODING_PCM_8BIT:
+                return "PCM_8BIT";
+            case AudioFormat.ENCODING_PCM_FLOAT:
+                return "PCM_FLOAT";
+            case ENCODING_PCM_24BIT_PACKED:
+                return "PCM_24BIT";
+            case ENCODING_PCM_32BIT:
+                return "PCM_32BIT";
+            default:
+                return "UNKNOWN(" + audioFormat + ")";
+        }
+    }
+
+    private static int readSampleAsPcm16(byte[] src, int pos, int audioFormat) {
+        switch (audioFormat) {
+            case AudioFormat.ENCODING_PCM_8BIT:
+                return ((src[pos] & 0xFF) - 128) << 8;
+            case AudioFormat.ENCODING_PCM_16BIT:
+            case AudioFormat.ENCODING_DEFAULT:
+                return (short) ((src[pos] & 0xFF) | ((src[pos + 1] & 0xFF) << 8));
+            case ENCODING_PCM_24BIT_PACKED: {
+                int v24 = (src[pos] & 0xFF)
+                        | ((src[pos + 1] & 0xFF) << 8)
+                        | (src[pos + 2] << 16);
+                return v24 >> 8;
+            }
+            case ENCODING_PCM_32BIT: {
+                int v32 = (src[pos] & 0xFF)
+                        | ((src[pos + 1] & 0xFF) << 8)
+                        | ((src[pos + 2] & 0xFF) << 16)
+                        | (src[pos + 3] << 24);
+                return v32 >> 16;
+            }
+            case AudioFormat.ENCODING_PCM_FLOAT: {
+                int bits = (src[pos] & 0xFF)
+                        | ((src[pos + 1] & 0xFF) << 8)
+                        | ((src[pos + 2] & 0xFF) << 16)
+                        | ((src[pos + 3] & 0xFF) << 24);
+                float f = Float.intBitsToFloat(bits);
+                if (Float.isNaN(f)) return 0;
+                if (f > 1.0f) f = 1.0f;
+                if (f < -1.0f) f = -1.0f;
+                return Math.round(f * 32767.0f);
+            }
+            default:
+                return 0;
+        }
+    }
+
+    public static byte[] convertPcmToPcm16Mono(byte[] src, int offset, int length, int audioFormat, int channelCount) {
+        if (src == null || length <= 0 || offset < 0 || offset + length > src.length) {
+            return new byte[0];
+        }
+        if (channelCount != 1 && channelCount != 2) {
+            return new byte[0];
+        }
+        int bytesPerSample = bytesPerSampleForEncoding(audioFormat);
+        if (bytesPerSample <= 0) {
+            return new byte[0];
+        }
+        int frameBytes = bytesPerSample * channelCount;
+        int frames = length / frameBytes;
+        if (frames <= 0) {
+            return new byte[0];
+        }
+        if ((audioFormat == AudioFormat.ENCODING_PCM_16BIT || audioFormat == AudioFormat.ENCODING_DEFAULT)
+                && channelCount == 1) {
+            int usable = frames * 2;
+            return Arrays.copyOfRange(src, offset, offset + usable);
+        }
+        byte[] out = new byte[frames * 2];
+        int inPos = offset;
+        int outPos = 0;
+        for (int i = 0; i < frames; i++) {
+            int s;
+            if (channelCount == 2) {
+                int l = readSampleAsPcm16(src, inPos, audioFormat);
+                int r = readSampleAsPcm16(src, inPos + bytesPerSample, audioFormat);
+                s = (l + r) >> 1;
+            } else {
+                s = readSampleAsPcm16(src, inPos, audioFormat);
+            }
+            if (s > Short.MAX_VALUE) s = Short.MAX_VALUE;
+            if (s < Short.MIN_VALUE) s = Short.MIN_VALUE;
+            out[outPos] = (byte) (s & 0xFF);
+            out[outPos + 1] = (byte) ((s >>> 8) & 0xFF);
+            inPos += frameBytes;
+            outPos += 2;
+        }
+        return out;
+    }
+
     public static CloudAiTtsEngine.WavData tryParseWavToPcm16Mono(byte[] wavOrPcm) {
         if (wavOrPcm == null || wavOrPcm.length < 44) return null;
         boolean isWav = wavOrPcm[0] == 'R' && wavOrPcm[1] == 'I'
@@ -56,13 +185,11 @@ public final class CloudAudioDecoder {
                 && wavOrPcm[10] == 'V' && wavOrPcm[11] == 'E';
         if (!isWav) return null;
         ByteBuffer bb = ByteBuffer.wrap(wavOrPcm).order(ByteOrder.LITTLE_ENDIAN);
-        int audioFormat = 1;
-        int bitsPerSample = 16;
-        int wavChannels = 1;
-        int parsedCh = bb.getShort(22) & 0xFFFF;
-        if (parsedCh == 1 || parsedCh == 2) wavChannels = parsedCh;
+        int audioFormat = bb.getShort(20) & 0xFFFF;
+        int wavChannels = bb.getShort(22) & 0xFFFF;
         int sampleRate = bb.getInt(24);
         if (sampleRate < 8000 || sampleRate > 96000) sampleRate = 24000;
+        int bitsPerSample = bb.getShort(34) & 0xFFFF;
         byte[] pcm = null;
         int pos = 12;
         while (pos + 8 <= wavOrPcm.length) {
@@ -81,32 +208,36 @@ public final class CloudAudioDecoder {
                     && wavOrPcm[pos + 2] == 't' && wavOrPcm[pos + 3] == ' '
                     && pos + 24 <= wavOrPcm.length) {
                 audioFormat = bb.getShort(pos + 8) & 0xFFFF;
-                int ch = bb.getShort(pos + 10) & 0xFFFF;
-                if (ch == 1 || ch == 2) wavChannels = ch;
+                wavChannels = bb.getShort(pos + 10) & 0xFFFF;
                 int r = bb.getInt(pos + 12);
                 if (r >= 8000 && r <= 96000) sampleRate = r;
                 bitsPerSample = bb.getShort(pos + 22) & 0xFFFF;
             }
             pos += 8 + chunkSize + (chunkSize & 1);
         }
-        if (pcm == null) return new CloudAiTtsEngine.WavData(new byte[0], sampleRate);
-        if (audioFormat == 3 && bitsPerSample == 32 && pcm.length >= 4) {
-            int count = pcm.length / 4;
-            byte[] pcm16 = new byte[count * 2];
-            ByteBuffer inF = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
-            ByteBuffer out16 = ByteBuffer.wrap(pcm16).order(ByteOrder.LITTLE_ENDIAN);
-            for (int i = 0; i < count; i++) {
-                float f = Math.max(-1.0f, Math.min(1.0f, inF.getFloat(i * 4)));
-                out16.putShort((short) Math.round(f * 32767.0f));
-            }
-            pcm = pcm16;
-        } else if (audioFormat != 1 && audioFormat != 3) {
+        if (pcm == null || (wavChannels != 1 && wavChannels != 2)) {
             return new CloudAiTtsEngine.WavData(new byte[0], sampleRate);
         }
-        if (wavChannels == 2 && pcm.length >= 4) {
-            pcm = stereoToMonoPcm16(pcm);
+        int pcmEncoding;
+        if (audioFormat == 1) {
+            if (bitsPerSample == 8) {
+                pcmEncoding = AudioFormat.ENCODING_PCM_8BIT;
+            } else if (bitsPerSample == 16) {
+                pcmEncoding = AudioFormat.ENCODING_PCM_16BIT;
+            } else if (bitsPerSample == 24) {
+                pcmEncoding = ENCODING_PCM_24BIT_PACKED;
+            } else if (bitsPerSample == 32) {
+                pcmEncoding = ENCODING_PCM_32BIT;
+            } else {
+                return new CloudAiTtsEngine.WavData(new byte[0], sampleRate);
+            }
+        } else if (audioFormat == 3 && bitsPerSample == 32) {
+            pcmEncoding = AudioFormat.ENCODING_PCM_FLOAT;
+        } else {
+            return new CloudAiTtsEngine.WavData(new byte[0], sampleRate);
         }
-        return new CloudAiTtsEngine.WavData(pcm, sampleRate);
+        byte[] converted = convertPcmToPcm16Mono(pcm, 0, pcm.length, pcmEncoding, wavChannels);
+        return new CloudAiTtsEngine.WavData(converted, sampleRate);
     }
 
     public static byte[] stereoToMonoPcm16(byte[] stereo) {
@@ -205,6 +336,9 @@ public final class CloudAudioDecoder {
             int channels = format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)
                     ? format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                     : 1;
+            int pcmEncoding = format.containsKey(KEY_PCM_ENCODING_COMPAT)
+                    ? format.getInteger(KEY_PCM_ENCODING_COMPAT)
+                    : AudioFormat.ENCODING_PCM_16BIT;
 
             codec = MediaCodec.createDecoderByType(mime);
             codec.configure(format, null, null, 0);
@@ -212,6 +346,8 @@ public final class CloudAudioDecoder {
 
             ByteArrayOutputStream pcmOut = new ByteArrayOutputStream();
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            byte[] frameCarry = new byte[16];
+            int frameCarryLen = 0;
             boolean inputDone = false;
             boolean outputDone = false;
             long decodeStartMs = System.currentTimeMillis();
@@ -238,16 +374,28 @@ public final class CloudAudioDecoder {
                 if (outIdx >= 0) {
                     ByteBuffer outBuf = codec.getOutputBuffer(outIdx);
                     if (outBuf != null && info.size > 0) {
-                        byte[] chunk = new byte[info.size];
+                        if (!isSupportedPcmEncoding(pcmEncoding) || (channels != 1 && channels != 2)) {
+                            codec.releaseOutputBuffer(outIdx, false);
+                            return null;
+                        }
+                        int bytesPerSample = bytesPerSampleForEncoding(pcmEncoding);
+                        int frameBytes = bytesPerSample * channels;
+                        byte[] chunk = new byte[frameCarryLen + info.size];
+                        if (frameCarryLen > 0) {
+                            System.arraycopy(frameCarry, 0, chunk, 0, frameCarryLen);
+                        }
                         outBuf.position(info.offset);
-                        outBuf.get(chunk);
-                        if (channels == 2) {
-                            for (int i = 0; i + 3 < chunk.length; i += 4) {
-                                pcmOut.write(chunk[i]);
-                                pcmOut.write(chunk[i + 1]);
+                        outBuf.get(chunk, frameCarryLen, info.size);
+                        int usable = (chunk.length / frameBytes) * frameBytes;
+                        frameCarryLen = chunk.length - usable;
+                        if (frameCarryLen > 0) {
+                            System.arraycopy(chunk, usable, frameCarry, 0, frameCarryLen);
+                        }
+                        if (usable > 0) {
+                            byte[] mono16 = convertPcmToPcm16Mono(chunk, 0, usable, pcmEncoding, channels);
+                            if (mono16.length > 0) {
+                                pcmOut.write(mono16);
                             }
-                        } else {
-                            pcmOut.write(chunk);
                         }
                     }
                     codec.releaseOutputBuffer(outIdx, false);
@@ -263,6 +411,9 @@ public final class CloudAudioDecoder {
                     }
                     if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                         channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                    }
+                    if (outFmt.containsKey(KEY_PCM_ENCODING_COMPAT)) {
+                        pcmEncoding = outFmt.getInteger(KEY_PCM_ENCODING_COMPAT);
                     }
                 } else {
                     idlePolls++;

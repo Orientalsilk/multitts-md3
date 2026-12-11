@@ -2007,4 +2007,109 @@ public class CloudTtsCoreTest {
         assertEquals(44100, nativeNorm.getSrcRate());
         assertEquals(200, cap.toByteArray().length);
     }
+
+    @Test
+    public void testUnifiedPcmNormalizerConversionsSplitFramesAndRejection() {
+        TtsDiagnostics.clear();
+
+        // 1. ENCODING_PCM_FLOAT stereo split across odd chunk boundaries (5 bytes + 3 bytes = 1 frame)
+        DirectTtsPipeline.HostPcmNormalizer floatNorm = new DirectTtsPipeline.HostPcmNormalizer(0);
+        assertTrue(floatNorm.configure(24000, android.media.AudioFormat.ENCODING_PCM_FLOAT, 2));
+        java.nio.ByteBuffer floatBuf = java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        floatBuf.putFloat(0.5f);
+        floatBuf.putFloat(-0.5f);
+        byte[] floatBytes = floatBuf.array();
+        final java.io.ByteArrayOutputStream floatOut = new java.io.ByteArrayOutputStream();
+        DirectTtsPipeline.Pcm16ChunkConsumer floatConsumer = (pcm, off, len) -> floatOut.write(pcm, off, len);
+        floatNorm.push(floatBytes, 0, 5, floatConsumer);
+        assertEquals(0, floatOut.size());
+        floatNorm.push(floatBytes, 5, 3, floatConsumer);
+        floatNorm.finish(floatConsumer);
+        byte[] monoFromFloat = floatOut.toByteArray();
+        assertEquals(2, monoFromFloat.length);
+        short floatSample = (short) ((monoFromFloat[0] & 0xFF) | ((monoFromFloat[1] & 0xFF) << 8));
+        assertTrue(Math.abs(floatSample) <= 2);
+
+        // 2. ENCODING_PCM_8BIT mono conversion (0x00 -> -32768, 0x80 -> 0, 0xFF -> 32512)
+        DirectTtsPipeline.HostPcmNormalizer pcm8Norm = new DirectTtsPipeline.HostPcmNormalizer(0);
+        assertTrue(pcm8Norm.configure(16000, android.media.AudioFormat.ENCODING_PCM_8BIT, 1));
+        final java.io.ByteArrayOutputStream pcm8Out = new java.io.ByteArrayOutputStream();
+        byte[] pcm8In = new byte[] { 0x00, (byte) 0x80, (byte) 0xFF };
+        pcm8Norm.push(pcm8In, 0, pcm8In.length, (pcm, off, len) -> pcm8Out.write(pcm, off, len));
+        pcm8Norm.finish((pcm, off, len) -> pcm8Out.write(pcm, off, len));
+        byte[] pcm8Converted = pcm8Out.toByteArray();
+        assertEquals(6, pcm8Converted.length);
+        java.nio.ByteBuffer bb8 = java.nio.ByteBuffer.wrap(pcm8Converted).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        assertEquals((short) -32768, bb8.getShort(0));
+        assertEquals((short) 0, bb8.getShort(2));
+        assertEquals((short) 32512, bb8.getShort(4));
+
+        // 3. Unsupported encoding or channel count must be rejected and drop nothing as PCM16
+        DirectTtsPipeline.HostPcmNormalizer badNorm = new DirectTtsPipeline.HostPcmNormalizer(0);
+        assertFalse(badNorm.configure(24000, 999, 1));
+        assertFalse(badNorm.isFormatSupported());
+        final java.io.ByteArrayOutputStream badOut = new java.io.ByteArrayOutputStream();
+        badNorm.push(new byte[] { 1, 2, 3, 4 }, 0, 4, (pcm, off, len) -> badOut.write(pcm, off, len));
+        assertEquals(0, badOut.size());
+        assertFalse(badNorm.configure(24000, android.media.AudioFormat.ENCODING_PCM_16BIT, 6));
+    }
+
+    @Test
+    public void testCloudAudioDecoderWavBitDepthAndChannelValidation() {
+        // Build minimal WAV helper
+        // 1. 24-bit mono WAV: sample 0x400000 -> 0x4000 (16384)
+        byte[] pcm24 = new byte[] { 0x00, 0x00, 0x40, 0x00, 0x00, (byte) 0xC0 };
+        byte[] wav24 = buildTestWav(1, 1, 24000, 24, pcm24);
+        CloudAiTtsEngine.WavData parsed24 = CloudAudioDecoder.tryParseWavToPcm16Mono(wav24);
+        assertNotNull(parsed24);
+        assertEquals(24000, parsed24.sampleRate);
+        assertEquals(4, parsed24.pcm.length);
+        java.nio.ByteBuffer bb24 = java.nio.ByteBuffer.wrap(parsed24.pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        assertEquals((short) 16384, bb24.getShort(0));
+        assertEquals((short) -16384, bb24.getShort(2));
+
+        // 2. 32-bit IEEE float stereo WAV: (+0.5f, +0.5f) -> ~16384 mono
+        java.nio.ByteBuffer f32 = java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        f32.putFloat(0.5f);
+        f32.putFloat(0.5f);
+        byte[] wavFloat = buildTestWav(3, 2, 48000, 32, f32.array());
+        CloudAiTtsEngine.WavData parsedFloat = CloudAudioDecoder.tryParseWavToPcm16Mono(wavFloat);
+        assertNotNull(parsedFloat);
+        assertEquals(48000, parsedFloat.sampleRate);
+        assertEquals(2, parsedFloat.pcm.length);
+        short floatMono = java.nio.ByteBuffer.wrap(parsedFloat.pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN).getShort(0);
+        assertTrue(Math.abs(floatMono - 16384) <= 1);
+
+        // 3. Unsupported 12-bit integer WAV and 6-channel WAV must be rejected (empty PCM)
+        byte[] wav12 = buildTestWav(1, 1, 24000, 12, new byte[] { 1, 2, 3, 4 });
+        CloudAiTtsEngine.WavData parsed12 = CloudAudioDecoder.tryParseWavToPcm16Mono(wav12);
+        assertNotNull(parsed12);
+        assertEquals(0, parsed12.pcm.length);
+
+        byte[] wav6ch = buildTestWav(1, 6, 24000, 16, new byte[24]);
+        CloudAiTtsEngine.WavData parsed6ch = CloudAudioDecoder.tryParseWavToPcm16Mono(wav6ch);
+        assertNotNull(parsed6ch);
+        assertEquals(0, parsed6ch.pcm.length);
+    }
+
+    private static byte[] buildTestWav(int audioFormat, int channels, int sampleRate, int bitsPerSample, byte[] data) {
+        int blockAlign = channels * Math.max(1, bitsPerSample / 8);
+        int byteRate = sampleRate * blockAlign;
+        java.nio.ByteBuffer header = java.nio.ByteBuffer.allocate(44 + data.length).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        header.put("RIFF".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        header.putInt(36 + data.length);
+        header.put("WAVE".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        header.put("fmt ".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        header.putInt(16);
+        header.putShort((short) audioFormat);
+        header.putShort((short) channels);
+        header.putInt(sampleRate);
+        header.putInt(byteRate);
+        header.putShort((short) blockAlign);
+        header.putShort((short) bitsPerSample);
+        header.put("data".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        header.putInt(data.length);
+        header.put(data);
+        return header.array();
+    }
 }

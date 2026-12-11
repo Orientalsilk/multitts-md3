@@ -34,6 +34,10 @@ public final class TtsDiagnostics {
     private static final java.util.concurrent.atomic.AtomicLong FALLBACK_OFFLINE = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong CACHE_HITS = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong CACHE_MISSES = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong AUDIO_FORMAT_CONVERSIONS = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong AUDIO_FORMAT_REJECTED = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong AUDIO_PCM_CLIP_EVENTS = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static volatile String LAST_AUDIO_FORMAT_NOTE = "";
 
     public static void incExplicitEPreserved() { EXPLICIT_E_PRESERVED.incrementAndGet(); }
     public static void incCancelIgnoredFail() { CANCEL_IGNORED_FAILS.incrementAndGet(); }
@@ -42,6 +46,27 @@ public final class TtsDiagnostics {
     public static void incCacheMiss() { CACHE_MISSES.incrementAndGet(); }
     public static long getCacheHits() { return CACHE_HITS.get(); }
     public static long getCacheMisses() { return CACHE_MISSES.get(); }
+
+    public static void recordAudioFormatConversion(int sampleRate, int audioFormat, int channelCount, String source) {
+        AUDIO_FORMAT_CONVERSIONS.incrementAndGet();
+        LAST_AUDIO_FORMAT_NOTE = "转换(" + (source != null ? source : "PCM") + "): "
+                + CloudAudioDecoder.describePcmEncoding(audioFormat)
+                + " " + sampleRate + "Hz ch=" + channelCount + " -> PCM_16BIT ch=1";
+    }
+
+    public static void recordAudioFormatIssue(String kind, int sampleRate, int audioFormat, int channelCount, String detail) {
+        AUDIO_FORMAT_REJECTED.incrementAndGet();
+        LAST_AUDIO_FORMAT_NOTE = (kind != null ? kind : "REJECTED") + ": "
+                + CloudAudioDecoder.describePcmEncoding(audioFormat)
+                + " " + sampleRate + "Hz ch=" + channelCount
+                + (detail != null && !detail.isEmpty() ? " (" + detail + ")" : "");
+    }
+
+    public static void recordPcmClipAnomaly(int peakAbs, long clippedSamples, int sampleRate) {
+        AUDIO_PCM_CLIP_EVENTS.incrementAndGet();
+        LAST_AUDIO_FORMAT_NOTE = "削波异常: peak=" + peakAbs
+                + " clipped=" + clippedSamples + " @" + sampleRate + "Hz";
+    }
 
     public static final class Entry {
         public final long timeMs;
@@ -129,6 +154,10 @@ public final class TtsDiagnostics {
         FALLBACK_OFFLINE.set(0L);
         CACHE_HITS.set(0L);
         CACHE_MISSES.set(0L);
+        AUDIO_FORMAT_CONVERSIONS.set(0L);
+        AUDIO_FORMAT_REJECTED.set(0L);
+        AUDIO_PCM_CLIP_EVENTS.set(0L);
+        LAST_AUDIO_FORMAT_NOTE = "";
     }
 
     public static int size() {
@@ -153,7 +182,14 @@ public final class TtsDiagnostics {
                 .append(" · 保留宿主显式音色: ").append(EXPLICIT_E_PRESERVED.get())
                 .append(" · 取消隔离未计熔断: ").append(CANCEL_IGNORED_FAILS.get())
                 .append(" · 离线兜底: ").append(FALLBACK_OFFLINE.get())
-                .append("\n\n");
+                .append("\n• 音频格式转换: ").append(AUDIO_FORMAT_CONVERSIONS.get())
+                .append(" · 格式拒绝: ").append(AUDIO_FORMAT_REJECTED.get())
+                .append(" · 削波异常: ").append(AUDIO_PCM_CLIP_EVENTS.get());
+        String lastAudio = LAST_AUDIO_FORMAT_NOTE;
+        if (lastAudio != null && !lastAudio.isEmpty()) {
+            sb.append("\n• 最近音频诊断: ").append(lastAudio);
+        }
+        sb.append("\n\n");
 
         List<Entry> copy;
         synchronized (ENTRIES) {

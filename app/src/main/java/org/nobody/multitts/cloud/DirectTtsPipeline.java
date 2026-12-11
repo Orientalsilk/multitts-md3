@@ -1163,7 +1163,11 @@ public final class DirectTtsPipeline {
                         if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
                             return TextToSpeech.ERROR;
                         }
-                        jsNormalizer.configure(sampleRateInHz, audioFormat, channelCount);
+                        if (!jsNormalizer.configure(sampleRateInHz, audioFormat, channelCount)) {
+                            errRef.compareAndSet(null, "Unsupported JS PCM format: "
+                                    + CloudAudioDecoder.describePcmEncoding(audioFormat) + " ch=" + channelCount);
+                            return TextToSpeech.ERROR;
+                        }
                         return TextToSpeech.SUCCESS;
                     }
                     @Override public int audioAvailable(byte[] buffer, int offset, int length) {
@@ -1817,10 +1821,15 @@ public final class DirectTtsPipeline {
         private int targetRate;
         private int srcRate;
         private int srcChannels = 1;
+        private int srcAudioFormat = AudioFormat.ENCODING_PCM_16BIT;
+        private boolean formatSupported = true;
         private Pcm16Framer framer;
         private final Pcm16ChunkAligner monoAligner = new Pcm16ChunkAligner();
-        private final byte[] stereoCarry = new byte[4];
-        private int stereoCarryLen = 0;
+        private final byte[] frameCarry = new byte[16];
+        private int frameCarryLen = 0;
+        private long inputBytesTotal = 0L;
+        private int maxAbsSample = 0;
+        private long clippedSamples = 0L;
 
         HostPcmNormalizer(int targetRate) {
             this.targetRate = targetRate > 0 ? Math.max(8000, targetRate) : 0;
@@ -1831,56 +1840,112 @@ public final class DirectTtsPipeline {
             return srcRate;
         }
 
-        synchronized void configure(int sampleRateInHz, int audioFormat, int channelCount) {
-            configureWithTarget(sampleRateInHz, audioFormat, channelCount, targetRate);
+        synchronized int getSrcAudioFormat() {
+            return srcAudioFormat;
         }
 
-        synchronized void configureWithTarget(int sampleRateInHz, int audioFormat, int channelCount, int newTargetRate) {
+        synchronized int getSrcChannels() {
+            return srcChannels;
+        }
+
+        synchronized boolean isFormatSupported() {
+            return formatSupported;
+        }
+
+        synchronized boolean configure(int sampleRateInHz, int audioFormat, int channelCount) {
+            return configureWithTarget(sampleRateInHz, audioFormat, channelCount, targetRate);
+        }
+
+        synchronized boolean configureWithTarget(int sampleRateInHz, int audioFormat, int channelCount, int newTargetRate) {
+            if (!CloudAudioDecoder.isSupportedPcmEncoding(audioFormat)
+                    || (channelCount != 1 && channelCount != 2)) {
+                formatSupported = false;
+                frameCarryLen = 0;
+                TtsDiagnostics.recordAudioFormatIssue("REJECTED", sampleRateInHz, audioFormat, channelCount,
+                        "Unsupported PCM encoding or channelCount");
+                return false;
+            }
+            int normalizedFormat = (audioFormat == AudioFormat.ENCODING_DEFAULT)
+                    ? AudioFormat.ENCODING_PCM_16BIT : audioFormat;
             int resolvedRate = (sampleRateInHz >= 8000 && sampleRateInHz <= 96000)
                     ? sampleRateInHz : (newTargetRate > 0 ? newTargetRate : srcRate);
             int effTarget = newTargetRate > 0 ? Math.max(8000, newTargetRate) : 0;
-            int resolvedCh = (channelCount == 2) ? 2 : 1;
-            if (resolvedRate != srcRate || resolvedCh != srcChannels || effTarget != targetRate) {
+            if (resolvedRate != srcRate || channelCount != srcChannels
+                    || normalizedFormat != srcAudioFormat || effTarget != targetRate) {
                 srcRate = resolvedRate;
-                srcChannels = resolvedCh;
+                srcChannels = channelCount;
+                srcAudioFormat = normalizedFormat;
                 targetRate = effTarget;
+                frameCarryLen = 0;
+                monoAligner.finish();
                 framer = (targetRate > 0 && srcRate != targetRate) ? new Pcm16Framer(srcRate, targetRate) : null;
+            }
+            formatSupported = true;
+            if (srcAudioFormat != AudioFormat.ENCODING_PCM_16BIT || srcChannels != 1) {
+                TtsDiagnostics.recordAudioFormatConversion(srcRate, srcAudioFormat, srcChannels, "HostPcmNormalizer");
+            }
+            return true;
+        }
+
+        private void inspectPcm16(byte[] pcm, int off, int len) {
+            int end = off + (len & ~1);
+            for (int i = off; i < end; i += 2) {
+                int s = (short) ((pcm[i] & 0xFF) | ((pcm[i + 1] & 0xFF) << 8));
+                int abs = s == Short.MIN_VALUE ? 32768 : Math.abs(s);
+                if (abs > maxAbsSample) maxAbsSample = abs;
+                if (abs >= 32767) clippedSamples++;
             }
         }
 
         synchronized void push(byte[] pcm, int offset, int length, final Pcm16ChunkConsumer consumer) {
-            if (pcm == null || length <= 0 || consumer == null) return;
+            if (!formatSupported || pcm == null || length <= 0 || consumer == null) return;
+            if (offset < 0 || offset + length > pcm.length) return;
+            inputBytesTotal += length;
+
+            int bytesPerSample = CloudAudioDecoder.bytesPerSampleForEncoding(srcAudioFormat);
+            int frameBytes = bytesPerSample * srcChannels;
+            if (frameBytes <= 0) return;
+
+            byte[] workBuf;
+            int workOff;
+            int workLen;
+            if (frameCarryLen > 0) {
+                int total = frameCarryLen + length;
+                workBuf = new byte[total];
+                System.arraycopy(frameCarry, 0, workBuf, 0, frameCarryLen);
+                System.arraycopy(pcm, offset, workBuf, frameCarryLen, length);
+                workOff = 0;
+                workLen = total;
+                frameCarryLen = 0;
+            } else {
+                workBuf = pcm;
+                workOff = offset;
+                workLen = length;
+            }
+
+            int usable = (workLen / frameBytes) * frameBytes;
+            int rem = workLen - usable;
+            if (rem > 0) {
+                System.arraycopy(workBuf, workOff + usable, frameCarry, 0, rem);
+                frameCarryLen = rem;
+            }
+            if (usable <= 0) return;
+
             byte[] monoPcm;
             int monoOff;
             int monoLen;
-            if (srcChannels == 2) {
-                int total = stereoCarryLen + length;
-                byte[] combined;
-                if (stereoCarryLen > 0) {
-                    combined = new byte[total];
-                    System.arraycopy(stereoCarry, 0, combined, 0, stereoCarryLen);
-                    System.arraycopy(pcm, offset, combined, stereoCarryLen, length);
-                } else if (offset == 0 && length == pcm.length) {
-                    combined = pcm;
-                } else {
-                    combined = java.util.Arrays.copyOfRange(pcm, offset, offset + length);
-                }
-                int usable = combined.length & ~3;
-                stereoCarryLen = combined.length - usable;
-                if (stereoCarryLen > 0) {
-                    System.arraycopy(combined, usable, stereoCarry, 0, stereoCarryLen);
-                }
-                if (usable <= 0) return;
-                byte[] stereoAligned = (usable == combined.length) ? combined : java.util.Arrays.copyOf(combined, usable);
-                monoPcm = CloudAudioDecoder.stereoToMonoPcm16(stereoAligned);
+            if (srcAudioFormat == AudioFormat.ENCODING_PCM_16BIT && srcChannels == 1) {
+                monoPcm = workBuf;
+                monoOff = workOff;
+                monoLen = usable;
+            } else {
+                monoPcm = CloudAudioDecoder.convertPcmToPcm16Mono(workBuf, workOff, usable, srcAudioFormat, srcChannels);
                 monoOff = 0;
                 monoLen = monoPcm.length;
-            } else {
-                monoPcm = pcm;
-                monoOff = offset;
-                monoLen = length;
             }
             if (monoLen <= 0) return;
+            inspectPcm16(monoPcm, monoOff, monoLen);
+
             if (framer != null) {
                 framer.push(monoPcm, monoOff, monoLen, new Pcm16Framer.Output() {
                     @Override public void onFirstChunk(int rate) {}
@@ -1894,7 +1959,7 @@ public final class DirectTtsPipeline {
         }
 
         synchronized void finish(final Pcm16ChunkConsumer consumer) {
-            if (framer != null && consumer != null) {
+            if (framer != null && consumer != null && formatSupported) {
                 framer.finish(new Pcm16Framer.Output() {
                     @Override public void onFirstChunk(int rate) {}
                     @Override public void onPcm(byte[] outPcm, int outOff, int outLen) {
@@ -1902,8 +1967,11 @@ public final class DirectTtsPipeline {
                     }
                 }, false);
             }
+            if (inputBytesTotal > 0 && clippedSamples > 16) {
+                TtsDiagnostics.recordPcmClipAnomaly(maxAbsSample, clippedSamples, srcRate);
+            }
             monoAligner.finish();
-            stereoCarryLen = 0;
+            frameCarryLen = 0;
         }
     }
 
@@ -2445,17 +2513,31 @@ public final class DirectTtsPipeline {
                     if (bridgeAborted.get() || clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch) {
                         return TextToSpeech.ERROR;
                     }
+                    if (!CloudAudioDecoder.isSupportedPcmEncoding(audioFormat)
+                            || (channelCount != 1 && channelCount != 2)) {
+                        TtsDiagnostics.recordAudioFormatIssue("REJECTED", sampleRateInHz, audioFormat, channelCount,
+                                "Offline bridge rejected unsupported format");
+                        err.compareAndSet(null, "Unsupported offline PCM format: "
+                                + CloudAudioDecoder.describePcmEncoding(audioFormat) + " ch=" + channelCount);
+                        return TextToSpeech.ERROR;
+                    }
                     int nativeRate = (sampleRateInHz >= 8000 && sampleRateInHz <= 96000)
                             ? sampleRateInHz : (activeRate.get() > 0 ? activeRate.get() : fallbackRate);
                     if (started.compareAndSet(false, true)) {
                         activeRate.set(nativeRate);
-                        pcmNormalizer.configureWithTarget(nativeRate, audioFormat, channelCount, nativeRate);
+                        if (!pcmNormalizer.configureWithTarget(nativeRate, audioFormat, channelCount, nativeRate)) {
+                            err.compareAndSet(null, "Unsupported offline PCM format");
+                            return TextToSpeech.ERROR;
+                        }
                         int r = mainCallback.start(nativeRate, AudioFormat.ENCODING_PCM_16BIT, 1);
                         if (r != TextToSpeech.SUCCESS) clientStopped.set(true);
                         return r;
                     }
                     int effTarget = activeRate.get() > 0 ? activeRate.get() : fallbackRate;
-                    pcmNormalizer.configureWithTarget(nativeRate, audioFormat, channelCount, effTarget);
+                    if (!pcmNormalizer.configureWithTarget(nativeRate, audioFormat, channelCount, effTarget)) {
+                        err.compareAndSet(null, "Unsupported offline PCM format");
+                        return TextToSpeech.ERROR;
+                    }
                     return TextToSpeech.SUCCESS;
                 }
                 @Override public int audioAvailable(byte[] buffer, int offset, int length) {
