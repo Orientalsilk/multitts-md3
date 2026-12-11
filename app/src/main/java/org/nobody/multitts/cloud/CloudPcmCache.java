@@ -9,6 +9,7 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -95,7 +96,6 @@ public final class CloudPcmCache {
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
                 fos.write(pcm);
                 fos.flush();
-                fos.getFD().sync();
             }
             if (tmp.renameTo(f)) {
                 tmp = null;
@@ -129,13 +129,20 @@ public final class CloudPcmCache {
     }
 
     private static synchronized void trimDiskIfNeeded(File dir) {
-        File[] files = dir.listFiles();
-        if (files == null || files.length == 0) return;
+        File[] listed = dir.listFiles();
+        if (listed == null || listed.length == 0) return;
+        // Temporary files belong to active writers; never count or evict them.
+        java.util.ArrayList<File> files = new java.util.ArrayList<>(listed.length);
         long total = 0L;
-        for (File f : files) total += f.length();
+        for (File f : listed) {
+            if (f.isFile() && f.getName().endsWith(".pcm")) {
+                files.add(f);
+                total += f.length();
+            }
+        }
         if (total <= MAX_DISK_BYTES) return;
 
-        Arrays.sort(files, new Comparator<File>() {
+        Collections.sort(files, new Comparator<File>() {
             @Override
             public int compare(File a, File b) {
                 return Long.compare(a.lastModified(), b.lastModified());
