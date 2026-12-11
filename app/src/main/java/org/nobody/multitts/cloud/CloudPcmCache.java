@@ -96,6 +96,12 @@ public final class CloudPcmCache {
         }
     }
 
+    static boolean isGenerationCurrent(long generation) {
+        synchronized (MEM_LRU) {
+            return generation == sCacheGeneration;
+        }
+    }
+
     static boolean publishTempFileIfCurrent(File tmp, File target, long generation) {
         synchronized (MEM_LRU) {
             return generation == sCacheGeneration && tmp != null && target != null && tmp.renameTo(target);
