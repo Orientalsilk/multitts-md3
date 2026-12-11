@@ -188,6 +188,7 @@ public final class CloudPcmCache {
         // (for example, foreground synthesis and a prefetch finishing together).
         // Keep each writer isolated, then atomically publish the completed file.
         File tmp = null;
+        boolean published = false;
         try {
             tmp = File.createTempFile(key + ".", ".tmp", dir);
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
@@ -196,6 +197,7 @@ public final class CloudPcmCache {
             }
             if (publishTempFileIfCurrent(tmp, f, generation)) {
                 tmp = null;
+                published = true;
             }
         } catch (Throwable ignored) {
             // Cache failures must never interrupt audio synthesis.
@@ -204,7 +206,9 @@ public final class CloudPcmCache {
                 try { tmp.delete(); } catch (Throwable ignored) {}
             }
         }
-        trimDiskIfNeeded(dir);
+        // A stale writer must not run global eviction after clear(): it could
+        // otherwise delete valid files published by the new cache generation.
+        if (published) trimDiskIfNeeded(dir);
         return true;
     }
 
