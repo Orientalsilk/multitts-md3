@@ -54,23 +54,27 @@ public final class EngineHealthMonitor {
     public static boolean isCircuitOpen(String key) {
         Status s = STATS.get(normKey(key));
         if (s == null) return false;
-        long now = System.currentTimeMillis();
-        if (s.circuitOpenUntilMs > now) {
-            return true;
+        synchronized (s) {
+            long now = System.currentTimeMillis();
+            if (s.circuitOpenUntilMs > now) {
+                return true;
+            }
+            if (s.circuitOpenUntilMs > 0L) {
+                // 冷却期结束，进入半开探测
+                s.circuitOpenUntilMs = 0L;
+                s.consecutiveFails = Math.max(0, FAIL_THRESHOLD - 1);
+            }
+            return false;
         }
-        if (s.circuitOpenUntilMs > 0L) {
-            // 冷却期结束，进入半开探测
-            s.circuitOpenUntilMs = 0L;
-            s.consecutiveFails = Math.max(0, FAIL_THRESHOLD - 1);
-        }
-        return false;
     }
 
     public static long getRemainingCooldownSeconds(String key) {
         Status s = STATS.get(normKey(key));
         if (s == null) return 0L;
-        long diff = s.circuitOpenUntilMs - System.currentTimeMillis();
-        return diff > 0 ? ((diff + 999L) / 1000L) : 0L;
+        synchronized (s) {
+            long diff = s.circuitOpenUntilMs - System.currentTimeMillis();
+            return diff > 0 ? ((diff + 999L) / 1000L) : 0L;
+        }
     }
 
     public static void recordSuccess(String key, long latencyMs) {

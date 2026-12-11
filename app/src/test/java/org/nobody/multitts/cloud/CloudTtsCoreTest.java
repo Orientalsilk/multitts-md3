@@ -528,4 +528,30 @@ public class CloudTtsCoreTest {
         assertFalse(explicitDlg.c);
         assertEquals("沉稳", explicitDlg.e);
     }
+
+    @Test
+    public void testNarrationDialogueMergeAndBreathPause() {
+        org.nobody.multitts.tts.speaker.Speaker spk = new org.nobody.multitts.tts.speaker.Speaker();
+        spk.id = "spk_1";
+        spk.name = "云希";
+        spk.group = "Edge";
+        Engine eng = new Engine("edge", "EdgeTTS");
+
+        DirectTtsPipeline.SegmentPlan nar1 = new DirectTtsPipeline.SegmentPlan("第一章 陨落", spk, eng, "旁白", "旁白", "多角色分段", true);
+        DirectTtsPipeline.SegmentPlan nar2 = new DirectTtsPipeline.SegmentPlan("萧炎睁开眼睛。", spk, eng, "旁白", "旁白", "多角色分段", true);
+        DirectTtsPipeline.SegmentPlan dlgA = new DirectTtsPipeline.SegmentPlan("“你敢！”", spk, eng, "张三", "对话(张三)", "多角色分段", false);
+        DirectTtsPipeline.SegmentPlan dlgB = new DirectTtsPipeline.SegmentPlan("“有何不敢？”", spk, eng, "李四", "对话(李四)", "多角色分段", false);
+
+        java.util.List<DirectTtsPipeline.SegmentPlan> plans = java.util.Arrays.asList(nar1, nar2, dlgA, dlgB);
+        java.util.List<DirectTtsPipeline.SegmentPlan> merged = DirectTtsPipeline.mergeAdjacentSameVoicePlans(null, plans);
+        assertEquals(3, merged.size());
+        assertEquals("第一章 陨落，萧炎睁开眼睛。", merged.get(0).text);
+        assertEquals("张三", merged.get(1).roleName);
+        assertEquals("李四", merged.get(2).roleName);
+
+        assertEquals(130, DirectTtsPipeline.computeInterSegmentBreathPauseMs(null, nar2, dlgA));
+        assertEquals(95, DirectTtsPipeline.computeInterSegmentBreathPauseMs(null, dlgA, dlgB));
+        DirectTtsPipeline.SegmentPlan narCue = new DirectTtsPipeline.SegmentPlan("张三说道：", spk, eng, "旁白", "旁白", "多角色分段", true);
+        assertEquals(105, DirectTtsPipeline.computeInterSegmentBreathPauseMs(null, narCue, dlgA));
+    }
 }

@@ -137,12 +137,14 @@ public final class EdgeFreeTtsClient {
                 return;
             }
             if (mp3 == null || mp3.length == 0) {
+                EngineHealthMonitor.recordFailure("EdgeTTS", "Edge TTS returned empty audio");
                 sink.onError("Edge TTS returned empty audio");
                 return;
             }
             int[] outRate = new int[] { 24000 };
             byte[] pcm = CloudAiTtsEngine.decodeCompressedAudioToPcm(ctx, mp3, outRate);
             if (pcm == null || pcm.length == 0) {
+                EngineHealthMonitor.recordFailure("EdgeTTS", "Edge TTS MP3 decode failed");
                 sink.onError("Edge TTS MP3 decode failed");
                 return;
             }
@@ -154,6 +156,7 @@ public final class EdgeFreeTtsClient {
             int rate = targetRate > 0 ? targetRate : detectedRate;
             int evenLen = pcm.length & ~1;
             if (evenLen <= 0 || Pcm16Framer.isAllZeroPcm16(pcm)) {
+                EngineHealthMonitor.recordFailure("EdgeTTS", "Edge TTS returned silent audio");
                 sink.onError("Edge TTS returned silent audio");
                 return;
             }

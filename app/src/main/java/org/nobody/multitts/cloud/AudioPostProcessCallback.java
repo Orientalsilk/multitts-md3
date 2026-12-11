@@ -162,6 +162,11 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                 .getBoolean(KEY_AUTO_ROLE_ANALYZE, false);
     }
 
+    public static boolean isBreathPauseEnabled(Context ctx) {
+        if (ctx == null) return true;
+        return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_BREATH_PAUSE, true);
+    }
+
     public static boolean isDialogueTrackerEnabled(Context ctx) {
         if (ctx == null) return true;
         return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -237,6 +242,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         this.audioFormat = audioFormat;
         this.channelCount = channelCount > 0 ? channelCount : 1;
         this.started = true;
+        this.finished = false;
         resetStreamState();
         initEqCoeffs(this.sampleRate);
         return delegate.start(sampleRateInHz, audioFormat, channelCount);
@@ -384,21 +390,22 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     @Override
     public int done() {
         hasPendingByte = false;
-        if (!finished) {
-            finished = true;
-            if (started && trailingPauseMs > 0 && audioFormat == AudioFormat.ENCODING_PCM_16BIT) {
-                try {
-                    int totalBytes = ((sampleRate * trailingPauseMs) / 1000) * channelCount * 2;
-                    int maxChunk = Math.max(1024, Math.min(8192, delegate.getMaxBufferSize()));
-                    byte[] silence = new byte[Math.min(maxChunk, totalBytes)];
-                    int rem = totalBytes;
-                    while (rem > 0) {
-                        int n = Math.min(rem, silence.length);
-                        delegate.audioAvailable(silence, 0, n);
-                        rem -= n;
-                    }
-                } catch (Throwable ignored) {}
-            }
+        if (finished) {
+            return TextToSpeech.SUCCESS;
+        }
+        finished = true;
+        if (started && trailingPauseMs > 0 && audioFormat == AudioFormat.ENCODING_PCM_16BIT) {
+            try {
+                int totalBytes = ((sampleRate * trailingPauseMs) / 1000) * channelCount * 2;
+                int maxChunk = Math.max(1024, Math.min(8192, delegate.getMaxBufferSize()));
+                byte[] silence = new byte[Math.min(maxChunk, totalBytes)];
+                int rem = totalBytes;
+                while (rem > 0) {
+                    int n = Math.min(rem, silence.length);
+                    delegate.audioAvailable(silence, 0, n);
+                    rem -= n;
+                }
+            } catch (Throwable ignored) {}
         }
         return delegate.done();
     }

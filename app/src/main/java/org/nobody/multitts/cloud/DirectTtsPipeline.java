@@ -367,7 +367,7 @@ public final class DirectTtsPipeline {
         return Math.max(0.0f, Math.min(3.0f, hv * sv));
     }
 
-    private static final class SegmentPlan {
+    static final class SegmentPlan {
         final String text;
         final Speaker speaker;
         final Engine engine;
@@ -412,8 +412,13 @@ public final class DirectTtsPipeline {
         if (b.isEmpty()) return a;
         char last = a.charAt(a.length() - 1);
         char first = b.charAt(0);
-        if (last <= 0x7F && first <= 0x7F && !Character.isWhitespace(last) && !Character.isWhitespace(first)) {
-            return a + " " + b;
+        if (!Character.isWhitespace(last) && !Character.isWhitespace(first)) {
+            if (last <= 0x7F && first <= 0x7F) {
+                return a + " " + b;
+            }
+            if (Character.isLetterOrDigit(last) && Character.isLetterOrDigit(first)) {
+                return a + "，" + b;
+            }
         }
         return a + b;
     }
@@ -441,7 +446,49 @@ public final class DirectTtsPipeline {
         return TextUtils.isEmpty(label) || "对话".equals(label) || "旁白".equals(label);
     }
 
-    private static List<SegmentPlan> mergeAdjacentSameVoicePlans(HostParams host, List<SegmentPlan> rawPlans) {
+    static boolean canMergeRoleIdentity(Context ctx, SegmentPlan prev, SegmentPlan cur) {
+        if (prev == null || cur == null) return false;
+        if (prev.isNarration != cur.isNarration) return false;
+        if (!sameSpeakerIdentity(prev.speaker, cur.speaker)) return false;
+        if (!sameEngineIdentity(prev.engine, cur.engine)) return false;
+        if (!hasSameRoleProsody(ctx, prev.speaker, prev.roleName, cur.roleName)) return false;
+        // 对话段：不同具名角色即使共用同一音色也不得合并成同一句连读，避免分不清换人说话
+        if (!prev.isNarration
+                && !isGenericRoleLabel(prev.roleName)
+                && !isGenericRoleLabel(cur.roleName)
+                && !TextUtils.equals(prev.roleName, cur.roleName)) {
+            return false;
+        }
+        return true;
+    }
+
+    static int computeInterSegmentBreathPauseMs(Context ctx, SegmentPlan cur, SegmentPlan next) {
+        if (cur == null || next == null) return 0;
+        if (ctx != null && !AudioPostProcessCallback.isBreathPauseEnabled(ctx)) return 0;
+        String t = cur.text != null ? cur.text.trim() : "";
+        if (t.isEmpty()) return 0;
+        boolean typeSwitched = cur.isNarration != next.isNarration;
+        boolean voiceSwitched = !sameSpeakerIdentity(cur.speaker, next.speaker)
+                || !TextUtils.equals(cur.roleName, next.roleName);
+        if (!typeSwitched && !voiceSwitched) return 0;
+        if (t.endsWith("……") || t.endsWith("...")) return 180;
+        // 剥离尾随闭引号后再判定核心句末标点
+        int idx = t.length() - 1;
+        while (idx > 0 && (t.charAt(idx) == '”' || t.charAt(idx) == '’' || t.charAt(idx) == '"'
+                || t.charAt(idx) == '\'' || t.charAt(idx) == '」' || t.charAt(idx) == '』' || t.charAt(idx) == '）' || t.charAt(idx) == ')')) {
+            idx--;
+        }
+        char endCh = t.charAt(idx);
+        if (endCh == '。' || endCh == '！' || endCh == '？' || endCh == '.' || endCh == '!' || endCh == '?') {
+            return typeSwitched ? 130 : 95;
+        }
+        if (endCh == '：' || endCh == ':' || endCh == '，' || endCh == ',' || endCh == '；' || endCh == ';') {
+            return typeSwitched ? 105 : 80;
+        }
+        return 85;
+    }
+
+    static List<SegmentPlan> mergeAdjacentSameVoicePlans(HostParams host, List<SegmentPlan> rawPlans) {
         if (rawPlans == null || rawPlans.size() <= 1) return rawPlans;
         Context ctx = host != null ? host.ctx : null;
         List<SegmentPlan> merged = new ArrayList<>(rawPlans.size());
@@ -454,10 +501,7 @@ public final class DirectTtsPipeline {
             SegmentPlan prev = merged.get(merged.size() - 1);
             int maxLen = resolveMergeCharLimit(prev.engine, prev.speaker);
             boolean canMerge = prev.speaker != null && cur.speaker != null
-                    && prev.isNarration == cur.isNarration
-                    && sameSpeakerIdentity(prev.speaker, cur.speaker)
-                    && sameEngineIdentity(prev.engine, cur.engine)
-                    && hasSameRoleProsody(ctx, prev.speaker, prev.roleName, cur.roleName)
+                    && canMergeRoleIdentity(ctx, prev, cur)
                     && (prev.text.length() + cur.text.length()) <= maxLen;
             if (canMerge) {
                 String combinedText = joinMergedSegmentText(prev.text, cur.text);
@@ -503,10 +547,7 @@ public final class DirectTtsPipeline {
                 boolean cursorInvariant = !curFlagA || (!curFlagC && !TextUtils.isEmpty(curExplicit)) || poolLen <= 1;
                 boolean canMerge = cursorInvariant
                         && prevPlan.speaker != null && plan.speaker != null
-                        && prevPlan.isNarration == plan.isNarration
-                        && sameSpeakerIdentity(prevPlan.speaker, plan.speaker)
-                        && sameEngineIdentity(prevPlan.engine, plan.engine)
-                        && hasSameRoleProsody(host != null ? host.ctx : null, prevPlan.speaker, prevPlan.roleName, plan.roleName)
+                        && canMergeRoleIdentity(host != null ? host.ctx : null, prevPlan, plan)
                         && (prevPlan.text.length() + plan.text.length()) <= 180;
                 if (canMerge) {
                     String combined = joinMergedSegmentText(prevPlan.text, plan.text);
@@ -680,7 +721,7 @@ public final class DirectTtsPipeline {
         final boolean allowPrefetch;
         final String cacheKey;
 
-        SegmentPrep(Context ctx, SegmentPlan plan, SegmentPlan prevPlan, HostParams host, int targetRate, boolean enableCache) {
+        SegmentPrep(Context ctx, SegmentPlan plan, SegmentPlan prevPlan, SegmentPlan nextPlan, HostParams host, int targetRate, boolean enableCache) {
             this.plan = plan;
             String prevText = prevPlan != null ? prevPlan.text : "";
             this.useCloud = CloudAiTtsEngine.shouldUseCloudEngine(plan.engine);
@@ -700,7 +741,9 @@ public final class DirectTtsPipeline {
             this.cloudSpeed = Math.max(5.0f, Math.min(150.0f, this.effSpeed * spkSpdMul));
             this.cloudPitch = Math.max(10.0f, Math.min(150.0f, this.effPitch * spkPitMul));
             this.effVolume = host != null ? host.volume : 50.0f;
-            this.extraPauseMs = RoleProsodyManager.getExtraPauseMs(ctx, plan.roleName, spkDisplayName);
+            int rolePause = RoleProsodyManager.getExtraPauseMs(ctx, plan.roleName, spkDisplayName);
+            int breathPause = computeInterSegmentBreathPauseMs(ctx, plan, nextPlan);
+            this.extraPauseMs = Math.max(rolePause, breathPause);
             String cleanSpeak = plan.text == null ? "" : plan.text.replaceAll("[\\s\\p{P}\\p{S}]", "");
             this.isBlankSpeak = cleanSpeak.isEmpty();
             boolean shortEnough = plan.text != null && plan.text.length() <= 600;
@@ -939,7 +982,7 @@ public final class DirectTtsPipeline {
 
         final List<SegmentPrep> preps = new ArrayList<>(total);
         for (int i = 0; i < total; i++) {
-            preps.add(new SegmentPrep(host.ctx, plans.get(i), i > 0 ? plans.get(i - 1) : null, host, targetRate, enablePrefetchCache));
+            preps.add(new SegmentPrep(host.ctx, plans.get(i), i > 0 ? plans.get(i - 1) : null, (i + 1 < total) ? plans.get(i + 1) : null, host, targetRate, enablePrefetchCache));
         }
 
         final PrefetchHandle[] prefetches = new PrefetchHandle[total];

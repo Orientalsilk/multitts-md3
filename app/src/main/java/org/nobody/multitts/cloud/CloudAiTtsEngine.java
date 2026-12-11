@@ -3234,6 +3234,7 @@ public class CloudAiTtsEngine implements h {
     private static final Object DECODER_LOCK = new Object();
 
     public static byte[] decodeCompressedAudioToPcm(Context ctx, byte[] encoded, int[] outSampleRate) {
+        if (ctx == null || encoded == null || encoded.length == 0) return null;
         synchronized (DECODER_LOCK) {
             return decodeCompressedAudioToPcmLocked(ctx, encoded, outSampleRate);
         }
@@ -3341,6 +3342,9 @@ public class CloudAiTtsEngine implements h {
             if (codec != null) {
                 try {
                     codec.stop();
+                } catch (Throwable ignored) {
+                }
+                try {
                     codec.release();
                 } catch (Throwable ignored) {
                 }
