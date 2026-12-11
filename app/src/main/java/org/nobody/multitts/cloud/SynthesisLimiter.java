@@ -101,6 +101,17 @@ public final class SynthesisLimiter {
         }
     }
 
+    static boolean cancelAndRemove(Future<?> task, ThreadPoolExecutor executor) {
+        if (task == null) return false;
+        task.cancel(true);
+        return task instanceof Runnable && executor != null
+                && executor.remove((Runnable) task);
+    }
+
+    public static void cancelPreSynthesis(Future<?> task) {
+        cancelAndRemove(task, PRE_SYNTHESIS_EXECUTOR);
+    }
+
     public static <T> Future<T> submitPreSynthesis(final String engineKey, final int maxConcurrency, final Callable<T> task) {
         return PRE_SYNTHESIS_EXECUTOR.submit(() -> {
             PermitPool pool = acquirePool(engineKey, maxConcurrency);
