@@ -6,7 +6,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -14,7 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * 并发与限流调度器（v25 性能调优版）：
  * 1. 弹性线程池（4~16 线程，音频优先调度，CallerRunsPolicy 防拒绝）解决低并发阻塞饥饿死锁。
- * 2. acquirePool / releasePool 严格配对同一个 PermitPool 实例，消除动态调并发时的信号量超发竞态。
+ * 2. 每个引擎复用稳定 PermitPool，动态缩放时等待活动任务自然回落，不产生新旧信号量并行超限。
  */
 public final class SynthesisLimiter {
 
@@ -45,27 +44,48 @@ public final class SynthesisLimiter {
     }
 
     public static final class PermitPool {
-        final int maxPermits;
-        final Semaphore semaphore;
+        private int maxPermits;
+        private int inUse;
 
         PermitPool(int maxPermits) {
             this.maxPermits = maxPermits;
-            this.semaphore = new Semaphore(maxPermits, true);
+        }
+
+        synchronized void setLimit(int limit) {
+            maxPermits = limit;
+            notifyAll();
+        }
+
+        synchronized void acquire() throws InterruptedException {
+            while (inUse >= maxPermits) {
+                wait();
+            }
+            inUse++;
+        }
+
+        synchronized void release() {
+            if (inUse > 0) {
+                inUse--;
+                notifyAll();
+            }
         }
     }
 
     public static PermitPool acquirePool(String engineKey, int maxConcurrency) throws InterruptedException {
         int clamped = Math.max(1, Math.min(8, maxConcurrency));
         String key = engineKey != null ? engineKey : "default";
-        PermitPool pool = ENGINE_POOLS.compute(key, (k, existing) ->
-                (existing == null || existing.maxPermits != clamped) ? new PermitPool(clamped) : existing);
-        pool.semaphore.acquire();
+        PermitPool pool = ENGINE_POOLS.compute(key, (k, existing) -> {
+            PermitPool current = existing != null ? existing : new PermitPool(clamped);
+            current.setLimit(clamped);
+            return current;
+        });
+        pool.acquire();
         return pool;
     }
 
     public static void releasePool(PermitPool pool) {
         if (pool != null) {
-            pool.semaphore.release();
+            pool.release();
         }
     }
 
@@ -77,7 +97,7 @@ public final class SynthesisLimiter {
         String key = engineKey != null ? engineKey : "default";
         PermitPool pool = ENGINE_POOLS.get(key);
         if (pool != null) {
-            pool.semaphore.release();
+            pool.release();
         }
     }
 
