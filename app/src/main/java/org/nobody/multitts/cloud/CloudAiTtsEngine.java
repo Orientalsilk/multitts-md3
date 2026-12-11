@@ -90,7 +90,6 @@ public class CloudAiTtsEngine implements h {
 
 
     private static final java.util.concurrent.atomic.AtomicLong STAT_REQUESTS = new java.util.concurrent.atomic.AtomicLong(0);
-    private static final java.util.concurrent.atomic.AtomicLong STAT_CACHE_HITS = new java.util.concurrent.atomic.AtomicLong(0);
     private static final java.util.concurrent.atomic.AtomicLong STAT_ERRORS = new java.util.concurrent.atomic.AtomicLong(0);
     private static final java.util.concurrent.atomic.AtomicLong STAT_TOTAL_MS = new java.util.concurrent.atomic.AtomicLong(0);
     private static volatile String LAST_ERROR = "";
@@ -101,7 +100,6 @@ public class CloudAiTtsEngine implements h {
     private final CloudTtsConfig config;
     private static final ConcurrentHashMap<String, Integer> ACTIVE_KEY_INDEX = new ConcurrentHashMap<>();
     private final ThreadLocal<String> threadActiveKey = new ThreadLocal<>();
-    private final ThreadLocal<String> threadLastCacheKey = new ThreadLocal<>();
     private final Set<HttpURLConnection> activeConns = ConcurrentHashMap.newKeySet();
     private volatile boolean cancelled = false;
     private final java.util.concurrent.atomic.AtomicLong runEpoch = new java.util.concurrent.atomic.AtomicLong(0);
@@ -180,12 +178,6 @@ public class CloudAiTtsEngine implements h {
         try { conn.disconnect(); } catch (Throwable ignored) {}
         return false;
     }
-
-    private static final ExecutorService CACHE_WRITER = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "CloudTts-CacheIO");
-        t.setDaemon(true);
-        return t;
-    });
 
     public CloudAiTtsEngine(Context context, Engine engine, Speaker speaker) {
         this.context = context != null ? context.getApplicationContext() : null;
@@ -742,7 +734,6 @@ public class CloudAiTtsEngine implements h {
             }
         } finally {
             activeJobs.decrementAndGet();
-            threadLastCacheKey.remove();
         }
     }
 
@@ -784,8 +775,6 @@ public class CloudAiTtsEngine implements h {
         }
         if (evenLen != pcm.length) pcm = Arrays.copyOf(pcm, evenLen);
         if (isAllZeroPcm16(pcm)) {
-            String ck = threadLastCacheKey.get();
-            if (ck != null) deleteCacheAudio(context, ck);
             if (reportError) sink.onError("云端返回全静音无效音频");
             return false;
         }
@@ -1889,113 +1878,34 @@ public class CloudAiTtsEngine implements h {
         return pitch;
     }
 
-    private String buildCacheKey(float speed, float pitch, String text) {
-        try {
-            String identity = buildAudioIdentity(engine, speaker, config);
-            float keySpeed = cacheKeySpeed(engine, config, speed);
-            float keyPitch = cacheKeyPitch(engine, config, pitch);
-            String sty = config != null && config.style != null ? config.style.trim() : "";
-            String ins = config != null && config.instructions != null ? config.instructions.trim() : "";
-            String raw = "v72|" + identity + "|" + Math.round(normalizeHttpSpeed(keySpeed) * 100) + "|"
-                    + Math.round(normalizePitchRatio(keyPitch) * 100) + "|"
-                    + sty + "|" + ins + "|" + text;
-            return sha256Hex(raw.getBytes(StandardCharsets.UTF_8));
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private static byte[] readCacheAudio(Context ctx, String key) {
-        if (ctx == null || TextUtils.isEmpty(key)) return null;
-        try {
-            File f = new File(new File(ctx.getCacheDir(), "cloud_tts_cache"), key + ".bin");
-            if (!f.isFile() || f.length() == 0) return null;
-            f.setLastModified(System.currentTimeMillis());
-            try (FileInputStream fis = new FileInputStream(f)) {
-                return readAllBytes(fis);
-            }
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static void deleteCacheAudio(Context ctx, String key) {
-        if (ctx == null || TextUtils.isEmpty(key)) return;
-        try {
-            File f = new File(new File(ctx.getCacheDir(), "cloud_tts_cache"), key + ".bin");
-            if (f.exists()) f.delete();
-        } catch (Throwable ignored) {}
-    }
-
-    private static void writeCacheAudio(Context ctx, String key, byte[] data) {
-        if (ctx == null || TextUtils.isEmpty(key) || data == null) return;
-        final Context appCtx = ctx.getApplicationContext();
-        CACHE_WRITER.execute(() -> {
-            try {
-                File dir = new File(appCtx.getCacheDir(), "cloud_tts_cache");
-                if (!dir.exists()) dir.mkdirs();
-                File f = new File(dir, key + ".bin");
-                File tmp = new File(dir, key + ".tmp." + Thread.currentThread().getId());
-                try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                    fos.write(data);
-                }
-                if (!tmp.renameTo(f)) {
-                    tmp.delete();
-                }
-                File[] files = dir.listFiles();
-                if (files != null && files.length > 0) {
-                    long totalBytes = 0L;
-                    for (File item : files) totalBytes += item.length();
-                    if (files.length > 120 || totalBytes > 32L * 1024L * 1024L) {
-                        Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
-                        int remain = files.length;
-                        for (File item : files) {
-                            if (remain <= 90 && totalBytes <= 24L * 1024L * 1024L) break;
-                            long len = item.length();
-                            if (item.delete()) {
-                                remain--;
-                                totalBytes -= len;
-                            }
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {}
-        });
-    }
-
     public static String getStatsSummary(Context ctx) {
         long req = STAT_REQUESTS.get();
-        long hit = STAT_CACHE_HITS.get();
         long err = STAT_ERRORS.get();
-        long net = Math.max(0, req - hit);
-        long avgMs = net > 0 ? (STAT_TOTAL_MS.get() / net) : 0;
-        int cacheCount = 0;
-        long cacheBytes = 0;
-        if (ctx != null) {
-            File dir = new File(ctx.getCacheDir(), "cloud_tts_cache");
-            File[] files = dir.listFiles();
-            if (files != null) {
-                cacheCount = files.length;
-                for (File f : files) cacheBytes += f.length();
-            }
-        }
+        long avgMs = req > 0 ? (STAT_TOTAL_MS.get() / req) : 0;
+        CloudPcmCache.DiskStats cacheStats = CloudPcmCache.getDiskStats(ctx);
+        long hits = TtsDiagnostics.getCacheHits();
+        long misses = TtsDiagnostics.getCacheMisses();
+        long cacheAttempts = hits + misses;
+        String hitRate = cacheAttempts > 0
+                ? String.format(Locale.US, "%.0f%% (%d/%d)", (hits * 100.0) / cacheAttempts, hits, cacheAttempts)
+                : "0/0";
         String errText = TextUtils.isEmpty(LAST_ERROR) ? "无" : LAST_ERROR;
-        return "总请求：" + req + " 次\n"
-                + "缓存命中：" + hit + " 次\n"
+        return "总云端请求：" + req + " 次\n"
+                + "本地缓存命中：" + hitRate + "\n"
                 + "失败次数：" + err + " 次\n"
                 + "平均网络耗时：" + avgMs + " ms\n"
-                + "磁盘缓存：" + cacheCount + " 条（" + (cacheBytes / 1024) + " KB）\n"
+                + "PCM 磁盘缓存：" + cacheStats.entries + " 条（" + (cacheStats.bytes / 1024) + " KB）\n"
                 + "最近错误：" + errText;
     }
 
     public static int clearAudioCache(Context ctx) {
-        if (ctx == null) return 0;
-        File dir = new File(ctx.getCacheDir(), "cloud_tts_cache");
-        File[] files = dir.listFiles();
-        int deleted = 0;
-        if (files != null) {
-            for (File f : files) {
-                if (f.delete()) deleted++;
+        int deleted = CloudPcmCache.clear(ctx);
+        if (ctx == null) return deleted;
+        File legacyDir = new File(ctx.getCacheDir(), "cloud_tts_cache");
+        File[] legacyFiles = legacyDir.listFiles();
+        if (legacyFiles != null) {
+            for (File file : legacyFiles) {
+                if (file.isFile() && file.delete()) deleted++;
             }
         }
         return deleted;
