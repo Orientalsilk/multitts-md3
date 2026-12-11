@@ -501,6 +501,7 @@ public class CloudAiTtsEngine implements h {
                 if (!cancelled && runEpoch.get() == myEpoch && !EngineHealthMonitor.isBenignFailure(message)) {
                     EngineHealthMonitor.recordFailure(healthKey, message);
                 } else {
+                    EngineHealthMonitor.releaseProbe(healthKey);
                     TtsDiagnostics.incCancelIgnoredFail();
                 }
                 rawSink.onError(message);
