@@ -168,10 +168,15 @@ public class CloudAiTtsEngine implements h {
     }
 
     boolean registerConnection(HttpURLConnection conn, long epoch) {
+        return registerConnection(activeConns, conn, cancelled, runEpoch.get(), epoch);
+    }
+
+    static boolean registerConnection(Set<HttpURLConnection> connections, HttpURLConnection conn,
+                                      boolean isCancelled, long currentEpoch, long requestEpoch) {
         if (conn == null) return false;
-        activeConns.add(conn);
-        if (!isCancelled(epoch)) return true;
-        activeConns.remove(conn);
+        connections.add(conn);
+        if (!isCancelled && currentEpoch == requestEpoch) return true;
+        connections.remove(conn);
         try { conn.disconnect(); } catch (Throwable ignored) {}
         return false;
     }
