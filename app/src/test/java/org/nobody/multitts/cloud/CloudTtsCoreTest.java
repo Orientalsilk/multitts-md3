@@ -121,6 +121,19 @@ public class CloudTtsCoreTest {
         }
     }
 
+
+    @Test
+    public void testPcmCacheKeyPreservesHundredthSpeedAndPitchPrecision() {
+        String base = CloudPcmCache.buildKey("speaker", 1.00f, 1.00f, 24000, "", "", "测试文本");
+        String speed = CloudPcmCache.buildKey("speaker", 1.04f, 1.00f, 24000, "", "", "测试文本");
+        String pitch = CloudPcmCache.buildKey("speaker", 1.00f, 1.04f, 24000, "", "", "测试文本");
+        String same = CloudPcmCache.buildKey("speaker", 1.00f, 1.00f, 24000, "", "", "测试文本");
+        assertNotNull(base);
+        assertNotEquals(base, speed);
+        assertNotEquals(base, pitch);
+        assertEquals(base, same);
+    }
+
     @Test
     public void testNormalizeHttpSpeedAndPitch() {
         assertEquals(1.0f, CloudAiTtsEngine.normalizeHttpSpeed(50.0f), 0.001f);
