@@ -105,12 +105,17 @@ public class CloudAiTtsEngine implements h {
     private final java.util.concurrent.atomic.AtomicLong runEpoch = new java.util.concurrent.atomic.AtomicLong(0);
     private final AtomicInteger activeJobs = new AtomicInteger(0);
     private static final ConcurrentHashMap<String, Long> WARMED_HOSTS = new ConcurrentHashMap<>();
-    private static final java.util.concurrent.ExecutorService WARMUP_EXEC =
-            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-                Thread t = new Thread(r, "CloudMD3-Warmup");
-                t.setDaemon(true);
-                return t;
-            });
+    private static final Object WARMUP_LOCK = new Object();
+    private static final java.util.concurrent.ThreadPoolExecutor WARMUP_EXEC =
+            new java.util.concurrent.ThreadPoolExecutor(
+                    1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(8),
+                    r -> {
+                        Thread t = new Thread(r, "CloudMD3-Warmup");
+                        t.setDaemon(true);
+                        return t;
+                    },
+                    new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
 
     public static void warmupConnectionAsync(final Engine engine) {
         if (!shouldUseCloudEngine(engine)) return;
@@ -131,34 +136,61 @@ public class CloudAiTtsEngine implements h {
         } catch (Throwable t) {
             return;
         }
-        long now = System.currentTimeMillis();
-        Long prev = WARMED_HOSTS.get(origin);
-        if (prev != null && now - prev < 60_000L) return;
-        if (WARMED_HOSTS.size() > 32) WARMED_HOSTS.clear();
-        WARMED_HOSTS.put(origin, now);
-        WARMUP_EXEC.submit(() -> {
-            HttpURLConnection conn = null;
-            try {
-                conn = (HttpURLConnection) new URL(origin).openConnection();
-                conn.setRequestMethod("HEAD");
-                conn.setConnectTimeout(5000);
-                conn.setReadTimeout(5000);
-                int code = conn.getResponseCode();
-                InputStream is = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
-                if (is != null) {
-                    try {
-                        byte[] buf = new byte[1024];
-                        while (is.read(buf) >= 0) {}
-                    } finally {
-                        try { is.close(); } catch (Throwable ignored) {}
-                    }
-                }
-            } catch (Throwable ignored) {
-                if (conn != null) {
-                    try { conn.disconnect(); } catch (Throwable ignored2) {}
+        final long now = System.currentTimeMillis();
+        synchronized (WARMUP_LOCK) {
+            Long prev = WARMED_HOSTS.get(origin);
+            if (prev != null && now - prev < 60_000L) return;
+            for (java.util.Map.Entry<String, Long> entry : WARMED_HOSTS.entrySet()) {
+                Long warmedAt = entry.getValue();
+                if (warmedAt == null || now - warmedAt >= 60_000L) {
+                    WARMED_HOSTS.remove(entry.getKey(), warmedAt);
                 }
             }
-        });
+            if (WARMED_HOSTS.size() >= 64) {
+                String oldestHost = null;
+                long oldestAt = Long.MAX_VALUE;
+                for (java.util.Map.Entry<String, Long> entry : WARMED_HOSTS.entrySet()) {
+                    Long warmedAt = entry.getValue();
+                    if (warmedAt != null && warmedAt < oldestAt) {
+                        oldestAt = warmedAt;
+                        oldestHost = entry.getKey();
+                    }
+                }
+                if (oldestHost != null) WARMED_HOSTS.remove(oldestHost);
+            }
+            WARMED_HOSTS.put(origin, now);
+        }
+        try {
+            WARMUP_EXEC.execute(() -> {
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL(origin).openConnection();
+                    conn.setRequestMethod("HEAD");
+                    conn.setConnectTimeout(5000);
+                    conn.setReadTimeout(5000);
+                    int code = conn.getResponseCode();
+                    InputStream is = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
+                    if (is != null) {
+                        try {
+                            byte[] buf = new byte[1024];
+                            while (is.read(buf) >= 0) {}
+                        } finally {
+                            try { is.close(); } catch (Throwable ignored) {}
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    // Warmup is best-effort; synthesis owns the real request and error reporting.
+                } finally {
+                    if (conn != null) {
+                        try { conn.disconnect(); } catch (Throwable ignored) {}
+                    }
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException rejected) {
+            synchronized (WARMUP_LOCK) {
+                WARMED_HOSTS.remove(origin, now);
+            }
+        }
     }
 
     private boolean isCancelled(long epoch) {
