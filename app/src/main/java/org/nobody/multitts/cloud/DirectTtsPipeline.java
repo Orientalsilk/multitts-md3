@@ -1196,6 +1196,7 @@ public final class DirectTtsPipeline {
 
     private static String executePlans(Object riObj, HostParams host, List<SegmentPlan> plans, final SynthesisCallback callback) {
         final long myEpoch = PIPELINE_EPOCH.get();
+        final long cacheGenerationAtStart = CloudPcmCache.cacheGeneration();
         final int targetRate = host.sampleRate;
         final AtomicBoolean started = new AtomicBoolean(false);
         final AtomicBoolean errored = new AtomicBoolean(false);
@@ -1291,7 +1292,7 @@ public final class DirectTtsPipeline {
                                     offCached = pr.pcm;
                                     offFromPrefetch = true;
                                     if (prep.cacheKey != null) {
-                                        CloudPcmCache.put(host.ctx, prep.cacheKey, offCached);
+                                        CloudPcmCache.put(host.ctx, prep.cacheKey, offCached, cacheGenerationAtStart);
                                     }
                                 }
                             } catch (java.util.concurrent.TimeoutException te) {
@@ -1414,7 +1415,7 @@ public final class DirectTtsPipeline {
                                 readyPcm = pr.pcm;
                                 hitTag = "并发预取命中";
                                 if (prep.cacheKey != null) {
-                                    CloudPcmCache.put(host.ctx, prep.cacheKey, readyPcm);
+                                    CloudPcmCache.put(host.ctx, prep.cacheKey, readyPcm, cacheGenerationAtStart);
                                 }
                             } else if (pr != null) {
                                 prefetchErr = pr.error;
