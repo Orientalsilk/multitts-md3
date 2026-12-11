@@ -1571,14 +1571,23 @@ public final class DirectTtsPipeline {
         return m.length() > 48 ? m.substring(0, 48) + "…" : m;
     }
 
+    static int alignedPcmChunkSize(int preferredMax, int remaining, int minimum) {
+        if (remaining < 2) return 0;
+        int max = Math.max(minimum, Math.min(8192, preferredMax));
+        max &= ~1;
+        if (max < 2) max = 2;
+        return Math.min(max, remaining & ~1);
+    }
+
     private static void writePcmChunked(SynthesisCallback callback, byte[] pcm, int offset, int length,
                                         long myEpoch, AtomicBoolean errored, AtomicBoolean clientStopped,
                                         CloudAiTtsEngine ttsEngine, EdgeFreeTtsClient edgeClient) {
-        int maxBuf = Math.max(2048, Math.min(8192, callback.getMaxBufferSize()));
+        int maxBuf = alignedPcmChunkSize(callback.getMaxBufferSize(), 8192, 2048);
         int pos = offset;
         int end = offset + length;
         while (pos < end && PIPELINE_EPOCH.get() == myEpoch && !errored.get() && !clientStopped.get()) {
-            int n = Math.min(maxBuf, end - pos);
+            int n = alignedPcmChunkSize(maxBuf, end - pos, 2);
+            if (n <= 0) break;
             int ret = callback.audioAvailable(pcm, pos, n);
             if (ret != TextToSpeech.SUCCESS) {
                 clientStopped.set(true);
@@ -1595,11 +1604,13 @@ public final class DirectTtsPipeline {
         if (pauseMs <= 0 || sampleRate <= 0) return;
         int totalBytes = ((sampleRate * pauseMs) / 1000) * 2;
         if (totalBytes <= 0) return;
-        int maxChunk = Math.max(1024, Math.min(8192, callback.getMaxBufferSize()));
-        byte[] silence = new byte[Math.min(maxChunk, totalBytes)];
+        int maxChunk = alignedPcmChunkSize(callback.getMaxBufferSize(), totalBytes, 1024);
+        if (maxChunk <= 0) return;
+        byte[] silence = new byte[Math.min(maxChunk, totalBytes) & ~1];
         int rem = totalBytes;
         while (rem > 0 && PIPELINE_EPOCH.get() == myEpoch && !errored.get() && !clientStopped.get()) {
-            int n = Math.min(rem, silence.length);
+            int n = alignedPcmChunkSize(silence.length, rem, 2);
+            if (n <= 0) break;
             int ret = callback.audioAvailable(silence, 0, n);
             if (ret != TextToSpeech.SUCCESS) {
                 clientStopped.set(true);
