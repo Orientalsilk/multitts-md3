@@ -1247,6 +1247,24 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testPrefetchEngineCancellationDoesNotResetDialogueMemory() {
+        DialogueContextTracker.reset();
+        java.util.List<FakeSeg> segs = new java.util.ArrayList<>();
+        segs.add(new FakeSeg(true, true, false, "“先走。”", "speaker-a"));
+        segs.add(new FakeSeg(true, true, false, "“我随后就到。”", "speaker-b"));
+        DialogueContextTracker.enhanceSegments(null, segs);
+        String beforeCancel = DialogueContextTracker.getTrackerSummary();
+        assertFalse(beforeCancel.startsWith("当前无活跃对话记忆"));
+
+        CloudAiTtsEngine prefetchEngine = new CloudAiTtsEngine(null, null, null);
+        prefetchEngine.cancel();
+        assertEquals(beforeCancel, DialogueContextTracker.getTrackerSummary());
+
+        DirectTtsPipeline.cancelAll();
+        assertTrue(DialogueContextTracker.getTrackerSummary().startsWith("当前无活跃对话记忆"));
+    }
+
+    @Test
     public void testRoleRuleExplicitSpeakerPreservedOnNarrationAndDialogue() throws Exception {
         DialogueContextTracker.reset();
         TtsDiagnostics.clear();
