@@ -95,6 +95,15 @@ public final class EngineHealthMonitor {
         }
     }
 
+    /** Releases a claimed half-open probe when a request is cancelled before a result. */
+    public static void releaseProbe(String key) {
+        Status s = STATS.get(normKey(key));
+        if (s == null) return;
+        synchronized (s) {
+            s.halfOpenProbeInFlight = false;
+        }
+    }
+
     public static void recordSuccess(String key, long latencyMs) {
         Status s = getOrCreate(key);
         synchronized (s) {
