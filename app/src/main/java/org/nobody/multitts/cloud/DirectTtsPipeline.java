@@ -1699,6 +1699,11 @@ public final class DirectTtsPipeline {
         return completed && audioWritten && error == null;
     }
 
+    static boolean isOfflineFallbackComplete(boolean completed, boolean audioWritten, String error,
+                                             boolean aborted, boolean clientStopped, boolean epochCurrent) {
+        return completed && audioWritten && error == null && !aborted && !clientStopped && epochCurrent;
+    }
+
     private static String safeMsg(String m) {
         if (TextUtils.isEmpty(m)) return "error";
         return m.length() > 48 ? m.substring(0, 48) + "…" : m;
@@ -2240,6 +2245,7 @@ public final class DirectTtsPipeline {
         // 注：R6/p 内部已按 riObj.f 重采样输出，桥接回调直接透传 PCM 避免二次重采样变调
         try {
             final AtomicBoolean ok = new AtomicBoolean(false);
+            final AtomicBoolean completed = new AtomicBoolean(false);
             final AtomicBoolean bridgeAborted = new AtomicBoolean(false);
             final java.util.concurrent.atomic.AtomicLong lastAudioMs = new java.util.concurrent.atomic.AtomicLong(0L);
             final AtomicReference<String> err = new AtomicReference<>(null);
@@ -2289,23 +2295,27 @@ public final class DirectTtsPipeline {
                 }
                 @Override public int done() {
                     pcmAligner.finish();
-                    if (bridgeAborted.get() || PIPELINE_EPOCH.get() != myEpoch) {
+                    if (bridgeAborted.get() || PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) {
                         return TextToSpeech.SUCCESS;
                     }
-                    if (ok.get() && !offOverflow.get() && offTee != null && offTee.size() > 0 && cacheKey != null) {
-                        byte[] cachedBytes = prepareHostPcmForCache(offTee.toByteArray());
-                        if (cachedBytes != null && cachedBytes.length > 0) {
-                            // Cache raw host PCM; live and cached playback both pass through
-                            // the same AudioPostProcessCallback fade/gain/EQ processing.
-                            CloudPcmCache.put(host.ctx, cacheKey, cachedBytes, expectedCacheGeneration);
-                        }
+                    if (!ok.get()) {
+                        err.compareAndSet(null, "Offline fallback completed without audio");
+                        return TextToSpeech.ERROR;
                     }
-                    if (ok.get() && extraPauseMs > 0) {
+                    if (extraPauseMs > 0) {
                         writeSilencePause(mainCallback, targetRate, extraPauseMs, myEpoch, bridgeAborted, clientStopped);
                     }
-                    if (isLast && ok.get() && started.get() && !bridgeAborted.get() && !clientStopped.get()) {
-                        return mainCallback.done();
+                    if (bridgeAborted.get() || clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch) {
+                        return TextToSpeech.ERROR;
                     }
+                    if (isLast && started.get()) {
+                        int result = mainCallback.done();
+                        if (result != TextToSpeech.SUCCESS) {
+                            err.compareAndSet(null, "Host audio callback rejected completion");
+                            return result;
+                        }
+                    }
+                    completed.set(true);
                     return TextToSpeech.SUCCESS;
                 }
                 @Override public void error() {
@@ -2325,7 +2335,18 @@ public final class DirectTtsPipeline {
             invokeHostRpWithWatchdog(riObj, host, text, fbSpeaker, effSpeed, effPitch, targetRate, isNarration,
                     bridge, myEpoch, clientStopped, bridgeAborted, ok, lastAudioMs, err,
                     effFirstTimeoutMs, effStallTimeoutMs, effTotalTimeoutMs, timeoutLabel);
-            return ok.get() ? null : (err.get() != null ? err.get() : "Offline fallback returned empty");
+            if (isOfflineFallbackComplete(completed.get(), ok.get(), err.get(), bridgeAborted.get(),
+                    clientStopped.get(), PIPELINE_EPOCH.get() == myEpoch)) {
+                if (!offOverflow.get() && offTee != null && offTee.size() > 0 && cacheKey != null) {
+                    byte[] cachedBytes = prepareHostPcmForCache(offTee.toByteArray());
+                    if (cachedBytes != null && cachedBytes.length > 0) {
+                        // Publish only a fully completed host synthesis, never partial PCM.
+                        CloudPcmCache.put(host.ctx, cacheKey, cachedBytes, expectedCacheGeneration);
+                    }
+                }
+                return null;
+            }
+            return err.get() != null ? err.get() : "Offline fallback did not complete successfully";
         } catch (Throwable t) {
             return t.getMessage();
         }
