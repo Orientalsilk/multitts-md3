@@ -115,17 +115,6 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     public synchronized void resetForNextSegment() {
         if (started && !finished) {
-            if (postProcessEnabled && hasAudioSinceReset && audioFormat == AudioFormat.ENCODING_PCM_16BIT) {
-                try {
-                    int padBytes = ((sampleRate * 12) / 1000) * channelCount * 2;
-                    if (padBytes > 0) {
-                        byte[] tail = buildFadeOutSilence(
-                                sampleRate, channelCount, padBytes,
-                                lastOutputSampleLeft, lastOutputSampleRight);
-                        delegate.audioAvailable(tail, 0, tail.length);
-                    }
-                } catch (Throwable ignored) {}
-            }
             resetStreamState();
         }
     }
@@ -225,9 +214,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     }
 
     public static boolean isBreathPauseEnabled(Context ctx) {
-        if (ctx == null) return false;
-        SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        return sp.getBoolean(KEY_POST_PROCESS_V2, false) && sp.getBoolean(KEY_BREATH_PAUSE, false);
+        return false;
     }
 
     public static boolean isDialogueTrackerEnabled(Context ctx) {
@@ -327,123 +314,10 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     @Override
     public synchronized int audioAvailable(byte[] buffer, int offset, int length) {
-        if (buffer == null || length <= 0 || audioFormat != AudioFormat.ENCODING_PCM_16BIT) {
-            if (length > 0) hasAudioSinceReset = true;
-            return delegate.audioAvailable(buffer, offset, length);
+        if (buffer != null && length > 0) {
+            hasAudioSinceReset = true;
         }
-        byte[] src = buffer;
-        int srcOff = offset;
-        int srcLen = length;
-        if (hasPendingByte) {
-            src = new byte[length + 1];
-            src[0] = pendingByte;
-            System.arraycopy(buffer, offset, src, 1, length);
-            srcOff = 0;
-            srcLen = src.length;
-            hasPendingByte = false;
-        }
-        int evenLen = srcLen & ~1;
-        if ((srcLen & 1) == 1) {
-            pendingByte = src[srcOff + evenLen];
-            hasPendingByte = true;
-        }
-        if (evenLen <= 0) {
-            return TextToSpeech.SUCCESS;
-        }
-        hasAudioSinceReset = true;
-        int samples = evenLen / 2;
-
-        // 纯直通模式：未开启后处理且无需软件衰减音量时，bit-for-bit 透传原声；
-        // 当宿主音量滑块 > 50 (volumeScale > 1.0) 时也不在软件层强行放大 PCM，避免顶破 32767 产生电流破音
-        float effectiveVolScale = postProcessEnabled ? volumeScale : Math.min(1.0f, volumeScale);
-        if (!autoLoudness && !warmEq && effectiveVolScale >= 0.995f) {
-            if (samples >= 1) {
-                if (channelCount == 2 && samples >= 2) {
-                    int rIdx = srcOff + evenLen - 2;
-                    int lIdx = srcOff + evenLen - 4;
-                    lastOutputSampleLeft = (short) ((src[lIdx] & 0xFF) | ((src[lIdx + 1] & 0xFF) << 8));
-                    lastOutputSampleRight = (short) ((src[rIdx] & 0xFF) | ((src[rIdx + 1] & 0xFF) << 8));
-                } else {
-                    int idx = srcOff + evenLen - 2;
-                    int last = (short) ((src[idx] & 0xFF) | ((src[idx + 1] & 0xFF) << 8));
-                    lastOutputSampleLeft = last;
-                    lastOutputSampleRight = last;
-                }
-            }
-            samplesProcessed += samples;
-            return delegate.audioAvailable(src, srcOff, evenLen);
-        }
-
-        if (scratchBuf == null || scratchBuf.length < evenLen) {
-            scratchBuf = new byte[evenLen];
-        }
-        double sumSq = 0.0;
-        if (autoLoudness) {
-            for (int i = 0; i < samples; i++) {
-                int idx = srcOff + (i * 2);
-                short s = (short) ((src[idx] & 0xFF) | ((src[idx + 1] & 0xFF) << 8));
-                sumSq += (double) s * (double) s;
-            }
-        }
-        float rms = autoLoudness ? (float) Math.sqrt(sumSq / Math.max(1, samples)) : 0.0f;
-        String spkKey = activeSpeakerKey;
-        Float prevGain = SPEAKER_GAINS.get(spkKey);
-        float gain = prevGain != null ? prevGain : 1.0f;
-        if (autoLoudness && rms > 450.0f) {
-            float desired = TARGET_RMS / rms;
-            if (desired >= 0.85f && desired <= 1.15f) {
-                desired = 1.0f;
-            }
-            if (desired < 0.78f) desired = 0.78f;
-            if (desired > 1.25f) desired = 1.25f;
-            gain = smoothRmsGain(gain, desired, samples, sampleRate, channelCount, prevGain != null);
-            SPEAKER_GAINS.put(spkKey, gain);
-        } else if (!autoLoudness) {
-            gain = 1.0f;
-        }
-
-        final float targetGain = gain * effectiveVolScale;
-        final float startGain = hasAppliedGain ? lastAppliedGain : targetGain;
-        final int fadeInSamples = Math.max(1, (sampleRate * 4) / 1000);
-        for (int i = 0; i < samples; i++) {
-            int idx = srcOff + (i * 2);
-            float x = (short) ((src[idx] & 0xFF) | ((src[idx + 1] & 0xFF) << 8));
-            if (warmEq && channelCount == 1) {
-                float y2 = prB0 * x + prB1 * prX1 + prB2 * prX2 - prA1 * prY1 - prA2 * prY2;
-                prX2 = prX1; prX1 = x; prY2 = prY1; prY1 = y2;
-                float y3 = hsB0 * y2 + hsB1 * hsX1 + hsB2 * hsX2 - hsA1 * hsY1 - hsA2 * hsY2;
-                hsX2 = hsX1; hsX1 = y2; hsY2 = hsY1; hsY1 = y3;
-                x = y3;
-            }
-            float sampleGain = (samples > 1)
-                    ? (startGain + (targetGain - startGain) * ((float) i / (float) (samples - 1)))
-                    : targetGain;
-            x *= sampleGain;
-            if (samplesProcessed < fadeInSamples) {
-                x *= ((float) samplesProcessed / (float) fadeInSamples);
-            }
-            samplesProcessed++;
-            // 仅在真正接近 16-bit 满度 (29500+) 时才做软限幅防硬削波，正常人声动态完全不碰
-            if (x > 29500.0f) {
-                x = 29500.0f + 3000.0f * (float) Math.tanh((x - 29500.0f) / 3000.0f);
-            } else if (x < -29500.0f) {
-                x = -29500.0f - 3000.0f * (float) Math.tanh((-x - 29500.0f) / 3000.0f);
-            }
-            int out = Math.round(x);
-            if (out > 32767) out = 32767;
-            if (out < -32768) out = -32768;
-            if (channelCount == 2 && (i & 1) == 1) {
-                lastOutputSampleRight = out;
-            } else {
-                lastOutputSampleLeft = out;
-                if (channelCount != 2) lastOutputSampleRight = out;
-            }
-            scratchBuf[i * 2] = (byte) (out & 0xFF);
-            scratchBuf[i * 2 + 1] = (byte) ((out >> 8) & 0xFF);
-        }
-        lastAppliedGain = targetGain;
-        hasAppliedGain = true;
-        return delegate.audioAvailable(scratchBuf, 0, evenLen);
+        return delegate.audioAvailable(buffer, offset, length);
     }
 
     static byte[] buildFadeOutSilence(int sampleRate, int channelCount, int totalBytes,
@@ -481,25 +355,6 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             return TextToSpeech.SUCCESS;
         }
         finished = true;
-        if (started && trailingPauseMs > 0 && audioFormat == AudioFormat.ENCODING_PCM_16BIT) {
-            try {
-                int totalBytes = ((sampleRate * trailingPauseMs) / 1000) * channelCount * 2;
-                int maxChunk = Math.max(1024, Math.min(8192, delegate.getMaxBufferSize()));
-                maxChunk &= ~1;
-                byte[] silence = buildFadeOutSilence(
-                        sampleRate, channelCount, totalBytes,
-                        lastOutputSampleLeft, lastOutputSampleRight);
-                int rem = silence.length;
-                int offset = 0;
-                while (rem >= 2) {
-                    int n = alignedSilenceChunkSize(maxChunk, rem);
-                    if (n <= 0) break;
-                    delegate.audioAvailable(silence, offset, n);
-                    offset += n;
-                    rem -= n;
-                }
-            } catch (Throwable ignored) {}
-        }
         return delegate.done();
     }
 
@@ -540,7 +395,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         if (activity == null || activity.isFinishing()) return;
         final SharedPreferences sp = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
 
-        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "听书音质与对话增强", null);
+        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "对话增强与合成诊断", null);
         ScrollView sv = new ScrollView(activity);
         LinearLayout body = new LinearLayout(activity);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -556,28 +411,16 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         cardQuick.addView(btnDiag, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         body.addView(cardQuick);
 
-        // 卡片 1：音质美化与断句
-        LinearLayout cardAudio = CloudThemeHelper.createCard(activity);
-        cardAudio.addView(CloudThemeHelper.createSectionTitle(activity, "音质美化与节奏（离线 / 在线全局生效）"));
-        boolean postV2 = sp.getBoolean(KEY_POST_PROCESS_V2, false);
-        final CheckBox cbLoud = makeStyledCheck(activity, "音量自动拉齐（默认关闭，保持原声动态）", postV2 && sp.getBoolean(KEY_AUTO_LOUDNESS, false));
-        final CheckBox cbEq = makeStyledCheck(activity, "清澈播音 EQ（默认关闭，保持原声质感）", postV2 && sp.getBoolean(KEY_WARM_EQ, false));
-        final CheckBox cbPause = makeStyledCheck(activity, "句末/逗号自然呼吸停顿", postV2 && sp.getBoolean(KEY_BREATH_PAUSE, false));
-        final CheckBox cbEmotion = makeStyledCheck(activity, "上下文情绪与语速自适应（紧张加快/悲伤放缓）", sp.getBoolean(KEY_CONTEXT_EMOTION, true));
-        cardAudio.addView(cbLoud);
-        cardAudio.addView(cbEq);
-        cardAudio.addView(cbPause);
-        cardAudio.addView(cbEmotion);
-        body.addView(cardAudio);
-
-        // 卡片 2：智能角色与防断流
+        // 卡片 1：智能语速、多角色与弱网兜底
         LinearLayout cardRole = CloudThemeHelper.createCard(activity);
-        cardRole.addView(CloudThemeHelper.createSectionTitle(activity, "多角色分配与弱网兜底"));
+        cardRole.addView(CloudThemeHelper.createSectionTitle(activity, "智能语速、多角色与弱网兜底"));
+        final CheckBox cbEmotion = makeStyledCheck(activity, "上下文情绪与语速自适应（紧张加快/悲伤放缓）", sp.getBoolean(KEY_CONTEXT_EMOTION, true));
         final CheckBox cbTracker = makeStyledCheck(activity, "跨句对话记忆（双人/多人交替 + 章节重置）", sp.getBoolean(KEY_DIALOGUE_TRACKER, true));
         final CheckBox cbEmp = makeStyledCheck(activity, "表强调双引号按旁白朗读（不乱切配角）", sp.getBoolean(KEY_FILTER_EMPHASIS_QUOTES, true));
         final CheckBox cbAutoRole = makeStyledCheck(activity, "边读边静默分析新人物（后台自动入表）", sp.getBoolean(KEY_AUTO_ROLE_ANALYZE, false));
         final CheckBox cbFallback = makeStyledCheck(activity, "弱网/熔断自动降级本地兜底音色（不断流）", sp.getBoolean(KEY_AUTO_FALLBACK, true));
         final CheckBox cbPrefetch = makeStyledCheck(activity, "云端分段并发预取 + 本地 PCM 缓存（大幅降低换角色延迟）", sp.getBoolean(KEY_CLOUD_PREFETCH_CACHE, true));
+        cardRole.addView(cbEmotion);
         cardRole.addView(cbTracker);
         cardRole.addView(cbEmp);
         cardRole.addView(cbAutoRole);
@@ -608,12 +451,11 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         btnDiag.setOnClickListener(v -> TtsDiagnostics.showDialog(activity));
         btnCancel.setOnClickListener(v -> dialog.dismiss());
         btnSave.setOnClickListener(v -> {
-            boolean anyAudioPost = cbLoud.isChecked() || cbEq.isChecked() || cbPause.isChecked();
             sp.edit()
-                    .putBoolean(KEY_POST_PROCESS_V2, anyAudioPost)
-                    .putBoolean(KEY_AUTO_LOUDNESS, cbLoud.isChecked())
-                    .putBoolean(KEY_WARM_EQ, cbEq.isChecked())
-                    .putBoolean(KEY_BREATH_PAUSE, cbPause.isChecked())
+                    .putBoolean(KEY_POST_PROCESS_V2, false)
+                    .putBoolean(KEY_AUTO_LOUDNESS, false)
+                    .putBoolean(KEY_WARM_EQ, false)
+                    .putBoolean(KEY_BREATH_PAUSE, false)
                     .putBoolean(KEY_CONTEXT_EMOTION, cbEmotion.isChecked())
                     .putBoolean(KEY_DIALOGUE_TRACKER, cbTracker.isChecked())
                     .putBoolean(KEY_FILTER_EMPHASIS_QUOTES, cbEmp.isChecked())

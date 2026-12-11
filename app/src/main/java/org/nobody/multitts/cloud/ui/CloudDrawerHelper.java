@@ -109,7 +109,7 @@ public final class CloudDrawerHelper {
 
         MenuItem mAudio = menu.findItem(ID_AUDIO_ENHANCE);
         if (mAudio == null) {
-            mAudio = menu.add(toolsGroup, ID_AUDIO_ENHANCE, 0, "听书音质增强");
+            mAudio = menu.add(toolsGroup, ID_AUDIO_ENHANCE, 0, "对话增强与诊断");
             setDrawableByName(activity, mAudio, "ic_volume_1");
             mAudio.setOnMenuItemClickListener(item -> {
                 closeDrawers(navView);
