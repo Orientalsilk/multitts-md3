@@ -89,6 +89,12 @@ public class CloudAiTtsEngine implements h {
         return !sentAnyPcm;
     }
 
+    static boolean isUnsupportedGeminiCodec(String mimeType) {
+        if (mimeType == null) return false;
+        String mime = mimeType.toLowerCase(Locale.US);
+        return mime.contains("mpeg") || mime.contains("mp3");
+    }
+
     public interface DirectSink {
         void onStart(int sampleRate);
         void onPcmAvailable(byte[] pcm, int offset, int length);
@@ -2285,7 +2291,9 @@ public class CloudAiTtsEngine implements h {
             String b64 = inline.optString("data", "");
             if (TextUtils.isEmpty(b64)) continue;
             String mime = inline.optString("mimeType", "audio/pcm").toLowerCase(Locale.US);
-            if ((mime.contains("mpeg") || mime.contains("mp3")) && (st.framer == null || !st.framer.hasSentAny())) {
+            // A stream cannot safely switch codecs after PCM has already been
+            // emitted: decoding MP3 bytes as PCM would corrupt the remaining audio.
+            if (isUnsupportedGeminiCodec(mime)) {
                 st.unsupportedCodec = true;
                 return;
             }
