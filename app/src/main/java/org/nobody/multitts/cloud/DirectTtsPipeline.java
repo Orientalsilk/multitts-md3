@@ -485,12 +485,15 @@ public final class DirectTtsPipeline {
         boolean voiceSwitched = !sameSpeakerIdentity(cur.speaker, next.speaker)
                 || !strEq(cur.roleName, next.roleName);
         if (!typeSwitched && !voiceSwitched) return 0;
-        if (t.endsWith("……") || t.endsWith("...")) return 180;
-        // 剥离尾随闭引号后再判定核心句末标点
+        // 先剥离尾随闭引号，再识别省略号；否则“…… ”这类带引号结尾会被误判成普通停顿。
         int idx = t.length() - 1;
         while (idx > 0 && (t.charAt(idx) == '”' || t.charAt(idx) == '’' || t.charAt(idx) == '"'
                 || t.charAt(idx) == '\'' || t.charAt(idx) == '」' || t.charAt(idx) == '』' || t.charAt(idx) == '）' || t.charAt(idx) == ')')) {
             idx--;
+        }
+        if ((idx >= 1 && t.charAt(idx) == '…' && t.charAt(idx - 1) == '…')
+                || (idx >= 2 && t.charAt(idx) == '.' && t.charAt(idx - 1) == '.' && t.charAt(idx - 2) == '.')) {
+            return 180;
         }
         char endCh = t.charAt(idx);
         if (endCh == '。' || endCh == '！' || endCh == '？' || endCh == '.' || endCh == '!' || endCh == '?') {
