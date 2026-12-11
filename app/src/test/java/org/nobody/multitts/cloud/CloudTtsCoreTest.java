@@ -127,6 +127,14 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testPcmCacheRejectsReadAfterGenerationChanges() {
+        long beforeClear = CloudPcmCache.cacheGeneration();
+        CloudPcmCache.clear(null);
+        assertFalse(CloudPcmCache.isGenerationCurrent(beforeClear));
+        assertTrue(CloudPcmCache.isGenerationCurrent(CloudPcmCache.cacheGeneration()));
+    }
+
+    @Test
     public void testPcmCacheRejectsWriterStartedBeforeClear() {
         long oldGeneration = CloudPcmCache.cacheGeneration();
         CloudPcmCache.clear(null);
