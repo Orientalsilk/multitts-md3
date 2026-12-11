@@ -140,7 +140,7 @@ public final class CloudPcmCache {
                 sb.append(Character.forDigit(b & 0xF, 16));
             }
             return sb.toString();
-        } catch (Throwable t) {
+        } catch (Exception t) {
             return null;
         }
     }
@@ -176,7 +176,7 @@ public final class CloudPcmCache {
                     return data;
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Exception ignored) {}
         return null;
     }
 
@@ -210,11 +210,11 @@ public final class CloudPcmCache {
                 tmp = null;
                 published = true;
             }
-        } catch (Throwable ignored) {
+        } catch (Exception ignored) {
             // Cache failures must never interrupt audio synthesis.
         } finally {
             if (tmp != null) {
-                try { tmp.delete(); } catch (Throwable ignored) {}
+                try { tmp.delete(); } catch (Exception ignored) {}
             }
         }
         // A stale writer must not run global eviction after clear(): it could

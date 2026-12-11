@@ -352,7 +352,7 @@ public final class DirectTtsPipeline {
                             } catch (Throwable ignored) {}
                         }
                     }
-                    try { Class.forName("Q6.b").getMethod("a", String.class).invoke(null, badKey); } catch (Throwable ignored) {}
+                    HostBridge.deleteRoleBinding(badKey);
                     try {
                         Object roleListObj = Class.forName("O6.d").getField("k").get(null);
                         if (roleListObj instanceof List<?>) {
@@ -378,12 +378,7 @@ public final class DirectTtsPipeline {
                             }
                         }
                     } catch (Throwable ignored) {}
-                    try {
-                        Object memCache = Class.forName("O6.j").getField("d").get(null);
-                        if (memCache != null) {
-                            memCache.getClass().getMethod("invalidateAll").invoke(memCache);
-                        }
-                    } catch (Throwable ignored) {}
+                    HostBridge.invalidateRoleMemoryCache();
                 } catch (Throwable ignored) {}
             }
         });

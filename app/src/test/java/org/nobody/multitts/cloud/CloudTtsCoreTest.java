@@ -1869,4 +1869,81 @@ public class CloudTtsCoreTest {
         assertEquals("e", first.getName());
         assertArrayEquals(new Class<?>[]{String.class}, first.getParameterTypes());
     }
+
+    @Test
+    public void testHostBridgeAndBackgroundExecutor() throws Exception {
+        String status = HostBridge.verifyHostContract();
+        assertNotNull(status);
+        assertTrue(status.contains("0/10") || status.contains("宿主契约"));
+
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicReference<String> threadName = new java.util.concurrent.atomic.AtomicReference<>();
+        SynthesisLimiter.runBackground(() -> {
+            threadName.set(Thread.currentThread().getName());
+            latch.countDown();
+        });
+        assertTrue(latch.await(2, java.util.concurrent.TimeUnit.SECONDS));
+        assertNotNull(threadName.get());
+        assertTrue(threadName.get().startsWith("CloudTts-BG-"));
+
+        byte[] wav = CloudAudioDecoder.pcm16MonoToWav(new byte[160], 16000);
+        CloudAiTtsEngine.WavData parsed = CloudAudioDecoder.tryParseWavToPcm16Mono(wav);
+        assertNotNull(parsed);
+        assertEquals(16000, parsed.sampleRate);
+        assertEquals(160, parsed.pcm.length);
+    }
+
+    @Test
+    public void testCloudPrefsSecretAndHttpHelper() throws Exception {
+        String enc = CloudPrefs.encryptSecret("sk-test-secret-123");
+        assertNotNull(enc);
+        assertFalse(enc.contains("sk-test-secret-123"));
+        assertEquals("sk-test-secret-123", CloudPrefs.decryptSecret(enc));
+        assertEquals("legacy-plain-key", CloudPrefs.decryptSecret("legacy-plain-key"));
+        assertEquals("", CloudPrefs.decryptSecret(""));
+
+        assertEquals("&lt;a&amp;b&gt;", CloudHttpHelper.escapeXml("<a&b>"));
+        assertTrue(CloudHttpHelper.isLocalLoopbackUrl("http://127.0.0.1:8080/tts"));
+        assertFalse(CloudHttpHelper.isLocalLoopbackUrl("https://api.openai.com/v1"));
+        assertEquals("00ff", CloudHttpHelper.bytesToHex(new byte[]{0, (byte) 0xff}));
+    }
+
+    @Test
+    public void testAudioPostProcessBypassPreservesLoudSpeechWithoutClipping() throws Exception {
+        final java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        android.speech.tts.SynthesisCallback delegate = (android.speech.tts.SynthesisCallback)
+                java.lang.reflect.Proxy.newProxyInstance(
+                        android.speech.tts.SynthesisCallback.class.getClassLoader(),
+                        new Class<?>[]{android.speech.tts.SynthesisCallback.class},
+                        (proxy, method, args) -> {
+                            String name = method.getName();
+                            if ("getMaxBufferSize".equals(name)) return 8192;
+                            if ("audioAvailable".equals(name)) {
+                                out.write((byte[]) args[0], (Integer) args[1], (Integer) args[2]);
+                                return android.speech.tts.TextToSpeech.SUCCESS;
+                            }
+                            if ("start".equals(name) || "done".equals(name)) return android.speech.tts.TextToSpeech.SUCCESS;
+                            if (method.getReturnType() == boolean.class) return false;
+                            return null;
+                        });
+        java.lang.reflect.Constructor<AudioPostProcessCallback> ctor =
+                AudioPostProcessCallback.class.getDeclaredConstructor(
+                        android.content.Context.class,
+                        android.speech.tts.SynthesisRequest.class,
+                        android.speech.tts.SynthesisCallback.class);
+        ctor.setAccessible(true);
+        AudioPostProcessCallback cb = ctor.newInstance(null, null, delegate);
+        cb.start(24000, android.media.AudioFormat.ENCODING_PCM_16BIT, 1);
+
+        byte[] input = new byte[64];
+        for (int i = 0; i < input.length; i += 2) {
+            short val = (short) ((i % 4 == 0) ? 26000 : -25000);
+            input[i] = (byte) (val & 0xFF);
+            input[i + 1] = (byte) ((val >>> 8) & 0xFF);
+        }
+        cb.audioAvailable(input, 0, input.length);
+        cb.done();
+        byte[] actual = out.toByteArray();
+        assertArrayEquals(input, actual);
+    }
 }

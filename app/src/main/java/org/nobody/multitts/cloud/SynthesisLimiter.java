@@ -28,7 +28,7 @@ public final class SynthesisLimiter {
                     Thread t = new Thread(() -> {
                         try {
                             Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE);
-                        } catch (Throwable ignored) {
+                        } catch (Exception ignored) {
                         }
                         r.run();
                     }, "CloudTts-Worker-" + THREAD_ID.getAndIncrement());
@@ -38,6 +38,36 @@ public final class SynthesisLimiter {
                 new ThreadPoolExecutor.CallerRunsPolicy());
         exec.allowCoreThreadTimeOut(true);
         PRE_SYNTHESIS_EXECUTOR = exec;
+    }
+
+    private static final AtomicInteger BG_THREAD_ID = new AtomicInteger(1);
+    private static final ThreadPoolExecutor BACKGROUND_EXECUTOR;
+    static {
+        ThreadPoolExecutor bg = new ThreadPoolExecutor(
+                2, 6, 30L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(128),
+                r -> {
+                    Thread t = new Thread(r, "CloudTts-BG-" + BG_THREAD_ID.getAndIncrement());
+                    t.setDaemon(true);
+                    return t;
+                },
+                (r, executor) -> {
+                    Thread overflow = new Thread(r, "CloudTts-BG-Overflow-" + BG_THREAD_ID.getAndIncrement());
+                    overflow.setDaemon(true);
+                    overflow.start();
+                });
+        bg.allowCoreThreadTimeOut(true);
+        BACKGROUND_EXECUTOR = bg;
+    }
+
+    public static Future<?> submitBackground(Runnable task) {
+        if (task == null) return null;
+        return BACKGROUND_EXECUTOR.submit(task);
+    }
+
+    public static void runBackground(Runnable task) {
+        if (task == null) return;
+        BACKGROUND_EXECUTOR.execute(task);
     }
 
     private SynthesisLimiter() {

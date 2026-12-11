@@ -84,7 +84,7 @@ public final class AppUpdateChecker {
             return;
         }
         sp.edit().putLong(KEY_LAST_CHECK_MS, now).apply();
-        new Thread(new Runnable() {
+        SynthesisLimiter.runBackground(new Runnable() {
             @Override
             public void run() {
                 try {
@@ -98,13 +98,13 @@ public final class AppUpdateChecker {
                             .apply();
                 } catch (Throwable ignored) {}
             }
-        }, "MultiTTS-SilentUpdateCheck").start();
+        });
     }
 
     public static void checkAndPrompt(final Activity activity) {
         if (!CloudThemeHelper.isActivityAlive(activity)) return;
         Toast.makeText(activity, "正在检查更新 (" + getCurrentVersionDisplay(activity) + ")…", Toast.LENGTH_SHORT).show();
-        new Thread(new Runnable() {
+        SynthesisLimiter.runBackground(new Runnable() {
             @Override
             public void run() {
                 try {
@@ -177,7 +177,7 @@ public final class AppUpdateChecker {
                             CloudThemeHelper.safeToast(activity, "检查更新异常: " + t.getMessage(), Toast.LENGTH_SHORT));
                 }
             }
-        }, "MultiTTS-ManualUpdateCheck").start();
+        });
     }
 
     private static JSONObject fetchLatestReleaseJson() {
@@ -422,7 +422,7 @@ public final class AppUpdateChecker {
         pd.setCancelable(false);
         CloudThemeHelper.safeShowDialog(activity, pd);
 
-        new Thread(new Runnable() {
+        SynthesisLimiter.runBackground(new Runnable() {
             @Override
             public void run() {
                 try {
@@ -500,7 +500,7 @@ public final class AppUpdateChecker {
                     });
                 }
             }
-        }, "MultiTTS-UpdateDownload").start();
+        });
     }
 
     private static File pickWritableApkFile(Context ctx, String fileName) {

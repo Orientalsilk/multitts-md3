@@ -1,0 +1,174 @@
+package org.nobody.multitts.cloud;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.security.SecureRandom;
+import java.util.Locale;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+
+/**
+ * 统一配置与敏感凭据管理中心（CloudPrefs）：
+ * 1. 收口分散在业务各处的 SharedPreferences 文件名常量与获取入口。
+ * 2. 为 API Key / WebDAV 密码等敏感字段提供基于 AndroidKeyStore (AES-256-GCM) 的加密存取，
+ *    并在读取时透明兼容历史明文与低版本设备，不破坏存量用户配置。
+ */
+public final class CloudPrefs {
+
+    public static final String PREFS_CORE = "cloud_tts_prefs";
+    public static final String PREFS_UI = "cloud_tts_ui";
+    public static final String PREFS_POLY = "cloud_poly_ai";
+    public static final String PREFS_WEBDAV = "cloud_webdav_prefs";
+
+    private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
+    private static final String KEY_ALIAS = "multitts_cloud_secrets_v1";
+    private static final String TRANSFORMATION = "AES/GCM/NoPadding";
+    private static final String PREFIX_ENC_V1 = "enc:v1:";
+    private static final String PREFIX_OBF_V1 = "obf:v1:";
+    private static final int GCM_IV_BYTES = 12;
+    private static final int GCM_TAG_BITS = 128;
+    private static final byte[] OBF_MASK = "MultiTTS-Cloud-Mask-v1".getBytes(StandardCharsets.UTF_8);
+
+    private CloudPrefs() {
+    }
+
+    public static SharedPreferences core(Context ctx) {
+        return ctx.getSharedPreferences(PREFS_CORE, Context.MODE_PRIVATE);
+    }
+
+    public static SharedPreferences ui(Context ctx) {
+        return ctx.getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE);
+    }
+
+    public static SharedPreferences poly(Context ctx) {
+        return ctx.getSharedPreferences(PREFS_POLY, Context.MODE_PRIVATE);
+    }
+
+    public static SharedPreferences webdav(Context ctx) {
+        return ctx.getSharedPreferences(PREFS_WEBDAV, Context.MODE_PRIVATE);
+    }
+
+    public static void putSecret(SharedPreferences sp, String key, String plainValue) {
+        if (sp == null || key == null) return;
+        String encrypted = encryptSecret(plainValue);
+        sp.edit().putString(key, encrypted).apply();
+    }
+
+    public static String getSecret(SharedPreferences sp, String key, String defaultValue) {
+        if (sp == null || key == null) return defaultValue;
+        String stored = sp.getString(key, null);
+        if (stored == null) return defaultValue;
+        return decryptSecret(stored);
+    }
+
+    static String encryptSecret(String plainValue) {
+        if (plainValue == null || plainValue.isEmpty()) return "";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                SecretKey key = getOrCreateAesKey();
+                if (key != null) {
+                    Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+                    byte[] iv = new byte[GCM_IV_BYTES];
+                    new SecureRandom().nextBytes(iv);
+                    cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
+                    byte[] ct = cipher.doFinal(plainValue.getBytes(StandardCharsets.UTF_8));
+                    byte[] combined = new byte[iv.length + ct.length];
+                    System.arraycopy(iv, 0, combined, 0, iv.length);
+                    System.arraycopy(ct, 0, combined, iv.length, ct.length);
+                    return PREFIX_ENC_V1 + toHex(combined);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return PREFIX_OBF_V1 + toHex(xorBytes(plainValue.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    static String decryptSecret(String stored) {
+        if (stored == null || stored.isEmpty()) return "";
+        if (stored.startsWith(PREFIX_ENC_V1)) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                try {
+                    byte[] combined = fromHex(stored.substring(PREFIX_ENC_V1.length()));
+                    if (combined != null && combined.length > GCM_IV_BYTES) {
+                        SecretKey key = getOrCreateAesKey();
+                        if (key != null) {
+                            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+                            cipher.init(Cipher.DECRYPT_MODE, key,
+                                    new GCMParameterSpec(GCM_TAG_BITS, combined, 0, GCM_IV_BYTES));
+                            byte[] plain = cipher.doFinal(combined, GCM_IV_BYTES, combined.length - GCM_IV_BYTES);
+                            return new String(plain, StandardCharsets.UTF_8);
+                        }
+                    }
+                } catch (Exception ignored) {
+                    return "";
+                }
+            }
+            return "";
+        }
+        if (stored.startsWith(PREFIX_OBF_V1)) {
+            byte[] raw = fromHex(stored.substring(PREFIX_OBF_V1.length()));
+            return raw != null ? new String(xorBytes(raw), StandardCharsets.UTF_8) : "";
+        }
+        // 兼容历史明文存储
+        return stored;
+    }
+
+    private static SecretKey getOrCreateAesKey() throws Exception {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null;
+        KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
+        ks.load(null);
+        if (ks.containsAlias(KEY_ALIAS)) {
+            KeyStore.Entry entry = ks.getEntry(KEY_ALIAS, null);
+            if (entry instanceof KeyStore.SecretKeyEntry) {
+                return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+            }
+        }
+        KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER);
+        kg.init(new KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(false)
+                .build());
+        return kg.generateKey();
+    }
+
+    private static byte[] xorBytes(byte[] input) {
+        byte[] out = new byte[input.length];
+        for (int i = 0; i < input.length; i++) {
+            out[i] = (byte) (input[i] ^ OBF_MASK[i % OBF_MASK.length]);
+        }
+        return out;
+    }
+
+    private static String toHex(byte[] data) {
+        StringBuilder sb = new StringBuilder(data.length * 2);
+        for (byte b : data) {
+            sb.append(String.format(Locale.US, "%02x", b & 0xFF));
+        }
+        return sb.toString();
+    }
+
+    private static byte[] fromHex(String hex) {
+        if (hex == null || (hex.length() & 1) != 0) return null;
+        int len = hex.length() / 2;
+        byte[] out = new byte[len];
+        for (int i = 0; i < len; i++) {
+            int hi = Character.digit(hex.charAt(i * 2), 16);
+            int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
+            if (hi < 0 || lo < 0) return null;
+            out[i] = (byte) ((hi << 4) | lo);
+        }
+        return out;
+    }
+}

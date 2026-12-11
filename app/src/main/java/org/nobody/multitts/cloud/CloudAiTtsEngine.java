@@ -3,9 +3,6 @@ package org.nobody.multitts.cloud;
 import R6.g;
 import R6.h;
 import android.content.Context;
-import android.media.MediaCodec;
-import android.media.MediaExtractor;
-import android.media.MediaFormat;
 import android.text.TextUtils;
 import android.util.Base64;
 import java.io.BufferedReader;
@@ -25,7 +22,6 @@ import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
 import java.util.Date;
@@ -40,8 +36,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.nobody.multitts.tts.engine.Engine;
@@ -398,79 +392,19 @@ public class CloudAiTtsEngine implements h {
     }
 
     static boolean isTimeoutException(Throwable t) {
-        Throwable cur = t;
-        int depth = 0;
-        while (cur != null && depth++ < 6) {
-            if (cur instanceof java.net.SocketTimeoutException) return true;
-            String msg = cur.getMessage();
-            if (msg != null) {
-                String lower = msg.toLowerCase(Locale.US);
-                if (lower.contains("timed out") || lower.contains("timeout")) return true;
-            }
-            cur = cur.getCause();
-        }
-        return false;
+        return CloudHttpHelper.isTimeoutException(t);
     }
 
     static boolean isTransientGatewayOrNetError(Throwable t) {
-        if (t == null) return false;
-        if (t instanceof java.net.ConnectException || t instanceof java.net.UnknownHostException) return true;
-        String msg = t.getMessage();
-        if (msg == null) return false;
-        return msg.contains("HTTP 502") || msg.contains("HTTP 503") || msg.contains("HTTP 504")
-                || msg.contains("Connection reset") || msg.contains("unexpected end of stream");
+        return CloudHttpHelper.isTransientGatewayOrNetError(t);
     }
 
     static boolean hasHttpStatus(Throwable t, int... codes) {
-        if (t == null || codes == null || codes.length == 0) return false;
-        for (Throwable c = t; c != null; c = c.getCause()) {
-            String m = c.getMessage();
-            if (m == null || m.isEmpty()) continue;
-            String lower = m.toLowerCase(Locale.US);
-            for (int code : codes) {
-                String s = Integer.toString(code);
-                if (lower.contains("http " + s) || lower.contains("status=" + s)
-                        || lower.contains("status code " + s) || lower.contains("code=" + s)
-                        || lower.contains("\"code\":" + s) || lower.startsWith(s + " ")
-                        || lower.contains(" " + s + " ")) {
-                    // Avoid matching bare request ids / timestamps that merely contain digits.
-                    // Require a status-like token near the code.
-                    if (lower.contains("http") || lower.contains("status") || lower.contains("code")
-                            || lower.contains("error") || lower.contains("unauthorized")
-                            || lower.contains("forbidden") || lower.contains("too many")) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
+        return CloudHttpHelper.hasHttpStatus(t, codes);
     }
 
     static boolean isQuotaOrAuthError(Throwable t) {
-        if (t == null) return false;
-        if (hasHttpStatus(t, 401, 402, 403, 429)) return true;
-        for (Throwable c = t; c != null; c = c.getCause()) {
-            String msg = c.getMessage();
-            if (msg == null || msg.isEmpty()) continue;
-            String m = msg.toLowerCase(Locale.US);
-            // Exact-ish phrases only; do NOT match bare "exceeded" (deadline exceeded) or bare "401".
-            if (m.contains("quota exceeded") || m.contains("quota_exceeded")
-                    || m.contains("rate limit exceeded") || m.contains("rate_limit")
-                    || m.contains("too many requests")
-                    || m.contains("insufficient_quota") || m.contains("insufficient quota")
-                    || m.contains("insufficient balance") || m.contains("out of credit")
-                    || m.contains("credit exhausted") || m.contains("quota exhausted")
-                    || m.contains("invalid_api_key") || m.contains("invalid api key")
-                    || m.contains("unauthorized") || m.contains("authentication failed")
-                    || m.contains("permission denied")) {
-                return true;
-            }
-            if (m.contains("quota") && (m.contains("exceed") || m.contains("exhaust")
-                    || m.contains("insufficient") || m.contains("limit"))) {
-                return true;
-            }
-        }
-        return false;
+        return CloudHttpHelper.isQuotaOrAuthError(t);
     }
 
     private String resolveLimiterKey() {
@@ -3045,21 +2979,15 @@ public class CloudAiTtsEngine implements h {
     }
 
     private static byte[] hmacSha256(byte[] key, String value) throws Exception {
-        Mac mac = Mac.getInstance("HmacSHA256");
-        mac.init(new SecretKeySpec(key, "HmacSHA256"));
-        return mac.doFinal(value.getBytes(StandardCharsets.UTF_8));
+        return CloudHttpHelper.hmacSha256(key, value);
     }
 
     private static String sha256Hex(byte[] data) throws Exception {
-        return bytesToHex(MessageDigest.getInstance("SHA-256").digest(data));
+        return CloudHttpHelper.sha256Hex(data);
     }
 
     private static String bytesToHex(byte[] bytes) {
-        StringBuilder sb = new StringBuilder(bytes.length * 2);
-        for (byte b : bytes) {
-            sb.append(String.format(Locale.US, "%02x", b & 0xff));
-        }
-        return sb.toString();
+        return CloudHttpHelper.bytesToHex(bytes);
     }
 
     private HttpURLConnection openConnection(String method, String urlStr) throws IOException {
@@ -3075,23 +3003,11 @@ public class CloudAiTtsEngine implements h {
     }
 
     private static long parseRetryAfterMs(HttpURLConnection conn, int code) {
-        if (code != 429 || conn == null) return 0L;
-        try {
-            String ra = conn.getHeaderField("Retry-After");
-            if (!TextUtils.isEmpty(ra)) {
-                return Math.min(5000L, Long.parseLong(ra.trim()) * 1000L);
-            }
-        } catch (Throwable ignored) {}
-        return 0L;
+        return CloudHttpHelper.parseRetryAfterMs(conn, code);
     }
 
     private static void sleepQuietly(long ms) throws IOException {
-        try {
-            Thread.sleep(ms);
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            throw new IOException("Interrupted", ie);
-        }
+        CloudHttpHelper.sleepQuietly(ms);
     }
 
     private byte[] executeBytes(String method, String urlStr, Map<String, String> headers, byte[] body) throws IOException {
@@ -3160,68 +3076,23 @@ public class CloudAiTtsEngine implements h {
     }
 
     private static byte[] readAllBytes(InputStream is) throws IOException {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int n;
-        while ((n = is.read(buf)) != -1) {
-            bos.write(buf, 0, n);
-        }
-        return bos.toByteArray();
+        return CloudHttpHelper.readAllBytes(is);
     }
 
     static byte[] readAllBytesLimited(InputStream is, int maxBytes) throws IOException {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        byte[] buf = new byte[Math.min(4096, Math.max(256, maxBytes))];
-        int total = 0;
-        int n;
-        while (total < maxBytes && (n = is.read(buf, 0, Math.min(buf.length, maxBytes - total))) != -1) {
-            bos.write(buf, 0, n);
-            total += n;
-        }
-        return bos.toByteArray();
+        return CloudHttpHelper.readAllBytesLimited(is, maxBytes);
     }
 
     private static String readError(HttpURLConnection conn) {
-        try (InputStream err = conn.getErrorStream()) {
-            if (err == null) {
-                String msg = conn.getResponseMessage();
-                return msg != null ? msg : "";
-            }
-            return new String(readAllBytesLimited(err, 8192), StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            return "";
-        }
+        return CloudHttpHelper.readError(conn);
     }
 
     private static byte[] pcm16MonoToWav(byte[] pcm, int sampleRate) {
-        int totalDataLen = pcm.length + 36;
-        ByteBuffer header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
-        header.put("RIFF".getBytes(StandardCharsets.US_ASCII));
-        header.putInt(totalDataLen);
-        header.put("WAVE".getBytes(StandardCharsets.US_ASCII));
-        header.put("fmt ".getBytes(StandardCharsets.US_ASCII));
-        header.putInt(16);
-        header.putShort((short) 1);
-        header.putShort((short) 1);
-        header.putInt(sampleRate);
-        header.putInt(sampleRate * 2);
-        header.putShort((short) 2);
-        header.putShort((short) 16);
-        header.put("data".getBytes(StandardCharsets.US_ASCII));
-        header.putInt(pcm.length);
-
-        byte[] wav = new byte[44 + pcm.length];
-        System.arraycopy(header.array(), 0, wav, 0, 44);
-        System.arraycopy(pcm, 0, wav, 44, pcm.length);
-        return wav;
+        return CloudAudioDecoder.pcm16MonoToWav(pcm, sampleRate);
     }
 
     private static String escapeXml(String s) {
-        return s.replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-                .replace("\"", "&quot;")
-                .replace("'", "&apos;");
+        return CloudHttpHelper.escapeXml(s);
     }
 
     private void invokeCallbackStart(g callback) {
@@ -3264,66 +3135,8 @@ public class CloudAiTtsEngine implements h {
     }
 
     public static WavData tryParseWavToPcm16Mono(byte[] wavOrPcm) {
-        if (wavOrPcm == null || wavOrPcm.length < 44) return null;
-        boolean isWav = wavOrPcm[0] == 'R' && wavOrPcm[1] == 'I'
-                && wavOrPcm[2] == 'F' && wavOrPcm[3] == 'F'
-                && wavOrPcm[8] == 'W' && wavOrPcm[9] == 'A'
-                && wavOrPcm[10] == 'V' && wavOrPcm[11] == 'E';
-        if (!isWav) return null;
-        ByteBuffer bb = ByteBuffer.wrap(wavOrPcm).order(ByteOrder.LITTLE_ENDIAN);
-        int audioFormat = 1;
-        int bitsPerSample = 16;
-        int wavChannels = 1;
-        int parsedCh = bb.getShort(22) & 0xFFFF;
-        if (parsedCh == 1 || parsedCh == 2) wavChannels = parsedCh;
-        int sampleRate = bb.getInt(24);
-        if (sampleRate < 8000 || sampleRate > 96000) sampleRate = 24000;
-        byte[] pcm = null;
-        int pos = 12;
-        while (pos + 8 <= wavOrPcm.length) {
-            int chunkSize = bb.getInt(pos + 4);
-            if (wavOrPcm[pos] == 'd' && wavOrPcm[pos + 1] == 'a'
-                    && wavOrPcm[pos + 2] == 't' && wavOrPcm[pos + 3] == 'a') {
-                int dataStart = pos + 8;
-                int dataEnd = (chunkSize > 0 && dataStart + chunkSize <= wavOrPcm.length)
-                        ? dataStart + chunkSize
-                        : wavOrPcm.length;
-                pcm = Arrays.copyOfRange(wavOrPcm, dataStart, dataEnd);
-                break;
-            }
-            if (chunkSize < 0) break;
-            if (wavOrPcm[pos] == 'f' && wavOrPcm[pos + 1] == 'm'
-                    && wavOrPcm[pos + 2] == 't' && wavOrPcm[pos + 3] == ' '
-                    && pos + 24 <= wavOrPcm.length) {
-                audioFormat = bb.getShort(pos + 8) & 0xFFFF;
-                int ch = bb.getShort(pos + 10) & 0xFFFF;
-                if (ch == 1 || ch == 2) wavChannels = ch;
-                int r = bb.getInt(pos + 12);
-                if (r >= 8000 && r <= 96000) sampleRate = r;
-                bitsPerSample = bb.getShort(pos + 22) & 0xFFFF;
-            }
-            pos += 8 + chunkSize + (chunkSize & 1);
-        }
-        if (pcm == null) return new WavData(new byte[0], sampleRate);
-        if (audioFormat == 3 && bitsPerSample == 32 && pcm.length >= 4) {
-            int count = pcm.length / 4;
-            byte[] pcm16 = new byte[count * 2];
-            ByteBuffer inF = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
-            ByteBuffer out16 = ByteBuffer.wrap(pcm16).order(ByteOrder.LITTLE_ENDIAN);
-            for (int i = 0; i < count; i++) {
-                float f = Math.max(-1.0f, Math.min(1.0f, inF.getFloat(i * 4)));
-                out16.putShort((short) Math.round(f * 32767.0f));
-            }
-            pcm = pcm16;
-        } else if (audioFormat != 1 && audioFormat != 3) {
-            return new WavData(new byte[0], sampleRate);
-        }
-        if (wavChannels == 2 && pcm.length >= 4) {
-            pcm = stereoToMonoPcm16(pcm);
-        }
-        return new WavData(pcm, sampleRate);
+        return CloudAudioDecoder.tryParseWavToPcm16Mono(wavOrPcm);
     }
-
 
     private int resolveTargetSampleRate(g callback) {
         if (callback != null) {
@@ -3357,190 +3170,15 @@ public class CloudAiTtsEngine implements h {
         Pcm16Framer.applyEdgeFadePcm16Mono(pcm, sampleRate, fadeIn, fadeOut);
     }
 
-    private static byte[] stereoToMonoPcm16(byte[] stereo) {
-        int frames = stereo.length / 4;
-        byte[] mono = new byte[frames * 2];
-        ByteBuffer in = ByteBuffer.wrap(stereo).order(ByteOrder.LITTLE_ENDIAN);
-        ByteBuffer out = ByteBuffer.wrap(mono).order(ByteOrder.LITTLE_ENDIAN);
-        for (int i = 0; i < frames; i++) {
-            int l = in.getShort(i * 4);
-            int r = in.getShort(i * 4 + 2);
-            out.putShort((short) ((l + r) >> 1));
-        }
-        return mono;
-    }
-
     public static byte[] resamplePcm16Mono(byte[] src, int srcRate, int dstRate) {
-        if (src == null || src.length < 4 || srcRate <= 0 || dstRate <= 0 || srcRate == dstRate) {
-            return src;
-        }
-        int srcSamples = src.length / 2;
-        int dstSamples = (int) Math.max(1L, ((long) srcSamples * dstRate) / srcRate);
-        byte[] dst = new byte[dstSamples * 2];
-        ByteBuffer in = ByteBuffer.wrap(src).order(ByteOrder.LITTLE_ENDIAN);
-        ByteBuffer out = ByteBuffer.wrap(dst).order(ByteOrder.LITTLE_ENDIAN);
-        double ratio = dstSamples > 1 ? (double) (srcSamples - 1) / (dstSamples - 1) : 0.0;
-        for (int i = 0; i < dstSamples; i++) {
-            double pos = i * ratio;
-            int idx = (int) pos;
-            double frac = pos - idx;
-            int s0 = in.getShort(idx * 2);
-            int s1 = (idx + 1 < srcSamples) ? in.getShort((idx + 1) * 2) : s0;
-            int interp = (int) Math.round(s0 + (s1 - s0) * frac);
-            if (interp > Short.MAX_VALUE) interp = Short.MAX_VALUE;
-            if (interp < Short.MIN_VALUE) interp = Short.MIN_VALUE;
-            out.putShort((short) interp);
-        }
-        return dst;
+        return CloudAudioDecoder.resamplePcm16Mono(src, srcRate, dstRate);
     }
 
     public static byte[] ensureWavForPreview(Context ctx, byte[] wavOrCompressed) {
-        if (wavOrCompressed == null || wavOrCompressed.length == 0) {
-            return wavOrCompressed;
-        }
-        boolean isWav = wavOrCompressed.length >= 44
-                && wavOrCompressed[0] == 'R' && wavOrCompressed[1] == 'I'
-                && wavOrCompressed[2] == 'F' && wavOrCompressed[3] == 'F'
-                && wavOrCompressed[8] == 'W' && wavOrCompressed[9] == 'A'
-                && wavOrCompressed[10] == 'V' && wavOrCompressed[11] == 'E';
-        if (isWav || ctx == null) {
-            return wavOrCompressed;
-        }
-        int[] rate = new int[] { 24000 };
-        byte[] pcm = decodeCompressedAudioToPcm(ctx, wavOrCompressed, rate);
-        if (pcm != null && pcm.length > 0) {
-            return pcm16MonoToWav(pcm, rate[0]);
-        }
-        return wavOrCompressed;
+        return CloudAudioDecoder.ensureWavForPreview(ctx, wavOrCompressed);
     }
-
-    private static final Object DECODER_LOCK = new Object();
 
     public static byte[] decodeCompressedAudioToPcm(Context ctx, byte[] encoded, int[] outSampleRate) {
-        if (ctx == null || encoded == null || encoded.length == 0) return null;
-        synchronized (DECODER_LOCK) {
-            return decodeCompressedAudioToPcmLocked(ctx, encoded, outSampleRate);
-        }
-    }
-
-    private static byte[] decodeCompressedAudioToPcmLocked(Context ctx, byte[] encoded, int[] outSampleRate) {
-        File tmp = null;
-        MediaExtractor extractor = new MediaExtractor();
-        MediaCodec codec = null;
-        try {
-            tmp = File.createTempFile("cloud_tts_", ".audio", ctx.getCacheDir());
-            try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                fos.write(encoded);
-            }
-            extractor.setDataSource(tmp.getAbsolutePath());
-            int trackIndex = -1;
-            MediaFormat format = null;
-            for (int i = 0; i < extractor.getTrackCount(); i++) {
-                MediaFormat f = extractor.getTrackFormat(i);
-                String mime = f.getString(MediaFormat.KEY_MIME);
-                if (mime != null && mime.startsWith("audio/")) {
-                    trackIndex = i;
-                    format = f;
-                    break;
-                }
-            }
-            if (trackIndex < 0 || format == null) {
-                return null;
-            }
-            extractor.selectTrack(trackIndex);
-            String mime = format.getString(MediaFormat.KEY_MIME);
-            if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                outSampleRate[0] = format.getInteger(MediaFormat.KEY_SAMPLE_RATE);
-            }
-            int channels = format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)
-                    ? format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                    : 1;
-
-            codec = MediaCodec.createDecoderByType(mime);
-            codec.configure(format, null, null, 0);
-            codec.start();
-
-            ByteArrayOutputStream pcmOut = new ByteArrayOutputStream();
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            boolean inputDone = false;
-            boolean outputDone = false;
-            long decodeStartMs = System.currentTimeMillis();
-            int idlePolls = 0;
-            while (!outputDone) {
-                if (System.currentTimeMillis() - decodeStartMs > 12000L || idlePolls > 1200) {
-                    break;
-                }
-                if (!inputDone) {
-                    int inIdx = codec.dequeueInputBuffer(10000);
-                    if (inIdx >= 0) {
-                        ByteBuffer inBuf = codec.getInputBuffer(inIdx);
-                        int sampleSize = inBuf != null ? extractor.readSampleData(inBuf, 0) : -1;
-                        if (sampleSize < 0) {
-                            codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                            inputDone = true;
-                        } else {
-                            codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.getSampleTime(), 0);
-                            extractor.advance();
-                        }
-                    }
-                }
-                int outIdx = codec.dequeueOutputBuffer(info, 10000);
-                if (outIdx >= 0) {
-                    ByteBuffer outBuf = codec.getOutputBuffer(outIdx);
-                    if (outBuf != null && info.size > 0) {
-                        byte[] chunk = new byte[info.size];
-                        outBuf.position(info.offset);
-                        outBuf.get(chunk);
-                        if (channels == 2) {
-                            for (int i = 0; i + 3 < chunk.length; i += 4) {
-                                pcmOut.write(chunk[i]);
-                                pcmOut.write(chunk[i + 1]);
-                            }
-                        } else {
-                            pcmOut.write(chunk);
-                        }
-                    }
-                    codec.releaseOutputBuffer(outIdx, false);
-                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                        outputDone = true;
-                    }
-                    idlePolls = 0;
-                } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    idlePolls = 0;
-                    MediaFormat outFmt = codec.getOutputFormat();
-                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                        outSampleRate[0] = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE);
-                    }
-                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                        channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
-                    }
-                } else {
-                    idlePolls++;
-                }
-            }
-            return pcmOut.toByteArray();
-        } catch (Throwable ignored) {
-            return null;
-        } finally {
-            if (codec != null) {
-                try {
-                    codec.stop();
-                } catch (Throwable ignored) {
-                }
-                try {
-                    codec.release();
-                } catch (Throwable ignored) {
-                }
-            }
-            try {
-                extractor.release();
-            } catch (Throwable ignored) {
-            }
-            if (tmp != null) {
-                //noinspection ResultOfMethodCallIgnored
-                tmp.delete();
-            }
-        }
+        return CloudAudioDecoder.decodeCompressedAudioToPcm(ctx, encoded, outSampleRate);
     }
 }
-

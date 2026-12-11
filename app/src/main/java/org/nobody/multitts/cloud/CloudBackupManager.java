@@ -97,7 +97,7 @@ public final class CloudBackupManager {
 
         final EditText etUrl = CloudThemeHelper.createInput(activity, "WebDAV 地址 (如 https://dav.jianguoyun.com/dav/MultiTTS/backup.json)", sp.getString(KEY_URL, ""), 1);
         final EditText etUser = CloudThemeHelper.createInput(activity, "WebDAV 账号", sp.getString(KEY_USER, ""), 1);
-        final EditText etPass = CloudThemeHelper.createInput(activity, "WebDAV 应用密码", sp.getString(KEY_PASS, ""), 1);
+        final EditText etPass = CloudThemeHelper.createInput(activity, "WebDAV 应用密码", CloudPrefs.getSecret(sp, KEY_PASS, ""), 1);
         etPass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         cloudCard.addView(etUrl);
         cloudCard.addView(etUser);
@@ -245,7 +245,7 @@ public final class CloudBackupManager {
                         return;
                     }
                     final String finalRaw = raw;
-                    new Thread(() -> {
+                    SynthesisLimiter.runBackground(() -> {
                         final boolean ok = importFullBackupJson(activity, finalRaw);
                         CloudThemeHelper.safeRunOnUi(activity, () -> {
                             CloudThemeHelper.safeToast(activity, ok ? "本地备份已恢复" : "备份格式无效", Toast.LENGTH_SHORT);
@@ -254,17 +254,18 @@ public final class CloudBackupManager {
                                 if (onRestored != null) onRestored.run();
                             }
                         });
-                    }, "MultiTTS-LocalRestore").start();
+                    });
                 })
                 .show();
     }
 
     private static void saveWebDavPrefs(Context ctx, EditText url, EditText user, EditText pass) {
-        ctx.getSharedPreferences(PREF_WEBDAV, Context.MODE_PRIVATE).edit()
+        SharedPreferences sp = CloudPrefs.webdav(ctx);
+        sp.edit()
                 .putString(KEY_URL, url.getText().toString().trim())
                 .putString(KEY_USER, user.getText().toString().trim())
-                .putString(KEY_PASS, pass.getText().toString().trim())
                 .apply();
+        CloudPrefs.putSecret(sp, KEY_PASS, pass.getText().toString().trim());
     }
 
     public static String exportFullBackupJson(Context ctx) {
@@ -487,8 +488,7 @@ public final class CloudBackupManager {
                 } catch (Throwable ignored) {}
             }
             CloudTtsConfig.invalidateRuntimeEngineCache();
-            try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
-            try { Class.forName("R6.i").getMethod("e").invoke(null); } catch (Throwable ignored) {}
+            HostBridge.reloadHostCaches();
             return true;
         } catch (Throwable t) {
             return false;
@@ -511,7 +511,7 @@ public final class CloudBackupManager {
         }
         final String payload = exportFullBackupJson(act);
         Toast.makeText(act, "正在上传备份…", Toast.LENGTH_SHORT).show();
-        new Thread(() -> {
+        SynthesisLimiter.runBackground(() -> {
             HttpURLConnection conn = null;
             try {
                 byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
@@ -547,7 +547,7 @@ public final class CloudBackupManager {
                     try { conn.disconnect(); } catch (Throwable ignored) {}
                 }
             }
-        }, "MultiTTS-WebDavUp").start();
+        });
     }
 
     private static void restoreWebDav(final Activity act, final String urlStr, final String user, final String pass, final Runnable onRestored) {
@@ -556,7 +556,7 @@ public final class CloudBackupManager {
             return;
         }
         Toast.makeText(act, "正在拉取 WebDAV 备份…", Toast.LENGTH_SHORT).show();
-        new Thread(() -> {
+        SynthesisLimiter.runBackground(() -> {
             HttpURLConnection conn = null;
             try {
                 conn = (HttpURLConnection) new URL(urlStr).openConnection();
@@ -590,7 +590,7 @@ public final class CloudBackupManager {
                     try { conn.disconnect(); } catch (Throwable ignored) {}
                 }
             }
-        }, "MultiTTS-WebDavDown").start();
+        });
     }
 
     private static String readUtf8(File f) throws Exception {

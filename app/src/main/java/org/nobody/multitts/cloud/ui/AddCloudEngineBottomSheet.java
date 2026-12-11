@@ -33,6 +33,8 @@ import java.util.UUID;
 import org.nobody.multitts.cloud.CloudAiTtsEngine;
 import org.nobody.multitts.cloud.CloudTtsConfig;
 import org.nobody.multitts.cloud.CloudTtsProviderType;
+import org.nobody.multitts.cloud.HostBridge;
+import org.nobody.multitts.cloud.SynthesisLimiter;
 import org.nobody.multitts.tts.engine.Engine;
 import org.nobody.multitts.tts.speaker.Speaker;
 
@@ -89,7 +91,7 @@ public class AddCloudEngineBottomSheet {
                     String dataUrl = "data:" + mime + ";base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
                     String baseName = fName.contains(".") ? fName.substring(0, fName.lastIndexOf('.')) : fName;
                     Toast.makeText(activity, "正在上传音频到阿里云百炼复刻音色...", Toast.LENGTH_SHORT).show();
-                    new Thread(() -> {
+                    SynthesisLimiter.runBackground(() -> {
                         try {
                             String enrolledId = CloudAiTtsEngine.enrollAlibabaVoice(aliCfg, dataUrl, baseName);
                             CloudThemeHelper.safeRunOnUi(activity, () -> {
@@ -102,7 +104,7 @@ public class AddCloudEngineBottomSheet {
                         } catch (Throwable t) {
                             CloudThemeHelper.safeRunOnUi(activity, () -> { if (!activity.isFinishing() && !activity.isDestroyed()) Toast.makeText(activity, "阿里云复刻失败：" + t.getMessage(), Toast.LENGTH_LONG).show(); });
                         }
-                    }).start();
+                    });
                 } catch (Throwable t) {
                     Toast.makeText(activity, "读取音频失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
                 }
@@ -877,7 +879,7 @@ public class AddCloudEngineBottomSheet {
             statusTv.setTextColor(Color.parseColor("#5C6057"));
             statusTv.setText("正在测试连接...");
             testBtn.setEnabled(false);
-            new Thread(() -> {
+            SynthesisLimiter.runBackground(() -> {
                 String res = CloudAiTtsEngine.testConnection(activity, config);
                 CloudThemeHelper.safeRunOnUi(activity, () -> {
                     if (activity.isFinishing() || activity.isDestroyed() || !dialog.isShowing()) return;
@@ -887,7 +889,7 @@ public class AddCloudEngineBottomSheet {
                             : Color.parseColor("#BA1A1A"));
                     statusTv.setText(res);
                 });
-            }).start();
+            });
         });
 
         saveBtn.setOnClickListener(v -> {
@@ -915,17 +917,8 @@ public class AddCloudEngineBottomSheet {
                 return;
             }
             int speakerCount = ensureDefaultSpeakerViaReflection(activity, target, config);
-            try {
-                Class.forName("Q6.c").getMethod("Z").invoke(null);
-            } catch (Throwable ignored) {}
-            try {
-                Class.forName("Z6.o").getMethod("d").invoke(null);
-            } catch (Throwable t) {
-                Toast.makeText(activity, "顶栏刷新异常：" + t.getMessage(), Toast.LENGTH_SHORT).show();
-            }
-            try {
-                Class.forName("R6.i").getMethod("e").invoke(null);
-            } catch (Throwable ignored) {}
+            HostBridge.reloadSpeakerMap();
+            HostBridge.reloadHostCaches();
             if (speakerCount > 0) {
                 Toast.makeText(activity, "已保存云引擎（" + target.name + "，共 " + speakerCount + " 个）", Toast.LENGTH_SHORT).show();
             }
@@ -1263,8 +1256,7 @@ public class AddCloudEngineBottomSheet {
                 }
                 qc.getMethod("Z").invoke(null);
             } catch (Throwable ignored) {}
-            try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
-            try { Class.forName("R6.i").getMethod("e").invoke(null); } catch (Throwable ignored) {}
+            HostBridge.reloadHostCaches();
             Toast.makeText(activity, "已保存 HTTP 引擎：" + target.name, Toast.LENGTH_SHORT).show();
             if (listener != null) {
                 listener.onSaved(target);
@@ -1627,15 +1619,8 @@ public class AddCloudEngineBottomSheet {
                     }
                 }
                 qc.getMethod("a0", String.class, List.class).invoke(null, engine.code, list);
-                try {
-                    qc.getMethod("Z").invoke(null);
-                } catch (Throwable ignored) {}
-                try {
-                    Class.forName("Z6.o").getMethod("d").invoke(null);
-                } catch (Throwable ignored) {}
-                try {
-                    Class.forName("R6.i").getMethod("e").invoke(null);
-                } catch (Throwable ignored) {}
+                HostBridge.reloadSpeakerMap();
+                HostBridge.reloadHostCaches();
                 Object verified = qc.getMethod("z", String.class).invoke(null, engine.code);
                 int realCount = (verified instanceof List<?>) ? ((List<?>) verified).size() : list.size();
                 CloudTtsConfig.invalidateRuntimeEngineCache();

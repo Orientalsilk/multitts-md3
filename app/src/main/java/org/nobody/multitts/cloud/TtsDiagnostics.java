@@ -147,6 +147,7 @@ public final class TtsDiagnostics {
         long misses = CACHE_MISSES.get();
         long totalCache = hits + misses;
         String hitRate = totalCache > 0 ? String.format(Locale.US, "%.0f%% (%d/%d)", (hits * 100.0) / totalCache, hits, totalCache) : "0/0";
+        sb.append("【宿主状态】\n").append("• ").append(HostBridge.verifyHostContract()).append("\n\n");
         sb.append("【关键指标】\n")
                 .append("• 缓存命中: ").append(hitRate)
                 .append(" · 保留宿主显式音色: ").append(EXPLICIT_E_PRESERVED.get())
@@ -327,7 +328,7 @@ public final class TtsDiagnostics {
                     cm.setPrimaryClip(ClipData.newPlainText("MultiTTS_Diagnostics", buildReport()));
                     Toast.makeText(activity, "已复制最新诊断报告到剪贴板", Toast.LENGTH_SHORT).show();
                 }
-            } catch (Throwable ignored) {}
+            } catch (Exception ignored) {}
         });
         btnClose.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dialog));
         CloudThemeHelper.safeShowDialog(activity, dialog);

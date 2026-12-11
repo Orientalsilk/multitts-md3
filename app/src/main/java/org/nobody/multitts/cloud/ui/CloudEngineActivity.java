@@ -234,7 +234,7 @@ public class CloudEngineActivity extends Activity {
     }
 
     private void migrateLegacyHugeAudioAsync() {
-        new Thread(() -> {
+        SynthesisLimiter.runBackground(() -> {
             try {
                 java.io.File dir = new java.io.File(getFilesDir(), "cloud_clone_audio");
                 List<Engine> all = loadEnginesViaReflection();
@@ -291,12 +291,11 @@ public class CloudEngineActivity extends Activity {
                     }
                 }
                 if (changedAny) {
-                    try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
-                    try { Class.forName("R6.i").getMethod("e").invoke(null); } catch (Throwable ignored) {}
+                    HostBridge.reloadHostCaches();
                     CloudThemeHelper.safeRunOnUi(this, this::reloadContent);
                 }
             } catch (Throwable ignored) {}
-        }).start();
+        });
     }
 
     private void showBackupMenu(View anchor) {
@@ -339,7 +338,7 @@ public class CloudEngineActivity extends Activity {
     }
 
     private void cleanOrphanedCloneFilesAsync() {
-        new Thread(() -> {
+        SynthesisLimiter.runBackground(() -> {
             int deleted = 0;
             try {
                 java.util.HashSet<String> activeFiles = new java.util.HashSet<>();
@@ -366,7 +365,7 @@ public class CloudEngineActivity extends Activity {
             } catch (Throwable ignored) {}
             final int dCount = deleted;
             CloudThemeHelper.safeRunOnUi(this, () -> CloudThemeHelper.safeToast(this, "已清理 " + dCount + " 个孤立克隆音频文件", Toast.LENGTH_SHORT));
-        }).start();
+        });
     }
 
     private void showCustomAuditionDialog() {
@@ -400,7 +399,7 @@ public class CloudEngineActivity extends Activity {
     }
 
     private void performExportBackup(final boolean redactSecrets) {
-        new Thread(() -> {
+        SynthesisLimiter.runBackground(() -> {
             try {
                 List<Engine> list = loadEnginesViaReflection();
                 org.json.JSONArray arr = new org.json.JSONArray();
@@ -464,7 +463,7 @@ public class CloudEngineActivity extends Activity {
                     Toast.makeText(this, "备份失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
                 });
             }
-        }).start();
+        });
     }
 
     private static String redactNoteJson(String note) {
@@ -514,7 +513,7 @@ public class CloudEngineActivity extends Activity {
             Toast.makeText(this, "剪贴板内容不是有效的云配置 JSON", Toast.LENGTH_SHORT).show();
             return;
         }
-        new Thread(() -> {
+        SynthesisLimiter.runBackground(() -> {
             try {
                 final org.json.JSONObject root = raw.startsWith("{") ? new org.json.JSONObject(raw) : null;
                 org.json.JSONArray arr = root != null ? root.getJSONArray("engines") : new org.json.JSONArray(raw);
@@ -572,8 +571,7 @@ public class CloudEngineActivity extends Activity {
                 }
                 CloudTtsConfig.invalidateRuntimeEngineCache();
                 qc.getMethod("Z").invoke(null);
-                try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
-                try { Class.forName("R6.i").getMethod("e").invoke(null); } catch (Throwable ignored) {}
+                HostBridge.reloadHostCaches();
                 final int count = imported;
                 CloudThemeHelper.safeRunOnUi(this, () -> {
                     Toast.makeText(this, "已恢复 " + count + " 个云引擎配置", Toast.LENGTH_LONG).show();
@@ -582,7 +580,7 @@ public class CloudEngineActivity extends Activity {
             } catch (Throwable t) {
                 CloudThemeHelper.safeRunOnUi(this, () -> CloudThemeHelper.safeToast(this, "恢复失败：" + t.getMessage(), Toast.LENGTH_LONG));
             }
-        }).start();
+        });
     }
 
     @Override
@@ -642,7 +640,7 @@ public class CloudEngineActivity extends Activity {
     private void reloadVoices() {
         listContainer.removeAllViews();
         addHint("正在加载云端音色...");
-        new Thread(() -> {
+        SynthesisLimiter.runBackground(() -> {
             final List<Engine> all = loadEnginesViaReflection();
             final List<Engine> cloudEngines = new ArrayList<>();
             final List<List<Speaker>> groups = new ArrayList<>();
@@ -680,7 +678,7 @@ public class CloudEngineActivity extends Activity {
                     addHint("暂无已生成的云端音色，请先切换到「引擎」标签添加并保存云引擎。");
                 }
             });
-        }).start();
+        });
     }
 
     private void addSpeakerCard(Engine engine, Speaker sp) {
@@ -789,7 +787,7 @@ public class CloudEngineActivity extends Activity {
     private void auditionSpeaker(Engine engine, Speaker sp, TextView btn) {
         btn.setEnabled(false);
         btn.setText("合成中...");
-        new Thread(() -> {
+        SynthesisLimiter.runBackground(() -> {
             DialogueContextTracker.reset();
             try {
                 String customTxt = getSharedPreferences("cloud_tts_ui", MODE_PRIVATE)
@@ -837,7 +835,7 @@ public class CloudEngineActivity extends Activity {
             } finally {
                 DialogueContextTracker.reset();
             }
-        }).start();
+        });
     }
 
     private static int parseWavSampleRate(byte[] wav) {
@@ -1016,7 +1014,7 @@ public class CloudEngineActivity extends Activity {
     }
 
     private void fetchVoicesAsync(final Engine engine, final String endpointUrl) {
-        new Thread(() -> {
+        SynthesisLimiter.runBackground(() -> {
             try {
                 java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(endpointUrl).openConnection();
                 conn.setConnectTimeout(10000);
@@ -1109,7 +1107,7 @@ public class CloudEngineActivity extends Activity {
                     Toast.makeText(this, "拉取音色失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
                 });
             }
-        }).start();
+        });
     }
 
     private static String firstNonEmpty(org.json.JSONObject obj, String... keys) {
@@ -1192,8 +1190,7 @@ public class CloudEngineActivity extends Activity {
                         CloudTtsConfig.restoreEngines(java.util.Collections.singletonList(engine));
                         qc.getMethod("a0", String.class, List.class).invoke(null, engine.code, list);
                         try { qc.getMethod("Z").invoke(null); } catch (Throwable ignored) {}
-                        try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
-                        try { Class.forName("R6.i").getMethod("e").invoke(null); } catch (Throwable ignored) {}
+                        HostBridge.reloadHostCaches();
                         CloudTtsConfig.invalidateRuntimeEngineCache();
                         Toast.makeText(this, "已导入 " + added + " 个音色（共 " + list.size() + " 个）", Toast.LENGTH_SHORT).show();
                         reloadVoices();
@@ -1410,8 +1407,7 @@ public class CloudEngineActivity extends Activity {
             qc.getMethod("a0", String.class, List.class).invoke(null, engine.code, list);
             CloudTtsConfig.invalidateRuntimeEngineCache();
             try { qc.getMethod("Z").invoke(null); } catch (Throwable ignored) {}
-            try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
-            try { Class.forName("R6.i").getMethod("e").invoke(null); } catch (Throwable ignored) {}
+            HostBridge.reloadHostCaches();
             Toast.makeText(this, "已删除音色：" + targetSp.name, Toast.LENGTH_SHORT).show();
         } catch (Throwable t) {
             Toast.makeText(this, "删除音色失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
@@ -1655,16 +1651,8 @@ public class CloudEngineActivity extends Activity {
             try {
                 helper.getMethod("k").invoke(null);
             } catch (Throwable ignored) {}
-            try {
-                Class.forName("Q6.c").getMethod("a0", String.class, List.class).invoke(null, e.code, Collections.emptyList());
-                Class.forName("Q6.c").getMethod("Z").invoke(null);
-            } catch (Throwable ignored) {}
-            try {
-                Class.forName("Z6.o").getMethod("d").invoke(null);
-            } catch (Throwable ignored) {}
-            try {
-                Class.forName("R6.i").getMethod("e").invoke(null);
-            } catch (Throwable ignored) {}
+            HostBridge.saveEngineSpeakers(e.code, Collections.emptyList());
+            HostBridge.reloadHostCaches();
             // 顺带清理角色绑定表中引用该已删除引擎的失效音色
             try {
                 String[] dbNames = databaseList();
@@ -1696,8 +1684,7 @@ public class CloudEngineActivity extends Activity {
                         } catch (Throwable ignored) {}
                     }
                 }
-                Object memCache = Class.forName("O6.j").getField("d").get(null);
-                if (memCache != null) memCache.getClass().getMethod("invalidateAll").invoke(memCache);
+                HostBridge.invalidateRoleMemoryCache();
             } catch (Throwable ignored) {}
             CloudTtsConfig.invalidateRuntimeEngineCache();
             Toast.makeText(this, "已删除：" + e.name, Toast.LENGTH_SHORT).show();
@@ -1708,7 +1695,7 @@ public class CloudEngineActivity extends Activity {
 
 
     private void showTopBarSortDialog() {
-        new Thread(() -> {
+        SynthesisLimiter.runBackground(() -> {
             List<Engine> all = loadEnginesViaReflection();
             final List<Engine> sortable = new ArrayList<>();
             for (Engine e : all) {
@@ -1797,7 +1784,7 @@ public class CloudEngineActivity extends Activity {
                         .setView(sv)
                         .setNeutralButton("恢复默认", (d, w) -> {
                             CloudTtsConfig.saveTopBarOrder(this, null);
-                            try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
+                            HostBridge.reloadHostCaches();
                             Toast.makeText(this, "已恢复默认排序", Toast.LENGTH_SHORT).show();
                         })
                         .setNegativeButton("取消", null)
@@ -1807,12 +1794,12 @@ public class CloudEngineActivity extends Activity {
                                 if (e != null && !TextUtils.isEmpty(e.code)) codes.add(e.code);
                             }
                             CloudTtsConfig.saveTopBarOrder(this, codes);
-                            try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
+                            HostBridge.reloadHostCaches();
                             Toast.makeText(this, "已更新顶栏引擎顺序", Toast.LENGTH_SHORT).show();
                         })
                         .show();
             });
-        }).start();
+        });
     }
 
     private int cSurface() { return CloudThemeHelper.surface(this); }

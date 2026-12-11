@@ -262,7 +262,7 @@ public final class PolyphonicDictHelper {
 
     private static void runExtraction(final Activity act, final String sample, final Runnable onSaved) {
         Toast.makeText(act, "AI 正在分析易错多音词（支持多 Key 自动轮询）…", Toast.LENGTH_SHORT).show();
-        new Thread(() -> {
+        SynthesisLimiter.runBackground(() -> {
             try {
                 String sys = "你是中文语音合成校对助手。从用户提供的文本中找出TTS容易读错的多音词、古词、生僻人名地名，"
                         + "仅返回一个纯JSON对象，键为原词，值为同音常见汉字替换词（如 {\"尉迟\":\"玉迟\",\"单雄信\":\"善雄信\"}）。"
@@ -318,7 +318,7 @@ public final class PolyphonicDictHelper {
             } catch (final Throwable t) {
                 CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "生成失败: " + t.getMessage(), Toast.LENGTH_SHORT));
             }
-        }, "MultiTTS-PolyAI").start();
+        });
     }
 
     private static void showQuickAiSwitcher(final Activity activity, final Runnable onSwitched) {
@@ -356,8 +356,7 @@ public final class PolyphonicDictHelper {
             try (FileOutputStream fos = new FileOutputStream(f)) {
                 fos.write((existing + entries).getBytes(StandardCharsets.UTF_8));
             }
-            try { Class.forName("Z6.o").getMethod("d").invoke(null); } catch (Throwable ignored) {}
-            try { Class.forName("R6.i").getMethod("e").invoke(null); } catch (Throwable ignored) {}
+            HostBridge.reloadHostCaches();
         } catch (Throwable ignored) {}
     }
 }

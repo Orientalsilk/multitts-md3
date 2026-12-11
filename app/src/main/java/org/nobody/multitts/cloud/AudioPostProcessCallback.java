@@ -169,9 +169,9 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private AudioPostProcessCallback(Context ctx, SynthesisRequest req, SynthesisCallback delegate) {
         this.delegate = delegate;
         SharedPreferences sp = ctx != null ? ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) : null;
-        this.autoLoudness = sp == null || sp.getBoolean(KEY_AUTO_LOUDNESS, true);
-        this.warmEq = sp == null || sp.getBoolean(KEY_WARM_EQ, true);
-        boolean breath = sp == null || sp.getBoolean(KEY_BREATH_PAUSE, false);
+        this.autoLoudness = sp != null && sp.getBoolean(KEY_AUTO_LOUDNESS, false);
+        this.warmEq = sp != null && sp.getBoolean(KEY_WARM_EQ, false);
+        boolean breath = sp != null && sp.getBoolean(KEY_BREATH_PAUSE, false);
         int pause = 0;
         if (breath && req != null && req.getCharSequenceText() != null) {
             String t = req.getCharSequenceText().toString().trim();
@@ -222,7 +222,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     }
 
     public static boolean isBreathPauseEnabled(Context ctx) {
-        if (ctx == null) return true;
+        if (ctx == null) return false;
         return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_BREATH_PAUSE, false);
     }
 
@@ -347,67 +347,61 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             return TextToSpeech.SUCCESS;
         }
         hasAudioSinceReset = true;
+        int samples = evenLen / 2;
+
+        // 纯直通模式：未开启响度拉齐/EQ 且无需额外缩放音量时，bit-for-bit 透传原声，不做任何滤波、抽搐增益或削峰
+        if (!autoLoudness && !warmEq && Math.abs(volumeScale - 1.0f) < 0.005f) {
+            if (samples >= 1) {
+                if (channelCount == 2 && samples >= 2) {
+                    int rIdx = srcOff + evenLen - 2;
+                    int lIdx = srcOff + evenLen - 4;
+                    lastOutputSampleLeft = (short) ((src[lIdx] & 0xFF) | ((src[lIdx + 1] & 0xFF) << 8));
+                    lastOutputSampleRight = (short) ((src[rIdx] & 0xFF) | ((src[rIdx + 1] & 0xFF) << 8));
+                } else {
+                    int idx = srcOff + evenLen - 2;
+                    int last = (short) ((src[idx] & 0xFF) | ((src[idx + 1] & 0xFF) << 8));
+                    lastOutputSampleLeft = last;
+                    lastOutputSampleRight = last;
+                }
+            }
+            samplesProcessed += samples;
+            return delegate.audioAvailable(src, srcOff, evenLen);
+        }
+
         if (scratchBuf == null || scratchBuf.length < evenLen) {
             scratchBuf = new byte[evenLen];
         }
-        int samples = evenLen / 2;
         double sumSq = 0.0;
-        int maxAbs = 0;
-        for (int i = 0; i < samples; i++) {
-            int idx = srcOff + (i * 2);
-            short s = (short) ((src[idx] & 0xFF) | ((src[idx + 1] & 0xFF) << 8));
-            int abs = s == Short.MIN_VALUE ? 32768 : Math.abs((int) s);
-            if (abs > maxAbs) maxAbs = abs;
-            sumSq += (double) s * (double) s;
+        if (autoLoudness) {
+            for (int i = 0; i < samples; i++) {
+                int idx = srcOff + (i * 2);
+                short s = (short) ((src[idx] & 0xFF) | ((src[idx + 1] & 0xFF) << 8));
+                sumSq += (double) s * (double) s;
+            }
         }
-        float rms = (float) Math.sqrt(sumSq / Math.max(1, samples));
+        float rms = autoLoudness ? (float) Math.sqrt(sumSq / Math.max(1, samples)) : 0.0f;
         String spkKey = activeSpeakerKey;
         Float prevGain = SPEAKER_GAINS.get(spkKey);
         float gain = prevGain != null ? prevGain : 1.0f;
         if (autoLoudness && rms > 450.0f) {
             float desired = TARGET_RMS / rms;
-            // 轻度拉平：正常音量区间 (0.82~1.18x) 保留自然强弱起伏，避免过猛放大顶破峰值
-            if (desired >= 0.82f && desired <= 1.18f) {
+            if (desired >= 0.85f && desired <= 1.15f) {
                 desired = 1.0f;
             }
-            if (desired < 0.72f) desired = 0.72f;
-            if (desired > 1.35f) desired = 1.35f;
+            if (desired < 0.78f) desired = 0.78f;
+            if (desired > 1.25f) desired = 1.25f;
             gain = smoothRmsGain(gain, desired, samples, sampleRate, channelCount, prevGain != null);
             SPEAKER_GAINS.put(spkKey, gain);
         } else if (!autoLoudness) {
             gain = 1.0f;
         }
-        // 常驻峰值余量保护（独立于音质开关）：目标峰值 18500，给系统混音与扬声器调音留足余量，防止擦顶 32768
-        if (maxAbs > 0) {
-            float safePeakGain = 18500.0f / (float) maxAbs;
-            if (gain > safePeakGain) {
-                gain = Math.max(0.50f, safePeakGain);
-            }
-        }
 
         final float targetGain = gain * volumeScale;
         final float startGain = hasAppliedGain ? lastAppliedGain : targetGain;
-        final int fadeInSamples = Math.max(1, (sampleRate * 6) / 1000);
+        final int fadeInSamples = Math.max(1, (sampleRate * 4) / 1000);
         for (int i = 0; i < samples; i++) {
             int idx = srcOff + (i * 2);
-            float raw = (short) ((src[idx] & 0xFF) | ((src[idx + 1] & 0xFF) << 8));
-            float x = raw;
-            if (channelCount == 1) {
-                x = raw - dcPrevX + 0.995f * dcPrevY;
-                dcPrevX = raw;
-                dcPrevY = x;
-            } else if (channelCount == 2) {
-                if ((i & 1) == 0) {
-                    x = raw - dcPrevX + 0.995f * dcPrevY;
-                    dcPrevX = raw;
-                    dcPrevY = x;
-                } else {
-                    x = raw - dcPrevXR + 0.995f * dcPrevYR;
-                    dcPrevXR = raw;
-                    dcPrevYR = x;
-                }
-            }
-
+            float x = (short) ((src[idx] & 0xFF) | ((src[idx + 1] & 0xFF) << 8));
             if (warmEq && channelCount == 1) {
                 float y2 = prB0 * x + prB1 * prX1 + prB2 * prX2 - prA1 * prY1 - prA2 * prY2;
                 prX2 = prX1; prX1 = x; prY2 = prY1; prY1 = y2;
@@ -423,11 +417,11 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                 x *= ((float) samplesProcessed / (float) fadeInSamples);
             }
             samplesProcessed++;
-            // Soft-knee limiter above 18000 to stay well clear of system mixer/DRC clipping
-            if (x > 18000.0f) {
-                x = 18000.0f + 5500.0f * (float) Math.tanh((x - 18000.0f) / 5500.0f);
-            } else if (x < -18000.0f) {
-                x = -18000.0f - 5500.0f * (float) Math.tanh((-x - 18000.0f) / 5500.0f);
+            // 仅在真正接近 16-bit 满度 (29500+) 时才做软限幅防硬削波，正常人声动态完全不碰
+            if (x > 29500.0f) {
+                x = 29500.0f + 3000.0f * (float) Math.tanh((x - 29500.0f) / 3000.0f);
+            } else if (x < -29500.0f) {
+                x = -29500.0f - 3000.0f * (float) Math.tanh((-x - 29500.0f) / 3000.0f);
             }
             int out = Math.round(x);
             if (out > 32767) out = 32767;
@@ -559,8 +553,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         // 卡片 1：音质美化与断句
         LinearLayout cardAudio = CloudThemeHelper.createCard(activity);
         cardAudio.addView(CloudThemeHelper.createSectionTitle(activity, "音质美化与节奏（离线 / 在线全局生效）"));
-        final CheckBox cbLoud = makeStyledCheck(activity, "音量自动拉齐 + 防抽吸限幅", sp.getBoolean(KEY_AUTO_LOUDNESS, true));
-        final CheckBox cbEq = makeStyledCheck(activity, "清澈播音 EQ（提亮人声不发闷 + 柔化齿音）", sp.getBoolean(KEY_WARM_EQ, true));
+        final CheckBox cbLoud = makeStyledCheck(activity, "音量自动拉齐（默认关闭，保持原声动态）", sp.getBoolean(KEY_AUTO_LOUDNESS, false));
+        final CheckBox cbEq = makeStyledCheck(activity, "清澈播音 EQ（默认关闭，保持原声质感）", sp.getBoolean(KEY_WARM_EQ, false));
         final CheckBox cbPause = makeStyledCheck(activity, "句末/逗号自然呼吸停顿", sp.getBoolean(KEY_BREATH_PAUSE, false));
         final CheckBox cbEmotion = makeStyledCheck(activity, "上下文情绪与语速自适应（紧张加快/悲伤放缓）", sp.getBoolean(KEY_CONTEXT_EMOTION, true));
         cardAudio.addView(cbLoud);

@@ -137,11 +137,11 @@ public final class AiConfigHelper {
 
     private static String getManualRawKey(Context ctx) {
         if (ctx == null) return "";
-        SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        String v = sp.getString(KEY_API_KEY, "");
-        if (TextUtils.isEmpty(v)) v = sp.getString("polyphonic_ai_key", "");
+        SharedPreferences sp = CloudPrefs.core(ctx);
+        String v = CloudPrefs.getSecret(sp, KEY_API_KEY, "");
+        if (TextUtils.isEmpty(v)) v = CloudPrefs.getSecret(sp, "polyphonic_ai_key", "");
         if (TextUtils.isEmpty(v)) {
-            v = ctx.getSharedPreferences("cloud_poly_ai", Context.MODE_PRIVATE).getString("api_key", "");
+            v = CloudPrefs.getSecret(CloudPrefs.poly(ctx), "api_key", "");
         }
         return v == null ? "" : v.trim();
     }
@@ -248,11 +248,12 @@ public final class AiConfigHelper {
 
         String chatUrl = u.endsWith("/chat/completions") ? u : (u + "/chat/completions");
         List<String> keys = splitKeys(k);
-        ctx.getSharedPreferences("cloud_poly_ai", Context.MODE_PRIVATE).edit()
+        SharedPreferences polySp = CloudPrefs.poly(ctx);
+        polySp.edit()
                 .putString("api_url", chatUrl)
-                .putString("api_key", keys.isEmpty() ? "" : keys.get(0))
                 .putString("model", m)
                 .apply();
+        CloudPrefs.putSecret(polySp, "api_key", keys.isEmpty() ? "" : keys.get(0));
     }
 
     public static String chatCompletion(Context ctx, String systemPrompt, String userPrompt, int maxTokens) throws Exception {
@@ -573,7 +574,7 @@ public final class AiConfigHelper {
             }
             tvStatus.setTextColor(CloudThemeHelper.primary(activity));
             tvStatus.setText("正在测试连接（不覆盖当前已保存配置）...");
-            new Thread(() -> {
+            SynthesisLimiter.runBackground(() -> {
                 long t0 = System.currentTimeMillis();
                 try {
                     String out = chatCompletionDirect(tmpUrl, tmpKeys, tmpModel, "Reply OK only.", "ping", 16);
@@ -588,7 +589,7 @@ public final class AiConfigHelper {
                         tvStatus.setText("连接失败: " + e.getMessage());
                     });
                 }
-            }).start();
+            });
         });
         btnCancel.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dialog));
         btnSave.setOnClickListener(v -> {

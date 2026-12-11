@@ -170,28 +170,17 @@ public final class BackgroundRoleAnalyzer {
             Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
             Method addMethod = vpCls.getMethod("add", vpCls);
 
-            Object memCache = null;
-            Method cachePut = null;
-            try {
-                memCache = Class.forName("O6.j").getField("d").get(null);
-                cachePut = Class.forName("com.google.common.cache.Cache").getMethod("put", Object.class, Object.class);
-            } catch (Throwable ignored) {}
-
             for (FoundRole r : toSave) {
                 String voiceId = assignedMap.get(r.name);
                 if (TextUtils.isEmpty(voiceId)) continue;
                 String key = r.name.contains("+") ? r.name : (prefix + "+" + r.name);
                 addMethod.invoke(null, ctor.newInstance(key, voiceId));
-                if (memCache != null && cachePut != null) {
-                    try { cachePut.invoke(memCache, key, voiceId); } catch (Throwable ignored) {}
-                }
+                HostBridge.putRoleMemoryCache(key, voiceId);
                 for (String al : r.aliases) {
                     if (!TextUtils.isEmpty(al) && !isAlreadyAssigned(existing, prefix, al, null)) {
                         String alKey = al.contains("+") ? al : (prefix + "+" + al);
                         addMethod.invoke(null, ctor.newInstance(alKey, voiceId));
-                        if (memCache != null && cachePut != null) {
-                            try { cachePut.invoke(memCache, alKey, voiceId); } catch (Throwable ignored) {}
-                        }
+                        HostBridge.putRoleMemoryCache(alKey, voiceId);
                     }
                 }
             }

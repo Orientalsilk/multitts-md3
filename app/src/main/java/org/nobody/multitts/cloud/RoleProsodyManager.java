@@ -77,7 +77,7 @@ public final class RoleProsodyManager {
                 );
                 if (!ov.isNeutral()) map.put(k.trim(), ov);
             }
-        } catch (Throwable ignored) {}
+        } catch (Exception ignored) {}
         return map;
     }
 
@@ -88,7 +88,7 @@ public final class RoleProsodyManager {
             SharedPreferences sp = ctx.getApplicationContext()
                     .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             raw = sp.getString(KEY_OVERRIDES_JSON, "{}");
-        } catch (Throwable ignored) {
+        } catch (Exception ignored) {
             return Collections.emptyMap();
         }
         if (raw == null) raw = "{}";
@@ -139,7 +139,7 @@ public final class RoleProsodyManager {
                 cachedOverrides = Collections.unmodifiableMap(parseOverrides(raw));
                 cachedRaw = raw;
             }
-        } catch (Throwable ignored) {}
+        } catch (Exception ignored) {}
     }
 
     public static void putOverride(Context ctx, String targetName, Override ov) {
@@ -377,7 +377,7 @@ public final class RoleProsodyManager {
     private static float parseFloatSafe(String s, float def) {
         try {
             return TextUtils.isEmpty(s) ? def : Float.parseFloat(s.trim());
-        } catch (Throwable ignored) {
+        } catch (Exception ignored) {
             return def;
         }
     }

@@ -327,7 +327,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         if (requestCode != REQ_PICK_FILE || resultCode != RESULT_OK || data == null || data.getData() == null) return;
         final Uri uri = data.getData();
         tvStatus.setText("正在读取并解析文件...");
-        new Thread(() -> {
+        SynthesisLimiter.runBackground(() -> {
             try {
                 String name = uri.getLastPathSegment();
                 if (name == null) name = "unknown";
@@ -352,7 +352,7 @@ public class AiRoleAnalyzerActivity extends Activity {
                     Toast.makeText(this, "文件解析失败: " + e.getMessage(), Toast.LENGTH_SHORT).show();
                 });
             }
-        }).start();
+        });
     }
 
     private boolean isZipUri(Uri uri) {
@@ -502,7 +502,7 @@ public class AiRoleAnalyzerActivity extends Activity {
             return;
         }
         tvStatus.setText(useAi ? "正在请求 AI 分析人物、别名与性别年龄..." : "正在使用本地增强规则分析...");
-        new Thread(() -> {
+        SynthesisLimiter.runBackground(() -> {
             try {
                 List<AnalyzedRole> roles;
                 if (useAi) {
@@ -527,7 +527,7 @@ public class AiRoleAnalyzerActivity extends Activity {
                     tvStatus.setText("AI 失败已回退本地规则 (" + e.getMessage() + ")，识别 " + fallback.size() + " 位");
                 });
             }
-        }).start();
+        });
     }
 
     private List<AnalyzedRole> analyzeWithAi(String text) throws Exception {
@@ -984,42 +984,25 @@ public class AiRoleAnalyzerActivity extends Activity {
         final String bookPrefix = resolveBookPrefix();
         tvStatus.setText("正在写入原生声音池分配表（" + bookPrefix + "）...");
         final List<AnalyzedRole> snapshot = new ArrayList<>(analyzedRoles);
-        new Thread(() -> {
+        SynthesisLimiter.runBackground(() -> {
             int saved = 0;
             try {
                 Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
                 java.lang.reflect.Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
                 java.lang.reflect.Method addMethod = vpCls.getMethod("add", vpCls);
 
-                Object memCache = null;
-                java.lang.reflect.Method cachePut = null;
                 String cacheErr = "";
-                try {
-                    memCache = Class.forName("O6.j").getField("d").get(null);
-                    cachePut = Class.forName("com.google.common.cache.Cache").getMethod("put", Object.class, Object.class);
-                } catch (Throwable ce) {
-                    cacheErr = ce.getClass().getSimpleName() + ": " + ce.getMessage();
-                }
-
                 for (AnalyzedRole r : snapshot) {
                     if (!r.selected || TextUtils.isEmpty(r.name) || TextUtils.isEmpty(r.assignedVoice)) continue;
                     String key = r.name.contains("+") ? r.name : (bookPrefix + "+" + r.name);
                     addMethod.invoke(null, ctor.newInstance(key, r.assignedVoice));
-                    if (memCache != null && cachePut != null) {
-                        try { cachePut.invoke(memCache, key, r.assignedVoice); } catch (Throwable ce) {
-                            if (cacheErr.isEmpty()) cacheErr = ce.getClass().getSimpleName();
-                        }
-                    }
+                    HostBridge.putRoleMemoryCache(key, r.assignedVoice);
                     saved++;
                     for (String al : r.aliases) {
                         if (!TextUtils.isEmpty(al)) {
                             String alKey = al.contains("+") ? al : (bookPrefix + "+" + al);
                             addMethod.invoke(null, ctor.newInstance(alKey, r.assignedVoice));
-                            if (memCache != null && cachePut != null) {
-                                try { cachePut.invoke(memCache, alKey, r.assignedVoice); } catch (Throwable ce) {
-                                    if (cacheErr.isEmpty()) cacheErr = ce.getClass().getSimpleName();
-                                }
-                            }
+                            HostBridge.putRoleMemoryCache(alKey, r.assignedVoice);
                             saved++;
                         }
                     }
@@ -1036,7 +1019,7 @@ public class AiRoleAnalyzerActivity extends Activity {
             } catch (Throwable e) {
                 CloudThemeHelper.safeRunOnUi(this, () -> CloudThemeHelper.safeToast(this, "写入失败: " + e.getMessage(), Toast.LENGTH_LONG));
             }
-        }).start();
+        });
     }
 
     private static void insertOrReplacePair(SQLiteDatabase db, String tbl, String person, String voice) {
