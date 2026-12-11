@@ -44,17 +44,19 @@ public final class Pcm16Framer {
 
     public void push(byte[] raw, int offset, int length, Output out) {
         if (raw == null || length <= 0 || out == null) return;
-        // The common network path has no pending odd byte: use the caller's buffer directly
-        // and avoid an otherwise redundant full-chunk allocation/copy.
-        byte[] combined = raw;
+        // The common network path has no pending odd byte and starts at offset zero:
+        // reuse the network buffer instead of allocating and copying the whole chunk.
+        int combinedLength = carryLen + length;
+        byte[] combined;
         if (carryLen > 0) {
-            combined = new byte[carryLen + length];
+            combined = new byte[combinedLength];
             System.arraycopy(carry, 0, combined, 0, carryLen);
             System.arraycopy(raw, offset, combined, carryLen, length);
-        } else if (offset != 0) {
+        } else if (offset == 0) {
             combined = raw;
+        } else {
+            combined = Arrays.copyOfRange(raw, offset, offset + length);
         }
-        int combinedLength = carryLen + length;
         int usable = combinedLength & ~1;
         carryLen = combinedLength - usable;
         if (carryLen > 0) {
@@ -62,14 +64,7 @@ public final class Pcm16Framer {
         }
         if (usable <= 0) return;
 
-        byte[] pcm;
-        if (carryLen == 0 && combinedLength == usable) {
-            pcm = combined;
-        } else if (combined == raw && offset != 0) {
-            pcm = Arrays.copyOfRange(raw, offset, offset + usable);
-        } else {
-            pcm = (usable == combined.length) ? combined : Arrays.copyOf(combined, usable);
-        }
+        byte[] pcm = (usable == combined.length) ? combined : Arrays.copyOf(combined, usable);
         if (srcRate != targetRate) {
             pcm = resampleStateful(pcm);
             if (pcm.length == 0) return;
