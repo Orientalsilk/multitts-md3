@@ -127,7 +127,7 @@ public final class DirectTtsPipeline {
         DialogueContextTracker.reset();
         for (CloudAiTtsEngine eng : ACTIVE_ENGINES) {
             try {
-                eng.cancel();
+                eng.cancelWithoutReset();
             } catch (Throwable ignored) {}
         }
         ACTIVE_ENGINES.clear();
@@ -969,7 +969,7 @@ public final class DirectTtsPipeline {
                 if (edgeClient != null) ACTIVE_EDGE_CLIENTS.add(edgeClient);
                 handle.setCancelHook(new Runnable() {
                     @Override public void run() {
-                        if (ttsEngine != null) ttsEngine.cancel();
+                        if (ttsEngine != null) ttsEngine.cancelWithoutReset();
                         if (edgeClient != null) edgeClient.cancel();
                     }
                 });
@@ -990,7 +990,7 @@ public final class DirectTtsPipeline {
                         @Override public void onStart(int sampleRate) {}
                         @Override public void onPcmAvailable(byte[] pcm, int offset, int length) {
                             if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
-                                if (ttsEngine != null) ttsEngine.cancel();
+                                if (ttsEngine != null) ttsEngine.cancelWithoutReset();
                                 if (edgeClient != null) edgeClient.cancel();
                                 return;
                             }
@@ -1428,7 +1428,7 @@ public final class DirectTtsPipeline {
                                     int ret = callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1);
                                     if (ret != TextToSpeech.SUCCESS) {
                                         clientStopped.set(true);
-                                        if (ttsEngine != null) ttsEngine.cancel();
+                                        if (ttsEngine != null) ttsEngine.cancelWithoutReset();
                                         if (edgeClient != null) edgeClient.cancel();
                                     }
                                 }
@@ -1655,7 +1655,7 @@ public final class DirectTtsPipeline {
             int ret = callback.audioAvailable(pcm, pos, n);
             if (ret != TextToSpeech.SUCCESS) {
                 clientStopped.set(true);
-                if (ttsEngine != null) ttsEngine.cancel();
+                if (ttsEngine != null) ttsEngine.cancelWithoutReset();
                 if (edgeClient != null) edgeClient.cancel();
                 break;
             }
