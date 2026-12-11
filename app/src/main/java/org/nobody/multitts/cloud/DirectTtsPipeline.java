@@ -1426,6 +1426,12 @@ public final class DirectTtsPipeline {
                             TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel, offEng, offMs, true, offTag);
                             continue;
                         }
+                        if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) {
+                            if (prep.useOnlineJs && jsHk != null && jsRequestAllowed) {
+                                EngineHealthMonitor.releaseProbe(jsHk);
+                            }
+                            break;
+                        }
                         if (prep.useOnlineJs && jsHk != null && jsRequestAllowed) {
                             EngineHealthMonitor.recordFailure(jsHk, offErr);
                         }
