@@ -1886,7 +1886,8 @@ public final class DirectTtsPipeline {
                                              final boolean isLast, final int extraPauseMs, final boolean isNarration,
                                              final String cacheKey) {
         return runFallbackSegment(riObj, host, text, fbSpeaker, effSpeed, effPitch, targetRate,
-                mainCallback, started, clientStopped, myEpoch, isLast, extraPauseMs, isNarration, cacheKey, 0L);
+                mainCallback, started, clientStopped, myEpoch, isLast, extraPauseMs, isNarration,
+                cacheKey, 0L, CloudPcmCache.cacheGeneration());
     }
 
     private static void invokeHostRpWithWatchdog(final Object riObj, final HostParams host, final String text,
