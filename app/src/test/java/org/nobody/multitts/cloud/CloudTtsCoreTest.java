@@ -1136,6 +1136,62 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testAudioPostProcessSerializesSpeakerSwitchWithPcmCallback() throws Exception {
+        final CountDownLatch audioEntered = new CountDownLatch(1);
+        final CountDownLatch releaseAudio = new CountDownLatch(1);
+        final CountDownLatch speakerSwitchFinished = new CountDownLatch(1);
+        android.speech.tts.SynthesisCallback delegate =
+                (android.speech.tts.SynthesisCallback) java.lang.reflect.Proxy.newProxyInstance(
+                        android.speech.tts.SynthesisCallback.class.getClassLoader(),
+                        new Class<?>[] { android.speech.tts.SynthesisCallback.class },
+                        (proxy, method, args) -> {
+                            if ("audioAvailable".equals(method.getName())) {
+                                audioEntered.countDown();
+                                if (!releaseAudio.await(5, TimeUnit.SECONDS)) {
+                                    throw new AssertionError("timed out waiting to release audio callback");
+                                }
+                                return android.speech.tts.TextToSpeech.SUCCESS;
+                            }
+                            if (method.getReturnType() == int.class) {
+                                return android.speech.tts.TextToSpeech.SUCCESS;
+                            }
+                            if (method.getReturnType() == boolean.class) return false;
+                            return null;
+                        });
+        java.lang.reflect.Constructor<AudioPostProcessCallback> constructor =
+                AudioPostProcessCallback.class.getDeclaredConstructor(
+                        android.content.Context.class,
+                        android.speech.tts.SynthesisRequest.class,
+                        android.speech.tts.SynthesisCallback.class);
+        constructor.setAccessible(true);
+        final AudioPostProcessCallback callback = constructor.newInstance(null, null, delegate);
+        assertEquals(android.speech.tts.TextToSpeech.SUCCESS,
+                callback.start(24000, android.media.AudioFormat.ENCODING_PCM_16BIT, 1));
+
+        Thread audioThread = new Thread(() ->
+                callback.audioAvailable(new byte[256], 0, 256), "test-audio-callback");
+        Thread switchThread = new Thread(() -> {
+            callback.setActiveSpeakerKey("speaker-b");
+            speakerSwitchFinished.countDown();
+        }, "test-speaker-switch");
+        try {
+            audioThread.start();
+            assertTrue("audio callback did not enter delegate",
+                    audioEntered.await(5, TimeUnit.SECONDS));
+            switchThread.start();
+            assertFalse("speaker switch must wait until PCM callback completes",
+                    speakerSwitchFinished.await(100, TimeUnit.MILLISECONDS));
+        } finally {
+            releaseAudio.countDown();
+        }
+        audioThread.join(5000L);
+        switchThread.join(5000L);
+        assertFalse("audio callback thread must finish", audioThread.isAlive());
+        assertFalse("speaker switch thread must finish", switchThread.isAlive());
+        assertEquals("speaker-b", callback.activeSpeakerKey);
+    }
+
+    @Test
     public void testTrailingSilenceChunksPreservePcm16Alignment() {
         int[] limits = { 1024, 2049, 4097, 8191, 8192, 1 };
         for (int limit : limits) {
