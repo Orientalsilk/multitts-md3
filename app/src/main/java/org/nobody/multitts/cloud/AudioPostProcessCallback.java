@@ -112,7 +112,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         SharedPreferences sp = ctx != null ? ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) : null;
         this.autoLoudness = sp == null || sp.getBoolean(KEY_AUTO_LOUDNESS, true);
         this.warmEq = sp == null || sp.getBoolean(KEY_WARM_EQ, true);
-        boolean breath = sp == null || sp.getBoolean(KEY_BREATH_PAUSE, true);
+        boolean breath = sp == null || sp.getBoolean(KEY_BREATH_PAUSE, false);
         int pause = 0;
         if (breath && req != null && req.getCharSequenceText() != null) {
             String t = req.getCharSequenceText().toString().trim();
@@ -164,7 +164,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     public static boolean isBreathPauseEnabled(Context ctx) {
         if (ctx == null) return true;
-        return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_BREATH_PAUSE, true);
+        return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_BREATH_PAUSE, false);
     }
 
     public static boolean isDialogueTrackerEnabled(Context ctx) {
@@ -468,7 +468,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         cardAudio.addView(CloudThemeHelper.createSectionTitle(activity, "音质美化与节奏（离线 / 在线全局生效）"));
         final CheckBox cbLoud = makeStyledCheck(activity, "音量自动拉齐 + 防抽吸限幅", sp.getBoolean(KEY_AUTO_LOUDNESS, true));
         final CheckBox cbEq = makeStyledCheck(activity, "清澈播音 EQ（提亮人声不发闷 + 柔化齿音）", sp.getBoolean(KEY_WARM_EQ, true));
-        final CheckBox cbPause = makeStyledCheck(activity, "句末/逗号自然呼吸停顿", sp.getBoolean(KEY_BREATH_PAUSE, true));
+        final CheckBox cbPause = makeStyledCheck(activity, "句末/逗号自然呼吸停顿", sp.getBoolean(KEY_BREATH_PAUSE, false));
         final CheckBox cbEmotion = makeStyledCheck(activity, "上下文情绪与语速自适应（紧张加快/悲伤放缓）", sp.getBoolean(KEY_CONTEXT_EMOTION, true));
         cardAudio.addView(cbLoud);
         cardAudio.addView(cbEq);

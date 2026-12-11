@@ -140,7 +140,7 @@ public final class DialogueContextTracker {
             }
             if (s.length() >= 3 && ADVERB_TAIL_CHARS.indexOf(s.charAt(s.length() - 1)) >= 0) {
                 char last = s.charAt(s.length() - 1);
-                // 叠字人名（苏笑笑）不能当成副词尾巴剥掉
+                // 叠字人名不能当成副词尾巴剥掉
                 if (last != s.charAt(s.length() - 2)) {
                     s = s.substring(0, s.length() - 1);
                     changed = true;
@@ -373,7 +373,7 @@ public final class DialogueContextTracker {
         if (TRANSIENT_THROWAWAY.matcher(s).matches()) return null;
         char head = s.charAt(0);
         if (BAD_START.indexOf(head) >= 0) {
-            // 「向/和」既是介词也是姓。整名能过角色校验时保留（向问天、和珅），「向他」仍丢。
+            // 某些姓氏也可能是介词。整名能通过角色校验时保留，人称代词形式仍应过滤。
             boolean surname = (head == '向' || head == '和') && BackgroundRoleAnalyzer.isValidRoleName(s);
             if (!surname) return null;
         }
@@ -420,7 +420,7 @@ public final class DialogueContextTracker {
                 if (cl.isEmpty()) continue;
                 Matcher mb = TRANSIENT_BEFORE.matcher(cl);
                 if (mb.find()) {
-                    // 若前一小句末尾紧挨着介词/受话标记（如「对张三」），放弃
+                    // 若前一小句末尾紧挨着介词/受话标记，放弃
                     if (i > 0) {
                         String prevCl = clauses[i - 1].trim();
                         if (!prevCl.isEmpty() && OBJECT_MARKERS.indexOf(prevCl.charAt(prevCl.length() - 1)) >= 0) {

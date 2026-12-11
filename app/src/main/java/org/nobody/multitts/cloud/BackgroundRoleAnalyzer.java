@@ -298,7 +298,7 @@ public final class BackgroundRoleAnalyzer {
         return true;
     }
 
-    /** 向问天、和珅、令狐冲：首字撞上介词表，但第二个字不是人称代词。 */
+    /** 姓氏与介词存在歧义时，结合后续字词判断是否为完整人名。 */
     private static boolean keepsPrepCharSurname(String n) {
         char head = n.charAt(0);
         if (head != '向' && head != '和' && head != '令') return false;

@@ -224,14 +224,14 @@ public class CloudTtsCoreTest {
     public void testDialogueTrackerCuesAndChapterReset() {
         assertTrue(DialogueContextTracker.isChapterBreak("第一百二十章 决战"));
         assertTrue(DialogueContextTracker.isChapterBreak("***"));
-        assertFalse(DialogueContextTracker.isChapterBreak("萧炎冷笑一声，挥手向前斩去。"));
+        assertFalse(DialogueContextTracker.isChapterBreak("赵明远冷笑一声，挥手向前。"));
 
         assertTrue(DialogueContextTracker.isInnerThoughtCue("他心中暗道："));
-        assertTrue(DialogueContextTracker.isInnerThoughtCue("林动心想，"));
-        assertFalse(DialogueContextTracker.isInnerThoughtCue("林动说道："));
+        assertTrue(DialogueContextTracker.isInnerThoughtCue("赵明远心想，"));
+        assertFalse(DialogueContextTracker.isInnerThoughtCue("赵明远说道："));
 
-        assertEquals("萧炎", DialogueContextTracker.extractSpeakerNameFromPrev("萧炎冷笑说道："));
-        assertEquals("青檀", DialogueContextTracker.extractSpeakerNameFromPrev("青檀轻声问道，"));
+        assertEquals("赵明远", DialogueContextTracker.extractSpeakerNameFromPrev("赵明远冷声说道："));
+        assertEquals("赵明远", DialogueContextTracker.extractSpeakerNameFromPrev("赵明远轻声问道，"));
     }
 
     @Test
@@ -325,7 +325,7 @@ public class CloudTtsCoreTest {
         TtsDiagnostics.recordDetailed(
                 "多角色分段",
                 "一段测试失败文本",
-                "旁白 → 叶凡",
+                "旁白 → 赵明远",
                 "Fish Audio",
                 4320L,
                 false,
@@ -460,14 +460,14 @@ public class CloudTtsCoreTest {
 
     @Test
     public void testDialogueTrackerStripsActionTailsAndQuoteCounts() {
-        assertEquals("韩谦", DialogueContextTracker.extractSpeakerNameFromPrev("韩谦撇嘴笑问道，"));
-        assertEquals("韩谦", DialogueContextTracker.extractSpeakerNameFromPrev("韩谦摇摇头说道："));
-        assertEquals("萧炎", DialogueContextTracker.extractSpeakerNameFromPrev("萧炎冷笑说道："));
-        assertEquals("苏笑笑", DialogueContextTracker.extractSpeakerNameFromPrev("苏笑笑说道："));
-        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("苏笑笑"));
-        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("向问天"));
-        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("和珅"));
-        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("令狐冲"));
+        assertEquals("林若川", DialogueContextTracker.extractSpeakerNameFromPrev("林若川撇嘴笑问道，"));
+        assertEquals("林若川", DialogueContextTracker.extractSpeakerNameFromPrev("林若川摇摇头说道："));
+        assertEquals("赵明远", DialogueContextTracker.extractSpeakerNameFromPrev("赵明远冷声说道："));
+        assertEquals("周景行", DialogueContextTracker.extractSpeakerNameFromPrev("周景行说道："));
+        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("周景行"));
+        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("赵明远"));
+        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("林若川"));
+        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("周景行"));
         assertFalse(BackgroundRoleAnalyzer.isValidRoleName("向他"));
         assertFalse(BackgroundRoleAnalyzer.isValidRoleName("和他"));
         assertTrue(DialogueContextTracker.startsWithOpenQuote("“爹爹有幸趣"));
@@ -512,7 +512,7 @@ public class CloudTtsCoreTest {
         TtsDiagnostics.clear();
         java.util.List<FakeSeg> segs = new java.util.ArrayList<>();
         // Simulate host RoleRule S6/c(String, Pair): b=false, c=false, e="云希"
-        FakeSeg roleRuleNar = new FakeSeg(true, false, false, "韩谦冷哼一声，转身离去。", "云希");
+        FakeSeg roleRuleNar = new FakeSeg(true, false, false, "林若川冷哼一声，转身离去。", "云希");
         FakeSeg normalNar = new FakeSeg(false, false, true, "夜色渐深。", null);
         // Simulate host explicit dialogue binding: b=true, c=false, e="沉稳"
         FakeSeg explicitDlg = new FakeSeg(true, true, false, "“走吧。”", "沉稳");
@@ -537,21 +537,36 @@ public class CloudTtsCoreTest {
         spk.group = "Edge";
         Engine eng = new Engine("edge", "EdgeTTS");
 
-        DirectTtsPipeline.SegmentPlan nar1 = new DirectTtsPipeline.SegmentPlan("第一章 陨落", spk, eng, "旁白", "旁白", "多角色分段", true);
-        DirectTtsPipeline.SegmentPlan nar2 = new DirectTtsPipeline.SegmentPlan("萧炎睁开眼睛。", spk, eng, "旁白", "旁白", "多角色分段", true);
-        DirectTtsPipeline.SegmentPlan dlgA = new DirectTtsPipeline.SegmentPlan("“你敢！”", spk, eng, "张三", "对话(张三)", "多角色分段", false);
-        DirectTtsPipeline.SegmentPlan dlgB = new DirectTtsPipeline.SegmentPlan("“有何不敢？”", spk, eng, "李四", "对话(李四)", "多角色分段", false);
+        DirectTtsPipeline.SegmentPlan nar1 = new DirectTtsPipeline.SegmentPlan("清晨的庭院", spk, eng, "旁白", "旁白", "多角色分段", true);
+        DirectTtsPipeline.SegmentPlan nar2 = new DirectTtsPipeline.SegmentPlan("赵明远睁开眼睛。", spk, eng, "旁白", "旁白", "多角色分段", true);
+        DirectTtsPipeline.SegmentPlan dlgA = new DirectTtsPipeline.SegmentPlan("“你确定？”", spk, eng, "陈予安", "对话(陈予安)", "多角色分段", false);
+        DirectTtsPipeline.SegmentPlan dlgB = new DirectTtsPipeline.SegmentPlan("“我当然确定。”", spk, eng, "顾知远", "对话(顾知远)", "多角色分段", false);
 
         java.util.List<DirectTtsPipeline.SegmentPlan> plans = java.util.Arrays.asList(nar1, nar2, dlgA, dlgB);
         java.util.List<DirectTtsPipeline.SegmentPlan> merged = DirectTtsPipeline.mergeAdjacentSameVoicePlans(null, plans);
         assertEquals(3, merged.size());
-        assertEquals("第一章 陨落，萧炎睁开眼睛。", merged.get(0).text);
-        assertEquals("张三", merged.get(1).roleName);
-        assertEquals("李四", merged.get(2).roleName);
+        assertEquals("清晨的庭院赵明远睁开眼睛。", merged.get(0).text);
+        assertEquals("陈予安", merged.get(1).roleName);
+        assertEquals("顾知远", merged.get(2).roleName);
+
+        // A synthetic split inside a Chinese word/clause must not gain punctuation.
+        DirectTtsPipeline.SegmentPlan splitA = new DirectTtsPipeline.SegmentPlan("这段文字完全", spk, eng, "旁白", "旁白", "测试", true);
+        DirectTtsPipeline.SegmentPlan splitB = new DirectTtsPipeline.SegmentPlan("没有结束", spk, eng, "旁白", "旁白", "测试", true);
+        java.util.List<DirectTtsPipeline.SegmentPlan> splitMerged = DirectTtsPipeline.mergeAdjacentSameVoicePlans(null, java.util.Arrays.asList(splitA, splitB));
+        assertEquals(1, splitMerged.size());
+        assertEquals("这段文字完全没有结束", splitMerged.get(0).text);
+
+        // Offline/local engines may merge a paragraph-sized unit (up to the conservative cap).
+        Engine localEng = new Engine("local_ms", "Microsoft Offline");
+        String longA = new String(new char[500]).replace('\0', '甲');
+        String longB = new String(new char[500]).replace('\0', '乙');
+        DirectTtsPipeline.SegmentPlan localA = new DirectTtsPipeline.SegmentPlan(longA, spk, localEng, "旁白", "旁白", "测试", true);
+        DirectTtsPipeline.SegmentPlan localB = new DirectTtsPipeline.SegmentPlan(longB, spk, localEng, "旁白", "旁白", "测试", true);
+        assertEquals(1, DirectTtsPipeline.mergeAdjacentSameVoicePlans(null, java.util.Arrays.asList(localA, localB)).size());
 
         assertEquals(130, DirectTtsPipeline.computeInterSegmentBreathPauseMs(null, nar2, dlgA));
         assertEquals(95, DirectTtsPipeline.computeInterSegmentBreathPauseMs(null, dlgA, dlgB));
-        DirectTtsPipeline.SegmentPlan narCue = new DirectTtsPipeline.SegmentPlan("张三说道：", spk, eng, "旁白", "旁白", "多角色分段", true);
+        DirectTtsPipeline.SegmentPlan narCue = new DirectTtsPipeline.SegmentPlan("陈予安说道：", spk, eng, "旁白", "旁白", "多角色分段", true);
         assertEquals(105, DirectTtsPipeline.computeInterSegmentBreathPauseMs(null, narCue, dlgA));
     }
 
@@ -591,8 +606,8 @@ public class CloudTtsCoreTest {
     public void testSpeakerAttributionPossessiveAndRoleValidation() {
         assertFalse(BackgroundRoleAnalyzer.isValidRoleName("小子"));
         assertTrue(BackgroundRoleAnalyzer.isValidRoleName("韩道勋"));
-        String line = "韩谦才没有他父亲那么多的顾忌，阴笑了一声，说道：";
-        assertFalse(DialogueContextTracker.hasObjectMarkerBefore(line, line.indexOf("韩谦")));
+        String line = "林若川没有长辈那么多顾虑，笑了一声，说道：";
+        assertFalse(DialogueContextTracker.hasObjectMarkerBefore(line, line.indexOf("林若川")));
         assertTrue(DialogueContextTracker.hasObjectMarkerBefore(line, line.indexOf("父亲")));
     }
 }

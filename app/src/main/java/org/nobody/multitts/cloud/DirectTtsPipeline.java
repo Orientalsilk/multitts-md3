@@ -420,13 +420,15 @@ public final class DirectTtsPipeline {
         if (b.isEmpty()) return a;
         char last = a.charAt(a.length() - 1);
         char first = b.charAt(0);
-        if (!Character.isWhitespace(last) && !Character.isWhitespace(first)) {
-            if (last <= 0x7F && first <= 0x7F) {
-                return a + " " + b;
-            }
-            if (Character.isLetterOrDigit(last) && Character.isLetterOrDigit(first)) {
-                return a + "，" + b;
-            }
+        // Segment boundaries are implementation details, not punctuation boundaries.
+        // Preserve source text exactly for CJK and never invent a comma between clauses.
+        // Add a separator only for adjacent ASCII word characters, where concatenation
+        // would otherwise change two independently supplied English tokens.
+        if (!Character.isWhitespace(last) && !Character.isWhitespace(first)
+                && last <= 0x7F && first <= 0x7F
+                && (Character.isLetterOrDigit(last) || last == '_')
+                && (Character.isLetterOrDigit(first) || first == '_')) {
+            return a + " " + b;
         }
         return a + b;
     }
@@ -444,10 +446,13 @@ public final class DirectTtsPipeline {
     }
 
     private static int resolveMergeCharLimit(Engine eng, Speaker spk) {
+        // Local synthesis has no network first-byte penalty. Prefer a coherent
+        // paragraph-sized request; retain a conservative ceiling for providers
+        // whose request limits/latency characteristics differ.
         if (CloudAiTtsEngine.shouldUseCloudEngine(eng) || EdgeFreeTtsClient.isBuiltInEdgeEngine(eng, spk)) {
             return 480;
         }
-        return 180;
+        return 1200;
     }
 
     private static boolean isGenericRoleLabel(String label) {
@@ -556,7 +561,8 @@ public final class DirectTtsPipeline {
                 boolean canMerge = cursorInvariant
                         && prevPlan.speaker != null && plan.speaker != null
                         && canMergeRoleIdentity(host != null ? host.ctx : null, prevPlan, plan)
-                        && (prevPlan.text.length() + plan.text.length()) <= 180;
+                        && (prevPlan.text.length() + plan.text.length())
+                                <= resolveMergeCharLimit(prevPlan.engine, prevPlan.speaker);
                 if (canMerge) {
                     String combined = joinMergedSegmentText(prevPlan.text, plan.text);
                     prevSeg.getClass().getField("d").set(prevSeg, combined);

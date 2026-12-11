@@ -25,7 +25,7 @@ import org.json.JSONObject;
 
 /**
  * 分角色独立语速/音调/停顿微调管理器：
- * 允许用户针对特定角色名（如“旁白”、“林动”）或音色名（如“晓晓”）
+ * 允许用户针对特定角色名（如“旁白”、“自定义角色”）或音色名（如“示例音色”）
  * 设置相对语速偏移 (-30..+30)、音调偏移 (-20..+20) 及句尾额外停顿 (0..400ms)。
  */
 public final class RoleProsodyManager {
@@ -170,7 +170,7 @@ public final class RoleProsodyManager {
         if (keys.isEmpty()) {
             LinearLayout emptyCard = CloudThemeHelper.createCard(activity);
             TextView tv = new TextView(activity);
-            tv.setText("暂无分角色微调规则。\n点击右上角「＋ 新增」可针对特定角色（如 旁白、林动）或音色独立调节语速、音调与停顿。");
+            tv.setText("暂无分角色微调规则。\n点击右上角「＋ 新增」可针对特定角色（如 旁白、自定义角色）或音色独立调节语速、音调与停顿。");
             tv.setTextSize(13f);
             tv.setTextColor(CloudThemeHelper.textSecondary(activity));
             emptyCard.addView(tv);
@@ -228,7 +228,7 @@ public final class RoleProsodyManager {
 
         LinearLayout card = CloudThemeHelper.createCard(activity);
         TextView tip = new TextView(activity);
-        tip.setText("填写角色名（如 旁白、林动）或音色名（如 晓晓），数值在全局滑块基础上叠加：");
+        tip.setText("填写角色名（如 旁白、自定义角色）或音色名（如 示例音色），数值在全局滑块基础上叠加：");
         tip.setTextSize(12.5f);
         tip.setTextColor(CloudThemeHelper.textSecondary(activity));
         tip.setPadding(0, 0, 0, CloudThemeHelper.dp(activity, 8));
