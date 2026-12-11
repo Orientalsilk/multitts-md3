@@ -513,19 +513,43 @@ public class CloudAiTtsEngine implements h {
             private boolean isCurrent() {
                 return isRequestCallbackCurrent(cancelled, runEpoch.get(), myEpoch);
             }
-            @Override public int getTargetSampleRate(int detectedRate) { return rawSink.getTargetSampleRate(detectedRate); }
+            private void cancelForRawSinkFailure() {
+                // Host callback failures are not provider failures. Stop this request
+                // and release its health lease without feeding the circuit breaker.
+                CloudAiTtsEngine.this.cancelWithoutReset();
+            }
+            @Override public int getTargetSampleRate(int detectedRate) {
+                try {
+                    return rawSink.getTargetSampleRate(detectedRate);
+                } catch (Throwable callbackError) {
+                    cancelForRawSinkFailure();
+                    return detectedRate;
+                }
+            }
             @Override public void onStart(int sampleRate) {
                 if (!isCurrent() || terminal.get()) return;
                 activeRate = sampleRate > 0 ? sampleRate : 24000;
                 if (needSonic && sonic == null) {
                     sonic = new SonicPcmProcessor(activeRate, postSpeed, postPitch);
                 }
-                if (isCurrent() && !terminal.get()) rawSink.onStart(sampleRate);
+                if (isCurrent() && !terminal.get()) {
+                    try {
+                        rawSink.onStart(sampleRate);
+                    } catch (Throwable callbackError) {
+                        cancelForRawSinkFailure();
+                    }
+                }
             }
             @Override public void onPcmAvailable(byte[] pcm, int offset, int length) {
                 if (!isCurrent() || terminal.get() || pcm == null || length <= 0) return;
                 if (!needSonic) {
-                    if (isCurrent() && !terminal.get()) rawSink.onPcmAvailable(pcm, offset, length);
+                    if (isCurrent() && !terminal.get()) {
+                        try {
+                            rawSink.onPcmAvailable(pcm, offset, length);
+                        } catch (Throwable callbackError) {
+                            cancelForRawSinkFailure();
+                        }
+                    }
                     return;
                 }
                 if (sonic == null) {
@@ -533,7 +557,11 @@ public class CloudAiTtsEngine implements h {
                 }
                 byte[] out = sonic.processBytes(pcm, offset, length, false);
                 if (out.length > 0 && isCurrent() && !terminal.get()) {
-                    rawSink.onPcmAvailable(out, 0, out.length);
+                    try {
+                        rawSink.onPcmAvailable(out, 0, out.length);
+                    } catch (Throwable callbackError) {
+                        cancelForRawSinkFailure();
+                    }
                 }
             }
             @Override public void onDone() {
@@ -544,7 +572,12 @@ public class CloudAiTtsEngine implements h {
                 if (isCurrent() && needSonic && sonic != null) {
                     byte[] tail = sonic.processBytes(null, 0, 0, true);
                     if (tail.length > 0 && isCurrent()) {
-                        rawSink.onPcmAvailable(tail, 0, tail.length);
+                        try {
+                            rawSink.onPcmAvailable(tail, 0, tail.length);
+                        } catch (Throwable callbackError) {
+                            cancelForRawSinkFailure();
+                            return;
+                        }
                     }
                 }
                 if (!isCurrent()) {
@@ -552,7 +585,11 @@ public class CloudAiTtsEngine implements h {
                     return;
                 }
                 EngineHealthMonitor.recordSuccess(healthKey, System.currentTimeMillis() - healthStartMs, CloudAiTtsEngine.this);
-                rawSink.onDone();
+                try {
+                    rawSink.onDone();
+                } catch (Throwable callbackError) {
+                    cancelForRawSinkFailure();
+                }
             }
             @Override public void onError(String message) {
                 if (!terminal.compareAndSet(false, true)) return;
@@ -567,7 +604,12 @@ public class CloudAiTtsEngine implements h {
                     EngineHealthMonitor.releaseProbe(healthKey, CloudAiTtsEngine.this);
                     TtsDiagnostics.incCancelIgnoredFail();
                 }
-                rawSink.onError(message);
+                try {
+                    rawSink.onError(message);
+                } catch (Throwable ignored) {
+                    // The provider error is already recorded; do not let a host
+                    // error callback escape into the synthesis error handler.
+                }
             }
         };
 
