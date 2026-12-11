@@ -86,8 +86,11 @@ public final class Pcm16Framer {
                     out.onFirstChunk(targetRate);
                     sentAny = true;
                 }
-                // merged is newly allocated for this push and is not reused after the callback.
-                out.onPcm(merged, 0, emitLen);
+                // Keep the callback buffer tightly sized: downstream TTS callbacks
+                // accept byte[] rather than offset/length and otherwise copy this slice again.
+                byte[] emit = (emitLen == merged.length)
+                        ? merged : Arrays.copyOf(merged, emitLen);
+                out.onPcm(emit, 0, emit.length);
             } else {
                 tailHold = merged;
             }
