@@ -154,6 +154,19 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testPcmCacheRejectsStaleWriterEvictionAfterClear() {
+        long publishedGeneration = CloudPcmCache.cacheGeneration();
+        CloudPcmCache.clear(null);
+
+        // Publication may finish before clear(), while the same writer reaches
+        // disk eviction only after clear() has completed.
+        assertFalse(CloudPcmCache.trimDiskIfNeededIfCurrent(
+                new File(System.getProperty("java.io.tmpdir")), publishedGeneration));
+        assertTrue(CloudPcmCache.trimDiskIfNeededIfCurrent(
+                new File(System.getProperty("java.io.tmpdir")), CloudPcmCache.cacheGeneration()));
+    }
+
+    @Test
     public void testPcmCacheClearRejectsOlderInFlightWriter() throws Exception {
         File dir = new File(System.getProperty("java.io.tmpdir"), "pcm-cache-generation-" + System.nanoTime());
         assertTrue(dir.mkdirs());
