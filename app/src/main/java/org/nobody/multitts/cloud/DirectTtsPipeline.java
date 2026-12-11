@@ -1510,6 +1510,7 @@ public final class DirectTtsPipeline {
 
                 final AtomicBoolean segAudioWritten = new AtomicBoolean(false);
                 final AtomicBoolean segFailed = new AtomicBoolean(false);
+                final AtomicBoolean segTerminal = new AtomicBoolean(false);
                 final AtomicReference<String> segErrMsg = new AtomicReference<>(prefetchErr);
                 final ByteArrayOutputStream cacheTee = (enablePrefetchCache && prep.cacheKey != null)
                         ? new ByteArrayOutputStream(32768) : null;
@@ -1528,7 +1529,7 @@ public final class DirectTtsPipeline {
 
                             @Override
                             public void onStart(int sampleRate) {
-                                if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) return;
+                                if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get() || segTerminal.get()) return;
                                 if (started.compareAndSet(false, true)) {
                                     int ret = callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1);
                                     if (ret != TextToSpeech.SUCCESS) {
@@ -1541,7 +1542,7 @@ public final class DirectTtsPipeline {
 
                             @Override
                             public void onPcmAvailable(byte[] pcm, int offset, int length) {
-                                if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) return;
+                                if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get() || segTerminal.get()) return;
                                 if (!started.get()) {
                                     onStart(targetRate);
                                     if (clientStopped.get()) return;
@@ -1561,7 +1562,8 @@ public final class DirectTtsPipeline {
 
                             @Override
                             public void onDone() {
-                                if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) return;
+                                if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()
+                                        || !segTerminal.compareAndSet(false, true)) return;
                                 if (!segAudioWritten.get()) {
                                     segFailed.set(true);
                                     segErrMsg.compareAndSet(null, "Cloud TTS returned empty audio");
@@ -1580,7 +1582,8 @@ public final class DirectTtsPipeline {
 
                             @Override
                             public void onError(String message) {
-                                if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) return;
+                                if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()
+                                        || !segTerminal.compareAndSet(false, true)) return;
                                 segFailed.set(true);
                                 segErrMsg.set(message != null ? message : "Cloud TTS Error");
                             }
@@ -2170,6 +2173,7 @@ public final class DirectTtsPipeline {
 
         if (isCloudOrEdge) {
             final AtomicBoolean ok = new AtomicBoolean(false);
+            final AtomicBoolean sinkTerminal = new AtomicBoolean(false);
             final AtomicReference<String> err = new AtomicReference<>(null);
             final boolean useEdge = !CloudAiTtsEngine.shouldUseCloudEngine(fbEng)
                     && EdgeFreeTtsClient.isBuiltInEdgeEngine(fbEng, fbSpeaker);
@@ -2181,6 +2185,7 @@ public final class DirectTtsPipeline {
                 CloudAiTtsEngine.DirectSink sink = new CloudAiTtsEngine.DirectSink() {
                     @Override public int getTargetSampleRate(int detectedRate) { return targetRate; }
                     @Override public void onStart(int sampleRate) {
+                        if (clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch || sinkTerminal.get()) return;
                         if (started.compareAndSet(false, true)) {
                             if (mainCallback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
                                 clientStopped.set(true);
@@ -2188,12 +2193,14 @@ public final class DirectTtsPipeline {
                         }
                     }
                     @Override public void onPcmAvailable(byte[] pcm, int offset, int length) {
-                        if (clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch) return;
+                        if (clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch || sinkTerminal.get()) return;
                         if (!started.get()) onStart(targetRate);
                         if (length > 0) ok.set(true);
                         writePcmChunked(mainCallback, pcm, offset, length, myEpoch, new AtomicBoolean(false), clientStopped, eng, ec);
                     }
                     @Override public void onDone() {
+                        if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()
+                                || !sinkTerminal.compareAndSet(false, true)) return;
                         if (ok.get() && extraPauseMs > 0) {
                             writeSilencePause(mainCallback, targetRate, extraPauseMs, myEpoch, new AtomicBoolean(false), clientStopped);
                         }
@@ -2202,6 +2209,8 @@ public final class DirectTtsPipeline {
                         }
                     }
                     @Override public void onError(String message) {
+                        if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()
+                                || !sinkTerminal.compareAndSet(false, true)) return;
                         err.set(message);
                     }
                 };
