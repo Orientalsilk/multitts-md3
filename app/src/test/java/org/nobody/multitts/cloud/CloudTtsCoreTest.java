@@ -1675,8 +1675,7 @@ public class CloudTtsCoreTest {
         assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, false, null, false, true));
         assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, true, "late host error", false, true));
         assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, true, null, true, true));
-        assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, true, null, false, true, true));
-        assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, true, null, false, false, false));
+        assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(true, true, null, false, false));
     }
 
     @Test
