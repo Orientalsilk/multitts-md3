@@ -484,13 +484,18 @@ public class CloudAiTtsEngine implements h {
         if (rawSink == null) return;
         this.lastMetrics = new StreamMetrics();
         final String healthKey = resolveLimiterKey();
+        // Engine instances are per synthesis request. A cancellation that wins
+        // before this queued call starts must remain terminal for this instance.
+        if (cancelled) {
+            rawSink.onError("Cancelled");
+            return;
+        }
         if (!EngineHealthMonitor.tryAcquireRequest(healthKey, this)) {
             long cool = EngineHealthMonitor.getRemainingCooldownSeconds(healthKey);
             rawSink.onError("引擎熔断保护中 (" + cool + "s)，已快速跳过");
             return;
         }
         final long myEpoch = runEpoch.incrementAndGet();
-        cancelled = false;
         final float[] postRatio = resolvePostSpeedPitch(speed, pitch);
         final float postSpeed = postRatio[0];
         final float postPitch = postRatio[1];
@@ -541,6 +546,10 @@ public class CloudAiTtsEngine implements h {
             }
         };
 
+        if (cancelled || runEpoch.get() != myEpoch) {
+            sink.onError("Cancelled");
+            return;
+        }
         String speakable = sanitizeSpeakable(text);
         if (speakable.isEmpty()) {
             // Pure punctuation: emit 20ms silence cleanly so upstream TextToSpeech does not misread it as an error
