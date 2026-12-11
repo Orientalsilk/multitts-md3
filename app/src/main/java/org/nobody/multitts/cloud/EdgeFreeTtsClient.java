@@ -186,8 +186,7 @@ public final class EdgeFreeTtsClient {
                 notifySinkErrorOnce(sink, "Edge TTS MP3 decode failed", errorCallbackSent);
                 return;
             }
-            int evenLen = pcm.length & ~1;
-            if (evenLen <= 0 || Pcm16Framer.isAllZeroPcm16(pcm)) {
+            if ((pcm.length & ~1) <= 0 || Pcm16Framer.isAllZeroPcm16(pcm)) {
                 EngineHealthMonitor.recordFailure("EdgeTTS", "Edge TTS returned silent audio", this);
                 notifySinkErrorOnce(sink, "Edge TTS returned silent audio", errorCallbackSent);
                 return;
@@ -203,8 +202,13 @@ public final class EdgeFreeTtsClient {
                 pcm = CloudAiTtsEngine.resamplePcm16Mono(pcm, detectedRate, targetRate);
             }
             int rate = targetRate > 0 ? targetRate : detectedRate;
-            if (evenLen != pcm.length) {
-                pcm = java.util.Arrays.copyOf(pcm, evenLen);
+            int finalEvenLen = pcm.length & ~1;
+            if (finalEvenLen <= 0) {
+                notifySinkErrorOnce(sink, "Edge TTS resampled audio is empty", errorCallbackSent);
+                return;
+            }
+            if (finalEvenLen != pcm.length) {
+                pcm = java.util.Arrays.copyOf(pcm, finalEvenLen);
             }
             Pcm16Framer.applyEdgeFadePcm16Mono(pcm, rate, true, true);
             if (cancelled.get()) {

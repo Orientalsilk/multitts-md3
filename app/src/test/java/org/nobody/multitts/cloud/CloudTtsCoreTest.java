@@ -1947,4 +1947,43 @@ public class CloudTtsCoreTest {
         byte[] actual = out.toByteArray();
         assertArrayEquals(input, actual);
     }
+    @Test
+    public void testFix42OnlineAndCloudAudioIntegrity() {
+        // 1. SonicPcmProcessor 48kHz high-amplitude pitch period search must not int-overflow
+        int sr = 48000;
+        byte[] highAmp = new byte[sr * 2];
+        for (int i = 0; i < sr; i++) {
+            short v = (short) (Math.sin(2.0 * Math.PI * 100.0 * i / sr) * 30000.0);
+            highAmp[i * 2] = (byte) (v & 0xFF);
+            highAmp[i * 2 + 1] = (byte) ((v >>> 8) & 0xFF);
+        }
+        byte[] sonicOut = new SonicPcmProcessor(sr, 1.15f, 1.1f).processBytes(highAmp, 0, highAmp.length, true);
+        assertTrue(sonicOut.length > 0 && (sonicOut.length & 1) == 0);
+
+        // 2. alignedPcmChunkSize must respect callback maxBufferSize < 2048
+        assertEquals(1024, DirectTtsPipeline.alignedPcmChunkSize(1024, 8192, 2));
+
+        // 3. HostPcmNormalizer downmixes 48kHz stereo to 24kHz mono cleanly
+        DirectTtsPipeline.HostPcmNormalizer norm = new DirectTtsPipeline.HostPcmNormalizer(24000);
+        norm.configure(48000, android.media.AudioFormat.ENCODING_PCM_16BIT, 2);
+        final java.io.ByteArrayOutputStream normOut = new java.io.ByteArrayOutputStream();
+        DirectTtsPipeline.Pcm16ChunkConsumer consumer = (pcm, off, len) -> normOut.write(pcm, off, len);
+        byte[] stereo48 = new byte[4800 * 4]; // 100ms @ 48kHz stereo
+        for (int i = 0; i < 4800; i++) {
+            short s = (short) (Math.sin(2.0 * Math.PI * 440.0 * i / 48000.0) * 12000.0);
+            stereo48[i * 4] = (byte) (s & 0xFF);
+            stereo48[i * 4 + 1] = (byte) ((s >>> 8) & 0xFF);
+            stereo48[i * 4 + 2] = (byte) (s & 0xFF);
+            stereo48[i * 4 + 3] = (byte) ((s >>> 8) & 0xFF);
+        }
+        norm.push(stereo48, 0, stereo48.length, consumer);
+        norm.finish(consumer);
+        byte[] mono24 = normOut.toByteArray();
+        assertTrue(mono24.length > 4000 && mono24.length <= 4800 * 2 && (mono24.length & 1) == 0);
+
+        // 4. CloudAudioDecoder.resamplePcm16Mono doubles length when 24k -> 48k
+        byte[] mono24In = new byte[2400 * 2];
+        byte[] up48 = CloudAudioDecoder.resamplePcm16Mono(mono24In, 24000, 48000);
+        assertEquals(4800 * 2, up48.length);
+    }
 }

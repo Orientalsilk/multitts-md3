@@ -1134,11 +1134,27 @@ public final class DirectTtsPipeline {
                 final AtomicLong lastAudioMs = new AtomicLong(0L);
                 final long prefetchStartMs = System.currentTimeMillis();
                 final AtomicReference<String> errRef = new AtomicReference<>(null);
+                final HostPcmNormalizer jsNormalizer = new HostPcmNormalizer(targetRate);
+                final Pcm16ChunkConsumer jsConsumer = new Pcm16ChunkConsumer() {
+                    @Override public void onPcm(byte[] pcm, int offset, int length) {
+                        if (length > 0 && !overflow.get()) {
+                            if (bos.size() + length <= MAX_CACHEABLE_PCM_BYTES) {
+                                bos.write(pcm, offset, length);
+                            } else {
+                                overflow.set(true);
+                                bos.reset();
+                            }
+                        }
+                    }
+                };
                 final SynthesisCallback memCb = new SynthesisCallback() {
                     @Override public int getMaxBufferSize() { return 8192; }
                     @Override public int start(int sampleRateInHz, int audioFormat, int channelCount) {
-                        return (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get())
-                                ? TextToSpeech.ERROR : TextToSpeech.SUCCESS;
+                        if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
+                            return TextToSpeech.ERROR;
+                        }
+                        jsNormalizer.configure(sampleRateInHz, audioFormat, channelCount);
+                        return TextToSpeech.SUCCESS;
                     }
                     @Override public int audioAvailable(byte[] buffer, int offset, int length) {
                         if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
@@ -1147,18 +1163,12 @@ public final class DirectTtsPipeline {
                         if (length > 0) {
                             ok.set(true);
                             lastAudioMs.set(System.currentTimeMillis());
-                            if (!overflow.get()) {
-                                if (bos.size() + length <= MAX_CACHEABLE_PCM_BYTES) {
-                                    bos.write(buffer, offset, length);
-                                } else {
-                                    overflow.set(true);
-                                    bos.reset();
-                                }
-                            }
+                            jsNormalizer.push(buffer, offset, length, jsConsumer);
                         }
                         return TextToSpeech.SUCCESS;
                     }
                     @Override public int done() {
+                        jsNormalizer.finish(jsConsumer);
                         if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch
                                 || errored.get() || clientStopped.get()) return TextToSpeech.ERROR;
                         completed.set(true);
@@ -1754,6 +1764,89 @@ public final class DirectTtsPipeline {
         }
     }
 
+    static final class HostPcmNormalizer {
+        private final int targetRate;
+        private int srcRate;
+        private int srcChannels = 1;
+        private Pcm16Framer framer;
+        private final Pcm16ChunkAligner monoAligner = new Pcm16ChunkAligner();
+        private final byte[] stereoCarry = new byte[4];
+        private int stereoCarryLen = 0;
+
+        HostPcmNormalizer(int targetRate) {
+            this.targetRate = Math.max(8000, targetRate);
+            this.srcRate = this.targetRate;
+        }
+
+        synchronized void configure(int sampleRateInHz, int audioFormat, int channelCount) {
+            int resolvedRate = (sampleRateInHz >= 8000 && sampleRateInHz <= 96000) ? sampleRateInHz : targetRate;
+            int resolvedCh = (channelCount == 2) ? 2 : 1;
+            if (resolvedRate != srcRate || resolvedCh != srcChannels) {
+                srcRate = resolvedRate;
+                srcChannels = resolvedCh;
+                framer = (srcRate != targetRate) ? new Pcm16Framer(srcRate, targetRate) : null;
+            }
+        }
+
+        synchronized void push(byte[] pcm, int offset, int length, final Pcm16ChunkConsumer consumer) {
+            if (pcm == null || length <= 0 || consumer == null) return;
+            byte[] monoPcm;
+            int monoOff;
+            int monoLen;
+            if (srcChannels == 2) {
+                int total = stereoCarryLen + length;
+                byte[] combined;
+                if (stereoCarryLen > 0) {
+                    combined = new byte[total];
+                    System.arraycopy(stereoCarry, 0, combined, 0, stereoCarryLen);
+                    System.arraycopy(pcm, offset, combined, stereoCarryLen, length);
+                } else if (offset == 0 && length == pcm.length) {
+                    combined = pcm;
+                } else {
+                    combined = java.util.Arrays.copyOfRange(pcm, offset, offset + length);
+                }
+                int usable = combined.length & ~3;
+                stereoCarryLen = combined.length - usable;
+                if (stereoCarryLen > 0) {
+                    System.arraycopy(combined, usable, stereoCarry, 0, stereoCarryLen);
+                }
+                if (usable <= 0) return;
+                byte[] stereoAligned = (usable == combined.length) ? combined : java.util.Arrays.copyOf(combined, usable);
+                monoPcm = CloudAudioDecoder.stereoToMonoPcm16(stereoAligned);
+                monoOff = 0;
+                monoLen = monoPcm.length;
+            } else {
+                monoPcm = pcm;
+                monoOff = offset;
+                monoLen = length;
+            }
+            if (monoLen <= 0) return;
+            if (framer != null) {
+                framer.push(monoPcm, monoOff, monoLen, new Pcm16Framer.Output() {
+                    @Override public void onFirstChunk(int rate) {}
+                    @Override public void onPcm(byte[] outPcm, int outOff, int outLen) {
+                        if (outLen > 0) consumer.onPcm(outPcm, outOff, outLen);
+                    }
+                });
+            } else {
+                monoAligner.push(monoPcm, monoOff, monoLen, consumer);
+            }
+        }
+
+        synchronized void finish(final Pcm16ChunkConsumer consumer) {
+            if (framer != null && consumer != null) {
+                framer.finish(new Pcm16Framer.Output() {
+                    @Override public void onFirstChunk(int rate) {}
+                    @Override public void onPcm(byte[] outPcm, int outOff, int outLen) {
+                        if (outLen > 0) consumer.onPcm(outPcm, outOff, outLen);
+                    }
+                }, false);
+            }
+            monoAligner.finish();
+            stereoCarryLen = 0;
+        }
+    }
+
     static byte[] prepareHostPcmForCache(byte[] pcm) {
         if (pcm == null) return null;
         int evenLength = pcm.length & ~1;
@@ -1772,7 +1865,8 @@ public final class DirectTtsPipeline {
     private static void writePcmChunked(SynthesisCallback callback, byte[] pcm, int offset, int length,
                                         long myEpoch, AtomicBoolean errored, AtomicBoolean clientStopped,
                                         CloudAiTtsEngine ttsEngine, EdgeFreeTtsClient edgeClient) {
-        int maxBuf = alignedPcmChunkSize(callback.getMaxBufferSize(), 8192, 2048);
+        int cbMax = callback.getMaxBufferSize();
+        int maxBuf = alignedPcmChunkSize(cbMax > 0 ? cbMax : 4096, 8192, 2);
         int pos = offset;
         int end = offset + length;
         while (pos < end && PIPELINE_EPOCH.get() == myEpoch && !errored.get() && !clientStopped.get()) {
@@ -2262,9 +2356,16 @@ public final class DirectTtsPipeline {
             final AtomicReference<String> err = new AtomicReference<>(null);
             final ByteArrayOutputStream offTee = (cacheKey != null) ? new ByteArrayOutputStream(32768) : null;
             final AtomicBoolean offOverflow = new AtomicBoolean(false);
-            final Pcm16ChunkAligner pcmAligner = new Pcm16ChunkAligner();
+            final HostPcmNormalizer pcmNormalizer = new HostPcmNormalizer(targetRate);
             final Pcm16ChunkConsumer pcmConsumer = new Pcm16ChunkConsumer() {
                 @Override public void onPcm(byte[] pcm, int offset, int length) {
+                    if (length > 0 && offTee != null && !offOverflow.get()) {
+                        if (offTee.size() + length <= MAX_CACHEABLE_PCM_BYTES) {
+                            offTee.write(pcm, offset, length);
+                        } else {
+                            offOverflow.set(true);
+                        }
+                    }
                     writePcmChunked(mainCallback, pcm, offset, length, myEpoch, bridgeAborted, clientStopped, null, null);
                 }
             };
@@ -2274,6 +2375,7 @@ public final class DirectTtsPipeline {
                     if (bridgeAborted.get() || clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch) {
                         return TextToSpeech.ERROR;
                     }
+                    pcmNormalizer.configure(sampleRateInHz, audioFormat, channelCount);
                     if (started.compareAndSet(false, true)) {
                         int r = mainCallback.start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1);
                         if (r != TextToSpeech.SUCCESS) clientStopped.set(true);
@@ -2293,19 +2395,12 @@ public final class DirectTtsPipeline {
                     if (length > 0) {
                         ok.set(true);
                         lastAudioMs.set(System.currentTimeMillis());
-                        if (offTee != null && !offOverflow.get()) {
-                            if (offTee.size() + length <= MAX_CACHEABLE_PCM_BYTES) {
-                                offTee.write(buffer, offset, length);
-                            } else {
-                                offOverflow.set(true);
-                            }
-                        }
+                        pcmNormalizer.push(buffer, offset, length, pcmConsumer);
                     }
-                    pcmAligner.push(buffer, offset, length, pcmConsumer);
                     return (bridgeAborted.get() || clientStopped.get()) ? TextToSpeech.ERROR : TextToSpeech.SUCCESS;
                 }
                 @Override public int done() {
-                    pcmAligner.finish();
+                    pcmNormalizer.finish(pcmConsumer);
                     if (bridgeAborted.get() || PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) {
                         return TextToSpeech.SUCCESS;
                     }

@@ -212,11 +212,11 @@ public final class SonicPcmProcessor {
     private int findPitchPeriodInRange(short[] samples, int offset, int minP, int maxP, int[] retMinDiff, int[] retMaxDiff) {
         int bestPeriod = 0;
         int worstPeriod = 255;
-        int minDiff = 1;
-        int maxDiff = 0;
+        long minDiff = 1L;
+        long maxDiff = 0L;
 
         for (int period = minP; period <= maxP; period++) {
-            int diff = 0;
+            long diff = 0L;
             for (int i = 0; i < period; i++) {
                 short sVal = samples[offset + i];
                 short pVal = samples[offset + period + i];
@@ -231,8 +231,8 @@ public final class SonicPcmProcessor {
                 worstPeriod = period;
             }
         }
-        retMinDiff[0] = bestPeriod > 0 ? minDiff / bestPeriod : 0;
-        retMaxDiff[0] = worstPeriod > 0 ? maxDiff / worstPeriod : 0;
+        retMinDiff[0] = bestPeriod > 0 ? (int) (minDiff / bestPeriod) : 0;
+        retMaxDiff[0] = worstPeriod > 0 ? (int) (maxDiff / worstPeriod) : 0;
         return bestPeriod;
     }
 
