@@ -2030,6 +2030,11 @@ public final class DirectTtsPipeline {
                                              final AtomicBoolean clientStopped, final long myEpoch,
                                              final boolean isLast, final int extraPauseMs, final boolean isNarration,
                                              final String cacheKey, final long firstAudioTimeoutMs) {
+        if (mainCallback instanceof AudioPostProcessCallback) {
+            AudioPostProcessCallback apc = (AudioPostProcessCallback) mainCallback;
+            apc.setVolumeScale(resolveVolumeScale(host, fbSpeaker));
+            apc.setActiveSpeakerKey(fbSpeaker != null ? fbSpeaker.name : "default");
+        }
         Engine fbEng = resolveEngine(fbSpeaker);
         boolean isCloudOrEdge = CloudAiTtsEngine.shouldUseCloudEngine(fbEng)
                 || EdgeFreeTtsClient.isBuiltInEdgeEngine(fbEng, fbSpeaker);
