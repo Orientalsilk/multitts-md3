@@ -128,13 +128,13 @@ public final class CloudBackupManager {
         btnLocalRestore.setOnClickListener(v -> showLocalRestorePicker(activity, dlg, onRestored));
         btnCloudRestore.setOnClickListener(v -> {
             saveWebDavPrefs(activity, etUrl, etUser, etPass);
-            dlg.dismiss();
+            CloudThemeHelper.safeDismissDialog(dlg);
             restoreWebDav(activity, etUrl.getText().toString().trim(),
                     etUser.getText().toString().trim(), etPass.getText().toString().trim(), onRestored);
         });
         btnUpload.setOnClickListener(v -> {
             saveWebDavPrefs(activity, etUrl, etUser, etPass);
-            dlg.dismiss();
+            CloudThemeHelper.safeDismissDialog(dlg);
             uploadWebDav(activity, etUrl.getText().toString().trim(),
                     etUser.getText().toString().trim(), etPass.getText().toString().trim());
         });
@@ -244,12 +244,17 @@ public final class CloudBackupManager {
                         Toast.makeText(activity, "未读取到有效的备份内容", Toast.LENGTH_SHORT).show();
                         return;
                     }
-                    boolean ok = importFullBackupJson(activity, raw);
-                    Toast.makeText(activity, ok ? "本地备份已恢复" : "备份格式无效", Toast.LENGTH_SHORT).show();
-                    if (ok) {
-                        parentDlg.dismiss();
-                        if (onRestored != null) onRestored.run();
-                    }
+                    final String finalRaw = raw;
+                    new Thread(() -> {
+                        final boolean ok = importFullBackupJson(activity, finalRaw);
+                        CloudThemeHelper.safeRunOnUi(activity, () -> {
+                            CloudThemeHelper.safeToast(activity, ok ? "本地备份已恢复" : "备份格式无效", Toast.LENGTH_SHORT);
+                            if (ok) {
+                                CloudThemeHelper.safeDismissDialog(parentDlg);
+                                if (onRestored != null) onRestored.run();
+                            }
+                        });
+                    }, "MultiTTS-LocalRestore").start();
                 })
                 .show();
     }
@@ -366,8 +371,18 @@ public final class CloudBackupManager {
     }
 
     public static boolean importFullBackupJson(Context ctx, String rawJson) {
+        if (ctx == null || TextUtils.isEmpty(rawJson)) return false;
         try {
             JSONObject root = new JSONObject(rawJson);
+            if (!"multitts-md3-full-backup-v1".equals(root.optString("format"))
+                    && !root.has("cloudEngines")
+                    && !root.has("cloudPrefs")
+                    && !root.has("replacesYaml")
+                    && !root.has("rolesYaml")
+                    && !root.has("voicePoolYaml")
+                    && !root.has("voicePairs")) {
+                return false;
+            }
             JSONArray arr = root.optJSONArray("cloudEngines");
             if (arr != null && arr.length() > 0) {
                 Class<?> kd = Class.forName("K6.d");
@@ -589,8 +604,22 @@ public final class CloudBackupManager {
     }
 
     private static void writeUtf8(File f, String txt) throws Exception {
-        try (FileOutputStream fos = new FileOutputStream(f)) {
+        File parent = f.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        File tmp = new File(parent, f.getName() + ".tmp");
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
             fos.write(txt.getBytes(StandardCharsets.UTF_8));
+            fos.flush();
+        } catch (Exception e) {
+            try { tmp.delete(); } catch (Throwable ignored) {}
+            throw e;
+        }
+        if (!tmp.renameTo(f)) {
+            try (FileOutputStream fos = new FileOutputStream(f)) {
+                fos.write(txt.getBytes(StandardCharsets.UTF_8));
+            } finally {
+                try { tmp.delete(); } catch (Throwable ignored) {}
+            }
         }
     }
 }

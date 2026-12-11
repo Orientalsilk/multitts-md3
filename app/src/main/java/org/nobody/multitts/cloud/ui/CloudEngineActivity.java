@@ -913,15 +913,34 @@ public class CloudEngineActivity extends Activity {
         if (TextUtils.isEmpty(tpl) || tpl.contains("<js>")) {
             throw new IllegalStateException("JS 脚本规则请在主界面点击试听");
         }
+        int readTimeoutMs = 25000;
+        int optIdx = tpl.indexOf(",{");
+        if (optIdx > 0) {
+            String optJson = tpl.substring(optIdx + 1).trim();
+            tpl = tpl.substring(0, optIdx).trim();
+            try {
+                org.json.JSONObject obj = new org.json.JSONObject(optJson);
+                long t = obj.optLong("timeout", 25000L);
+                if (t > 0) readTimeoutMs = (int) Math.max(10000L, Math.min(120000L, t));
+            } catch (Throwable ignored) {}
+        }
         String encoded = java.net.URLEncoder.encode(text, "UTF-8").replace("+", "%20");
         String voiceCode = (!TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code) && !sp.code.endsWith("_default"))
                 ? sp.code
                 : (!TextUtils.isEmpty(sp.param) ? sp.param : "");
         String encodedVoice = java.net.URLEncoder.encode(voiceCode, "UTF-8");
+        float normSpeed = CloudAiTtsEngine.normalizeHttpSpeed(sp.speed > 0 ? sp.speed : 50.0f);
+        float normPitch = CloudAiTtsEngine.normalizePitchRatio(sp.pitch > 0 ? sp.pitch : 50.0f);
+        String speedStr = String.format(java.util.Locale.US, "%.2f", normSpeed);
+        String pitchStr = String.format(java.util.Locale.US, "%.2f", normPitch);
         String finalUrl = tpl
                 .replace("{{java.encodeURI(speakText)}}", encoded)
                 .replace("{{speakText}}", encoded)
-                .replace("{{speakSpeed}}", String.valueOf(sp.speed > 0 ? sp.speed : 1.0f))
+                .replace("{{(speakSpeed/50).toFixed(2)}}", speedStr)
+                .replace("{{speakSpeed}}", speedStr)
+                .replace("{{(speakPitch/50).toFixed(2)}}", pitchStr)
+                .replace("{{speakPitch}}", pitchStr)
+                .replace("{{pitch}}", pitchStr)
                 .replace("{{voiceCode}}", encodedVoice)
                 .replace("{{voice}}", encodedVoice);
         if (!finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
@@ -929,7 +948,7 @@ public class CloudEngineActivity extends Activity {
         }
         java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(finalUrl).openConnection();
         conn.setConnectTimeout(10000);
-        conn.setReadTimeout(25000);
+        conn.setReadTimeout(readTimeoutMs);
         if (!TextUtils.isEmpty(engine.header)) {
             try {
                 org.json.JSONObject hObj = new org.json.JSONObject(engine.header);
