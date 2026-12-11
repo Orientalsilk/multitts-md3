@@ -530,7 +530,12 @@ public class CloudAiTtsEngine implements h {
                 if (!isCurrent() || terminal.get()) return;
                 activeRate = sampleRate > 0 ? sampleRate : 24000;
                 if (needSonic && sonic == null) {
-                    sonic = new SonicPcmProcessor(activeRate, postSpeed, postPitch);
+                    try {
+                        sonic = new SonicPcmProcessor(activeRate, postSpeed, postPitch);
+                    } catch (Throwable processingError) {
+                        cancelForRawSinkFailure();
+                        return;
+                    }
                 }
                 if (isCurrent() && !terminal.get()) {
                     try {
@@ -552,10 +557,16 @@ public class CloudAiTtsEngine implements h {
                     }
                     return;
                 }
-                if (sonic == null) {
-                    sonic = new SonicPcmProcessor(activeRate, postSpeed, postPitch);
+                byte[] out;
+                try {
+                    if (sonic == null) {
+                        sonic = new SonicPcmProcessor(activeRate, postSpeed, postPitch);
+                    }
+                    out = sonic.processBytes(pcm, offset, length, false);
+                } catch (Throwable processingError) {
+                    cancelForRawSinkFailure();
+                    return;
                 }
-                byte[] out = sonic.processBytes(pcm, offset, length, false);
                 if (out.length > 0 && isCurrent() && !terminal.get()) {
                     try {
                         rawSink.onPcmAvailable(out, 0, out.length);
@@ -570,7 +581,13 @@ public class CloudAiTtsEngine implements h {
                     return;
                 }
                 if (isCurrent() && needSonic && sonic != null) {
-                    byte[] tail = sonic.processBytes(null, 0, 0, true);
+                    byte[] tail;
+                    try {
+                        tail = sonic.processBytes(null, 0, 0, true);
+                    } catch (Throwable processingError) {
+                        cancelForRawSinkFailure();
+                        return;
+                    }
                     if (tail.length > 0 && isCurrent()) {
                         try {
                             rawSink.onPcmAvailable(tail, 0, tail.length);
