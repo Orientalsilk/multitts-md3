@@ -37,6 +37,23 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     public static final String KEY_CLOUD_PREFETCH_CACHE = "cloud_prefetch_cache";
 
     private static final float TARGET_RMS = 3200.0f;
+    private static final float GAIN_SMOOTH_REFERENCE_MS = 20.0f;
+
+    static float smoothRmsGain(float previousGain, float desiredGain, int sampleValues,
+                               int sampleRate, int channelCount, boolean hasPrevious) {
+        if (sampleValues <= 0 || sampleRate <= 0) return previousGain;
+        int channels = Math.max(1, channelCount);
+        double frames = (double) sampleValues / channels;
+        double referenceFrames = sampleRate * (GAIN_SMOOTH_REFERENCE_MS / 1000.0);
+        double durationRatio = frames / Math.max(1.0, referenceFrames);
+        float baseAlpha = hasPrevious
+                ? (desiredGain < previousGain ? 0.16f : 0.15f)
+                : 0.45f;
+        float alpha = (float) (1.0 - Math.pow(1.0 - baseAlpha, durationRatio));
+        if (alpha < 0.0f) alpha = 0.0f;
+        if (alpha > 1.0f) alpha = 1.0f;
+        return previousGain * (1.0f - alpha) + desiredGain * alpha;
+    }
     private static final java.util.concurrent.ConcurrentHashMap<String, Float> SPEAKER_GAINS = new java.util.concurrent.ConcurrentHashMap<>();
     private volatile String activeSpeakerKey = "default";
     private volatile float volumeScale = 1.0f;
@@ -317,8 +334,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             }
             if (desired < 0.72f) desired = 0.72f;
             if (desired > 1.35f) desired = 1.35f;
-            float alpha = (prevGain == null) ? 0.45f : ((desired < gain) ? 0.16f : 0.15f);
-            gain = gain * (1.0f - alpha) + desired * alpha;
+            gain = smoothRmsGain(gain, desired, samples, sampleRate, channelCount, prevGain != null);
             if (SPEAKER_GAINS.size() > 64) SPEAKER_GAINS.clear();
             SPEAKER_GAINS.put(spkKey, gain);
         } else if (!autoLoudness) {
