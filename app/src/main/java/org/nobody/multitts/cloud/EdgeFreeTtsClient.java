@@ -121,6 +121,10 @@ public final class EdgeFreeTtsClient {
         }
     }
 
+    static boolean shouldCountAsProviderFailure(boolean providerAudioReady, boolean benignFailure) {
+        return !providerAudioReady && !benignFailure;
+    }
+
     private static void notifySinkErrorOnce(CloudAiTtsEngine.DirectSink sink, String message,
                                              AtomicBoolean notified) {
         if (sink == null || notified == null || !notified.compareAndSet(false, true)) return;
@@ -182,7 +186,13 @@ public final class EdgeFreeTtsClient {
                 notifySinkErrorOnce(sink, "Edge TTS MP3 decode failed", errorCallbackSent);
                 return;
             }
-            // A valid decoded PCM buffer proves the provider request succeeded.
+            int evenLen = pcm.length & ~1;
+            if (evenLen <= 0 || Pcm16Framer.isAllZeroPcm16(pcm)) {
+                EngineHealthMonitor.recordFailure("EdgeTTS", "Edge TTS returned silent audio", this);
+                notifySinkErrorOnce(sink, "Edge TTS returned silent audio", errorCallbackSent);
+                return;
+            }
+            // Valid, non-silent decoded PCM proves the provider request succeeded.
             // Failures in rate negotiation or host audio callbacks must not trip
             // the Edge TTS provider circuit breaker.
             providerAudioReady.set(true);
@@ -193,12 +203,6 @@ public final class EdgeFreeTtsClient {
                 pcm = CloudAiTtsEngine.resamplePcm16Mono(pcm, detectedRate, targetRate);
             }
             int rate = targetRate > 0 ? targetRate : detectedRate;
-            int evenLen = pcm.length & ~1;
-            if (evenLen <= 0 || Pcm16Framer.isAllZeroPcm16(pcm)) {
-                EngineHealthMonitor.recordFailure("EdgeTTS", "Edge TTS returned silent audio", this);
-                notifySinkErrorOnce(sink, "Edge TTS returned silent audio", errorCallbackSent);
-                return;
-            }
             if (evenLen != pcm.length) {
                 pcm = java.util.Arrays.copyOf(pcm, evenLen);
             }
@@ -220,7 +224,7 @@ public final class EdgeFreeTtsClient {
             sink.onDone();
         } catch (Throwable t) {
             if (!cancelled.get()) {
-                if (!providerAudioReady.get() && !EngineHealthMonitor.isBenignFailure(t.getMessage())) {
+                if (shouldCountAsProviderFailure(providerAudioReady.get(), EngineHealthMonitor.isBenignFailure(t.getMessage()))) {
                     EngineHealthMonitor.recordFailure("EdgeTTS", t.getMessage(), this);
                 } else {
                     EngineHealthMonitor.releaseProbe("EdgeTTS", this);
