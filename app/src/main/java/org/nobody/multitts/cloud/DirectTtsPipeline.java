@@ -2447,7 +2447,7 @@ public final class DirectTtsPipeline {
                 CloudAiTtsEngine.DirectSink sink = new CloudAiTtsEngine.DirectSink() {
                     @Override public int getTargetSampleRate(int detectedRate) {
                         if (started.get() && activeRate.get() > 0) return activeRate.get();
-                        return (detectedRate >= 8000 && detectedRate <= 96000) ? detectedRate : fallbackRate;
+                        return resolveUpwardTargetRate(detectedRate, fallbackRate, !isLast);
                     }
                     @Override public void onStart(int sampleRate) {
                         if (clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch || sinkTerminal.get()) return;

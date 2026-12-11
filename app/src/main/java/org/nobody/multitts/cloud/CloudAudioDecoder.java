@@ -199,8 +199,9 @@ public final class CloudAudioDecoder {
             if (wavOrPcm[pos] == 'd' && wavOrPcm[pos + 1] == 'a'
                     && wavOrPcm[pos + 2] == 't' && wavOrPcm[pos + 3] == 'a') {
                 int dataStart = pos + 8;
-                int dataEnd = (chunkSize > 0 && dataStart + chunkSize <= wavOrPcm.length)
-                        ? dataStart + chunkSize
+                long dataEndLong = (long) dataStart + (long) chunkSize;
+                int dataEnd = (chunkSize > 0 && dataEndLong <= wavOrPcm.length)
+                        ? (int) dataEndLong
                         : wavOrPcm.length;
                 pcm = Arrays.copyOfRange(wavOrPcm, dataStart, dataEnd);
                 break;
@@ -215,7 +216,9 @@ public final class CloudAudioDecoder {
                 if (r >= 8000 && r <= 96000) sampleRate = r;
                 bitsPerSample = bb.getShort(pos + 22) & 0xFFFF;
             }
-            pos += 8 + chunkSize + (chunkSize & 1);
+            long nextPos = (long) pos + 8L + (long) chunkSize + (chunkSize & 1L);
+            if (nextPos < 0L || nextPos > wavOrPcm.length) break;
+            pos = (int) nextPos;
         }
         if (pcm == null || (wavChannels != 1 && wavChannels != 2)) {
             return new CloudAiTtsEngine.WavData(new byte[0], sampleRate);

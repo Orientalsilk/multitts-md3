@@ -2223,4 +2223,82 @@ public class CloudTtsCoreTest {
         assertTrue("Loud voice peak must stay below 32761", loudOutPeak < 32761);
         cb.done();
     }
+
+    @Test
+    public void testAutoLoudnessAppliesVolumeScale() throws Exception {
+        final java.io.ByteArrayOutputStream outFull = new java.io.ByteArrayOutputStream();
+        final java.io.ByteArrayOutputStream outHalf = new java.io.ByteArrayOutputStream();
+        java.lang.reflect.Constructor<AudioPostProcessCallback> ctor =
+                AudioPostProcessCallback.class.getDeclaredConstructor(
+                        android.content.Context.class,
+                        android.speech.tts.SynthesisRequest.class,
+                        android.speech.tts.SynthesisCallback.class);
+        ctor.setAccessible(true);
+
+        byte[] pcm = new byte[480];
+        for (int i = 0; i < 240; i++) {
+            short v = (short) Math.round(Math.sin(2.0 * Math.PI * 300.0 * i / 24000.0) * 6000.0);
+            pcm[i * 2] = (byte) (v & 0xFF);
+            pcm[i * 2 + 1] = (byte) ((v >>> 8) & 0xFF);
+        }
+
+        for (int run = 0; run < 2; run++) {
+            final java.io.ByteArrayOutputStream target = (run == 0) ? outFull : outHalf;
+            android.speech.tts.SynthesisCallback delegate = (android.speech.tts.SynthesisCallback)
+                    java.lang.reflect.Proxy.newProxyInstance(
+                            android.speech.tts.SynthesisCallback.class.getClassLoader(),
+                            new Class<?>[]{android.speech.tts.SynthesisCallback.class},
+                            (proxy, method, args) -> {
+                                String name = method.getName();
+                                if ("getMaxBufferSize".equals(name)) return 8192;
+                                if ("audioAvailable".equals(name)) {
+                                    target.write((byte[]) args[0], (Integer) args[1], (Integer) args[2]);
+                                    return android.speech.tts.TextToSpeech.SUCCESS;
+                                }
+                                if ("start".equals(name) || "done".equals(name)) return android.speech.tts.TextToSpeech.SUCCESS;
+                                if (method.getReturnType() == boolean.class) return false;
+                                return null;
+                            });
+            AudioPostProcessCallback cb = ctor.newInstance(null, null, delegate);
+            cb.setAutoLoudnessForTest(true);
+            cb.setActiveSpeakerKey(run == 0 ? "vol_scale_full" : "vol_scale_half");
+            cb.setVolumeScale(run == 0 ? 1.0f : 0.5f);
+            cb.start(24000, android.media.AudioFormat.ENCODING_PCM_16BIT, 1);
+            cb.audioAvailable(pcm, 0, pcm.length);
+            cb.done();
+        }
+
+        byte[] fullBytes = outFull.toByteArray();
+        byte[] halfBytes = outHalf.toByteArray();
+        assertEquals(pcm.length, fullBytes.length);
+        assertEquals(pcm.length, halfBytes.length);
+        int peakFull = 0;
+        int peakHalf = 0;
+        for (int i = 0; i < fullBytes.length; i += 2) {
+            short sf = (short) ((fullBytes[i] & 0xFF) | ((fullBytes[i + 1] & 0xFF) << 8));
+            short sh = (short) ((halfBytes[i] & 0xFF) | ((halfBytes[i + 1] & 0xFF) << 8));
+            peakFull = Math.max(peakFull, Math.abs((int) sf));
+            peakHalf = Math.max(peakHalf, Math.abs((int) sh));
+        }
+        assertTrue("volumeScale=0.5f should attenuate output vs 1.0f", peakHalf > 0 && peakHalf < peakFull * 0.65);
+    }
+
+    @Test
+    public void testTryParseWavToPcm16MonoHandlesHugeChunkSizeWithoutOverflow() {
+        byte[] malformedWav = new byte[44];
+        // RIFF....WAVE
+        malformedWav[0] = 'R'; malformedWav[1] = 'I'; malformedWav[2] = 'F'; malformedWav[3] = 'F';
+        malformedWav[8] = 'W'; malformedWav[9] = 'A'; malformedWav[10] = 'V'; malformedWav[11] = 'E';
+        // fmt  chunk with huge size near Integer.MAX_VALUE
+        malformedWav[12] = 'f'; malformedWav[13] = 'm'; malformedWav[14] = 't'; malformedWav[15] = ' ';
+        int huge = Integer.MAX_VALUE - 8;
+        malformedWav[16] = (byte) (huge & 0xFF);
+        malformedWav[17] = (byte) ((huge >>> 8) & 0xFF);
+        malformedWav[18] = (byte) ((huge >>> 16) & 0xFF);
+        malformedWav[19] = (byte) ((huge >>> 24) & 0xFF);
+        // Should not throw IllegalArgumentException or IndexOutOfBoundsException
+        CloudAiTtsEngine.WavData decoded = CloudAudioDecoder.tryParseWavToPcm16Mono(malformedWav);
+        assertNotNull(decoded);
+        assertEquals(0, decoded.pcm.length);
+    }
 }

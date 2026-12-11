@@ -707,7 +707,7 @@ public class CloudAiTtsEngine implements h {
                         } else if (!isCancelled(myEpoch)) {
                             byte[] c0Bytes = synthesizeInternal(speed, pitch, chunks.get(0), myEpoch);
                             if (c0Bytes != null && c0Bytes.length > 0) {
-                                boolean ok = deliverAudioChunkToSink(sink, c0Bytes, true, false, myEpoch, false);
+                                boolean ok = deliverAudioChunkToSink(sink, c0Bytes, true, false, myEpoch, true);
                                 if (!ok) {
                                     for (int j = 1; j < futures.size(); j++) {
                                         SynthesisLimiter.cancelPreSynthesis(futures.get(j));
@@ -1467,18 +1467,30 @@ public class CloudAiTtsEngine implements h {
                     break;
                 }
                 if (cSize < 0) break;
-                if (hdr[pos] == 'f' && hdr[pos + 1] == 'm' && hdr[pos + 2] == 't' && hdr[pos + 3] == ' ' && pos + 24 <= hdrRead) {
-                    audioFormat = hbb.getShort(pos + 8) & 0xFFFF;
-                    int ch = hbb.getShort(pos + 10) & 0xFFFF;
-                    if (ch == 1 || ch == 2) channels = ch;
-                    int r = hbb.getInt(pos + 12);
-                    if (r >= 8000 && r <= 96000) sampleRate = r;
-                    bitsPerSample = hbb.getShort(pos + 22) & 0xFFFF;
+                if (hdr[pos] == 'f' && hdr[pos + 1] == 'm' && hdr[pos + 2] == 't' && hdr[pos + 3] == ' ') {
+                    while (pos + 24 > hdrRead && hdrRead < hdr.length) {
+                        if (isCancelled(epoch)) return true;
+                        int n = is.read(hdr, hdrRead, hdr.length - hdrRead);
+                        if (n < 0) break;
+                        hdrRead += n;
+                    }
+                    if (pos + 24 <= hdrRead) {
+                        audioFormat = hbb.getShort(pos + 8) & 0xFFFF;
+                        int ch = hbb.getShort(pos + 10) & 0xFFFF;
+                        if (ch == 1 || ch == 2) channels = ch;
+                        int r = hbb.getInt(pos + 12);
+                        if (r >= 8000 && r <= 96000) sampleRate = r;
+                        bitsPerSample = hbb.getShort(pos + 22) & 0xFFFF;
+                    }
                 }
-                pos += 8 + cSize + (cSize & 1);
-                if (pos + 8 > hdrRead && hdrRead < hdr.length) {
+                long nextPos = (long) pos + 8L + cSize + (cSize & 1L);
+                if (nextPos < 0L || nextPos > hdr.length) break;
+                pos = (int) nextPos;
+                while (pos + 8 > hdrRead && hdrRead < hdr.length) {
+                    if (isCancelled(epoch)) return true;
                     int n = is.read(hdr, hdrRead, hdr.length - hdrRead);
-                    if (n > 0) hdrRead += n;
+                    if (n < 0) break;
+                    hdrRead += n;
                 }
             }
             if (dataOffset < 0 || (audioFormat != 1 && audioFormat != 3) || (audioFormat == 1 && bitsPerSample != 16) || (audioFormat == 3 && bitsPerSample != 32)) {

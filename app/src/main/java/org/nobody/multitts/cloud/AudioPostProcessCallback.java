@@ -395,9 +395,10 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         }
         final float limiterThresh = 28500.0f;
         final float limiterHeadroom = 4260.0f; // 32760 - 28500
+        final float userVolScale = this.volumeScale;
         for (int f = 0; f < frames; f++) {
             float t = frames > 1 ? ((float) f / (float) (frames - 1)) : 1.0f;
-            float g = startGain + (endGain - startGain) * t;
+            float g = (startGain + (endGain - startGain) * t) * userVolScale;
             for (int ch = 0; ch < channelCount; ch++) {
                 int rel = (f * channelCount + ch) * 2;
                 int inIdx = workOff + rel;
