@@ -1669,6 +1669,14 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testPrefetchRequiresCompleteNonEmptyAudio() {
+        assertTrue(DirectTtsPipeline.isPrefetchAudioComplete(true, false, true));
+        assertFalse(DirectTtsPipeline.isPrefetchAudioComplete(false, false, true));
+        assertFalse(DirectTtsPipeline.isPrefetchAudioComplete(true, true, true));
+        assertFalse(DirectTtsPipeline.isPrefetchAudioComplete(true, false, false));
+    }
+
+    @Test
     public void testOfflineFallbackRequiresSuccessfulHostCompletion() {
         assertTrue(DirectTtsPipeline.isOfflineFallbackComplete(true, true, null, false, true));
         assertFalse(DirectTtsPipeline.isOfflineFallbackComplete(false, true, null, false, true));
