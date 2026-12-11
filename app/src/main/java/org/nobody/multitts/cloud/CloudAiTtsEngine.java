@@ -1413,7 +1413,10 @@ public class CloudAiTtsEngine implements h {
                 if (carryLen > 0) System.arraycopy(combined, usable, carry, 0, carryLen);
                 if (usable <= 0) continue;
 
-                byte[] pcm = Arrays.copyOf(combined, usable);
+                // For the common mono PCM16 path, frame alignment already makes
+                // the combined buffer exact; avoid copying the same bytes once more.
+                byte[] pcm = (usable == combined.length)
+                        ? combined : Arrays.copyOf(combined, usable);
                 if (audioFormat == 3 && bitsPerSample == 32) {
                     int count = pcm.length / 4;
                     byte[] pcm16 = new byte[count * 2];
