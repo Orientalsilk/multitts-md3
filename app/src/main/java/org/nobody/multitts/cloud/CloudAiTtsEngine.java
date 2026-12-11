@@ -313,7 +313,6 @@ public class CloudAiTtsEngine implements h {
     public void cancel() {
         cancelled = true;
         runEpoch.incrementAndGet();
-        DialogueContextTracker.reset();
         for (HttpURLConnection conn : activeConns) {
             try {
                 conn.disconnect();
