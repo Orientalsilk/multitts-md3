@@ -1033,6 +1033,7 @@ public final class DirectTtsPipeline {
                 final ByteArrayOutputStream bos = new ByteArrayOutputStream(32768);
                 final AtomicBoolean cacheOverflow = new AtomicBoolean(false);
                 final AtomicBoolean failed = new AtomicBoolean(false);
+                final AtomicBoolean completed = new AtomicBoolean(false);
                 final AtomicReference<String> errRef = new AtomicReference<>(null);
                 try {
                     CloudAiTtsEngine.DirectSink sink = new CloudAiTtsEngine.DirectSink() {
@@ -1054,7 +1055,7 @@ public final class DirectTtsPipeline {
                                 }
                             }
                         }
-                        @Override public void onDone() {}
+                        @Override public void onDone() { completed.set(true); }
                         @Override public void onError(String message) {
                             failed.set(true);
                             errRef.set(message);
@@ -1078,10 +1079,11 @@ public final class DirectTtsPipeline {
                         // Force main pipeline to synthesize fully (do not cache truncated PCM).
                         res.pcm = null;
                         res.error = null;
-                    } else if (!failed.get() && bos.size() > 0) {
+                    } else if (completed.get() && !failed.get() && bos.size() > 0) {
                         res.pcm = bos.toByteArray();
                     } else {
-                        res.error = errRef.get() != null ? errRef.get() : "Empty prefetched audio";
+                        res.error = errRef.get() != null ? errRef.get()
+                                : (!completed.get() ? "Prefetch did not complete successfully" : "Empty prefetched audio");
                     }
                 } catch (Throwable t) {
                     res.error = t.getMessage();
@@ -1129,6 +1131,7 @@ public final class DirectTtsPipeline {
                 final ByteArrayOutputStream bos = new ByteArrayOutputStream(32768);
                 final AtomicBoolean overflow = new AtomicBoolean(false);
                 final AtomicBoolean ok = new AtomicBoolean(false);
+                final AtomicBoolean completed = new AtomicBoolean(false);
                 final AtomicLong lastAudioMs = new AtomicLong(0L);
                 final long prefetchStartMs = System.currentTimeMillis();
                 final AtomicReference<String> errRef = new AtomicReference<>(null);
@@ -1156,7 +1159,12 @@ public final class DirectTtsPipeline {
                         }
                         return TextToSpeech.SUCCESS;
                     }
-                    @Override public int done() { return TextToSpeech.SUCCESS; }
+                    @Override public int done() {
+                        if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch
+                                || errored.get() || clientStopped.get()) return TextToSpeech.ERROR;
+                        completed.set(true);
+                        return TextToSpeech.SUCCESS;
+                    }
                     @Override public void error() { errRef.compareAndSet(null, "JS prefetch error"); }
                     @Override public void error(int errorCode) { errRef.compareAndSet(null, "JS prefetch error " + errorCode); }
                     @Override public boolean hasStarted() { return ok.get(); }
@@ -1189,12 +1197,13 @@ public final class DirectTtsPipeline {
                         EngineHealthMonitor.recordFailure(healthKey, jsError, probeOwner);
                     } else if (!current) {
                         EngineHealthMonitor.releaseProbe(healthKey, probeOwner);
-                    } else if (ok.get()) {
+                    } else if (completed.get() && ok.get()) {
                         EngineHealthMonitor.recordSuccess(healthKey,
                                 Math.max(1L, System.currentTimeMillis() - prefetchStartMs), probeOwner);
                     } else {
                         EngineHealthMonitor.recordFailure(healthKey,
-                                !TextUtils.isEmpty(jsError) ? jsError : "在线JS预取未返回音频", probeOwner);
+                                !TextUtils.isEmpty(jsError) ? jsError
+                                        : (!completed.get() ? "在线JS预取未正常完成" : "在线JS预取未返回音频"), probeOwner);
                     }
                     if (!current) {
                         bos.reset();
@@ -1203,7 +1212,7 @@ public final class DirectTtsPipeline {
                     } else if (overflow.get()) {
                         res.pcm = null;
                         res.error = null;
-                    } else if (ok.get() && bos.size() > 0 && TextUtils.isEmpty(jsError)) {
+                    } else if (completed.get() && ok.get() && bos.size() > 0 && TextUtils.isEmpty(jsError)) {
                         byte[] pcm = bos.toByteArray();
                         byte[] cachePcm = prepareHostPcmForCache(pcm);
                         if (cachePcm != null && cachePcm.length > 0) {
@@ -1213,7 +1222,8 @@ public final class DirectTtsPipeline {
                             res.pcm = cachePcm;
                         }
                     } else if (res.error == null) {
-                        res.error = !TextUtils.isEmpty(jsError) ? jsError : "在线JS预取未返回音频";
+                        res.error = !TextUtils.isEmpty(jsError) ? jsError
+                                : (!completed.get() ? "在线JS预取未正常完成" : "在线JS预取未返回音频");
                     }
                 } catch (Throwable t) {
                     res.error = t.getMessage();
