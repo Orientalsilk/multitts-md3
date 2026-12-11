@@ -135,6 +135,13 @@ public final class EdgeFreeTtsClient {
             sink.onError("EdgeTTS 熔断冷却中 (" + EngineHealthMonitor.getRemainingCooldownSeconds("EdgeTTS") + "s)");
             return;
         }
+        // cancel() may run before this queued synthesis starts. It can release
+        // only a lease that already exists, so re-check after acquisition.
+        if (cancelled.get()) {
+            EngineHealthMonitor.releaseProbe("EdgeTTS", this);
+            sink.onError("Cancelled");
+            return;
+        }
         long startMs = System.currentTimeMillis();
         String voiceShort = resolveEdgeVoiceName(speaker);
         String rateStr = formatRate(speed);
@@ -143,6 +150,7 @@ public final class EdgeFreeTtsClient {
         try {
             byte[] mp3 = synthesizeWithRetry(ctx, voiceShort, rateStr, pitchStr, volumeStr, text);
             if (cancelled.get()) {
+                EngineHealthMonitor.releaseProbe("EdgeTTS", this);
                 sink.onError("Cancelled");
                 return;
             }
@@ -183,12 +191,12 @@ public final class EdgeFreeTtsClient {
                 if (!EngineHealthMonitor.isBenignFailure(t.getMessage())) {
                     EngineHealthMonitor.recordFailure("EdgeTTS", t.getMessage(), this);
                 } else {
-                    EngineHealthMonitor.releaseProbe("EdgeTTS");
+                    EngineHealthMonitor.releaseProbe("EdgeTTS", this);
                     TtsDiagnostics.incCancelIgnoredFail();
                 }
                 sink.onError("EdgeTTS v2 失败: " + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName()));
             } else {
-                EngineHealthMonitor.releaseProbe("EdgeTTS");
+                EngineHealthMonitor.releaseProbe("EdgeTTS", this);
                 TtsDiagnostics.incCancelIgnoredFail();
             }
         }
