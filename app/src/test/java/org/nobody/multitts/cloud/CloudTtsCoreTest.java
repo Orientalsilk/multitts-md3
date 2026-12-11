@@ -86,6 +86,24 @@ public class CloudTtsCoreTest {
 
 
     @Test
+    public void testSpeakerGainCacheEvictsOnlyLeastRecentlyUsedVoice() {
+        AudioPostProcessCallback.SpeakerGainCache cache =
+                new AudioPostProcessCallback.SpeakerGainCache(2);
+        cache.put("engine-a:voice-1", 0.8f);
+        cache.put("engine-b:voice-1", 1.1f);
+        assertEquals(Float.valueOf(0.8f), cache.get("engine-a:voice-1"));
+        cache.put("engine-c:voice-1", 0.9f);
+
+        assertEquals(2, cache.size());
+        assertEquals(Float.valueOf(0.8f), cache.get("engine-a:voice-1"));
+        assertNull(cache.get("engine-b:voice-1"));
+        assertEquals(Float.valueOf(0.9f), cache.get("engine-c:voice-1"));
+
+        cache.clear();
+        assertEquals(0, cache.size());
+    }
+
+    @Test
     public void testRmsGainSmoothingIsIndependentOfCallbackChunkSize() {
         float tenMs = applyGainChunks(1.0f, 0.70f, 240, 20);
         float twentyMs = applyGainChunks(1.0f, 0.70f, 480, 10);
