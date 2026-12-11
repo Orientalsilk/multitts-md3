@@ -1796,7 +1796,13 @@ public class CloudAiTtsEngine implements h {
 
     public static String buildAudioIdentity(Engine eng, Speaker spk, CloudTtsConfig cfg) {
         String engName = (eng != null && eng.name != null) ? eng.name.trim() : "";
+        String engCode = (eng != null && eng.code != null) ? eng.code.trim() : "";
+        String engType = (eng != null && eng.type != null) ? eng.type.trim() : "";
+        String engParam = (eng != null && eng.param != null) ? eng.param.trim() : "";
+        String engHeader = (eng != null && eng.header != null) ? eng.header.trim() : "";
         String spkParam = (spk != null && spk.param != null) ? spk.param.trim() : "";
+        String spkLocale = (spk != null && spk.locale != null) ? spk.locale.trim() : "";
+        String engineMeta = engCode + "|" + engType + "|" + engParam + "|" + engHeader;
         if (cfg != null) {
             String prov = cfg.providerType != null ? cfg.providerType.name() : "";
             String endpoint = normalizeEndpointForCache(cfg.effectiveBaseUrl());
@@ -1808,11 +1814,11 @@ public class CloudAiTtsEngine implements h {
             String sty = cfg.style != null ? cfg.style.trim() : "";
             String inst = cfg.instructions != null ? cfg.instructions.trim() : "";
             String ref = cfg.referenceAudioBase64 != null ? cfg.referenceAudioBase64.trim() : "";
-            return engName + "|" + prov + "|" + endpoint + "|" + mod + "|" + vox + "|" + spkParam
-                    + "|" + sty + "|" + inst + "|" + ref;
+            return engName + "|" + engineMeta + "|" + prov + "|" + endpoint + "|" + mod + "|" + vox
+                    + "|" + spkParam + "|" + spkLocale + "|" + sty + "|" + inst + "|" + ref;
         }
         String engUrl = (eng != null && eng.url != null) ? normalizeEndpointForCache(eng.url) : "";
-        return engName + "|" + engUrl + "|" + spkParam;
+        return engName + "|" + engineMeta + "|" + engUrl + "|" + spkParam + "|" + spkLocale;
     }
 
 
