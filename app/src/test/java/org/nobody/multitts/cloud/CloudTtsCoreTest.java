@@ -577,6 +577,10 @@ public class CloudTtsCoreTest {
         assertEquals(95, DirectTtsPipeline.computeInterSegmentBreathPauseMs(null, dlgA, dlgB));
         DirectTtsPipeline.SegmentPlan narCue = new DirectTtsPipeline.SegmentPlan("陈予安说道：", spk, eng, "旁白", "旁白", "多角色分段", true);
         assertEquals(105, DirectTtsPipeline.computeInterSegmentBreathPauseMs(null, narCue, dlgA));
+        DirectTtsPipeline.SegmentPlan ellipsisCn = new DirectTtsPipeline.SegmentPlan("他沉默了……”", spk, eng, "陈予安", "对话(陈予安)", "多角色分段", false);
+        DirectTtsPipeline.SegmentPlan ellipsisAscii = new DirectTtsPipeline.SegmentPlan("I don't know...”", spk, eng, "陈予安", "对话(陈予安)", "多角色分段", false);
+        assertEquals(180, DirectTtsPipeline.computeInterSegmentBreathPauseMs(null, ellipsisCn, dlgB));
+        assertEquals(180, DirectTtsPipeline.computeInterSegmentBreathPauseMs(null, ellipsisAscii, dlgB));
     }
 
     @Test
