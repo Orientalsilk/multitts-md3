@@ -2112,4 +2112,42 @@ public class CloudTtsCoreTest {
         header.put(data);
         return header.array();
     }
+
+    @Test
+    public void testUpwardSampleRateAlignmentAndSonicOddByteCarry() {
+        // Single segment always preserves detected native rate
+        assertEquals(24000, DirectTtsPipeline.resolveUpwardTargetRate(24000, 48000, false));
+        assertEquals(48000, DirectTtsPipeline.resolveUpwardTargetRate(48000, 24000, false));
+
+        // Multi-segment aligns upward to maxKnownPlanRate, never downsampling high-rate voices
+        assertEquals(48000, DirectTtsPipeline.resolveUpwardTargetRate(24000, 48000, true));
+        assertEquals(48000, DirectTtsPipeline.resolveUpwardTargetRate(48000, 24000, true));
+        assertEquals(24000, DirectTtsPipeline.resolveUpwardTargetRate(24000, 24000, true));
+
+        // SonicPcmProcessor with odd-byte split chunks matches even-chunk processing
+        int sr = 24000;
+        byte[] pcm = new byte[4800];
+        for (int i = 0; i < 2400; i++) {
+            short v = (short) (Math.sin(2.0 * Math.PI * 300.0 * i / sr) * 10000.0);
+            pcm[i * 2] = (byte) (v & 0xFF);
+            pcm[i * 2 + 1] = (byte) ((v >>> 8) & 0xFF);
+        }
+        byte[] wholeOut = new SonicPcmProcessor(sr, 1.2f, 1.0f).processBytes(pcm, 0, pcm.length, true);
+
+        SonicPcmProcessor splitSonic = new SonicPcmProcessor(sr, 1.2f, 1.0f);
+        java.io.ByteArrayOutputStream splitOut = new java.io.ByteArrayOutputStream();
+        int pos = 0;
+        int[] steps = new int[] { 333, 555, 777, 999 };
+        int si = 0;
+        while (pos < pcm.length) {
+            int n = Math.min(steps[si % steps.length], pcm.length - pos);
+            byte[] part = splitSonic.processBytes(pcm, pos, n, false);
+            splitOut.write(part, 0, part.length);
+            pos += n;
+            si++;
+        }
+        byte[] tail = splitSonic.processBytes(null, 0, 0, true);
+        splitOut.write(tail, 0, tail.length);
+        assertArrayEquals(wholeOut, splitOut.toByteArray());
+    }
 }

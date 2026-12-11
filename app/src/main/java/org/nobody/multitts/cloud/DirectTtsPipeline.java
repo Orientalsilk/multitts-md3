@@ -1384,8 +1384,13 @@ public final class DirectTtsPipeline {
                             if (!offFromPrefetch) TtsDiagnostics.incCacheHit();
                             if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) break;
                             if (started.compareAndSet(false, true)) {
-                                activeRate.set(offRate);
-                                int ret = callback.start(offRate, AudioFormat.ENCODING_PCM_16BIT, 1);
+                                int targetStartRate = resolveUpwardTargetRate(offRate, fallbackRate, total > 1);
+                                if (targetStartRate != offRate) {
+                                    offCached = CloudAudioDecoder.resamplePcm16Mono(offCached, offRate, targetStartRate);
+                                    offRate = targetStartRate;
+                                }
+                                activeRate.set(targetStartRate);
+                                int ret = callback.start(targetStartRate, AudioFormat.ENCODING_PCM_16BIT, 1);
                                 if (ret != TextToSpeech.SUCCESS) {
                                     clientStopped.set(true);
                                     break;
@@ -1532,8 +1537,13 @@ public final class DirectTtsPipeline {
                 if (readyPcm != null && readyPcm.length > 0) {
                     if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) break;
                     if (started.compareAndSet(false, true)) {
-                        activeRate.set(readyRate);
-                        int ret = callback.start(readyRate, AudioFormat.ENCODING_PCM_16BIT, 1);
+                        int targetStartRate = resolveUpwardTargetRate(readyRate, fallbackRate, total > 1);
+                        if (targetStartRate != readyRate) {
+                            readyPcm = CloudAudioDecoder.resamplePcm16Mono(readyPcm, readyRate, targetStartRate);
+                            readyRate = targetStartRate;
+                        }
+                        activeRate.set(targetStartRate);
+                        int ret = callback.start(targetStartRate, AudioFormat.ENCODING_PCM_16BIT, 1);
                         if (ret != TextToSpeech.SUCCESS) {
                             clientStopped.set(true);
                             break;
@@ -1589,7 +1599,7 @@ public final class DirectTtsPipeline {
                                 if (started.get() && activeRate.get() > 0) {
                                     return activeRate.get();
                                 }
-                                return (detectedRate >= 8000 && detectedRate <= 96000) ? detectedRate : fallbackRate;
+                                return resolveUpwardTargetRate(detectedRate, fallbackRate, total > 1);
                             }
 
                             @Override
@@ -1980,6 +1990,13 @@ public final class DirectTtsPipeline {
         int evenLength = pcm.length & ~1;
         if (evenLength <= 0) return new byte[0];
         return evenLength == pcm.length ? pcm : java.util.Arrays.copyOf(pcm, evenLength);
+    }
+
+    static int resolveUpwardTargetRate(int detectedRate, int maxKnownPlanRate, boolean multiSegment) {
+        int base = (detectedRate >= 8000 && detectedRate <= 96000) ? detectedRate : maxKnownPlanRate;
+        if (base < 8000 || base > 96000) base = 24000;
+        return (multiSegment && maxKnownPlanRate >= 8000 && maxKnownPlanRate <= 96000 && maxKnownPlanRate > base)
+                ? maxKnownPlanRate : base;
     }
 
     static int alignedPcmChunkSize(int preferredMax, int remaining, int minimum) {

@@ -1457,11 +1457,13 @@ public class CloudAiTtsEngine implements h {
             if (sampleRate < 8000 || sampleRate > 96000) sampleRate = 24000;
             int bitsPerSample = hbb.getShort(34) & 0xFFFF;
             int dataOffset = -1;
+            long dataRemaining = -1L;
             int pos = 12;
             while (pos + 8 <= hdrRead) {
                 int cSize = hbb.getInt(pos + 4);
                 if (hdr[pos] == 'd' && hdr[pos + 1] == 'a' && hdr[pos + 2] == 't' && hdr[pos + 3] == 'a') {
                     dataOffset = pos + 8;
+                    if (cSize > 0) dataRemaining = cSize & 0xFFFFFFFFL;
                     break;
                 }
                 if (cSize < 0) break;
@@ -1529,7 +1531,19 @@ public class CloudAiTtsEngine implements h {
                     rawChunk = readBuf;
                     rawLength = n;
                 }
-                if (rawLength == 0 && carryLen == 0) continue;
+                if (dataRemaining >= 0L) {
+                    if (dataRemaining == 0L) {
+                        if (pass > 0) break;
+                        rawLength = 0;
+                    } else {
+                        if (rawLength > dataRemaining) rawLength = (int) dataRemaining;
+                        dataRemaining -= rawLength;
+                    }
+                }
+                if (rawLength == 0 && carryLen == 0) {
+                    if (dataRemaining == 0L) break;
+                    continue;
+                }
 
                 byte[] combined = new byte[carryLen + rawLength];
                 if (carryLen > 0) System.arraycopy(carry, 0, combined, 0, carryLen);

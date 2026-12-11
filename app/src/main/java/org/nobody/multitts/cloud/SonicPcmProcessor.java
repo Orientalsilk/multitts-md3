@@ -42,6 +42,8 @@ public final class SonicPcmProcessor {
     private int prevMinDiff;
     private int oldRatePosition;
     private int newRatePosition;
+    private boolean hasPendingByte = false;
+    private byte pendingByte = 0;
 
     public SonicPcmProcessor(int sampleRate, float speed, float pitch) {
         this.sampleRate = Math.max(8000, sampleRate);
@@ -67,16 +69,32 @@ public final class SonicPcmProcessor {
     }
 
     public byte[] processBytes(byte[] pcm, int offset, int length, boolean flush) {
-        if (pcm == null || length <= 1) {
-            if (!flush) return new byte[0];
-        } else {
-            int evenLen = length & ~1;
-            int nSamples = evenLen >> 1;
-            if (nSamples > 0) {
-                writePcmBytesToStream(pcm, offset, evenLen);
+        if (pcm != null && length > 0 && offset >= 0 && offset <= pcm.length - length) {
+            byte[] work = pcm;
+            int workOff = offset;
+            int workLen = length;
+            if (hasPendingByte) {
+                work = new byte[length + 1];
+                work[0] = pendingByte;
+                System.arraycopy(pcm, offset, work, 1, length);
+                workOff = 0;
+                workLen = work.length;
+                hasPendingByte = false;
+            }
+            int evenLen = workLen & ~1;
+            if ((workLen & 1) != 0) {
+                pendingByte = work[workOff + evenLen];
+                hasPendingByte = true;
+            }
+            if (evenLen >= 2) {
+                writePcmBytesToStream(work, workOff, evenLen);
             }
         }
-        if (flush) flushStream();
+        if (flush) {
+            hasPendingByte = false;
+            pendingByte = 0;
+            flushStream();
+        }
         int avail = samplesAvailable();
         if (avail <= 0) return new byte[0];
         if (readBuffer.length < avail) {
