@@ -523,12 +523,7 @@ public final class DirectTtsPipeline {
         if (strEq(roleA, roleB)) return true;
         if (ctx == null) return false;
         String spkName = spk != null ? spk.name : "";
-        return Math.abs(RoleProsodyManager.getEffectiveSpeed(ctx, roleA, spkName, 50.0f)
-                - RoleProsodyManager.getEffectiveSpeed(ctx, roleB, spkName, 50.0f)) < 0.05f
-                && Math.abs(RoleProsodyManager.getEffectivePitch(ctx, roleA, spkName, 50.0f)
-                - RoleProsodyManager.getEffectivePitch(ctx, roleB, spkName, 50.0f)) < 0.05f
-                && RoleProsodyManager.getExtraPauseMs(ctx, roleA, spkName)
-                == RoleProsodyManager.getExtraPauseMs(ctx, roleB, spkName);
+        return RoleProsodyManager.hasSameEffectiveProsody(ctx, roleA, roleB, spkName, 50.0f, 50.0f);
     }
 
     private static int resolveMergeCharLimit(Engine eng, Speaker spk) {
