@@ -387,22 +387,30 @@ public final class DirectTtsPipeline {
         }
     }
 
+    private static boolean strEq(String a, String b) {
+        return a == null ? b == null : a.equals(b);
+    }
+
+    private static boolean strEmpty(String s) {
+        return s == null || s.isEmpty();
+    }
+
     private static boolean sameSpeakerIdentity(Speaker a, Speaker b) {
         if (a == b) return true;
         if (a == null || b == null) return false;
-        if (!TextUtils.isEmpty(a.id) && !TextUtils.isEmpty(b.id)) {
+        if (!strEmpty(a.id) && !strEmpty(b.id)) {
             return a.id.equals(b.id);
         }
-        return TextUtils.equals(a.name, b.name) && TextUtils.equals(a.group, b.group);
+        return strEq(a.name, b.name) && strEq(a.group, b.group);
     }
 
     private static boolean sameEngineIdentity(Engine a, Engine b) {
         if (a == b) return true;
         if (a == null || b == null) return false;
-        if (!TextUtils.isEmpty(a.code) && !TextUtils.isEmpty(b.code)) {
+        if (!strEmpty(a.code) && !strEmpty(b.code)) {
             return a.code.equals(b.code);
         }
-        return TextUtils.equals(a.name, b.name) && TextUtils.equals(a.type, b.type);
+        return strEq(a.name, b.name) && strEq(a.type, b.type);
     }
 
     private static String joinMergedSegmentText(String prevText, String curText) {
@@ -424,7 +432,7 @@ public final class DirectTtsPipeline {
     }
 
     private static boolean hasSameRoleProsody(Context ctx, Speaker spk, String roleA, String roleB) {
-        if (TextUtils.equals(roleA, roleB)) return true;
+        if (strEq(roleA, roleB)) return true;
         if (ctx == null) return false;
         String spkName = spk != null ? spk.name : "";
         return Math.abs(RoleProsodyManager.getEffectiveSpeed(ctx, roleA, spkName, 50.0f)
@@ -443,7 +451,7 @@ public final class DirectTtsPipeline {
     }
 
     private static boolean isGenericRoleLabel(String label) {
-        return TextUtils.isEmpty(label) || "对话".equals(label) || "旁白".equals(label);
+        return strEmpty(label) || "对话".equals(label) || "旁白".equals(label);
     }
 
     static boolean canMergeRoleIdentity(Context ctx, SegmentPlan prev, SegmentPlan cur) {
@@ -456,7 +464,7 @@ public final class DirectTtsPipeline {
         if (!prev.isNarration
                 && !isGenericRoleLabel(prev.roleName)
                 && !isGenericRoleLabel(cur.roleName)
-                && !TextUtils.equals(prev.roleName, cur.roleName)) {
+                && !strEq(prev.roleName, cur.roleName)) {
             return false;
         }
         return true;
@@ -469,7 +477,7 @@ public final class DirectTtsPipeline {
         if (t.isEmpty()) return 0;
         boolean typeSwitched = cur.isNarration != next.isNarration;
         boolean voiceSwitched = !sameSpeakerIdentity(cur.speaker, next.speaker)
-                || !TextUtils.equals(cur.roleName, next.roleName);
+                || !strEq(cur.roleName, next.roleName);
         if (!typeSwitched && !voiceSwitched) return 0;
         if (t.endsWith("……") || t.endsWith("...")) return 180;
         // 剥离尾随闭引号后再判定核心句末标点

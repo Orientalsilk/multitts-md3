@@ -1071,7 +1071,7 @@ public class CloudAiTtsEngine implements h {
     }
 
     public static boolean isPlainHttpEngine(Engine engine) {
-        if (engine == null || TextUtils.isEmpty(engine.url)) return false;
+        if (engine == null || engine.url == null || engine.url.trim().isEmpty()) return false;
         if (CloudTtsProviderType.isCloudType(engine.type)) return false;
         String u = engine.url.trim();
         if (!(u.startsWith("http://") || u.startsWith("https://"))) return false;
