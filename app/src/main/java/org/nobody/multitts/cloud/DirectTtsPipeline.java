@@ -936,7 +936,7 @@ public final class DirectTtsPipeline {
                 float keySpeed = (cfg != null) ? CloudAiTtsEngine.cacheKeySpeed(plan.engine, cfg, baseKeySpeed) : baseKeySpeed;
                 float keyPitch = (cfg != null) ? CloudAiTtsEngine.cacheKeyPitch(plan.engine, cfg, baseKeyPitch) : baseKeyPitch;
                 String edgeStyleKey = emo.styleHint;
-                this.cacheKey = CloudPcmCache.buildKey(spkKey, keySpeed, keyPitch, targetRate, edgeStyleKey, emo.instructionHint, plan.text);
+                this.cacheKey = CloudPcmCache.buildKey(spkKey, keySpeed, keyPitch, 0, edgeStyleKey, emo.instructionHint, plan.text);
             } else {
                 this.cacheKey = null;
             }
@@ -962,6 +962,7 @@ public final class DirectTtsPipeline {
 
     private static final class PrefetchResult {
         byte[] pcm;
+        int sampleRate;
         String error;
     }
 
@@ -1033,11 +1034,18 @@ public final class DirectTtsPipeline {
                 final AtomicBoolean cacheOverflow = new AtomicBoolean(false);
                 final AtomicBoolean failed = new AtomicBoolean(false);
                 final AtomicBoolean completed = new AtomicBoolean(false);
+                final AtomicInteger nativeRateRef = new AtomicInteger(targetRate);
                 final AtomicReference<String> errRef = new AtomicReference<>(null);
                 try {
                     CloudAiTtsEngine.DirectSink sink = new CloudAiTtsEngine.DirectSink() {
-                        @Override public int getTargetSampleRate(int detectedRate) { return targetRate; }
-                        @Override public void onStart(int sampleRate) {}
+                        @Override public int getTargetSampleRate(int detectedRate) {
+                            return detectedRate > 0 ? detectedRate : targetRate;
+                        }
+                        @Override public void onStart(int sampleRate) {
+                            if (sampleRate >= 8000 && sampleRate <= 96000) {
+                                nativeRateRef.set(sampleRate);
+                            }
+                        }
                         @Override public void onPcmAvailable(byte[] pcm, int offset, int length) {
                             if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
                                 if (ttsEngine != null) ttsEngine.cancelWithoutReset();
@@ -1080,6 +1088,7 @@ public final class DirectTtsPipeline {
                         res.error = null;
                     } else if (isPrefetchAudioComplete(completed.get(), failed.get(), bos.size() > 0)) {
                         res.pcm = bos.toByteArray();
+                        res.sampleRate = nativeRateRef.get();
                     } else {
                         res.error = errRef.get() != null ? errRef.get()
                                 : (!completed.get() ? "Prefetch did not complete successfully" : "Empty prefetched audio");
@@ -1134,7 +1143,7 @@ public final class DirectTtsPipeline {
                 final AtomicLong lastAudioMs = new AtomicLong(0L);
                 final long prefetchStartMs = System.currentTimeMillis();
                 final AtomicReference<String> errRef = new AtomicReference<>(null);
-                final HostPcmNormalizer jsNormalizer = new HostPcmNormalizer(targetRate);
+                final HostPcmNormalizer jsNormalizer = new HostPcmNormalizer(0);
                 final Pcm16ChunkConsumer jsConsumer = new Pcm16ChunkConsumer() {
                     @Override public void onPcm(byte[] pcm, int offset, int length) {
                         if (length > 0 && !overflow.get()) {
@@ -1229,6 +1238,7 @@ public final class DirectTtsPipeline {
                             // applies its per-segment fade-in during playback; pre-fading here
                             // would make cache hits quieter at the beginning.
                             res.pcm = cachePcm;
+                            res.sampleRate = jsNormalizer.getSrcRate();
                         }
                     } else if (res.error == null) {
                         res.error = !TextUtils.isEmpty(jsError) ? jsError
@@ -1254,7 +1264,8 @@ public final class DirectTtsPipeline {
     private static String executePlans(Object riObj, HostParams host, List<SegmentPlan> plans, final SynthesisCallback callback) {
         final long myEpoch = PIPELINE_EPOCH.get();
         final long cacheGenerationAtStart = CloudPcmCache.cacheGeneration();
-        final int targetRate = host.sampleRate;
+        final int fallbackRate = host.sampleRate;
+        final AtomicInteger activeRate = new AtomicInteger(0);
         final AtomicBoolean started = new AtomicBoolean(false);
         final AtomicBoolean errored = new AtomicBoolean(false);
         final AtomicBoolean clientStopped = new AtomicBoolean(false);
@@ -1264,7 +1275,7 @@ public final class DirectTtsPipeline {
 
         final List<SegmentPrep> preps = new ArrayList<>(total);
         for (int i = 0; i < total; i++) {
-            preps.add(new SegmentPrep(host.ctx, plans.get(i), i > 0 ? plans.get(i - 1) : null, (i + 1 < total) ? plans.get(i + 1) : null, host, targetRate, enablePrefetchCache));
+            preps.add(new SegmentPrep(host.ctx, plans.get(i), i > 0 ? plans.get(i - 1) : null, (i + 1 < total) ? plans.get(i + 1) : null, host, fallbackRate, enablePrefetchCache));
         }
 
         final PrefetchHandle[] prefetches = new PrefetchHandle[total];
@@ -1290,14 +1301,14 @@ public final class DirectTtsPipeline {
                         SegmentPrep fp = preps.get(j);
                         if ((fp.useCloud || fp.useEdgeV2) && fp.allowPrefetch) {
                             if (fp.cacheKey == null || CloudPcmCache.get(host.ctx, fp.cacheKey, cacheGenerationAtStart) == null) {
-                                prefetches[j] = submitPrefetch(host.ctx, fp, targetRate, myEpoch, errored, clientStopped);
+                                prefetches[j] = submitPrefetch(host.ctx, fp, fallbackRate, myEpoch, errored, clientStopped);
                             }
                         } else if (!curUsesRiObj && fp.useOnlineJs && fp.allowPrefetch
                                 && fp.plan.text != null && fp.plan.text.length() <= 180) {
                             String jsHkPre = jsHealthKey(fp.plan.engine, fp.plan.speaker);
                             if (!EngineHealthMonitor.isCircuitOpen(jsHkPre)
                                     && (fp.cacheKey == null || CloudPcmCache.get(host.ctx, fp.cacheKey, cacheGenerationAtStart) == null)) {
-                                prefetches[j] = submitOnlineJsPrefetch(riObj, host, fp, targetRate, myEpoch, errored, clientStopped);
+                                prefetches[j] = submitOnlineJsPrefetch(riObj, host, fp, fallbackRate, myEpoch, errored, clientStopped);
                             }
                         }
                     }
@@ -1317,15 +1328,19 @@ public final class DirectTtsPipeline {
 
                 if (!useCloud && !useEdgeV2) {
                     if (prep.isBlankSpeak) {
-                        if (started.compareAndSet(false, true)) {
-                            if (callback.start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
-                                clientStopped.set(true);
-                                break;
+                        if (started.get() || isLast) {
+                            int bRate = activeRate.get() > 0 ? activeRate.get() : fallbackRate;
+                            if (started.compareAndSet(false, true)) {
+                                activeRate.set(bRate);
+                                if (callback.start(bRate, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
+                                    clientStopped.set(true);
+                                    break;
+                                }
                             }
-                        }
-                        writeSilencePause(callback, targetRate, 120, myEpoch, errored, clientStopped);
-                        if (isLast && started.get() && !errored.get() && !clientStopped.get()) {
-                            callback.done();
+                            writeSilencePause(callback, bRate, 120, myEpoch, errored, clientStopped);
+                            if (isLast && started.get() && !errored.get() && !clientStopped.get()) {
+                                callback.done();
+                            }
                         }
                         continue;
                     }
@@ -1337,7 +1352,10 @@ public final class DirectTtsPipeline {
                             apc.setVolumeScale(resolveVolumeScale(host, plan.speaker));
                             apc.setActiveSpeakerKey(buildSpeakerGainKey(plan.engine, plan.speaker));
                         }
-                        byte[] offCached = (enablePrefetchCache && prep.cacheKey != null) ? CloudPcmCache.get(host.ctx, prep.cacheKey, cacheGenerationAtStart) : null;
+                        CloudPcmCache.NativeEntry offEntry = (enablePrefetchCache && prep.cacheKey != null)
+                                ? CloudPcmCache.getNative(host.ctx, prep.cacheKey, cacheGenerationAtStart) : null;
+                        byte[] offCached = offEntry != null ? offEntry.pcm : null;
+                        int offRate = offEntry != null ? offEntry.sampleRate : fallbackRate;
                         boolean offFromPrefetch = false;
                         if (enablePrefetchCache && prep.cacheKey != null && (offCached == null || offCached.length == 0)) {
                             TtsDiagnostics.incCacheMiss();
@@ -1347,9 +1365,10 @@ public final class DirectTtsPipeline {
                                 PrefetchResult pr = prefetches[idx].future.get(20_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
                                 if (pr != null && pr.pcm != null && pr.pcm.length > 0) {
                                     offCached = pr.pcm;
+                                    offRate = (pr.sampleRate >= 8000 && pr.sampleRate <= 96000) ? pr.sampleRate : fallbackRate;
                                     offFromPrefetch = true;
                                     if (prep.cacheKey != null) {
-                                        CloudPcmCache.put(host.ctx, prep.cacheKey, offCached, cacheGenerationAtStart);
+                                        CloudPcmCache.putNative(host.ctx, prep.cacheKey, offRate, offCached, cacheGenerationAtStart);
                                     }
                                 }
                             } catch (java.util.concurrent.TimeoutException te) {
@@ -1360,16 +1379,20 @@ public final class DirectTtsPipeline {
                             if (!offFromPrefetch) TtsDiagnostics.incCacheHit();
                             if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) break;
                             if (started.compareAndSet(false, true)) {
-                                int ret = callback.start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1);
+                                activeRate.set(offRate);
+                                int ret = callback.start(offRate, AudioFormat.ENCODING_PCM_16BIT, 1);
                                 if (ret != TextToSpeech.SUCCESS) {
                                     clientStopped.set(true);
                                     break;
                                 }
+                            } else if (activeRate.get() > 0 && offRate != activeRate.get()) {
+                                offCached = CloudAudioDecoder.resamplePcm16Mono(offCached, offRate, activeRate.get());
                             }
+                            int playRate = activeRate.get() > 0 ? activeRate.get() : offRate;
                             writePcmChunked(callback, offCached, 0, offCached.length, myEpoch, errored, clientStopped, null, null);
                             if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) break;
                             if (extraPauseMs > 0) {
-                                writeSilencePause(callback, targetRate, extraPauseMs, myEpoch, errored, clientStopped);
+                                writeSilencePause(callback, playRate, extraPauseMs, myEpoch, errored, clientStopped);
                             }
                             if (isLast && started.get() && !errored.get() && !clientStopped.get()) {
                                 callback.done();
@@ -1389,7 +1412,7 @@ public final class DirectTtsPipeline {
                         } else {
                             long timeoutMs = prep.useOnlineJs ? resolveHostJsTimeoutMs(plan.engine, plan.speaker) : 0L;
                             offErr = runFallbackSegment(riObj, host, plan.text, plan.speaker, effSpeed, effPitch,
-                                    targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration,
+                                    fallbackRate, activeRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration,
                                     enablePrefetchCache ? prep.cacheKey : null, timeoutMs, cacheGenerationAtStart);
                         }
                         long offMs = System.currentTimeMillis() - segStartMs;
@@ -1416,7 +1439,7 @@ public final class DirectTtsPipeline {
                                 Engine fbCandEng = resolveEngine(fbSpeaker);
                                 long fbTimeoutMs = isOnlineJsEngine(fbCandEng, fbSpeaker) ? resolveHostJsTimeoutMs(fbCandEng, fbSpeaker) : 0L;
                                 String fbErr = runFallbackSegment(riObj, host, plan.text, fbSpeaker, effSpeed, effPitch,
-                                        targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration,
+                                        fallbackRate, activeRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration,
                                         null, fbTimeoutMs, cacheGenerationAtStart);
                                 if (fbErr == null && !clientStopped.get()) {
                                     TtsDiagnostics.incFallbackOffline();
@@ -1450,13 +1473,16 @@ public final class DirectTtsPipeline {
 
                 // 1. 检查本地 LRU PCM 缓存或后台并发预取结果
                 byte[] readyPcm = null;
+                int readyRate = fallbackRate;
                 String hitTag = null;
                 String prefetchErr = null;
                 long prefetchWaitMs = -1L;
                 if (enablePrefetchCache && !prep.isBlankSpeak) {
                     if (prep.cacheKey != null) {
-                        readyPcm = CloudPcmCache.get(host.ctx, prep.cacheKey, cacheGenerationAtStart);
-                        if (readyPcm != null && readyPcm.length > 0) {
+                        CloudPcmCache.NativeEntry cachedEntry = CloudPcmCache.getNative(host.ctx, prep.cacheKey, cacheGenerationAtStart);
+                        if (cachedEntry != null && cachedEntry.pcm != null && cachedEntry.pcm.length > 0) {
+                            readyPcm = cachedEntry.pcm;
+                            readyRate = cachedEntry.sampleRate;
                             hitTag = "命中本地缓存";
                             TtsDiagnostics.incCacheHit();
                         } else {
@@ -1470,9 +1496,10 @@ public final class DirectTtsPipeline {
                             prefetchWaitMs = System.currentTimeMillis() - pfWaitStart;
                             if (pr != null && pr.pcm != null && pr.pcm.length > 0) {
                                 readyPcm = pr.pcm;
+                                readyRate = (pr.sampleRate >= 8000 && pr.sampleRate <= 96000) ? pr.sampleRate : fallbackRate;
                                 hitTag = "并发预取命中";
                                 if (prep.cacheKey != null) {
-                                    CloudPcmCache.put(host.ctx, prep.cacheKey, readyPcm, cacheGenerationAtStart);
+                                    CloudPcmCache.putNative(host.ctx, prep.cacheKey, readyRate, readyPcm, cacheGenerationAtStart);
                                 }
                             } else if (pr != null) {
                                 prefetchErr = pr.error;
@@ -1494,16 +1521,20 @@ public final class DirectTtsPipeline {
                 if (readyPcm != null && readyPcm.length > 0) {
                     if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) break;
                     if (started.compareAndSet(false, true)) {
-                        int ret = callback.start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1);
+                        activeRate.set(readyRate);
+                        int ret = callback.start(readyRate, AudioFormat.ENCODING_PCM_16BIT, 1);
                         if (ret != TextToSpeech.SUCCESS) {
                             clientStopped.set(true);
                             break;
                         }
+                    } else if (activeRate.get() > 0 && readyRate != activeRate.get()) {
+                        readyPcm = CloudAudioDecoder.resamplePcm16Mono(readyPcm, readyRate, activeRate.get());
                     }
+                    int playRate = activeRate.get() > 0 ? activeRate.get() : readyRate;
                     writePcmChunked(callback, readyPcm, 0, readyPcm.length, myEpoch, errored, clientStopped, null, null);
                     if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) break;
                     if (extraPauseMs > 0) {
-                        writeSilencePause(callback, targetRate, extraPauseMs, myEpoch, errored, clientStopped);
+                        writeSilencePause(callback, playRate, extraPauseMs, myEpoch, errored, clientStopped);
                     }
                     if (isLast && started.get() && !errored.get() && !clientStopped.get()) {
                         callback.done();
@@ -1540,17 +1571,24 @@ public final class DirectTtsPipeline {
                         break;
                     }
                     if (prefetches[idx] == null || readyPcm == null) {
+                        final int[] segRateRef = { activeRate.get() > 0 ? activeRate.get() : fallbackRate };
                         CloudAiTtsEngine.DirectSink sink = new CloudAiTtsEngine.DirectSink() {
                             @Override
                             public int getTargetSampleRate(int detectedRate) {
-                                return targetRate;
+                                if (started.get() && activeRate.get() > 0) {
+                                    return activeRate.get();
+                                }
+                                return (detectedRate >= 8000 && detectedRate <= 96000) ? detectedRate : fallbackRate;
                             }
 
                             @Override
                             public void onStart(int sampleRate) {
                                 if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get() || segTerminal.get()) return;
+                                int resolved = (sampleRate >= 8000 && sampleRate <= 96000) ? sampleRate : fallbackRate;
+                                segRateRef[0] = resolved;
                                 if (started.compareAndSet(false, true)) {
-                                    int ret = callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1);
+                                    activeRate.set(resolved);
+                                    int ret = callback.start(resolved, AudioFormat.ENCODING_PCM_16BIT, 1);
                                     if (ret != TextToSpeech.SUCCESS) {
                                         clientStopped.set(true);
                                         if (ttsEngine != null) ttsEngine.cancelWithoutReset();
@@ -1563,7 +1601,7 @@ public final class DirectTtsPipeline {
                             public void onPcmAvailable(byte[] pcm, int offset, int length) {
                                 if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get() || segTerminal.get()) return;
                                 if (!started.get()) {
-                                    onStart(targetRate);
+                                    onStart(segRateRef[0]);
                                     if (clientStopped.get()) return;
                                 }
                                 if (length > 0) {
@@ -1588,11 +1626,12 @@ public final class DirectTtsPipeline {
                                     segErrMsg.compareAndSet(null, "Cloud TTS returned empty audio");
                                     return;
                                 }
+                                int playRate = activeRate.get() > 0 ? activeRate.get() : segRateRef[0];
                                 if (!cacheOverflow.get() && cacheTee != null && cacheTee.size() > 0 && prep.cacheKey != null) {
-                                    CloudPcmCache.put(host.ctx, prep.cacheKey, cacheTee.toByteArray(), cacheGenerationAtStart);
+                                    CloudPcmCache.putNative(host.ctx, prep.cacheKey, playRate, cacheTee.toByteArray(), cacheGenerationAtStart);
                                 }
                                 if (extraPauseMs > 0) {
-                                    writeSilencePause(callback, targetRate, extraPauseMs, myEpoch, errored, clientStopped);
+                                    writeSilencePause(callback, playRate, extraPauseMs, myEpoch, errored, clientStopped);
                                 }
                                 if (isLast && started.get() && !errored.get() && !clientStopped.get()) {
                                     callback.done();
@@ -1608,8 +1647,9 @@ public final class DirectTtsPipeline {
                             }
                         };
                         if (prep.isBlankSpeak) {
-                            sink.onStart(targetRate);
-                            writeSilencePause(callback, targetRate, 120, myEpoch, errored, clientStopped);
+                            int bRate = activeRate.get() > 0 ? activeRate.get() : fallbackRate;
+                            sink.onStart(bRate);
+                            writeSilencePause(callback, bRate, 120, myEpoch, errored, clientStopped);
                             segAudioWritten.set(true);
                             sink.onDone();
                         } else if (edgeClient != null) {
@@ -1654,7 +1694,7 @@ public final class DirectTtsPipeline {
                         Engine fbCandEng = resolveEngine(fbSpeaker);
                         long fbTimeoutMs = isOnlineJsEngine(fbCandEng, fbSpeaker) ? resolveHostJsTimeoutMs(fbCandEng, fbSpeaker) : 0L;
                         String fbErr = runFallbackSegment(riObj, host, plan.text, fbSpeaker, effSpeed, effPitch,
-                                targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration,
+                                fallbackRate, activeRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration,
                                 null, fbTimeoutMs, cacheGenerationAtStart);
                         if (fbErr == null && !clientStopped.get()) {
                             recovered = true;
@@ -1702,7 +1742,9 @@ public final class DirectTtsPipeline {
         if (!clientStopped.get() && PIPELINE_EPOCH.get() == myEpoch) {
             if (!started.get()) {
                 try {
-                    if (callback.start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1) == TextToSpeech.SUCCESS) {
+                    int endRate = activeRate.get() > 0 ? activeRate.get() : fallbackRate;
+                    if (callback.start(endRate, AudioFormat.ENCODING_PCM_16BIT, 1) == TextToSpeech.SUCCESS) {
+                        activeRate.compareAndSet(0, endRate);
                         started.set(true);
                     }
                 } catch (Throwable ignored) {}
@@ -1765,7 +1807,7 @@ public final class DirectTtsPipeline {
     }
 
     static final class HostPcmNormalizer {
-        private final int targetRate;
+        private int targetRate;
         private int srcRate;
         private int srcChannels = 1;
         private Pcm16Framer framer;
@@ -1774,17 +1816,28 @@ public final class DirectTtsPipeline {
         private int stereoCarryLen = 0;
 
         HostPcmNormalizer(int targetRate) {
-            this.targetRate = Math.max(8000, targetRate);
-            this.srcRate = this.targetRate;
+            this.targetRate = targetRate > 0 ? Math.max(8000, targetRate) : 0;
+            this.srcRate = this.targetRate > 0 ? this.targetRate : 24000;
+        }
+
+        synchronized int getSrcRate() {
+            return srcRate;
         }
 
         synchronized void configure(int sampleRateInHz, int audioFormat, int channelCount) {
-            int resolvedRate = (sampleRateInHz >= 8000 && sampleRateInHz <= 96000) ? sampleRateInHz : targetRate;
+            configureWithTarget(sampleRateInHz, audioFormat, channelCount, targetRate);
+        }
+
+        synchronized void configureWithTarget(int sampleRateInHz, int audioFormat, int channelCount, int newTargetRate) {
+            int resolvedRate = (sampleRateInHz >= 8000 && sampleRateInHz <= 96000)
+                    ? sampleRateInHz : (newTargetRate > 0 ? newTargetRate : srcRate);
+            int effTarget = newTargetRate > 0 ? Math.max(8000, newTargetRate) : 0;
             int resolvedCh = (channelCount == 2) ? 2 : 1;
-            if (resolvedRate != srcRate || resolvedCh != srcChannels) {
+            if (resolvedRate != srcRate || resolvedCh != srcChannels || effTarget != targetRate) {
                 srcRate = resolvedRate;
                 srcChannels = resolvedCh;
-                framer = (srcRate != targetRate) ? new Pcm16Framer(srcRate, targetRate) : null;
+                targetRate = effTarget;
+                framer = (targetRate > 0 && srcRate != targetRate) ? new Pcm16Framer(srcRate, targetRate) : null;
             }
         }
 
@@ -2039,7 +2092,7 @@ public final class DirectTtsPipeline {
                                              final boolean isLast, final int extraPauseMs, final boolean isNarration,
                                              final String cacheKey) {
         return runFallbackSegment(riObj, host, text, fbSpeaker, effSpeed, effPitch, targetRate,
-                mainCallback, started, clientStopped, myEpoch, isLast, extraPauseMs, isNarration,
+                new AtomicInteger(0), mainCallback, started, clientStopped, myEpoch, isLast, extraPauseMs, isNarration,
                 cacheKey, 0L, CloudPcmCache.cacheGeneration());
     }
 
@@ -2270,7 +2323,8 @@ public final class DirectTtsPipeline {
     }
 
     private static String runFallbackSegment(final Object riObj, final HostParams host, final String text, final Speaker fbSpeaker,
-                                             final float effSpeed, final float effPitch, final int targetRate,
+                                             final float effSpeed, final float effPitch, final int fallbackRate,
+                                             final AtomicInteger activeRate,
                                              final SynthesisCallback mainCallback, final AtomicBoolean started,
                                              final AtomicBoolean clientStopped, final long myEpoch,
                                              final boolean isLast, final int extraPauseMs, final boolean isNarration,
@@ -2297,19 +2351,26 @@ public final class DirectTtsPipeline {
             if (eng != null) ACTIVE_ENGINES.add(eng);
             if (ec != null) ACTIVE_EDGE_CLIENTS.add(ec);
             try {
+                final int[] fbRateRef = { activeRate.get() > 0 ? activeRate.get() : fallbackRate };
                 CloudAiTtsEngine.DirectSink sink = new CloudAiTtsEngine.DirectSink() {
-                    @Override public int getTargetSampleRate(int detectedRate) { return targetRate; }
+                    @Override public int getTargetSampleRate(int detectedRate) {
+                        if (started.get() && activeRate.get() > 0) return activeRate.get();
+                        return (detectedRate >= 8000 && detectedRate <= 96000) ? detectedRate : fallbackRate;
+                    }
                     @Override public void onStart(int sampleRate) {
                         if (clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch || sinkTerminal.get()) return;
+                        int resolved = (sampleRate >= 8000 && sampleRate <= 96000) ? sampleRate : fallbackRate;
+                        fbRateRef[0] = resolved;
                         if (started.compareAndSet(false, true)) {
-                            if (mainCallback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
+                            activeRate.set(resolved);
+                            if (mainCallback.start(resolved, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
                                 clientStopped.set(true);
                             }
                         }
                     }
                     @Override public void onPcmAvailable(byte[] pcm, int offset, int length) {
                         if (clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch || sinkTerminal.get()) return;
-                        if (!started.get()) onStart(targetRate);
+                        if (!started.get()) onStart(fbRateRef[0]);
                         if (length > 0) ok.set(true);
                         writePcmChunked(mainCallback, pcm, offset, length, myEpoch, new AtomicBoolean(false), clientStopped, eng, ec);
                     }
@@ -2317,7 +2378,8 @@ public final class DirectTtsPipeline {
                         if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()
                                 || !sinkTerminal.compareAndSet(false, true)) return;
                         if (ok.get() && extraPauseMs > 0) {
-                            writeSilencePause(mainCallback, targetRate, extraPauseMs, myEpoch, new AtomicBoolean(false), clientStopped);
+                            int playRate = activeRate.get() > 0 ? activeRate.get() : fbRateRef[0];
+                            writeSilencePause(mainCallback, playRate, extraPauseMs, myEpoch, new AtomicBoolean(false), clientStopped);
                         }
                         if (ok.get() && !clientStopped.get() && PIPELINE_EPOCH.get() == myEpoch) {
                             completed.set(true);
@@ -2356,7 +2418,8 @@ public final class DirectTtsPipeline {
             final AtomicReference<String> err = new AtomicReference<>(null);
             final ByteArrayOutputStream offTee = (cacheKey != null) ? new ByteArrayOutputStream(32768) : null;
             final AtomicBoolean offOverflow = new AtomicBoolean(false);
-            final HostPcmNormalizer pcmNormalizer = new HostPcmNormalizer(targetRate);
+            final int initialBridgeTarget = activeRate.get() > 0 ? activeRate.get() : fallbackRate;
+            final HostPcmNormalizer pcmNormalizer = new HostPcmNormalizer(initialBridgeTarget);
             final Pcm16ChunkConsumer pcmConsumer = new Pcm16ChunkConsumer() {
                 @Override public void onPcm(byte[] pcm, int offset, int length) {
                     if (length > 0 && offTee != null && !offOverflow.get()) {
@@ -2375,12 +2438,17 @@ public final class DirectTtsPipeline {
                     if (bridgeAborted.get() || clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch) {
                         return TextToSpeech.ERROR;
                     }
-                    pcmNormalizer.configure(sampleRateInHz, audioFormat, channelCount);
+                    int nativeRate = (sampleRateInHz >= 8000 && sampleRateInHz <= 96000)
+                            ? sampleRateInHz : (activeRate.get() > 0 ? activeRate.get() : fallbackRate);
                     if (started.compareAndSet(false, true)) {
-                        int r = mainCallback.start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1);
+                        activeRate.set(nativeRate);
+                        pcmNormalizer.configureWithTarget(nativeRate, audioFormat, channelCount, nativeRate);
+                        int r = mainCallback.start(nativeRate, AudioFormat.ENCODING_PCM_16BIT, 1);
                         if (r != TextToSpeech.SUCCESS) clientStopped.set(true);
                         return r;
                     }
+                    int effTarget = activeRate.get() > 0 ? activeRate.get() : fallbackRate;
+                    pcmNormalizer.configureWithTarget(nativeRate, audioFormat, channelCount, effTarget);
                     return TextToSpeech.SUCCESS;
                 }
                 @Override public int audioAvailable(byte[] buffer, int offset, int length) {
@@ -2388,7 +2456,8 @@ public final class DirectTtsPipeline {
                         return TextToSpeech.ERROR;
                     }
                     if (!started.get()) {
-                        if (start(targetRate, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
+                        int defRate = activeRate.get() > 0 ? activeRate.get() : fallbackRate;
+                        if (start(defRate, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
                             return TextToSpeech.ERROR;
                         }
                     }
@@ -2409,7 +2478,8 @@ public final class DirectTtsPipeline {
                         return TextToSpeech.ERROR;
                     }
                     if (extraPauseMs > 0) {
-                        writeSilencePause(mainCallback, targetRate, extraPauseMs, myEpoch, bridgeAborted, clientStopped);
+                        int playRate = activeRate.get() > 0 ? activeRate.get() : fallbackRate;
+                        writeSilencePause(mainCallback, playRate, extraPauseMs, myEpoch, bridgeAborted, clientStopped);
                     }
                     if (bridgeAborted.get() || clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch) {
                         return TextToSpeech.ERROR;
@@ -2438,7 +2508,8 @@ public final class DirectTtsPipeline {
             final long effStallTimeoutMs = firstAudioTimeoutMs > 0L ? 8_000L : OFFLINE_HOST_STALL_TIMEOUT_MS;
             final long effTotalTimeoutMs = firstAudioTimeoutMs > 0L ? (firstAudioTimeoutMs + 20_000L) : OFFLINE_HOST_TOTAL_TIMEOUT_MS;
             final String timeoutLabel = firstAudioTimeoutMs > 0L ? "在线JS" : "离线/本地宿主";
-            invokeHostRpWithWatchdog(riObj, host, text, fbSpeaker, effSpeed, effPitch, targetRate, isNarration,
+            final int hostInvokeRate = activeRate.get() > 0 ? activeRate.get() : fallbackRate;
+            invokeHostRpWithWatchdog(riObj, host, text, fbSpeaker, effSpeed, effPitch, hostInvokeRate, isNarration,
                     bridge, myEpoch, clientStopped, bridgeAborted, ok, lastAudioMs, err,
                     effFirstTimeoutMs, effStallTimeoutMs, effTotalTimeoutMs, timeoutLabel);
             if (isOfflineFallbackComplete(completed.get(), ok.get(), err.get(),
@@ -2447,7 +2518,8 @@ public final class DirectTtsPipeline {
                     byte[] cachedBytes = prepareHostPcmForCache(offTee.toByteArray());
                     if (cachedBytes != null && cachedBytes.length > 0) {
                         // Publish only a fully completed host synthesis, never partial PCM.
-                        CloudPcmCache.put(host.ctx, cacheKey, cachedBytes, expectedCacheGeneration);
+                        int cacheRate = activeRate.get() > 0 ? activeRate.get() : fallbackRate;
+                        CloudPcmCache.putNative(host.ctx, cacheKey, cacheRate, cachedBytes, expectedCacheGeneration);
                     }
                 }
                 return null;

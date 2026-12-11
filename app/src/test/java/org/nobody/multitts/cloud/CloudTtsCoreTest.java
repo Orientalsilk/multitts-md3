@@ -1986,4 +1986,25 @@ public class CloudTtsCoreTest {
         byte[] up48 = CloudAudioDecoder.resamplePcm16Mono(mono24In, 24000, 48000);
         assertEquals(4800 * 2, up48.length);
     }
+    @Test
+    public void testFix43NativeRateCacheAndZeroResampleCapture() {
+        long gen = CloudPcmCache.cacheGeneration();
+        String key = CloudPcmCache.buildKey("spk_native", 1.0f, 1.0f, 0, "", "", "native-rate-test");
+        byte[] raw = new byte[] { 10, 20, 30, 40, 50, 60 };
+        assertTrue(CloudPcmCache.putNative(null, key, 48000, raw, gen));
+        CloudPcmCache.NativeEntry entry = CloudPcmCache.getNative(null, key, gen);
+        assertNotNull(entry);
+        assertEquals(48000, entry.sampleRate);
+        assertArrayEquals(raw, entry.pcm);
+        CloudPcmCache.clear(null);
+
+        DirectTtsPipeline.HostPcmNormalizer nativeNorm = new DirectTtsPipeline.HostPcmNormalizer(0);
+        nativeNorm.configure(44100, android.media.AudioFormat.ENCODING_PCM_16BIT, 2);
+        final java.io.ByteArrayOutputStream cap = new java.io.ByteArrayOutputStream();
+        byte[] stereo = new byte[400];
+        nativeNorm.push(stereo, 0, stereo.length, (pcm, off, len) -> cap.write(pcm, off, len));
+        nativeNorm.finish((pcm, off, len) -> cap.write(pcm, off, len));
+        assertEquals(44100, nativeNorm.getSrcRate());
+        assertEquals(200, cap.toByteArray().length);
+    }
 }

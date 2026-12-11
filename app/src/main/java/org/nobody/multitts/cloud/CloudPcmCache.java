@@ -124,7 +124,7 @@ public final class CloudPcmCache {
         if (TextUtils.isEmpty(text) || text.length() > 2500) return null;
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
-            String raw = "v72_fix42|" + (speakerId != null ? speakerId : "")
+            String raw = "v72_fix43|" + (speakerId != null ? speakerId : "")
                     // Match CloudAiTtsEngine's 0.01 precision. Coarser rounding can
                     // reuse PCM generated with a visibly different speed or pitch.
                     + "|" + Math.round(speed * 100f)
@@ -143,6 +143,51 @@ public final class CloudPcmCache {
         } catch (Exception t) {
             return null;
         }
+    }
+
+    public static final class NativeEntry {
+        public final int sampleRate;
+        public final byte[] pcm;
+
+        NativeEntry(int sampleRate, byte[] pcm) {
+            this.sampleRate = sampleRate;
+            this.pcm = pcm;
+        }
+    }
+
+    private static final byte[] NATIVE_MAGIC = new byte[] { 'M', 'P', 'C', '1' };
+
+    public static NativeEntry getNative(Context ctx, String key, long expectedGeneration) {
+        byte[] raw = get(ctx, key, expectedGeneration);
+        if (raw == null || raw.length <= 8) return null;
+        if (raw[0] != NATIVE_MAGIC[0] || raw[1] != NATIVE_MAGIC[1]
+                || raw[2] != NATIVE_MAGIC[2] || raw[3] != NATIVE_MAGIC[3]) {
+            return null;
+        }
+        int sr = ((raw[4] & 0xFF) << 24)
+                | ((raw[5] & 0xFF) << 16)
+                | ((raw[6] & 0xFF) << 8)
+                | (raw[7] & 0xFF);
+        if (sr < 8000 || sr > 96000) return null;
+        byte[] pcm = new byte[raw.length - 8];
+        System.arraycopy(raw, 8, pcm, 0, pcm.length);
+        return pcm.length > 0 ? new NativeEntry(sr, pcm) : null;
+    }
+
+    public static boolean putNative(Context ctx, String key, int sampleRate, byte[] pcm, long expectedGeneration) {
+        if (TextUtils.isEmpty(key) || pcm == null || pcm.length == 0
+                || sampleRate < 8000 || sampleRate > 96000
+                || pcm.length + 8 > MAX_ENTRY_BYTES) {
+            return false;
+        }
+        byte[] wrapped = new byte[8 + pcm.length];
+        System.arraycopy(NATIVE_MAGIC, 0, wrapped, 0, 4);
+        wrapped[4] = (byte) ((sampleRate >>> 24) & 0xFF);
+        wrapped[5] = (byte) ((sampleRate >>> 16) & 0xFF);
+        wrapped[6] = (byte) ((sampleRate >>> 8) & 0xFF);
+        wrapped[7] = (byte) (sampleRate & 0xFF);
+        System.arraycopy(pcm, 0, wrapped, 8, pcm.length);
+        return put(ctx, key, wrapped, expectedGeneration);
     }
 
     public static byte[] get(Context ctx, String key) {
