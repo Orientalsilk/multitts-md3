@@ -144,6 +144,15 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testBlankSpeakDetection() {
+        assertTrue(DirectTtsPipeline.isBlankSpeakText(null));
+        assertTrue(DirectTtsPipeline.isBlankSpeakText(""));
+        assertTrue(DirectTtsPipeline.isBlankSpeakText("  ，。！？……—（）【】  "));
+        assertFalse(DirectTtsPipeline.isBlankSpeakText("你好，世界！"));
+        assertFalse(DirectTtsPipeline.isBlankSpeakText("Hello."));
+    }
+
+    @Test
     public void testSplitBySentenceStrategy() {
         String medium = "第一句话有点长，包含几个逗号，用来验证流式引擎不会在三百五十字以内被切碎，"
                 + "而且非流式引擎也只在句末标点切分，绝不在九十字硬切。"
