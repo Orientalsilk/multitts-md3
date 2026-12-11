@@ -1307,6 +1307,15 @@ public class CloudTtsCoreTest {
 
 
     @Test
+    public void testPrefetchResultRejectedAfterCancelOrPipelineChange() {
+        assertTrue(DirectTtsPipeline.isPrefetchResultCurrent(false, 7L, 7L, false, false));
+        assertFalse(DirectTtsPipeline.isPrefetchResultCurrent(true, 7L, 7L, false, false));
+        assertFalse(DirectTtsPipeline.isPrefetchResultCurrent(false, 7L, 8L, false, false));
+        assertFalse(DirectTtsPipeline.isPrefetchResultCurrent(false, 7L, 7L, true, false));
+        assertFalse(DirectTtsPipeline.isPrefetchResultCurrent(false, 7L, 7L, false, true));
+    }
+
+    @Test
     public void testPrefetchCancelBeforeHookRegistrationRunsLateHook() {
         final DirectTtsPipeline.PrefetchHandle handle = new DirectTtsPipeline.PrefetchHandle();
         final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
