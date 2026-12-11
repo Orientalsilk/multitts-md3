@@ -352,7 +352,7 @@ public class CloudAiTtsEngine implements h {
 
     private void cancelInternal(boolean resetDialogueContext) {
         cancelled = true;
-        EngineHealthMonitor.releaseProbe(resolveLimiterKey());
+        EngineHealthMonitor.releaseProbe(resolveLimiterKey(), this);
         runEpoch.incrementAndGet();
         if (resetDialogueContext) DialogueContextTracker.reset();
         for (HttpURLConnection conn : activeConns) {
@@ -484,7 +484,7 @@ public class CloudAiTtsEngine implements h {
         if (rawSink == null) return;
         this.lastMetrics = new StreamMetrics();
         final String healthKey = resolveLimiterKey();
-        if (!EngineHealthMonitor.tryAcquireRequest(healthKey)) {
+        if (!EngineHealthMonitor.tryAcquireRequest(healthKey, this)) {
             long cool = EngineHealthMonitor.getRemainingCooldownSeconds(healthKey);
             rawSink.onError("引擎熔断保护中 (" + cool + "s)，已快速跳过");
             return;
@@ -527,14 +527,14 @@ public class CloudAiTtsEngine implements h {
                         rawSink.onPcmAvailable(tail, 0, tail.length);
                     }
                 }
-                EngineHealthMonitor.recordSuccess(healthKey, System.currentTimeMillis() - healthStartMs);
+                EngineHealthMonitor.recordSuccess(healthKey, System.currentTimeMillis() - healthStartMs, this);
                 rawSink.onDone();
             }
             @Override public void onError(String message) {
                 if (!cancelled && runEpoch.get() == myEpoch && !EngineHealthMonitor.isBenignFailure(message)) {
-                    EngineHealthMonitor.recordFailure(healthKey, message);
+                    EngineHealthMonitor.recordFailure(healthKey, message, this);
                 } else {
-                    EngineHealthMonitor.releaseProbe(healthKey);
+                    EngineHealthMonitor.releaseProbe(healthKey, this);
                     TtsDiagnostics.incCancelIgnoredFail();
                 }
                 rawSink.onError(message);
