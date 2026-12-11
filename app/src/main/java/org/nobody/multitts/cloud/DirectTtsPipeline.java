@@ -46,6 +46,7 @@ public final class DirectTtsPipeline {
     private static final Set<String> CLEANED_ORPHANS = ConcurrentHashMap.newKeySet();
     private static final int PREFETCH_AHEAD = 1;
     private static final int MAX_CACHEABLE_PCM_BYTES = 8 * 1024 * 1024;
+    private static final java.util.regex.Pattern NON_SPEAKABLE_CHARS = java.util.regex.Pattern.compile("[\\s\\p{P}\\p{S}]");
     private static final long HOST_JS_FIRST_AUDIO_TIMEOUT_MS = 13_000L;
     private static final long CUSTOM_REMOTE_JS_FIRST_AUDIO_TIMEOUT_MS = 20_000L;
     private static final long OFFLINE_HOST_FIRST_AUDIO_TIMEOUT_MS = 15_000L;
@@ -484,12 +485,15 @@ public final class DirectTtsPipeline {
         boolean voiceSwitched = !sameSpeakerIdentity(cur.speaker, next.speaker)
                 || !strEq(cur.roleName, next.roleName);
         if (!typeSwitched && !voiceSwitched) return 0;
-        if (t.endsWith("……") || t.endsWith("...")) return 180;
-        // 剥离尾随闭引号后再判定核心句末标点
+        // 先剥离尾随闭引号，再识别省略号；否则“…… ”这类带引号结尾会被误判成普通停顿。
         int idx = t.length() - 1;
         while (idx > 0 && (t.charAt(idx) == '”' || t.charAt(idx) == '’' || t.charAt(idx) == '"'
                 || t.charAt(idx) == '\'' || t.charAt(idx) == '」' || t.charAt(idx) == '』' || t.charAt(idx) == '）' || t.charAt(idx) == ')')) {
             idx--;
+        }
+        if ((idx >= 1 && t.charAt(idx) == '…' && t.charAt(idx - 1) == '…')
+                || (idx >= 2 && t.charAt(idx) == '.' && t.charAt(idx - 1) == '.' && t.charAt(idx - 2) == '.')) {
+            return 180;
         }
         char endCh = t.charAt(idx);
         if (endCh == '。' || endCh == '！' || endCh == '？' || endCh == '.' || endCh == '!' || endCh == '?') {
@@ -530,17 +534,20 @@ public final class DirectTtsPipeline {
         return merged;
     }
 
-    @SuppressWarnings("unchecked")
     private static void mergeRawHostSegmentsIfSafe(HostParams host, List<?> segments, List<SegmentPlan> rawPlans) {
         if (segments == null || rawPlans == null || segments.size() != rawPlans.size() || segments.size() <= 1) {
             return;
         }
         try {
             List<Object> rawList = (List<Object>) segments;
+            List<Object> originalSegments = new ArrayList<>(rawList);
             List<Object> outSegs = new ArrayList<>(rawList.size());
             List<SegmentPlan> outPlans = new ArrayList<>(rawPlans.size());
-            for (int i = 0; i < rawList.size(); i++) {
-                Object seg = rawList.get(i);
+            List<Object> changedSegments = new ArrayList<>();
+            List<String> oldTexts = new ArrayList<>();
+            List<String> newTexts = new ArrayList<>();
+            for (int i = 0; i < originalSegments.size(); i++) {
+                Object seg = originalSegments.get(i);
                 SegmentPlan plan = rawPlans.get(i);
                 if (seg == null || plan == null) return;
                 if (outSegs.isEmpty()) {
@@ -565,7 +572,11 @@ public final class DirectTtsPipeline {
                                 <= resolveMergeCharLimit(prevPlan.engine, prevPlan.speaker);
                 if (canMerge) {
                     String combined = joinMergedSegmentText(prevPlan.text, plan.text);
-                    prevSeg.getClass().getField("d").set(prevSeg, combined);
+                    java.lang.reflect.Field textField = prevSeg.getClass().getField("d");
+                    String previousText = (String) textField.get(prevSeg);
+                    changedSegments.add(prevSeg);
+                    oldTexts.add(previousText);
+                    newTexts.add(combined);
                     String keepRole = !isGenericRoleLabel(prevPlan.roleName) ? prevPlan.roleName : plan.roleName;
                     String keepDiag = !isGenericRoleLabel(prevPlan.roleName) ? prevPlan.diagRoleLabel : plan.diagRoleLabel;
                     outPlans.set(outPlans.size() - 1, new SegmentPlan(
@@ -576,9 +587,31 @@ public final class DirectTtsPipeline {
                     outPlans.add(plan);
                 }
             }
-            if (outSegs.size() < rawList.size()) {
+            if (outSegs.size() >= originalSegments.size()) return;
+
+            // Preflight all reflective writes before changing either segment text or list structure.
+            for (Object changed : changedSegments) {
+                java.lang.reflect.Field textField = changed.getClass().getField("d");
+                if (textField.getType() != String.class || java.lang.reflect.Modifier.isFinal(textField.getModifiers())) return;
+            }
+
+            int applied = 0;
+            boolean listCommitted = false;
+            try {
+                for (int i = 0; i < changedSegments.size(); i++) {
+                    changedSegments.get(i).getClass().getField("d").set(changedSegments.get(i), newTexts.get(i));
+                    applied++;
+                }
                 rawList.clear();
                 rawList.addAll(outSegs);
+                listCommitted = true;
+            } catch (Throwable commitFailure) {
+                // Restore the original list first, then restore every text field already changed.
+                try { rawList.clear(); rawList.addAll(originalSegments); } catch (Throwable ignored) {}
+                for (int i = applied - 1; i >= 0; i--) {
+                    try { changedSegments.get(i).getClass().getField("d").set(changedSegments.get(i), oldTexts.get(i)); }
+                    catch (Throwable ignored) {}
+                }
             }
         } catch (Throwable ignored) {}
     }
@@ -720,6 +753,10 @@ public final class DirectTtsPipeline {
         return executePlans(riObj, host, plans, callback);
     }
 
+    static boolean isBlankSpeakText(String text) {
+        return text == null || NON_SPEAKABLE_CHARS.matcher(text).replaceAll("").isEmpty();
+    }
+
     private static final class SegmentPrep {
         final SegmentPlan plan;
         final ContextProsodyAnalyzer.EmotionProfile emo;
@@ -760,8 +797,7 @@ public final class DirectTtsPipeline {
             int rolePause = RoleProsodyManager.getExtraPauseMs(ctx, plan.roleName, spkDisplayName);
             int breathPause = computeInterSegmentBreathPauseMs(ctx, plan, nextPlan);
             this.extraPauseMs = Math.max(rolePause, breathPause);
-            String cleanSpeak = plan.text == null ? "" : plan.text.replaceAll("[\\s\\p{P}\\p{S}]", "");
-            this.isBlankSpeak = cleanSpeak.isEmpty();
+            this.isBlankSpeak = isBlankSpeakText(plan.text);
             boolean shortEnough = plan.text != null && plan.text.length() <= 600;
             this.allowPrefetch = enableCache && !isBlankSpeak && shortEnough;
             if (enableCache && shortEnough && (useCloud || useEdgeV2 || useOnlineJs) && !isBlankSpeak) {

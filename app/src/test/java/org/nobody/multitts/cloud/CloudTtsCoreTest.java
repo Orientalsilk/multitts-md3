@@ -144,6 +144,15 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testBlankSpeakDetection() {
+        assertTrue(DirectTtsPipeline.isBlankSpeakText(null));
+        assertTrue(DirectTtsPipeline.isBlankSpeakText(""));
+        assertTrue(DirectTtsPipeline.isBlankSpeakText("  ，。！？……—（）【】  "));
+        assertFalse(DirectTtsPipeline.isBlankSpeakText("你好，世界！"));
+        assertFalse(DirectTtsPipeline.isBlankSpeakText("Hello."));
+    }
+
+    @Test
     public void testSplitBySentenceStrategy() {
         String medium = "第一句话有点长，包含几个逗号，用来验证流式引擎不会在三百五十字以内被切碎，"
                 + "而且非流式引擎也只在句末标点切分，绝不在九十字硬切。"
@@ -568,6 +577,10 @@ public class CloudTtsCoreTest {
         assertEquals(95, DirectTtsPipeline.computeInterSegmentBreathPauseMs(null, dlgA, dlgB));
         DirectTtsPipeline.SegmentPlan narCue = new DirectTtsPipeline.SegmentPlan("陈予安说道：", spk, eng, "旁白", "旁白", "多角色分段", true);
         assertEquals(105, DirectTtsPipeline.computeInterSegmentBreathPauseMs(null, narCue, dlgA));
+        DirectTtsPipeline.SegmentPlan ellipsisCn = new DirectTtsPipeline.SegmentPlan("他沉默了……”", spk, eng, "陈予安", "对话(陈予安)", "多角色分段", false);
+        DirectTtsPipeline.SegmentPlan ellipsisAscii = new DirectTtsPipeline.SegmentPlan("I don't know...”", spk, eng, "陈予安", "对话(陈予安)", "多角色分段", false);
+        assertEquals(180, DirectTtsPipeline.computeInterSegmentBreathPauseMs(null, ellipsisCn, dlgB));
+        assertEquals(180, DirectTtsPipeline.computeInterSegmentBreathPauseMs(null, ellipsisAscii, dlgB));
     }
 
     @Test
