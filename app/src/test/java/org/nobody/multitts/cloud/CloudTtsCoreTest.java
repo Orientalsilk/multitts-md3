@@ -65,15 +65,28 @@ public class CloudTtsCoreTest {
 
         CloudTtsConfig gemini = new CloudTtsConfig();
         gemini.providerType = CloudTtsProviderType.GEMINI;
-        assertEquals(50f, CloudAiTtsEngine.cacheKeySpeed(null, gemini, 80f), 0.001f);
-        assertEquals(50f, CloudAiTtsEngine.cacheKeyPitch(null, gemini, 80f), 0.001f);
+        assertEquals(80f, CloudAiTtsEngine.cacheKeySpeed(null, gemini, 80f), 0.001f);
+        assertEquals(80f, CloudAiTtsEngine.cacheKeyPitch(null, gemini, 80f), 0.001f);
         CloudTtsConfig fish = new CloudTtsConfig();
         fish.providerType = CloudTtsProviderType.FISHAUDIO;
         assertEquals(80f, CloudAiTtsEngine.cacheKeySpeed(null, fish, 80f), 0.001f);
-        assertEquals(50f, CloudAiTtsEngine.cacheKeyPitch(null, fish, 80f), 0.001f);
+        assertEquals(80f, CloudAiTtsEngine.cacheKeyPitch(null, fish, 80f), 0.001f);
         CloudTtsConfig azure = new CloudTtsConfig();
         azure.providerType = CloudTtsProviderType.AZURE;
         assertEquals(80f, CloudAiTtsEngine.cacheKeyPitch(null, azure, 80f), 0.001f);
+
+        assertTrue(SonicPcmProcessor.isIdentity(1.0f, 1.0f));
+        assertFalse(SonicPcmProcessor.isIdentity(1.0f, 1.2f));
+        byte[] testPcm = new byte[24000 * 2];
+        for (int i = 0; i < 24000; i++) {
+            short v = (short) (Math.sin(2.0 * Math.PI * 200.0 * i / 24000.0) * 10000.0);
+            testPcm[i * 2] = (byte) (v & 0xFF);
+            testPcm[i * 2 + 1] = (byte) ((v >>> 8) & 0xFF);
+        }
+        byte[] sped = new SonicPcmProcessor(24000, 1.5f, 1.0f).processBytes(testPcm, 0, testPcm.length, true);
+        assertTrue(sped.length > 0 && sped.length < testPcm.length);
+        byte[] pitched = new SonicPcmProcessor(24000, 1.0f, 1.25f).processBytes(testPcm, 0, testPcm.length, true);
+        assertTrue(pitched.length > testPcm.length / 2);
     }
 
     @Test
