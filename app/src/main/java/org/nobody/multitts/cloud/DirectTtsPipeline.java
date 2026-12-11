@@ -46,6 +46,7 @@ public final class DirectTtsPipeline {
     private static final Set<String> CLEANED_ORPHANS = ConcurrentHashMap.newKeySet();
     private static final int PREFETCH_AHEAD = 1;
     private static final int MAX_CACHEABLE_PCM_BYTES = 8 * 1024 * 1024;
+    private static final java.util.regex.Pattern NON_SPEAKABLE_CHARS = java.util.regex.Pattern.compile("[\\s\\p{P}\\p{S}]");
     private static final long HOST_JS_FIRST_AUDIO_TIMEOUT_MS = 13_000L;
     private static final long CUSTOM_REMOTE_JS_FIRST_AUDIO_TIMEOUT_MS = 20_000L;
     private static final long OFFLINE_HOST_FIRST_AUDIO_TIMEOUT_MS = 15_000L;
@@ -720,6 +721,10 @@ public final class DirectTtsPipeline {
         return executePlans(riObj, host, plans, callback);
     }
 
+    static boolean isBlankSpeakText(String text) {
+        return text == null || NON_SPEAKABLE_CHARS.matcher(text).replaceAll("").isEmpty();
+    }
+
     private static final class SegmentPrep {
         final SegmentPlan plan;
         final ContextProsodyAnalyzer.EmotionProfile emo;
@@ -760,8 +765,7 @@ public final class DirectTtsPipeline {
             int rolePause = RoleProsodyManager.getExtraPauseMs(ctx, plan.roleName, spkDisplayName);
             int breathPause = computeInterSegmentBreathPauseMs(ctx, plan, nextPlan);
             this.extraPauseMs = Math.max(rolePause, breathPause);
-            String cleanSpeak = plan.text == null ? "" : plan.text.replaceAll("[\\s\\p{P}\\p{S}]", "");
-            this.isBlankSpeak = cleanSpeak.isEmpty();
+            this.isBlankSpeak = isBlankSpeakText(plan.text);
             boolean shortEnough = plan.text != null && plan.text.length() <= 600;
             this.allowPrefetch = enableCache && !isBlankSpeak && shortEnough;
             if (enableCache && shortEnough && (useCloud || useEdgeV2 || useOnlineJs) && !isBlankSpeak) {
