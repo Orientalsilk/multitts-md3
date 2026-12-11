@@ -20,6 +20,7 @@ public final class EngineHealthMonitor {
         public long circuitOpenUntilMs = 0L;
         public int consecutiveFails = 0;
         public boolean halfOpenProbeInFlight = false;
+        Object halfOpenProbeOwner;
         public int successCount = 0;
         public int failCount = 0;
         public String lastError = "";
@@ -71,6 +72,11 @@ public final class EngineHealthMonitor {
      * are rejected until that probe succeeds or fails.
      */
     public static boolean tryAcquireRequest(String key) {
+        return tryAcquireRequest(key, null);
+    }
+
+    /** Request-owner overload prevents a stale request from releasing another request's probe. */
+    public static boolean tryAcquireRequest(String key, Object requestOwner) {
         Status s = STATS.get(normKey(key));
         if (s == null) return true;
         synchronized (s) {
@@ -80,6 +86,7 @@ public final class EngineHealthMonitor {
                 if (s.halfOpenProbeInFlight) return false;
                 s.consecutiveFails = Math.max(s.consecutiveFails, FAIL_THRESHOLD - 1);
                 s.halfOpenProbeInFlight = true;
+                s.halfOpenProbeOwner = requestOwner;
                 return true;
             }
             return !s.halfOpenProbeInFlight;
@@ -97,31 +104,50 @@ public final class EngineHealthMonitor {
 
     /** Releases a claimed half-open probe when a request is cancelled before a result. */
     public static void releaseProbe(String key) {
+        releaseProbe(key, null);
+    }
+
+    public static void releaseProbe(String key, Object requestOwner) {
         Status s = STATS.get(normKey(key));
         if (s == null) return;
         synchronized (s) {
-            s.halfOpenProbeInFlight = false;
+            if (s.halfOpenProbeInFlight && s.halfOpenProbeOwner == requestOwner) {
+                s.halfOpenProbeInFlight = false;
+                s.halfOpenProbeOwner = null;
+            }
         }
     }
 
     public static void recordSuccess(String key, long latencyMs) {
+        recordSuccess(key, latencyMs, null);
+    }
+
+    public static void recordSuccess(String key, long latencyMs, Object requestOwner) {
         Status s = getOrCreate(key);
         synchronized (s) {
+            if (s.halfOpenProbeInFlight && s.halfOpenProbeOwner != requestOwner) return;
             s.lastLatencyMs = Math.max(1L, latencyMs);
             s.lastSuccessAtMs = System.currentTimeMillis();
             s.consecutiveFails = 0;
             s.circuitOpenUntilMs = 0L;
             s.halfOpenProbeInFlight = false;
+            s.halfOpenProbeOwner = null;
             s.successCount++;
             s.lastError = "";
         }
     }
 
     public static void recordFailure(String key, String errorMsg) {
+        recordFailure(key, errorMsg, null);
+    }
+
+    public static void recordFailure(String key, String errorMsg, Object requestOwner) {
         Status s = getOrCreate(key);
         synchronized (s) {
+            if (s.halfOpenProbeInFlight && s.halfOpenProbeOwner != requestOwner) return;
             if (isBenignFailure(errorMsg)) {
                 s.halfOpenProbeInFlight = false;
+                s.halfOpenProbeOwner = null;
                 return;
             }
             long now = System.currentTimeMillis();
@@ -130,6 +156,7 @@ public final class EngineHealthMonitor {
             s.consecutiveFails++;
             s.lastError = errorMsg != null ? errorMsg : "error";
             s.halfOpenProbeInFlight = false;
+            s.halfOpenProbeOwner = null;
             if (s.consecutiveFails >= FAIL_THRESHOLD) {
                 s.circuitOpenUntilMs = now + COOLDOWN_MS;
             }
