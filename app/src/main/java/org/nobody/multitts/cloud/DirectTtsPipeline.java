@@ -497,6 +497,27 @@ public final class DirectTtsPipeline {
         return a + b;
     }
 
+    static String buildSpeakerGainKey(Engine engine, Speaker speaker) {
+        StringBuilder key = new StringBuilder(96);
+        appendGainKeyPart(key, engine != null ? engine.type : "");
+        appendGainKeyPart(key, engine != null ? engine.code : "");
+        if (speaker != null) {
+            String speakerId = !TextUtils.isEmpty(speaker.id) ? speaker.id
+                    : (!TextUtils.isEmpty(speaker.code) ? speaker.code : speaker.name);
+            appendGainKeyPart(key, speakerId);
+            appendGainKeyPart(key, String.valueOf(speaker.type));
+            appendGainKeyPart(key, speaker.group);
+        } else {
+            appendGainKeyPart(key, "default");
+        }
+        return key.toString();
+    }
+
+    private static void appendGainKeyPart(StringBuilder target, String value) {
+        String safe = value != null ? value : "";
+        target.append(safe.length()).append(':').append(safe).append('|');
+    }
+
     private static boolean hasSameRoleProsody(Context ctx, Speaker spk, String roleA, String roleB) {
         if (strEq(roleA, roleB)) return true;
         if (ctx == null) return false;
@@ -1191,7 +1212,7 @@ public final class DirectTtsPipeline {
                         if (callback instanceof AudioPostProcessCallback) {
                             AudioPostProcessCallback apc = (AudioPostProcessCallback) callback;
                             apc.setVolumeScale(resolveVolumeScale(host, plan.speaker));
-                            apc.setActiveSpeakerKey(plan.speaker.name);
+                            apc.setActiveSpeakerKey(buildSpeakerGainKey(plan.engine, plan.speaker));
                         }
                         byte[] offCached = (enablePrefetchCache && prep.cacheKey != null) ? CloudPcmCache.get(host.ctx, prep.cacheKey) : null;
                         boolean offFromPrefetch = false;
@@ -1343,7 +1364,7 @@ public final class DirectTtsPipeline {
                 if (callback instanceof AudioPostProcessCallback) {
                     AudioPostProcessCallback apc = (AudioPostProcessCallback) callback;
                     apc.setVolumeScale(resolveVolumeScale(host, plan.speaker));
-                    apc.setActiveSpeakerKey(!TextUtils.isEmpty(spkDisplayName) ? spkDisplayName : "cloud");
+                    apc.setActiveSpeakerKey(buildSpeakerGainKey(plan.engine, plan.speaker));
                 }
                 if (readyPcm != null && readyPcm.length > 0) {
                     if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) break;
@@ -2030,12 +2051,12 @@ public final class DirectTtsPipeline {
                                              final AtomicBoolean clientStopped, final long myEpoch,
                                              final boolean isLast, final int extraPauseMs, final boolean isNarration,
                                              final String cacheKey, final long firstAudioTimeoutMs) {
+        Engine fbEng = resolveEngine(fbSpeaker);
         if (mainCallback instanceof AudioPostProcessCallback) {
             AudioPostProcessCallback apc = (AudioPostProcessCallback) mainCallback;
             apc.setVolumeScale(resolveVolumeScale(host, fbSpeaker));
-            apc.setActiveSpeakerKey(fbSpeaker != null ? fbSpeaker.name : "default");
+            apc.setActiveSpeakerKey(buildSpeakerGainKey(fbEng, fbSpeaker));
         }
-        Engine fbEng = resolveEngine(fbSpeaker);
         boolean isCloudOrEdge = CloudAiTtsEngine.shouldUseCloudEngine(fbEng)
                 || EdgeFreeTtsClient.isBuiltInEdgeEngine(fbEng, fbSpeaker);
 
