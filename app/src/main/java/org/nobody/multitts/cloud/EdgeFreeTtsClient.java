@@ -130,7 +130,7 @@ public final class EdgeFreeTtsClient {
             sink.onDone();
             return;
         }
-        if (EngineHealthMonitor.isCircuitOpen("EdgeTTS")) {
+        if (!EngineHealthMonitor.tryAcquireRequest("EdgeTTS")) {
             sink.onError("EdgeTTS 熔断冷却中 (" + EngineHealthMonitor.getRemainingCooldownSeconds("EdgeTTS") + "s)");
             return;
         }
