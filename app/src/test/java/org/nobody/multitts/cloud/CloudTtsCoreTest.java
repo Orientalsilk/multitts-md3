@@ -86,6 +86,34 @@ public class CloudTtsCoreTest {
 
 
     @Test
+    public void testSpeakerGainKeySeparatesSameNamedVoicesAcrossEngines() {
+        Engine engineA = new Engine("engine-a", "Cloud A");
+        engineA.type = "cloud";
+        Engine engineB = new Engine("engine-b", "Cloud B");
+        engineB.type = "cloud";
+        org.nobody.multitts.tts.speaker.Speaker voiceA =
+                new org.nobody.multitts.tts.speaker.Speaker();
+        voiceA.id = "voice-1";
+        voiceA.name = "同名音色";
+        org.nobody.multitts.tts.speaker.Speaker voiceB =
+                new org.nobody.multitts.tts.speaker.Speaker();
+        voiceB.id = "voice-2";
+        voiceB.name = "同名音色";
+
+        String keyA = DirectTtsPipeline.buildSpeakerGainKey(engineA, voiceA);
+        String keyB = DirectTtsPipeline.buildSpeakerGainKey(engineB, voiceA);
+        String keyC = DirectTtsPipeline.buildSpeakerGainKey(engineA, voiceB);
+        assertNotEquals(keyA, keyB);
+        assertNotEquals(keyA, keyC);
+
+        org.nobody.multitts.tts.speaker.Speaker sameVoice =
+                new org.nobody.multitts.tts.speaker.Speaker();
+        sameVoice.id = "voice-1";
+        sameVoice.name = "renamed display label";
+        assertEquals(keyA, DirectTtsPipeline.buildSpeakerGainKey(engineA, sameVoice));
+    }
+
+    @Test
     public void testSpeakerGainCacheEvictsOnlyLeastRecentlyUsedVoice() {
         AudioPostProcessCallback.SpeakerGainCache cache =
                 new AudioPostProcessCallback.SpeakerGainCache(2);
