@@ -107,6 +107,38 @@ public class CloudTtsCoreTest {
 
 
     @Test
+    public void testHostInvocationRestoresOriginalSampleRate() {
+        class RuntimeWithRate {
+            public int f = 44100;
+        }
+        RuntimeWithRate runtime = new RuntimeWithRate();
+        AtomicBoolean invoked = new AtomicBoolean(false);
+
+        DirectTtsPipeline.runHostInvocationWithSampleRate(runtime, new AtomicBoolean(false), 24000, () -> {
+            assertEquals(24000, runtime.f);
+            invoked.set(true);
+        });
+
+        assertTrue(invoked.get());
+        assertEquals("runtime sample rate must be restored after host synthesis", 44100, runtime.f);
+    }
+
+    @Test
+    public void testHostInvocationDoesNotChangeSampleRateWhenAlreadyCancelled() {
+        class RuntimeWithRate {
+            public int f = 48000;
+        }
+        RuntimeWithRate runtime = new RuntimeWithRate();
+        AtomicBoolean invoked = new AtomicBoolean(false);
+
+        DirectTtsPipeline.runHostInvocationWithSampleRate(runtime, new AtomicBoolean(true), 22050,
+                () -> invoked.set(true));
+
+        assertFalse(invoked.get());
+        assertEquals(48000, runtime.f);
+    }
+
+    @Test
     public void testHostInvocationsOnSameRuntimeObjectAreSerialized() throws Exception {
         final Object runtime = new Object();
         final AtomicInteger active = new AtomicInteger(0);
