@@ -1787,22 +1787,33 @@ public final class DirectTtsPipeline {
             final Method cMethod = riCls.getMethod("c", rpCls, SynthesisCallback.class);
             ACTIVE_HOST_RPS.add(rpInstance);
             try {
-                Future<?> fut = HOST_JS_EXEC.submit(new Runnable() {
+                final AtomicBoolean hostTaskStarted = new AtomicBoolean(false);
+                final FutureTask<Void> hostTask = new FutureTask<>(new Runnable() {
                     @Override public void run() {
+                        hostTaskStarted.set(true);
                         try {
                             cMethod.invoke(riObj, rpInstance, bridge);
                         } catch (Throwable t) {
                             err.compareAndSet(null, t.getMessage());
+                        } finally {
+                            // Keep ACTIVE_HOST_RPS populated until the host invocation really exits.
+                            ACTIVE_HOST_RPS.remove(rpInstance);
                         }
                     }
-                });
+                }, null);
+                try {
+                    HOST_JS_EXEC.execute(hostTask);
+                } catch (RuntimeException rejected) {
+                    ACTIVE_HOST_RPS.remove(rpInstance);
+                    throw rejected;
+                }
                 long waitStart = System.currentTimeMillis();
                 boolean timedOut = false;
-                while (!fut.isDone()) {
+                while (!hostTask.isDone()) {
                     if (aborted.get() || PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) {
                         aborted.set(true);
                         abortHostRp(rpInstance);
-                        fut.cancel(true);
+                        cancelHostTask(HOST_JS_EXEC, hostTask, ACTIVE_HOST_RPS, rpInstance);
                         break;
                     }
                     long waited = System.currentTimeMillis() - waitStart;
@@ -1839,11 +1850,12 @@ public final class DirectTtsPipeline {
                         break;
                     }
                 }
-                if (!timedOut && fut.isDone() && !fut.isCancelled()) {
-                    try { fut.get(); } catch (Throwable ignored) {}
+                if (!timedOut && hostTask.isDone() && !hostTask.isCancelled()) {
+                    try { hostTask.get(); } catch (Throwable ignored) {}
                 }
             } finally {
-                ACTIVE_HOST_RPS.remove(rpInstance);
+                // Normal completion removes itself in the worker. A cancelled running
+                // FutureTask remains registered until that worker's finally block runs.
             }
             if (!ok.get()) {
                 try {
@@ -1864,6 +1876,20 @@ public final class DirectTtsPipeline {
                     riCls.getField("c").setFloat(riObj, origPitchRaw);
                 } catch (Throwable ignored) {}
             }
+        }
+    }
+
+    static void cancelHostTask(ThreadPoolExecutor executor, FutureTask<?> task,
+                                Set<Object> activeRps, Object rpInstance) {
+        if (task == null) return;
+        try { task.cancel(true); } catch (Throwable ignored) {}
+        // A running task must remain registered until its Runnable actually exits:
+        // FutureTask.cancel() marks it done before an interrupt-ignoring host call exits.
+        // Only remove it here when it was still queued and has been physically dequeued.
+        if (executor != null) {
+            try {
+                if (executor.remove(task) && activeRps != null) activeRps.remove(rpInstance);
+            } catch (Throwable ignored) {}
         }
     }
 
