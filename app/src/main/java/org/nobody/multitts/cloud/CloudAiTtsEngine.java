@@ -1804,8 +1804,9 @@ public class CloudAiTtsEngine implements h {
         String spkLocale = (spk != null && spk.locale != null) ? spk.locale.trim() : "";
         String spkCode = (spk != null && spk.code != null) ? spk.code.trim() : "";
         String spkName = (spk != null && spk.name != null) ? spk.name.trim() : "";
+        String spkType = spk != null ? String.valueOf(spk.type) : "";
         String engineMeta = engCode + "|" + engType + "|" + engParam + "|" + engHeader;
-        String speakerMeta = spkCode + "|" + spkName;
+        String speakerMeta = spkCode + "|" + spkName + "|" + spkType;
         if (cfg != null) {
             String prov = cfg.providerType != null ? cfg.providerType.name() : "";
             String endpoint = normalizeEndpointForCache(cfg.effectiveBaseUrl());
