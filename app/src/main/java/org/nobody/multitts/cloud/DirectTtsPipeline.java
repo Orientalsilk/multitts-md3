@@ -1695,6 +1695,10 @@ public final class DirectTtsPipeline {
         return null;
     }
 
+    static boolean isFallbackCloudComplete(boolean completed, boolean audioWritten, String error) {
+        return completed && audioWritten && error == null;
+    }
+
     private static String safeMsg(String m) {
         if (TextUtils.isEmpty(m)) return "error";
         return m.length() > 48 ? m.substring(0, 48) + "…" : m;
@@ -2228,7 +2232,7 @@ public final class DirectTtsPipeline {
                 if (eng != null) ACTIVE_ENGINES.remove(eng);
                 if (ec != null) ACTIVE_EDGE_CLIENTS.remove(ec);
             }
-            return completed.get() && ok.get() && err.get() == null
+            return isFallbackCloudComplete(completed.get(), ok.get(), err.get())
                     ? null : (err.get() != null ? err.get() : "Fallback cloud did not complete successfully");
         }
 
