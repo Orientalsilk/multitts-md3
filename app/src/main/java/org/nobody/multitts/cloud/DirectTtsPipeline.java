@@ -229,12 +229,28 @@ public final class DirectTtsPipeline {
         return "host_js:" + grp;
     }
 
+    private static volatile Class<?> cachedEngineResolverClass;
+    private static volatile Method cachedEngineResolverMethod;
+
+    static Method engineResolverMethodFor(Class<?> resolverClass) throws NoSuchMethodException {
+        Method method = cachedEngineResolverMethod;
+        if (method != null && cachedEngineResolverClass == resolverClass) return method;
+        synchronized (DirectTtsPipeline.class) {
+            method = cachedEngineResolverMethod;
+            if (method == null || cachedEngineResolverClass != resolverClass) {
+                method = resolverClass.getMethod("e", String.class);
+                cachedEngineResolverClass = resolverClass;
+                cachedEngineResolverMethod = method;
+            }
+            return method;
+        }
+    }
+
     private static Engine resolveEngine(Speaker speaker) {
         if (speaker == null || TextUtils.isEmpty(speaker.group)) return null;
         try {
-            Class<?> kd = Class.forName("K6.d");
-            Method m = kd.getMethod("e", String.class);
-            Object res = m.invoke(null, speaker.group);
+            Class<?> resolverClass = Class.forName("K6.d");
+            Object res = engineResolverMethodFor(resolverClass).invoke(null, speaker.group);
             if (res instanceof Engine) return (Engine) res;
         } catch (Throwable ignored) {}
         return null;
