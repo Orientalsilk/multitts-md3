@@ -534,17 +534,20 @@ public final class DirectTtsPipeline {
         return merged;
     }
 
-    @SuppressWarnings("unchecked")
     private static void mergeRawHostSegmentsIfSafe(HostParams host, List<?> segments, List<SegmentPlan> rawPlans) {
         if (segments == null || rawPlans == null || segments.size() != rawPlans.size() || segments.size() <= 1) {
             return;
         }
         try {
             List<Object> rawList = (List<Object>) segments;
+            List<Object> originalSegments = new ArrayList<>(rawList);
             List<Object> outSegs = new ArrayList<>(rawList.size());
             List<SegmentPlan> outPlans = new ArrayList<>(rawPlans.size());
-            for (int i = 0; i < rawList.size(); i++) {
-                Object seg = rawList.get(i);
+            List<Object> changedSegments = new ArrayList<>();
+            List<String> oldTexts = new ArrayList<>();
+            List<String> newTexts = new ArrayList<>();
+            for (int i = 0; i < originalSegments.size(); i++) {
+                Object seg = originalSegments.get(i);
                 SegmentPlan plan = rawPlans.get(i);
                 if (seg == null || plan == null) return;
                 if (outSegs.isEmpty()) {
@@ -569,7 +572,11 @@ public final class DirectTtsPipeline {
                                 <= resolveMergeCharLimit(prevPlan.engine, prevPlan.speaker);
                 if (canMerge) {
                     String combined = joinMergedSegmentText(prevPlan.text, plan.text);
-                    prevSeg.getClass().getField("d").set(prevSeg, combined);
+                    java.lang.reflect.Field textField = prevSeg.getClass().getField("d");
+                    String previousText = (String) textField.get(prevSeg);
+                    changedSegments.add(prevSeg);
+                    oldTexts.add(previousText);
+                    newTexts.add(combined);
                     String keepRole = !isGenericRoleLabel(prevPlan.roleName) ? prevPlan.roleName : plan.roleName;
                     String keepDiag = !isGenericRoleLabel(prevPlan.roleName) ? prevPlan.diagRoleLabel : plan.diagRoleLabel;
                     outPlans.set(outPlans.size() - 1, new SegmentPlan(
@@ -580,9 +587,33 @@ public final class DirectTtsPipeline {
                     outPlans.add(plan);
                 }
             }
-            if (outSegs.size() < rawList.size()) {
+            if (outSegs.size() >= originalSegments.size()) return;
+
+            // Preflight all reflective writes before changing either segment text or list structure.
+            for (Object changed : changedSegments) {
+                java.lang.reflect.Field textField = changed.getClass().getField("d");
+                if (textField.getType() != String.class || java.lang.reflect.Modifier.isFinal(textField.getModifiers())) return;
+            }
+
+            int applied = 0;
+            boolean listCommitted = false;
+            try {
+                for (int i = 0; i < changedSegments.size(); i++) {
+                    changedSegments.get(i).getClass().getField("d").set(changedSegments.get(i), newTexts.get(i));
+                    applied++;
+                }
                 rawList.clear();
                 rawList.addAll(outSegs);
+                listCommitted = true;
+            } catch (Throwable commitFailure) {
+                // Restore the original list first, then restore every text field already changed.
+                if (listCommitted || rawList.size() != originalSegments.size()) {
+                    try { rawList.clear(); rawList.addAll(originalSegments); } catch (Throwable ignored) {}
+                }
+                for (int i = applied - 1; i >= 0; i--) {
+                    try { changedSegments.get(i).getClass().getField("d").set(changedSegments.get(i), oldTexts.get(i)); }
+                    catch (Throwable ignored) {}
+                }
             }
         } catch (Throwable ignored) {}
     }
