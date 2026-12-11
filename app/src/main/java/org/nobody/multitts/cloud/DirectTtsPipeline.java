@@ -1333,7 +1333,7 @@ public final class DirectTtsPipeline {
                             long timeoutMs = prep.useOnlineJs ? resolveHostJsTimeoutMs(plan.engine, plan.speaker) : 0L;
                             offErr = runFallbackSegment(riObj, host, plan.text, plan.speaker, effSpeed, effPitch,
                                     targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration,
-                                    enablePrefetchCache ? prep.cacheKey : null, timeoutMs);
+                                    enablePrefetchCache ? prep.cacheKey : null, timeoutMs, cacheGenerationAtStart);
                         }
                         long offMs = System.currentTimeMillis() - segStartMs;
                         if (offErr == null) {
@@ -2118,7 +2118,8 @@ public final class DirectTtsPipeline {
                                              final SynthesisCallback mainCallback, final AtomicBoolean started,
                                              final AtomicBoolean clientStopped, final long myEpoch,
                                              final boolean isLast, final int extraPauseMs, final boolean isNarration,
-                                             final String cacheKey, final long firstAudioTimeoutMs) {
+                                             final String cacheKey, final long firstAudioTimeoutMs,
+                                             final long expectedCacheGeneration) {
         Engine fbEng = resolveEngine(fbSpeaker);
         if (mainCallback instanceof AudioPostProcessCallback) {
             AudioPostProcessCallback apc = (AudioPostProcessCallback) mainCallback;
@@ -2239,7 +2240,7 @@ public final class DirectTtsPipeline {
                         if (cachedBytes != null && cachedBytes.length > 0) {
                             // Cache raw host PCM; live and cached playback both pass through
                             // the same AudioPostProcessCallback fade/gain/EQ processing.
-                            CloudPcmCache.put(host.ctx, cacheKey, cachedBytes);
+                            CloudPcmCache.put(host.ctx, cacheKey, cachedBytes, expectedCacheGeneration);
                         }
                     }
                     if (ok.get() && extraPauseMs > 0) {
