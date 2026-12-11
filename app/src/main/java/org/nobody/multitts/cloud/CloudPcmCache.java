@@ -208,8 +208,21 @@ public final class CloudPcmCache {
         }
         // A stale writer must not run global eviction after clear(): it could
         // otherwise delete valid files published by the new cache generation.
-        if (published) trimDiskIfNeeded(dir);
+        if (published) trimDiskIfNeededIfCurrent(dir, generation);
         return true;
+    }
+
+    /**
+     * Serialize disk eviction with clear(). A writer can publish successfully,
+     * then lose its generation when clear() runs before the old writer reaches
+     * trim; without this second check it could evict files from the new cache.
+     */
+    static boolean trimDiskIfNeededIfCurrent(File dir, long generation) {
+        synchronized (MEM_LRU) {
+            if (generation != sCacheGeneration) return false;
+            trimDiskIfNeededLocked(dir);
+            return true;
+        }
     }
 
     private static void putMemoryLocked(String key, byte[] pcm) {
@@ -228,7 +241,7 @@ public final class CloudPcmCache {
         return new File(ctx.getCacheDir(), CACHE_DIR_NAME);
     }
 
-    private static synchronized void trimDiskIfNeeded(File dir) {
+    private static void trimDiskIfNeededLocked(File dir) {
         File[] listed = dir.listFiles();
         if (listed == null || listed.length == 0) return;
         // Temporary files belong to active writers; never count or evict them.
