@@ -308,12 +308,15 @@ public final class AiConfigHelper {
         Throwable lastErr = null;
         for (int attempt = 0; attempt < keys.size(); attempt++) {
             String key = keys.get((startIdx + attempt) % keys.size());
+            HttpURLConnection conn = null;
+            boolean transportOk = false;
             try {
-                HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
+                conn = (HttpURLConnection) new URL(endpoint).openConnection();
                 conn.setRequestMethod("POST");
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(60000);
                 conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(body.length);
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
                 if (isGeminiNative) {
                     conn.setRequestProperty("x-goog-api-key", key);
@@ -324,13 +327,15 @@ public final class AiConfigHelper {
                     os.write(body);
                 }
                 int code = conn.getResponseCode();
-                BufferedReader br = new BufferedReader(new InputStreamReader(
-                        code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream(),
-                        StandardCharsets.UTF_8));
+                java.io.InputStream respStream = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
                 StringBuilder sb = new StringBuilder();
-                String line;
-                while ((line = br.readLine()) != null) sb.append(line).append('\n');
-                br.close();
+                if (respStream != null) {
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(respStream, StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = br.readLine()) != null) sb.append(line).append('\n');
+                    }
+                }
+                transportOk = true;
                 if (code >= 200 && code < 300) {
                     JSONObject resp = new JSONObject(sb.toString());
                     if (isGeminiNative) {
@@ -344,6 +349,10 @@ public final class AiConfigHelper {
                 lastErr = new IllegalStateException("Key#" + ((startIdx + attempt) % keys.size() + 1) + " HTTP " + code + ": " + sb.toString().trim());
             } catch (Throwable t) {
                 lastErr = t;
+            } finally {
+                if (conn != null && !transportOk) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
             }
         }
         throw (lastErr instanceof Exception) ? (Exception) lastErr : new RuntimeException(lastErr);

@@ -1468,41 +1468,66 @@ public class CloudAiTtsEngine implements h {
             body.put("instructions", config.instructions);
         }
 
-        long t0 = System.currentTimeMillis();
-        STAT_REQUESTS.incrementAndGet();
-        HttpURLConnection conn = openConnection("POST", url);
-        activeConns.add(conn);
-        boolean completedCleanly = false;
-        try {
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            if (!TextUtils.isEmpty(activeApiKey())) {
-                conn.setRequestProperty("Authorization", "Bearer " + activeApiKey());
-            }
-            byte[] bodyBytes = body.toString().getBytes(StandardCharsets.UTF_8);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(bodyBytes);
-            }
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) {
-                byte[] resp;
-                try (InputStream err = conn.getErrorStream()) {
-                    resp = err != null ? readAllBytes(err) : new byte[0];
+        byte[] bodyBytes = body.toString().getBytes(StandardCharsets.UTF_8);
+        long deadlineMs = System.currentTimeMillis() + 15_000L;
+        int ioFailures = 0;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (isCancelled(epoch)) return true;
+            long t0 = System.currentTimeMillis();
+            STAT_REQUESTS.incrementAndGet();
+            HttpURLConnection conn = openConnection("POST", url);
+            activeConns.add(conn);
+            boolean completedCleanly = false;
+            boolean sentAny = false;
+            try {
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(bodyBytes.length);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                if (!TextUtils.isEmpty(activeApiKey())) {
+                    conn.setRequestProperty("Authorization", "Bearer " + activeApiKey());
                 }
-                completedCleanly = true;
-                String msg = resp.length > 0 ? new String(resp, StandardCharsets.UTF_8) : ("HTTP " + code);
-                throw new IOException("HTTP " + code + ": " + msg);
-            }
-            try (InputStream is = conn.getInputStream()) {
-                completedCleanly = streamWavInputStream(is, t0, sink, epoch, fadeOutOnEnd);
-            }
-            return true;
-        } finally {
-            activeConns.remove(conn);
-            if (!completedCleanly || isCancelled(epoch)) {
-                try { conn.disconnect(); } catch (Throwable ignored) {}
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(bodyBytes);
+                }
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    String msg = readError(conn);
+                    completedCleanly = true;
+                    throw new IOException("HTTP " + code + (msg.isEmpty() ? "" : ": " + msg));
+                }
+                final boolean[] startedRef = {false};
+                DirectSink proxySink = new DirectSink() {
+                    @Override public int getTargetSampleRate(int preferredRate) { return sink.getTargetSampleRate(preferredRate); }
+                    @Override public void onStart(int sampleRate) { startedRef[0] = true; sink.onStart(sampleRate); }
+                    @Override public void onPcmAvailable(byte[] pcm, int offset, int len) { sink.onPcmAvailable(pcm, offset, len); }
+                    @Override public void onDone() { sink.onDone(); }
+                    @Override public void onError(String message) { sink.onError(message); }
+                };
+                try (InputStream is = conn.getInputStream()) {
+                    completedCleanly = streamWavInputStream(is, t0, proxySink, epoch, fadeOutOnEnd);
+                }
+                sentAny = startedRef[0];
+                return true;
+            } catch (java.net.SocketTimeoutException tex) {
+                ioFailures++;
+                if (sentAny || attempt >= 1 || !shouldRetryStreamTimeout(sentAny, isCancelled(epoch), ioFailures,
+                        System.currentTimeMillis(), deadlineMs, 0, 1)) {
+                    throw tex;
+                }
+            } catch (IOException ioe) {
+                ioFailures++;
+                if (sentAny || attempt >= 1 || !shouldRetryStreamIoError(sentAny, isCancelled(epoch), ioFailures,
+                        System.currentTimeMillis(), deadlineMs, 0, 1)) {
+                    throw ioe;
+                }
+            } finally {
+                activeConns.remove(conn);
+                if (!completedCleanly || isCancelled(epoch)) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
             }
         }
+        return true;
     }
     private boolean tryStreamFishAudioPcm(float speed, String text, final DirectSink sink, final long epoch, boolean fadeOutOnEnd) throws Exception {
         java.util.List<String> keys = config.getApiKeyList();
@@ -1545,6 +1570,7 @@ public class CloudAiTtsEngine implements h {
             conn.setConnectTimeout(5_000);
             conn.setReadTimeout(8_000);
             conn.setDoOutput(true);
+            conn.setFixedLengthStreamingMode(payload.length);
             conn.setRequestProperty("Authorization", "Bearer " + apiKey);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             conn.setRequestProperty("model", fishModel);
@@ -2196,6 +2222,7 @@ public class CloudAiTtsEngine implements h {
             conn.setConnectTimeout(5_000);
             conn.setReadTimeout(10_000);
             conn.setDoOutput(true);
+            conn.setFixedLengthStreamingMode(payload.length);
             conn.setRequestProperty("x-goog-api-key", apiKey);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             conn.setRequestProperty("Accept", "text/event-stream");
@@ -2482,6 +2509,7 @@ public class CloudAiTtsEngine implements h {
             if (isCancelled(epoch)) throw new IOException("Cancelled");
             pcmOut.reset();
             HttpURLConnection conn = openConnection("POST", url);
+            conn.setFixedLengthStreamingMode(payloadBytes.length);
             conn.setRequestProperty("api-key", activeApiKey());
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             activeConns.add(conn);
@@ -2694,6 +2722,7 @@ public class CloudAiTtsEngine implements h {
             pcmOut.reset();
             fallbackUrl = "";
             HttpURLConnection conn = openConnection("POST", url);
+            conn.setFixedLengthStreamingMode(payloadBytes.length);
             conn.setRequestProperty("Authorization", "Bearer " + activeApiKey());
             conn.setRequestProperty("X-DashScope-SSE", "enable");
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
@@ -2889,7 +2918,7 @@ public class CloudAiTtsEngine implements h {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod(method);
         int readMs = Math.max(10, Math.min(180, config != null ? config.timeoutSeconds : 60)) * 1000;
-        conn.setConnectTimeout(8000);
+        conn.setConnectTimeout(isLocalLoopbackUrl(urlStr) ? 2000 : 8000);
         conn.setReadTimeout(readMs);
         if ("POST".equals(method)) {
             conn.setDoOutput(true);
@@ -2925,10 +2954,14 @@ public class CloudAiTtsEngine implements h {
                 throw new IOException("Cancelled");
             }
             HttpURLConnection conn = openConnection(method, urlStr);
+            if (body != null) {
+                conn.setFixedLengthStreamingMode(body.length);
+            }
             for (Map.Entry<String, String> e : headers.entrySet()) {
                 conn.setRequestProperty(e.getKey(), e.getValue());
             }
             activeConns.add(conn);
+            boolean transportOk = false;
             try {
                 if (body != null) {
                     try (OutputStream os = conn.getOutputStream()) {
@@ -2938,19 +2971,14 @@ public class CloudAiTtsEngine implements h {
                 int code = conn.getResponseCode();
                 if (code >= 200 && code < 300) {
                     try (InputStream is = conn.getInputStream()) {
-                        return readAllBytes(is);
+                        byte[] okBytes = readAllBytes(is);
+                        transportOk = true;
+                        return okBytes;
                     }
                 }
-                long retryAfterMs = 0L;
-                if (code == 429) {
-                    try {
-                        String ra = conn.getHeaderField("Retry-After");
-                        if (!TextUtils.isEmpty(ra)) {
-                            retryAfterMs = Math.min(5000L, Long.parseLong(ra.trim()) * 1000L);
-                        }
-                    } catch (Throwable ignored) {}
-                }
+                long retryAfterMs = parseRetryAfterMs(conn, code);
                 String errBody = readError(conn);
+                transportOk = true;
                 lastErr = new IOException("HTTP " + code + ": " + errBody);
                 if (code == 429 && config.getApiKeyList().size() > 1) {
                     throw lastErr;
@@ -2960,16 +2988,12 @@ public class CloudAiTtsEngine implements h {
                     throw lastErr;
                 }
                 if (retryAfterMs > 0L) {
-                    try { Thread.sleep(retryAfterMs); } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        throw new IOException("Interrupted", ie);
-                    }
+                    sleepQuietly(retryAfterMs);
                     continue;
                 }
             } catch (IOException ioe) {
-                try { conn.disconnect(); } catch (Throwable ignored) {}
                 lastErr = ioe;
-                boolean retryableIo = (ioe instanceof java.net.SocketTimeoutException
+                boolean retryableIo = !transportOk && (ioe instanceof java.net.SocketTimeoutException
                         || ioe instanceof java.io.EOFException
                         || ioe instanceof java.net.SocketException);
                 if (!retryableIo || cancelled || attempt == maxAttempts - 1) {
@@ -2977,13 +3001,11 @@ public class CloudAiTtsEngine implements h {
                 }
             } finally {
                 activeConns.remove(conn);
+                if (!transportOk || cancelled) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
             }
-            try {
-                Thread.sleep(attempt == 0 ? 450L : 1100L);
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                throw new IOException("Interrupted", ie);
-            }
+            sleepQuietly(attempt == 0 ? 450L : 1100L);
         }
         throw lastErr != null ? lastErr : new IOException("Request failed");
     }
@@ -2998,13 +3020,25 @@ public class CloudAiTtsEngine implements h {
         return bos.toByteArray();
     }
 
+    static byte[] readAllBytesLimited(InputStream is, int maxBytes) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[Math.min(4096, Math.max(256, maxBytes))];
+        int total = 0;
+        int n;
+        while (total < maxBytes && (n = is.read(buf, 0, Math.min(buf.length, maxBytes - total))) != -1) {
+            bos.write(buf, 0, n);
+            total += n;
+        }
+        return bos.toByteArray();
+    }
+
     private static String readError(HttpURLConnection conn) {
-        try {
-            InputStream err = conn.getErrorStream();
+        try (InputStream err = conn.getErrorStream()) {
             if (err == null) {
-                return conn.getResponseMessage();
+                String msg = conn.getResponseMessage();
+                return msg != null ? msg : "";
             }
-            return new String(readAllBytes(err), StandardCharsets.UTF_8);
+            return new String(readAllBytesLimited(err, 8192), StandardCharsets.UTF_8);
         } catch (Exception e) {
             return "";
         }

@@ -554,4 +554,36 @@ public class CloudTtsCoreTest {
         DirectTtsPipeline.SegmentPlan narCue = new DirectTtsPipeline.SegmentPlan("张三说道：", spk, eng, "旁白", "旁白", "多角色分段", true);
         assertEquals(105, DirectTtsPipeline.computeInterSegmentBreathPauseMs(null, narCue, dlgA));
     }
+
+    @Test
+    public void testWsContinuationFragmentationAndErrorCap() throws Exception {
+        java.io.ByteArrayOutputStream wire = new java.io.ByteArrayOutputStream();
+        // Fragment 1: FIN=0, opcode=2 ("AB")
+        wire.write(0x02);
+        wire.write(0x02);
+        wire.write(new byte[] {'A', 'B'});
+        // Interleaved Ping: FIN=1, opcode=9 ("hi")
+        wire.write(0x89);
+        wire.write(0x02);
+        wire.write(new byte[] {'h', 'i'});
+        // Fragment 2 (continuation): FIN=1, opcode=0 ("CD")
+        wire.write(0x80);
+        wire.write(0x02);
+        wire.write(new byte[] {'C', 'D'});
+
+        java.io.ByteArrayInputStream in = new java.io.ByteArrayInputStream(wire.toByteArray());
+        java.io.ByteArrayOutputStream pongOut = new java.io.ByteArrayOutputStream();
+        EdgeFreeTtsClient.WsFrame msg = EdgeFreeTtsClient.readWsMessage(in, pongOut);
+        assertNotNull(msg);
+        assertTrue(msg.fin);
+        assertEquals(2, msg.opcode);
+        assertArrayEquals(new byte[] {'A', 'B', 'C', 'D'}, msg.payload);
+        assertTrue(pongOut.size() > 2);
+        assertEquals((byte) 0x8A, pongOut.toByteArray()[0]);
+
+        byte[] big = new byte[1024];
+        java.util.Arrays.fill(big, (byte) 'x');
+        byte[] capped = CloudAiTtsEngine.readAllBytesLimited(new java.io.ByteArrayInputStream(big), 256);
+        assertEquals(256, capped.length);
+    }
 }

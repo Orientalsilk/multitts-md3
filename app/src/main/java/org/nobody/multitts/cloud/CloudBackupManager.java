@@ -497,10 +497,13 @@ public final class CloudBackupManager {
         final String payload = exportFullBackupJson(act);
         Toast.makeText(act, "正在上传备份…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
+            HttpURLConnection conn = null;
             try {
-                HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+                conn = (HttpURLConnection) new URL(urlStr).openConnection();
                 conn.setRequestMethod("PUT");
                 conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(bytes.length);
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(15000);
                 if (!TextUtils.isEmpty(user)) {
@@ -509,15 +512,25 @@ public final class CloudBackupManager {
                 }
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                 try (OutputStream os = conn.getOutputStream()) {
-                    os.write(payload.getBytes(StandardCharsets.UTF_8));
+                    os.write(bytes);
                 }
                 int code = conn.getResponseCode();
+                try (InputStream drain = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream()) {
+                    if (drain != null) {
+                        byte[] tmp = new byte[1024];
+                        while (drain.read(tmp) != -1) {}
+                    }
+                } catch (Throwable ignored) {}
                 final boolean ok = (code >= 200 && code < 300);
                 CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act,
                         ok ? "WebDAV 备份上传成功" : ("WebDAV 上传失败 (HTTP " + code + ")"),
                         Toast.LENGTH_SHORT));
             } catch (final Throwable t) {
                 CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "WebDAV 上传异常: " + t.getMessage(), Toast.LENGTH_SHORT));
+            } finally {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
             }
         }, "MultiTTS-WebDavUp").start();
     }
@@ -529,8 +542,9 @@ public final class CloudBackupManager {
         }
         Toast.makeText(act, "正在拉取 WebDAV 备份…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
+            HttpURLConnection conn = null;
             try {
-                HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                conn = (HttpURLConnection) new URL(urlStr).openConnection();
                 conn.setRequestMethod("GET");
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(15000);
@@ -556,6 +570,10 @@ public final class CloudBackupManager {
                 });
             } catch (final Throwable t) {
                 CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "WebDAV 恢复异常: " + t.getMessage(), Toast.LENGTH_SHORT));
+            } finally {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
             }
         }, "MultiTTS-WebDavDown").start();
     }

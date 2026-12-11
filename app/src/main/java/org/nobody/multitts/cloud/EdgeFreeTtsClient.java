@@ -244,17 +244,20 @@ public final class EdgeFreeTtsClient {
                 return getActiveEdgeVersion(ctx);
             }
         }
+        HttpURLConnection conn = null;
         try {
-            HttpURLConnection conn = (HttpURLConnection) new URL(EDGE_UPDATES_API).openConnection();
+            conn = (HttpURLConnection) new URL(EDGE_UPDATES_API).openConnection();
             conn.setConnectTimeout(6000);
             conn.setReadTimeout(8000);
             conn.setRequestProperty("User-Agent", "MultiTTS-EdgeSync");
             if (conn.getResponseCode() != 200) return null;
-            BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = br.readLine()) != null) sb.append(line);
-            br.close();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null && sb.length() < 512 * 1024) {
+                    sb.append(line);
+                }
+            }
 
             JSONArray products = new JSONArray(sb.toString());
             String bestVer = null;
@@ -287,7 +290,12 @@ public final class EdgeFreeTtsClient {
                 android.util.Log.i("MultiTTS-EdgeV2", "已自动同步微软 Edge 最新版本号: " + bestVer);
                 return bestVer;
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Throwable ignored2) {}
+            }
+        }
         return null;
     }
 
@@ -396,17 +404,18 @@ public final class EdgeFreeTtsClient {
             writeWsTextFrame(out, ssmlFrame);
 
             ByteArrayOutputStream audioOut = new ByteArrayOutputStream(32768);
-            long deadlineMs = System.currentTimeMillis() + 18000L;
+            long startMs = System.currentTimeMillis();
+            long hardDeadlineMs = startMs + 45000L;
+            long firstAudioDeadlineMs = startMs + 18000L;
             while (!cancelled.get()) {
-                if (System.currentTimeMillis() > deadlineMs) {
-                    throw new IOException("EdgeTTS synthesis timeout (18s)");
+                long nowMs = System.currentTimeMillis();
+                if (nowMs > hardDeadlineMs || (audioOut.size() == 0 && nowMs > firstAudioDeadlineMs)) {
+                    throw new IOException(audioOut.size() == 0
+                            ? "EdgeTTS first-audio timeout (18s)"
+                            : "EdgeTTS synthesis timeout (45s)");
                 }
-                WsFrame frame = readWsFrame(in);
+                WsFrame frame = readWsMessage(in, out);
                 if (frame == null || frame.opcode == 8) break;
-                if (frame.opcode == 9) {
-                    writeWsPongFrame(out, frame.payload);
-                    continue;
-                }
                 if (frame.opcode == 1) {
                     String txt = new String(frame.payload, StandardCharsets.UTF_8);
                     if (txt.contains("Path:turn.end")) {
@@ -652,10 +661,12 @@ public final class EdgeFreeTtsClient {
         return ((w1 & 0xFFFFFFFFL) << 32) | (w0 & 0xFFFFFFFFL);
     }
 
-    private static final class WsFrame {
+    static final class WsFrame {
+        final boolean fin;
         final int opcode;
         final byte[] payload;
-        WsFrame(int opcode, byte[] payload) {
+        WsFrame(boolean fin, int opcode, byte[] payload) {
+            this.fin = fin;
             this.opcode = opcode;
             this.payload = payload;
         }
@@ -673,26 +684,60 @@ public final class EdgeFreeTtsClient {
         byte[] mask = new byte[4];
         RNG.nextBytes(mask);
         int len = payload.length;
-        ByteArrayOutputStream buf = new ByteArrayOutputStream(len + 14);
-        buf.write(firstByte);
+        int hdrSize = (len <= 125) ? 6 : (len <= 65535 ? 8 : 14);
+        byte[] frame = new byte[hdrSize + len];
+        int p = 0;
+        frame[p++] = (byte) firstByte;
         if (len <= 125) {
-            buf.write(0x80 | len);
+            frame[p++] = (byte) (0x80 | len);
         } else if (len <= 65535) {
-            buf.write(0x80 | 126);
-            buf.write((len >>> 8) & 0xFF);
-            buf.write(len & 0xFF);
+            frame[p++] = (byte) (0x80 | 126);
+            frame[p++] = (byte) ((len >>> 8) & 0xFF);
+            frame[p++] = (byte) (len & 0xFF);
         } else {
-            buf.write(0x80 | 127);
+            frame[p++] = (byte) (0x80 | 127);
             for (int i = 7; i >= 0; i--) {
-                buf.write((int) (((long) len >>> (i * 8)) & 0xFFL));
+                frame[p++] = (byte) (((long) len >>> (i * 8)) & 0xFFL);
             }
         }
-        buf.write(mask);
+        System.arraycopy(mask, 0, frame, p, 4);
+        p += 4;
         for (int i = 0; i < len; i++) {
-            buf.write(payload[i] ^ mask[i & 3]);
+            frame[p + i] = (byte) (payload[i] ^ mask[i & 3]);
         }
-        out.write(buf.toByteArray());
+        out.write(frame);
         out.flush();
+    }
+
+    static WsFrame readWsMessage(InputStream in, OutputStream out) throws IOException {
+        int dataOpcode = -1;
+        ByteArrayOutputStream fragBuf = null;
+        while (true) {
+            WsFrame f = readWsFrame(in);
+            if (f == null) return null;
+            if (f.opcode == 8) return f;
+            if (f.opcode == 9) {
+                if (out != null) writeWsPongFrame(out, f.payload);
+                continue;
+            }
+            if (f.opcode == 10) {
+                continue;
+            }
+            if (f.opcode == 0) {
+                if (fragBuf == null) continue;
+                fragBuf.write(f.payload);
+                if (f.fin) {
+                    return new WsFrame(true, dataOpcode, fragBuf.toByteArray());
+                }
+            } else {
+                if (f.fin) {
+                    return f;
+                }
+                dataOpcode = f.opcode;
+                fragBuf = new ByteArrayOutputStream(Math.max(4096, f.payload.length * 2));
+                fragBuf.write(f.payload);
+            }
+        }
     }
 
     private static WsFrame readWsFrame(InputStream in) throws IOException {
@@ -700,6 +745,7 @@ public final class EdgeFreeTtsClient {
         if (b1 < 0) return null;
         int b2 = in.read();
         if (b2 < 0) return null;
+        boolean fin = (b1 & 0x80) != 0;
         int opcode = b1 & 0x0F;
         boolean masked = (b2 & 0x80) != 0;
         long len = b2 & 0x7F;
@@ -715,14 +761,14 @@ public final class EdgeFreeTtsClient {
         if (masked) {
             mask = readExact(in, 4);
         }
-        if (len > 32 * 1024 * 1024) throw new IOException("Frame too large: " + len);
+        if (len < 0 || len > 32 * 1024 * 1024) throw new IOException("Frame too large: " + len);
         byte[] payload = readExact(in, (int) len);
         if (masked && mask != null) {
             for (int i = 0; i < payload.length; i++) {
                 payload[i] ^= mask[i & 3];
             }
         }
-        return new WsFrame(opcode, payload);
+        return new WsFrame(fin, opcode, payload);
     }
 
     private static int readByte(InputStream in) throws IOException {

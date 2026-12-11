@@ -181,21 +181,26 @@ public final class AppUpdateChecker {
     }
 
     private static JSONObject fetchLatestReleaseJson() {
+        HttpURLConnection conn = null;
         try {
-            HttpURLConnection conn = (HttpURLConnection) new URL(LATEST_RELEASE_API).openConnection();
+            conn = (HttpURLConnection) new URL(LATEST_RELEASE_API).openConnection();
             conn.setConnectTimeout(9000);
             conn.setReadTimeout(12000);
             conn.setRequestProperty("Accept", "application/vnd.github+json");
             conn.setRequestProperty("User-Agent", "MultiTTS-MD3-Updater");
             if (conn.getResponseCode() != 200) return null;
-            BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = br.readLine()) != null) sb.append(line);
-            br.close();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null && sb.length() < 512 * 1024) sb.append(line);
+            }
             return new JSONObject(sb.toString());
         } catch (Throwable t) {
             return null;
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Throwable ignored) {}
+            }
         }
     }
 
