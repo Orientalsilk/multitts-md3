@@ -704,6 +704,28 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testTrailingSilenceChunksPreservePcm16Alignment() {
+        int[] limits = { 1024, 2049, 4097, 8191, 8192, 1 };
+        for (int limit : limits) {
+            int remaining = 11466;
+            int emitted = 0;
+            while (remaining >= 2) {
+                int chunk = AudioPostProcessCallback.alignedSilenceChunkSize(
+                        Math.max(1024, Math.min(8192, limit)) & ~1, remaining);
+                assertTrue("silence chunk must be positive", chunk > 0);
+                assertEquals("silence chunk must preserve PCM16 alignment", 0, chunk & 1);
+                assertTrue("silence chunk must not exceed aligned limit",
+                        chunk <= (Math.max(1024, Math.min(8192, limit)) & ~1));
+                emitted += chunk;
+                remaining -= chunk;
+            }
+            assertEquals(11466, emitted);
+            assertEquals(0, remaining);
+        }
+        assertEquals(0, AudioPostProcessCallback.alignedSilenceChunkSize(4096, 1));
+    }
+
+    @Test
     public void testPcmCallbackChunkSizesAlwaysPreserve16BitSampleAlignment() {
         int[] preferred = { 2049, 4097, 8191, 8192, 1 };
         for (int configured : preferred) {
