@@ -956,6 +956,11 @@ public final class DirectTtsPipeline {
         return CloudAiTtsEngine.buildAudioIdentity(eng, spk, cfg);
     }
 
+    static boolean isPrefetchResultCurrent(boolean cancelled, long taskEpoch, long currentEpoch,
+                                             boolean errored, boolean clientStopped) {
+        return !cancelled && taskEpoch == currentEpoch && !errored && !clientStopped;
+    }
+
     private static final class PrefetchResult {
         byte[] pcm;
         String error;
@@ -1064,8 +1069,8 @@ public final class DirectTtsPipeline {
                     // network request was interrupted. Never publish that partial audio
                     // as a successful result: the foreground path could otherwise play
                     // a truncated segment when it consumes the completed Future.
-                    if (handle.isCancelled() || PIPELINE_EPOCH.get() != myEpoch
-                            || errored.get() || clientStopped.get()) {
+                    if (!isPrefetchResultCurrent(handle.isCancelled(), myEpoch, PIPELINE_EPOCH.get(),
+                            errored.get(), clientStopped.get())) {
                         bos.reset();
                         res.pcm = null;
                         res.error = "cancelled";
@@ -1158,8 +1163,8 @@ public final class DirectTtsPipeline {
                             prep.effSpeed, prep.effPitch, targetRate, prep.plan.isNarration,
                             memCb, myEpoch, clientStopped, localAborted, ok, lastAudioMs, errRef,
                             effFirstMs, 8_000L, effFirstMs + 20_000L, "在线JS预取");
-                    if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch
-                            || errored.get() || clientStopped.get()) {
+                    if (!isPrefetchResultCurrent(localAborted.get(), myEpoch, PIPELINE_EPOCH.get(),
+                            errored.get(), clientStopped.get())) {
                         bos.reset();
                         res.pcm = null;
                         res.error = "cancelled";
