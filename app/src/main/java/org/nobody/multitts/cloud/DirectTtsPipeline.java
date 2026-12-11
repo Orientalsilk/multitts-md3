@@ -1530,7 +1530,7 @@ public final class DirectTtsPipeline {
                                     return;
                                 }
                                 if (!cacheOverflow.get() && cacheTee != null && cacheTee.size() > 0 && prep.cacheKey != null) {
-                                    CloudPcmCache.put(host.ctx, prep.cacheKey, cacheTee.toByteArray());
+                                    CloudPcmCache.put(host.ctx, prep.cacheKey, cacheTee.toByteArray(), cacheGenerationAtStart);
                                 }
                                 if (extraPauseMs > 0) {
                                     writeSilencePause(callback, targetRate, extraPauseMs, myEpoch, errored, clientStopped);
