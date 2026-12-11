@@ -81,6 +81,10 @@ public class CloudAiTtsEngine implements h {
         return code == 401 || code == 403 || code == 429 || code == 502 || code == 503 || code == 504;
     }
 
+    static boolean isUsableStreamedFirstChunk(boolean started, long pcmBytes, boolean failed) {
+        return started && pcmBytes > 0L && !failed;
+    }
+
     public interface DirectSink {
         void onStart(int sampleRate);
         void onPcmAvailable(byte[] pcm, int offset, int length);
@@ -681,6 +685,7 @@ public class CloudAiTtsEngine implements h {
                     int startIdx = 0;
                     if (canStreamChunk0) {
                         final boolean[] c0Started = {false};
+                        final long[] c0PcmBytes = {0L};
                         final boolean[] c0Failed = {false};
                         final String[] c0Err = {null};
                         DirectSink c0Sink = new DirectSink() {
@@ -694,7 +699,11 @@ public class CloudAiTtsEngine implements h {
                                 }
                             }
                             @Override public void onPcmAvailable(byte[] pcm, int offset, int length) {
-                                if (!isCancelled(myEpoch)) sink.onPcmAvailable(pcm, offset, length);
+                                if (!isCancelled(myEpoch) && pcm != null && length > 0
+                                        && offset >= 0 && length <= pcm.length - offset) {
+                                    c0PcmBytes[0] += length;
+                                    sink.onPcmAvailable(pcm, offset, length);
+                                }
                             }
                             @Override public void onDone() {
                             }
@@ -735,7 +744,15 @@ public class CloudAiTtsEngine implements h {
                             return;
                         }
                         if (handled) {
-                            started = c0Started[0];
+                            if (!isUsableStreamedFirstChunk(c0Started[0], c0PcmBytes[0], c0Failed[0])) {
+                                for (int j = 1; j < futures.size(); j++) {
+                                    if (futures.get(j) != null) futures.get(j).cancel(true);
+                                }
+                                sink.onError(c0Failed[0] && !TextUtils.isEmpty(c0Err[0])
+                                        ? c0Err[0] : "Cloud TTS first streamed chunk completed without PCM audio");
+                                return;
+                            }
+                            started = true;
                             startIdx = 1;
                         } else if (!isCancelled(myEpoch)) {
                             byte[] c0Bytes = synthesizeInternal(speed, pitch, chunks.get(0), myEpoch);
