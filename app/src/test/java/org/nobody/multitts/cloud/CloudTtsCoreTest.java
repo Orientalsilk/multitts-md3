@@ -1494,4 +1494,19 @@ public class CloudTtsCoreTest {
         assertEquals("e", first.e.getName());
         assertEquals("f", first.f.getName());
     }
+
+    public static final class FakeHostEngineResolver {
+        public static Engine e(String group) { return null; }
+    }
+
+    @Test
+    public void testHostEngineResolverReflectionMethodIsReused() throws Exception {
+        java.lang.reflect.Method first =
+                DirectTtsPipeline.engineResolverMethodFor(FakeHostEngineResolver.class);
+        java.lang.reflect.Method second =
+                DirectTtsPipeline.engineResolverMethodFor(FakeHostEngineResolver.class);
+        assertSame(first, second);
+        assertEquals("e", first.getName());
+        assertArrayEquals(new Class<?>[]{String.class}, first.getParameterTypes());
+    }
 }
