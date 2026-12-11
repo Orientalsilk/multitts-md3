@@ -161,6 +161,10 @@ public final class EdgeFreeTtsClient {
             }
             int[] outRate = new int[] { 24000 };
             byte[] pcm = CloudAiTtsEngine.decodeCompressedAudioToPcm(ctx, mp3, outRate);
+            if (cancelled.get()) {
+                EngineHealthMonitor.releaseProbe("EdgeTTS", this);
+                return;
+            }
             if (pcm == null || pcm.length == 0) {
                 EngineHealthMonitor.recordFailure("EdgeTTS", "Edge TTS MP3 decode failed", this);
                 sink.onError("Edge TTS MP3 decode failed");
@@ -182,8 +186,20 @@ public final class EdgeFreeTtsClient {
                 pcm = java.util.Arrays.copyOf(pcm, evenLen);
             }
             Pcm16Framer.applyEdgeFadePcm16Mono(pcm, rate, true, true);
+            if (cancelled.get()) {
+                EngineHealthMonitor.releaseProbe("EdgeTTS", this);
+                return;
+            }
             sink.onStart(rate);
+            if (cancelled.get()) {
+                EngineHealthMonitor.releaseProbe("EdgeTTS", this);
+                return;
+            }
             sink.onPcmAvailable(pcm, 0, pcm.length);
+            if (cancelled.get()) {
+                EngineHealthMonitor.releaseProbe("EdgeTTS", this);
+                return;
+            }
             EngineHealthMonitor.recordSuccess("EdgeTTS", System.currentTimeMillis() - startMs, this);
             sink.onDone();
         } catch (Throwable t) {
