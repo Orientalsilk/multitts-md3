@@ -423,6 +423,45 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testPcmFramerHonorsInputOffsetAndOddChunkBoundaries() {
+        byte[] expected = new byte[1024];
+        for (int i = 0; i < expected.length; i += 2) {
+            short sample = (short) (1800 + (i % 700));
+            expected[i] = (byte) (sample & 0xFF);
+            expected[i + 1] = (byte) ((sample >>> 8) & 0xFF);
+        }
+        byte[] padded = new byte[expected.length + 11];
+        System.arraycopy(expected, 0, padded, 5, expected.length);
+
+        final java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
+        Pcm16Framer framer = new Pcm16Framer(24000, 24000);
+        Pcm16Framer.Output sink = new Pcm16Framer.Output() {
+            @Override public void onFirstChunk(int rate) {
+                assertEquals(24000, rate);
+            }
+            @Override public void onPcm(byte[] pcm, int offset, int length) {
+                assertTrue(offset >= 0);
+                assertTrue(length >= 0);
+                assertTrue(offset + length <= pcm.length);
+                assertEquals(0, length & 1);
+                output.write(pcm, offset, length);
+            }
+        };
+
+        // Deliberately split on odd byte boundaries and use a non-zero source offset.
+        framer.push(padded, 5, 17, sink);
+        framer.push(padded, 22, 255, sink);
+        framer.push(padded, 277, expected.length - 272, sink);
+        assertTrue(framer.finish(sink));
+
+        byte[] actual = output.toByteArray();
+        assertEquals(expected.length, actual.length);
+        for (int i = 192; i < expected.length - 192; i++) {
+            assertEquals("PCM mismatch at " + i, expected[i], actual[i]);
+        }
+    }
+
+    @Test
     public void testAudioIdentityIncludesInstructionsStyleAndReference() {
         Engine eng = new Engine("fish_1", "FishAudio");
         org.nobody.multitts.tts.speaker.Speaker spk = new org.nobody.multitts.tts.speaker.Speaker();
