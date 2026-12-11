@@ -28,6 +28,29 @@ public class CloudTtsCoreTest {
 
 
     @Test
+    public void testBufferedStreamAudioRejectsInvalidAndOversizedInput() throws Exception {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] small = new byte[] {1, 2, 3, 4};
+        CloudAiTtsEngine.writeBoundedStreamAudio(out, small, 1, 2);
+        assertArrayEquals(new byte[] {2, 3}, out.toByteArray());
+        try {
+            CloudAiTtsEngine.writeBoundedStreamAudio(out, small, -1, 2);
+            fail("negative offset must be rejected");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("Invalid"));
+        }
+        java.io.ByteArrayOutputStream full = new java.io.ByteArrayOutputStream(
+                CloudAiTtsEngine.MAX_BUFFERED_STREAM_AUDIO_BYTES);
+        full.write(new byte[CloudAiTtsEngine.MAX_BUFFERED_STREAM_AUDIO_BYTES]);
+        try {
+            CloudAiTtsEngine.writeBoundedStreamAudio(full, new byte[] {1}, 0, 1);
+            fail("oversized stream must be rejected");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("32 MiB"));
+        }
+    }
+
+    @Test
     public void testCancelledPreSynthesisTaskIsRemovedFromQueue() throws Exception {
         ThreadPoolExecutor executor = new ThreadPoolExecutor(
                 1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<Runnable>(4));
