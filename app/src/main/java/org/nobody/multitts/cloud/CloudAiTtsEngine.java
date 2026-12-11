@@ -311,8 +311,17 @@ public class CloudAiTtsEngine implements h {
 
     @Override
     public void cancel() {
+        cancelInternal(true);
+    }
+
+    void cancelWithoutReset() {
+        cancelInternal(false);
+    }
+
+    private void cancelInternal(boolean resetDialogueContext) {
         cancelled = true;
         runEpoch.incrementAndGet();
+        if (resetDialogueContext) DialogueContextTracker.reset();
         for (HttpURLConnection conn : activeConns) {
             try {
                 conn.disconnect();
@@ -325,7 +334,7 @@ public class CloudAiTtsEngine implements h {
     @Override
     public void release() {
         if (activeJobs.get() <= 0) {
-            cancel();
+            cancelWithoutReset();
         }
     }
 
