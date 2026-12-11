@@ -114,7 +114,7 @@ public final class EdgeFreeTtsClient {
 
     public void cancel() {
         cancelled.set(true);
-        EngineHealthMonitor.releaseProbe("EdgeTTS");
+        EngineHealthMonitor.releaseProbe("EdgeTTS", this);
         Socket s = activeSocket;
         if (s != null) {
             try { s.close(); } catch (Throwable ignored) {}
@@ -131,7 +131,7 @@ public final class EdgeFreeTtsClient {
             sink.onDone();
             return;
         }
-        if (!EngineHealthMonitor.tryAcquireRequest("EdgeTTS")) {
+        if (!EngineHealthMonitor.tryAcquireRequest("EdgeTTS", this)) {
             sink.onError("EdgeTTS 熔断冷却中 (" + EngineHealthMonitor.getRemainingCooldownSeconds("EdgeTTS") + "s)");
             return;
         }
@@ -147,14 +147,14 @@ public final class EdgeFreeTtsClient {
                 return;
             }
             if (mp3 == null || mp3.length == 0) {
-                EngineHealthMonitor.recordFailure("EdgeTTS", "Edge TTS returned empty audio");
+                EngineHealthMonitor.recordFailure("EdgeTTS", "Edge TTS returned empty audio", this);
                 sink.onError("Edge TTS returned empty audio");
                 return;
             }
             int[] outRate = new int[] { 24000 };
             byte[] pcm = CloudAiTtsEngine.decodeCompressedAudioToPcm(ctx, mp3, outRate);
             if (pcm == null || pcm.length == 0) {
-                EngineHealthMonitor.recordFailure("EdgeTTS", "Edge TTS MP3 decode failed");
+                EngineHealthMonitor.recordFailure("EdgeTTS", "Edge TTS MP3 decode failed", this);
                 sink.onError("Edge TTS MP3 decode failed");
                 return;
             }
@@ -166,7 +166,7 @@ public final class EdgeFreeTtsClient {
             int rate = targetRate > 0 ? targetRate : detectedRate;
             int evenLen = pcm.length & ~1;
             if (evenLen <= 0 || Pcm16Framer.isAllZeroPcm16(pcm)) {
-                EngineHealthMonitor.recordFailure("EdgeTTS", "Edge TTS returned silent audio");
+                EngineHealthMonitor.recordFailure("EdgeTTS", "Edge TTS returned silent audio", this);
                 sink.onError("Edge TTS returned silent audio");
                 return;
             }
@@ -176,12 +176,12 @@ public final class EdgeFreeTtsClient {
             Pcm16Framer.applyEdgeFadePcm16Mono(pcm, rate, true, true);
             sink.onStart(rate);
             sink.onPcmAvailable(pcm, 0, pcm.length);
-            EngineHealthMonitor.recordSuccess("EdgeTTS", System.currentTimeMillis() - startMs);
+            EngineHealthMonitor.recordSuccess("EdgeTTS", System.currentTimeMillis() - startMs, this);
             sink.onDone();
         } catch (Throwable t) {
             if (!cancelled.get()) {
                 if (!EngineHealthMonitor.isBenignFailure(t.getMessage())) {
-                    EngineHealthMonitor.recordFailure("EdgeTTS", t.getMessage());
+                    EngineHealthMonitor.recordFailure("EdgeTTS", t.getMessage(), this);
                 } else {
                     EngineHealthMonitor.releaseProbe("EdgeTTS");
                     TtsDiagnostics.incCancelIgnoredFail();
