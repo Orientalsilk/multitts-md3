@@ -74,7 +74,66 @@ public class CloudTtsConfig {
         return null;
     }
 
+    private static final java.util.Map<Engine, EngineConfigCacheEntry> ENGINE_CONFIG_CACHE =
+            new java.util.WeakHashMap<>();
+
+    private static final class EngineConfigCacheEntry {
+        final String type;
+        final String name;
+        final String url;
+        final String param;
+        final CloudTtsConfig config;
+
+        EngineConfigCacheEntry(Engine engine, CloudTtsConfig config) {
+            this.type = engine.type;
+            this.name = engine.name;
+            this.url = engine.url;
+            this.param = engine.param;
+            this.config = config.copy();
+        }
+
+        boolean matches(Engine engine) {
+            return java.util.Objects.equals(type, engine.type)
+                    && java.util.Objects.equals(name, engine.name)
+                    && java.util.Objects.equals(url, engine.url)
+                    && java.util.Objects.equals(param, engine.param);
+        }
+    }
+
+    private CloudTtsConfig copy() {
+        CloudTtsConfig out = new CloudTtsConfig();
+        out.providerType = providerType;
+        out.name = name;
+        out.baseUrl = baseUrl;
+        out.apiKey = apiKey;
+        out.secretKey = secretKey;
+        out.region = region;
+        out.appId = appId;
+        out.model = model;
+        out.voice = voice;
+        out.style = style;
+        out.instructions = instructions;
+        out.referenceAudioBase64 = referenceAudioBase64;
+        out.referenceAudioName = referenceAudioName;
+        out.maxConcurrency = maxConcurrency;
+        out.timeoutSeconds = timeoutSeconds;
+        return out;
+    }
+
     public static CloudTtsConfig fromEngine(Engine engine) {
+        if (engine == null) return new CloudTtsConfig();
+        synchronized (ENGINE_CONFIG_CACHE) {
+            EngineConfigCacheEntry cached = ENGINE_CONFIG_CACHE.get(engine);
+            if (cached != null && cached.matches(engine)) {
+                return cached.config.copy();
+            }
+            CloudTtsConfig parsed = parseEngine(engine);
+            ENGINE_CONFIG_CACHE.put(engine, new EngineConfigCacheEntry(engine, parsed));
+            return parsed;
+        }
+    }
+
+    private static CloudTtsConfig parseEngine(Engine engine) {
         CloudTtsConfig cfg = new CloudTtsConfig();
         if (engine == null) {
             return cfg;
