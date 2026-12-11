@@ -124,7 +124,6 @@ public final class DirectTtsPipeline {
 
     public static void cancelAll() {
         PIPELINE_EPOCH.incrementAndGet();
-        DialogueContextTracker.reset();
         for (CloudAiTtsEngine eng : ACTIVE_ENGINES) {
             try {
                 eng.cancelWithoutReset();
@@ -140,6 +139,7 @@ public final class DirectTtsPipeline {
         }
         // Do not clear this set here: cancelled host calls may ignore interruption.
         // Their worker removes the entry only after the invocation really exits.
+        DialogueContextTracker.reset();
     }
 
     private static boolean isOfflineBuiltInEngine(Engine engine, Speaker speaker) {
