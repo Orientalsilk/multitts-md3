@@ -1100,9 +1100,16 @@ public final class DirectTtsPipeline {
                                                          final AtomicBoolean errored, final AtomicBoolean clientStopped) {
         final PrefetchHandle handle = new PrefetchHandle();
         final AtomicBoolean localAborted = new AtomicBoolean(false);
+        final String healthKey = jsHealthKey(prep != null ? prep.plan.engine : null,
+                prep != null ? prep.plan.speaker : null);
+        final Object probeOwner = new Object();
+        final AtomicBoolean probeAcquired = new AtomicBoolean(false);
         handle.cancelHook.set(new Runnable() {
             @Override public void run() {
                 localAborted.set(true);
+                if (probeAcquired.get()) {
+                    EngineHealthMonitor.releaseProbe(healthKey, probeOwner);
+                }
             }
         });
         handle.future = submitPrefetchTask(new Callable<PrefetchResult>() {
@@ -1123,6 +1130,7 @@ public final class DirectTtsPipeline {
                 final AtomicBoolean overflow = new AtomicBoolean(false);
                 final AtomicBoolean ok = new AtomicBoolean(false);
                 final AtomicLong lastAudioMs = new AtomicLong(0L);
+                final long prefetchStartMs = System.currentTimeMillis();
                 final AtomicReference<String> errRef = new AtomicReference<>(null);
                 final SynthesisCallback memCb = new SynthesisCallback() {
                     @Override public int getMaxBufferSize() { return 8192; }
@@ -1158,20 +1166,44 @@ public final class DirectTtsPipeline {
                     res.error = "cancelled";
                     return res;
                 }
+                if (!EngineHealthMonitor.tryAcquireRequest(healthKey, probeOwner)) {
+                    res.error = healthKey + " 熔断冷却中";
+                    return res;
+                }
+                probeAcquired.set(true);
+                if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch
+                        || errored.get() || clientStopped.get()) {
+                    EngineHealthMonitor.releaseProbe(healthKey, probeOwner);
+                    res.error = "cancelled";
+                    return res;
+                }
                 try {
                     invokeHostRpWithWatchdog(riObj, host, prep.plan.text, prep.plan.speaker,
                             prep.effSpeed, prep.effPitch, targetRate, prep.plan.isNarration,
                             memCb, myEpoch, clientStopped, localAborted, ok, lastAudioMs, errRef,
                             effFirstMs, 8_000L, effFirstMs + 20_000L, "在线JS预取");
-                    if (!isPrefetchResultCurrent(localAborted.get(), myEpoch, PIPELINE_EPOCH.get(),
-                            errored.get(), clientStopped.get())) {
+                    String jsError = errRef.get();
+                    boolean current = isPrefetchResultCurrent(localAborted.get(), myEpoch, PIPELINE_EPOCH.get(),
+                            errored.get(), clientStopped.get());
+                    if (!TextUtils.isEmpty(jsError) && !EngineHealthMonitor.isBenignFailure(jsError)) {
+                        EngineHealthMonitor.recordFailure(healthKey, jsError, probeOwner);
+                    } else if (!current) {
+                        EngineHealthMonitor.releaseProbe(healthKey, probeOwner);
+                    } else if (ok.get()) {
+                        EngineHealthMonitor.recordSuccess(healthKey,
+                                Math.max(1L, System.currentTimeMillis() - prefetchStartMs), probeOwner);
+                    } else {
+                        EngineHealthMonitor.recordFailure(healthKey,
+                                !TextUtils.isEmpty(jsError) ? jsError : "在线JS预取未返回音频", probeOwner);
+                    }
+                    if (!current) {
                         bos.reset();
                         res.pcm = null;
                         res.error = "cancelled";
                     } else if (overflow.get()) {
                         res.pcm = null;
                         res.error = null;
-                    } else if (ok.get() && bos.size() > 0) {
+                    } else if (ok.get() && bos.size() > 0 && TextUtils.isEmpty(jsError)) {
                         byte[] pcm = bos.toByteArray();
                         byte[] cachePcm = prepareHostPcmForCache(pcm);
                         if (cachePcm != null && cachePcm.length > 0) {
@@ -1181,12 +1213,18 @@ public final class DirectTtsPipeline {
                             res.pcm = cachePcm;
                         }
                     } else if (res.error == null) {
-                        res.error = errRef.get();
+                        res.error = !TextUtils.isEmpty(jsError) ? jsError : "在线JS预取未返回音频";
                     }
                 } catch (Throwable t) {
                     res.error = t.getMessage();
+                    if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch) {
+                        EngineHealthMonitor.releaseProbe(healthKey, probeOwner);
+                    } else {
+                        EngineHealthMonitor.recordFailure(healthKey, res.error, probeOwner);
+                    }
                 } finally {
                     localAborted.set(true);
+                    EngineHealthMonitor.releaseProbe(healthKey, probeOwner);
                 }
                 return res;
             }
