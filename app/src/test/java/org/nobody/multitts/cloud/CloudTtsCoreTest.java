@@ -6,6 +6,8 @@ import org.nobody.multitts.tts.engine.Engine;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.io.IOException;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.Set;
@@ -23,6 +25,64 @@ import java.util.concurrent.SynchronousQueue;
 import static org.junit.Assert.*;
 
 public class CloudTtsCoreTest {
+
+
+    @Test
+    public void testPcmCacheStatsIgnoreTemporaryAndLegacyFiles() throws Exception {
+        File dir = new File(System.getProperty("java.io.tmpdir"), "pcm-cache-stats-" + System.nanoTime());
+        assertTrue(dir.mkdirs());
+        try {
+            writeTestFile(new File(dir, "a.pcm"), new byte[12]);
+            writeTestFile(new File(dir, "b.pcm"), new byte[20]);
+            writeTestFile(new File(dir, "active.tmp"), new byte[99]);
+            writeTestFile(new File(dir, "legacy.bin"), new byte[50]);
+
+            CloudPcmCache.DiskStats stats = CloudPcmCache.getDiskStats(dir);
+            assertEquals(2, stats.entries);
+            assertEquals(32L, stats.bytes);
+        } finally {
+            deleteTestTree(dir);
+        }
+    }
+
+    @Test
+    public void testPcmCacheClearPreservesActiveTemporaryFiles() throws Exception {
+        File dir = new File(System.getProperty("java.io.tmpdir"), "pcm-cache-clear-" + System.nanoTime());
+        assertTrue(dir.mkdirs());
+        try {
+            File pcm = new File(dir, "finished.pcm");
+            File tmp = new File(dir, "active.tmp");
+            File legacy = new File(dir, "legacy.bin");
+            writeTestFile(pcm, new byte[8]);
+            writeTestFile(tmp, new byte[8]);
+            writeTestFile(legacy, new byte[8]);
+
+            assertEquals(1, CloudPcmCache.clearDiskFiles(dir));
+            assertFalse(pcm.exists());
+            assertTrue(tmp.exists());
+            assertTrue(legacy.exists());
+        } finally {
+            deleteTestTree(dir);
+        }
+    }
+
+    private static void writeTestFile(File file, byte[] data) throws Exception {
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write(data);
+        }
+    }
+
+    private static void deleteTestTree(File dir) {
+        if (dir == null || !dir.exists()) return;
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File file : files) {
+                if (file.isDirectory()) deleteTestTree(file);
+                else file.delete();
+            }
+        }
+        dir.delete();
+    }
 
 
     @Test
