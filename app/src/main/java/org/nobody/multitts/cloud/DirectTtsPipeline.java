@@ -124,6 +124,7 @@ public final class DirectTtsPipeline {
 
     public static void cancelAll() {
         PIPELINE_EPOCH.incrementAndGet();
+        DialogueContextTracker.reset();
         for (CloudAiTtsEngine eng : ACTIVE_ENGINES) {
             try {
                 eng.cancel();
