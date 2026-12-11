@@ -717,6 +717,39 @@ public final class DirectTtsPipeline {
         return executePlans(riObj, host, single, callback);
     }
 
+    private static volatile HostSegmentFields cachedHostSegmentFields;
+
+    static final class HostSegmentFields {
+        final Class<?> type;
+        final Field a, b, c, d, e, f;
+
+        HostSegmentFields(Class<?> type) throws NoSuchFieldException {
+            this.type = type;
+            this.a = type.getField("a");
+            this.b = type.getField("b");
+            this.c = type.getField("c");
+            this.d = type.getField("d");
+            this.e = type.getField("e");
+            Field optionalF;
+            try { optionalF = type.getField("f"); }
+            catch (NoSuchFieldException ignored) { optionalF = null; }
+            this.f = optionalF;
+        }
+    }
+
+    static HostSegmentFields hostSegmentFieldsFor(Class<?> type) throws NoSuchFieldException {
+        HostSegmentFields fields = cachedHostSegmentFields;
+        if (fields != null && fields.type == type) return fields;
+        synchronized (DirectTtsPipeline.class) {
+            fields = cachedHostSegmentFields;
+            if (fields == null || fields.type != type) {
+                fields = new HostSegmentFields(type);
+                cachedHostSegmentFields = fields;
+            }
+            return fields;
+        }
+    }
+
     public static String tryHandleSegments(Object riObj, List<?> segments, final SynthesisCallback callback) {
         if (riObj == null || segments == null || segments.isEmpty() || callback == null) {
             return UNHANDLED;
@@ -734,17 +767,18 @@ public final class DirectTtsPipeline {
             for (Object seg : segments) {
                 if (seg == null) return UNHANDLED;
                 Class<?> sc = seg.getClass();
-                boolean flagA = sc.getField("a").getBoolean(seg);
-                boolean isDialogue = sc.getField("b").getBoolean(seg); // S6/c.b: true=对话, false=旁白
-                boolean flagC = sc.getField("c").getBoolean(seg);
-                String segText = (String) sc.getField("d").get(seg);
-                String explicitSpk = (String) sc.getField("e").get(seg);
+                HostSegmentFields segmentFields = hostSegmentFieldsFor(sc);
+                boolean flagA = segmentFields.a.getBoolean(seg);
+                boolean isDialogue = segmentFields.b.getBoolean(seg); // S6/c.b: true=对话, false=旁白
+                boolean flagC = segmentFields.c.getBoolean(seg);
+                String segText = (String) segmentFields.d.get(seg);
+                String explicitSpk = (String) segmentFields.e.get(seg);
 
                 String roleNameField = null;
-                try {
-                    Object fVal = sc.getField("f").get(seg);
+                if (segmentFields.f != null) {
+                    Object fVal = segmentFields.f.get(seg);
                     if (fVal instanceof String) roleNameField = (String) fVal;
-                } catch (Throwable ignored) {}
+                }
 
                 String spkName = null;
                 String roleLabel = !isDialogue
@@ -786,7 +820,7 @@ public final class DirectTtsPipeline {
                         if (repEng != null) {
                             String repKey = !TextUtils.isEmpty(repSpk.id) ? repSpk.id : repSpk.name;
                             if (!flagC && !TextUtils.isEmpty(explicitSpk)) {
-                                try { sc.getField("e").set(seg, repKey); } catch (Throwable ignored) {}
+                                try { segmentFields.e.set(seg, repKey); } catch (Throwable ignored) {}
                             }
                             spk = repSpk;
                             eng = repEng;
