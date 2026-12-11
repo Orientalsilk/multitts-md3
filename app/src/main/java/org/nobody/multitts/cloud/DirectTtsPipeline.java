@@ -1776,7 +1776,7 @@ public final class DirectTtsPipeline {
             try {
                 final FutureTask<Void> hostTask = new FutureTask<Void>(new Runnable() {
                     @Override public void run() {
-                        runHostInvocationLocked(riObj, aborted, new Runnable() {
+                        runHostInvocationWithSampleRate(riObj, aborted, targetRate, new Runnable() {
                             @Override public void run() {
                             if (aborted.get() || PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) return;
                             float origSpeed = host.speed;
@@ -1790,7 +1790,6 @@ public final class DirectTtsPipeline {
                                     riCls.getField("c").setFloat(riObj, effPitch / 50.0f);
                                     restoredProsody = true;
                                 } catch (Throwable ignored) {}
-                                try { riCls.getField("f").setInt(riObj, targetRate); } catch (Throwable ignored) {}
                                 cMethod.invoke(riObj, rpInstance, bridge);
                             } catch (Throwable t) {
                                 err.compareAndSet(null, t.getMessage());
@@ -1900,6 +1899,30 @@ public final class DirectTtsPipeline {
             if (cancelled != null && cancelled.get()) return;
             invocation.run();
         }
+    }
+
+    static void runHostInvocationWithSampleRate(Object hostInstance, AtomicBoolean cancelled,
+                                                int targetRate, Runnable invocation) {
+        runHostInvocationLocked(hostInstance, cancelled, new Runnable() {
+            @Override public void run() {
+                java.lang.reflect.Field rateField = null;
+                int originalRate = 0;
+                boolean changed = false;
+                try {
+                    rateField = hostInstance.getClass().getField("f");
+                    originalRate = rateField.getInt(hostInstance);
+                    rateField.setInt(hostInstance, targetRate);
+                    changed = true;
+                } catch (Throwable ignored) {}
+                try {
+                    invocation.run();
+                } finally {
+                    if (changed && rateField != null) {
+                        try { rateField.setInt(hostInstance, originalRate); } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        });
     }
 
     static void cancelHostTask(ThreadPoolExecutor executor, FutureTask<?> task,
