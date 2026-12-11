@@ -83,16 +83,18 @@ public final class CloudPcmCache {
 
     public static int clear(Context ctx) {
         java.util.Set<String> clearedKeys = new java.util.HashSet<>();
-        synchronized (MEM_LRU) {
-            sCacheGeneration++;
-            clearedKeys.addAll(MEM_LRU.keySet());
-            MEM_LRU.clear();
-            sMemBytes = 0;
-        }
-        if (ctx != null) {
-            synchronized (DISK_LOCK) {
-                clearDiskFiles(getCacheDir(ctx), clearedKeys);
+        // Hold DISK_LOCK across the generation change and disk deletion.
+        // Otherwise a new-generation writer could publish after the generation
+        // increments but just before clear() obtains DISK_LOCK, then be deleted
+        // by this same clear operation.
+        synchronized (DISK_LOCK) {
+            synchronized (MEM_LRU) {
+                sCacheGeneration++;
+                clearedKeys.addAll(MEM_LRU.keySet());
+                MEM_LRU.clear();
+                sMemBytes = 0;
             }
+            if (ctx != null) clearDiskFiles(getCacheDir(ctx), clearedKeys);
         }
         return clearedKeys.size();
     }
