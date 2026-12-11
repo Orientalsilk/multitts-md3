@@ -1360,7 +1360,7 @@ public final class DirectTtsPipeline {
                                 long fbTimeoutMs = isOnlineJsEngine(fbCandEng, fbSpeaker) ? resolveHostJsTimeoutMs(fbCandEng, fbSpeaker) : 0L;
                                 String fbErr = runFallbackSegment(riObj, host, plan.text, fbSpeaker, effSpeed, effPitch,
                                         targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration,
-                                        null, fbTimeoutMs);
+                                        null, fbTimeoutMs, cacheGenerationAtStart);
                                 if (fbErr == null && !clientStopped.get()) {
                                     TtsDiagnostics.incFallbackOffline();
                                     TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel,
@@ -1595,7 +1595,7 @@ public final class DirectTtsPipeline {
                         long fbTimeoutMs = isOnlineJsEngine(fbCandEng, fbSpeaker) ? resolveHostJsTimeoutMs(fbCandEng, fbSpeaker) : 0L;
                         String fbErr = runFallbackSegment(riObj, host, plan.text, fbSpeaker, effSpeed, effPitch,
                                 targetRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration,
-                                null, fbTimeoutMs);
+                                null, fbTimeoutMs, cacheGenerationAtStart);
                         if (fbErr == null && !clientStopped.get()) {
                             recovered = true;
                             TtsDiagnostics.incFallbackOffline();
