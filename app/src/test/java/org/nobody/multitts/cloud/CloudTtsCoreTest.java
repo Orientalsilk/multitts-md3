@@ -2320,6 +2320,12 @@ public class CloudTtsCoreTest {
         assertTrue(XfPeiyinTtsClient.isBuiltInXfPeiyinEngine(xfEng, onlineSpk));
         assertEquals("60110", XfPeiyinTtsClient.resolveVid(onlineSpk));
 
+        org.nobody.multitts.tts.speaker.Speaker extSpk = new org.nobody.multitts.tts.speaker.Speaker();
+        extSpk.code = "fallback_code";
+        extSpk.param = "@vid";
+        extSpk.extendUI = "[{\"code\":\"vid\",\"name\":\"风格\",\"value\":\"65610\"}]";
+        assertEquals("65610", XfPeiyinTtsClient.resolveVid(extSpk));
+
         Engine cloudEng = new Engine("cloud_openai", "OpenAI");
         cloudEng.url = "https://api.openai.com/v1/audio/speech";
         assertFalse(XfPeiyinTtsClient.isBuiltInXfPeiyinEngine(cloudEng, onlineSpk));

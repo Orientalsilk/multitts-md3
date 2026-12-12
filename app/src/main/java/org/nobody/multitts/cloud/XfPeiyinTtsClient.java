@@ -84,10 +84,26 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
 
     private static String lookupExtendParam(String extendUI, String key) {
         if (extendUI == null || extendUI.isEmpty() || key == null || key.isEmpty()) return "";
+        String bare = key.startsWith("@") ? key.substring(1) : key;
+        String trimmed = extendUI.trim();
+        if (trimmed.startsWith("[")) {
+            try {
+                org.json.JSONArray arr = new org.json.JSONArray(trimmed);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject item = arr.optJSONObject(i);
+                    if (item == null) continue;
+                    String code = item.optString("code", "").trim();
+                    if (bare.equals(code) || key.equals(code)) {
+                        String val = item.optString("value", "").trim();
+                        if (!val.isEmpty()) return val;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         try {
-            JSONObject obj = new JSONObject(extendUI);
+            JSONObject obj = new JSONObject(trimmed);
             if (obj.has(key)) return obj.optString(key, "").trim();
-            String bare = key.startsWith("@") ? key.substring(1) : key;
             if (obj.has(bare)) return obj.optString(bare, "").trim();
         } catch (Throwable ignored) {
         }
@@ -413,6 +429,7 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
             conn.setDoOutput(true);
             conn.setRequestProperty("User-Agent", CHROME_UA);
             conn.setRequestProperty("X-Forwarded-For", fakeIp);
+            conn.setRequestProperty("Referer", "https://peiyin.xunfei.cn/");
             conn.setRequestProperty("Content-Type", "application/json");
             if (!registerConn(conn)) throw new IOException("Cancelled");
             byte[] payload = jsonBody.getBytes(StandardCharsets.UTF_8);
@@ -441,6 +458,7 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
             conn.setReadTimeout(READ_TIMEOUT_MS);
             conn.setRequestProperty("User-Agent", CHROME_UA);
             conn.setRequestProperty("X-Forwarded-For", fakeIp);
+            conn.setRequestProperty("Referer", "https://peiyin.xunfei.cn/");
             if (!registerConn(conn)) throw new IOException("Cancelled");
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
