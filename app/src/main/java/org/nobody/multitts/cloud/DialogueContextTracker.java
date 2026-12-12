@@ -1,7 +1,6 @@
 package org.nobody.multitts.cloud;
 
 import android.content.Context;
-import android.text.TextUtils;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -59,7 +58,7 @@ public final class DialogueContextTracker {
     private static final Map<String, Integer> TRANSIENT_ROLE_COUNTS = new HashMap<>();
     private static final Pattern CLAUSE_SPLIT = Pattern.compile("[。！？…；，,、\\s“”‘’「」『』:：]");
     private static final Pattern ADVERB_TAIL_PHRASE = Pattern.compile(
-            "(?:轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|继续|不确定|忍不住|不由|下意识的|下意识地|连忙|急忙|随即|接着|终于|立刻|忽然|突然|撇嘴|抿嘴|摇摇头|摇头|点点头|点头|皱眉|挑眉|咧嘴|瞪眼|叹了口气|叹气|低头|抬头|转身|拱手|抱拳|笑着|冷笑|苦笑|冷哼|大怒|大惊|大喜|大笑|狂笑)$");
+            "(?:轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|继续|不确定|忍不住|不由|下意识的|下意识地|连忙|急忙|随即|接着|终于|立刻|忽然|突然|撇嘴|抿嘴|摇摇头|摇头|点点头|点头|皱眉|挑眉|咧嘴|瞪眼|叹了口气|叹气|低头|抬头|转身|起身|拱手|抱拳|笑着|微笑|轻笑|冷笑|苦笑|冷哼|大怒|大惊|大喜|大笑|狂笑|一笑|一愣|一怔|一叹|微怔|微愣|沉吟|谦然|淡然|默然|冷然|毅然|决然|陡然|骤然|欣然|惨然|惘然|黯然|愕然|茫然|骇然|凛然|肃然|傲然|泰然|安然|悠然|飘然|悄然|勃然|愤然|颓然|恍然|悚然|凄然|怅然|粲然|怡然|坦然|断然|幡然|哑然|木然)$");
     private static final String ADVERB_TAIL_CHARS = "又也却便就还都更忙大笑冷苦轻淡惊喜怒地";
     private static final Pattern LEADING_JUNK = Pattern.compile("^(?:只见|但见|却见|只听|听到|听见|这时|此时|然后|随后|接着|于是|而|但|便|又|可|却|就|那个|这个|另一个|另一名|那名|这名|一名|一位|那位|这位|那|这)+");
     private static final Pattern TRANSIENT_AFTER = Pattern.compile("^[，,。\\s]*([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS);
@@ -116,6 +115,7 @@ public final class DialogueContextTracker {
     private static final Pattern FEMALE_NAME_CHARS = Pattern.compile("[婉娥莲梅芳婷娟霞燕琳蓉薇颖倩黛珊娜娇媛嫣妍菲菁蕊玲琴婵]");
     private static final Pattern MALE_TITLE = Pattern.compile("(?:男|少爷|公子|大叔|叔|伯|爷|父|哥|弟|兄|汉|先生|将军|老者|老头|老翁|道长|老道|道士|和尚|相公|官人|丈夫|皇帝|太子|大侠|书生|郎|翁|叟|僧|师傅|师父|掌柜|员外|老爷|公公|徒弟|道童|小厮|小子)");
     private static final Pattern ELDER_TITLE = Pattern.compile("(?:老[者头翁妇妪人太婆汉爷道]|爷爷|奶奶|婆婆|祖|翁|叟|太后|老太|公公|老爷子)");
+    private static final Pattern CHILD_TITLE = Pattern.compile("(?:幼童|孩童|小童|童子|男童|女童|娃娃|小宝|萌宝|奶娃|小孩)");
     private static final Pattern YOUTH_TITLE = Pattern.compile("(?:少年|少女|孩|童|小姑娘|丫头|小子|小[男女]|公主|幼|娃|徒弟|道童|小厮)");
     private static final Pattern MIDDLE_TITLE = Pattern.compile("(?:大叔|大婶|大妈|阿姨|掌柜|员外|老板|夫人|太太|妈|爸|父|母|叔|伯|婶|姨|中年|师父|师傅)");
 
@@ -177,6 +177,8 @@ public final class DialogueContextTracker {
     private static volatile long sVoicePairLoadMs = 0L;
 
     private DialogueContextTracker() {}
+
+    private static boolean isEmptyStr(String s) { return s == null || s.isEmpty(); }
 
     public static void invalidateVoicePairCache() {
         sVoicePairLoadMs = 0L;
@@ -257,13 +259,13 @@ public final class DialogueContextTracker {
     }
 
     private static String formatSpeakerDisplay(String spkIdOrName) {
-        if (TextUtils.isEmpty(spkIdOrName)) return "-";
+        if (isEmptyStr(spkIdOrName)) return "-";
         try {
             Class<?> qb = Class.forName("Q6.b");
             Object spk = qb.getMethod("b", String.class).invoke(null, spkIdOrName);
             if (spk != null) {
                 Object nameVal = spk.getClass().getField("name").get(spk);
-                if (nameVal instanceof String && !TextUtils.isEmpty((String) nameVal)) {
+                if (nameVal instanceof String && !isEmptyStr((String) nameVal)) {
                     return (String) nameVal;
                 }
             }
@@ -300,8 +302,9 @@ public final class DialogueContextTracker {
         if (m.find()) {
             String cand = stripAdverbTail(m.group(1));
             cand = LEADING_JUNK.matcher(cand).replaceFirst("");
-            if (cand.length() >= 2 && cand.length() <= 6 && BackgroundRoleAnalyzer.isValidRoleName(cand)) {
-                return cand;
+            String cleaned = BackgroundRoleAnalyzer.cleanAndNormalizeRoleName(cand, sPureNameCache);
+            if (cleaned != null) {
+                return cleaned;
             }
         }
         return null;
@@ -381,7 +384,7 @@ public final class DialogueContextTracker {
                     if (item == null) continue;
                     String p = (String) vpCls.getField("person").get(item);
                     String v = (String) vpCls.getField("voice").get(item);
-                    if (TextUtils.isEmpty(p) || TextUtils.isEmpty(v)) continue;
+                    if (isEmptyStr(p) || isEmptyStr(v)) continue;
                     boolean isAuto = p.startsWith(BackgroundRoleAnalyzer.AUTO_PREFIX + "+");
                     mergeRoleEntryWithManualPrecedence(map, isManualMap, pureNames, p, v, !isAuto);
                 }
@@ -486,7 +489,7 @@ public final class DialogueContextTracker {
             if (!after.isEmpty()) {
                 if (rp.afterVerb.matcher(after).find()) {
                     hitAfter = true;
-                } else if (afterHasSpeechVerb && !TextUtils.isEmpty(afterFirstCl)
+                } else if (afterHasSpeechVerb && !isEmptyStr(afterFirstCl)
                         && rp.afterFirstClause.matcher(afterFirstCl).find()) {
                     hitAfter = true;
                 }
@@ -527,7 +530,7 @@ public final class DialogueContextTracker {
     }
 
     private static String cleanTransientCandidate(String raw) {
-        if (TextUtils.isEmpty(raw)) return null;
+        if (isEmptyStr(raw)) return null;
         String s = stripAdverbTail(raw.trim());
         s = LEADING_JUNK.matcher(s).replaceFirst("");
         if (s.length() < 2 || s.length() > 6) return null;
@@ -540,20 +543,15 @@ public final class DialogueContextTracker {
         }
         ensureVoicePairCache();
         for (String known : sSortedRoleNames) {
-            if (known.length() >= 2 && s.length() > known.length()) {
-                if (s.startsWith(known)) {
-                    return known;
-                }
-                if (s.endsWith(known)) {
-                    return null;
-                }
+            if (known.length() >= 2 && s.length() > known.length() && s.endsWith(known)) {
+                return null;
             }
         }
-        return BackgroundRoleAnalyzer.isValidRoleName(s) ? s : null;
+        return BackgroundRoleAnalyzer.cleanAndNormalizeRoleName(s, sPureNameCache);
     }
 
     private static String guessTransientSpeakerName(String beforeRaw, String afterRaw) {
-        if (!TextUtils.isEmpty(afterRaw)) {
+        if (!isEmptyStr(afterRaw)) {
             String after = afterRaw.trim();
             if (after.length() > CONTEXT_LENGTH) after = after.substring(0, CONTEXT_LENGTH);
             Matcher ma = TRANSIENT_AFTER.matcher(after);
@@ -572,7 +570,7 @@ public final class DialogueContextTracker {
                 }
             }
         }
-        if (!TextUtils.isEmpty(beforeRaw)) {
+        if (!isEmptyStr(beforeRaw)) {
             String before = beforeRaw.trim();
             if (before.length() > CONTEXT_LENGTH) before = before.substring(before.length() - CONTEXT_LENGTH);
             String[] clauses = CLAUSE_SPLIT.split(before);
@@ -610,8 +608,8 @@ public final class DialogueContextTracker {
                     .getSharedPreferences(ctx.getPackageName() + "_preferences", Context.MODE_PRIVATE);
             String fr = sp.getString("female_name_regex", "");
             String mr = sp.getString("male_name_regex", "");
-            sNativeFemaleRegex = !TextUtils.isEmpty(fr) ? Pattern.compile(fr) : null;
-            sNativeMaleRegex = !TextUtils.isEmpty(mr) ? Pattern.compile(mr) : null;
+            sNativeFemaleRegex = !isEmptyStr(fr) ? Pattern.compile(fr) : null;
+            sNativeMaleRegex = !isEmptyStr(mr) ? Pattern.compile(mr) : null;
         } catch (Throwable ignored) {}
     }
 
@@ -653,9 +651,9 @@ public final class DialogueContextTracker {
     }
 
     private static String resolveTransientVoice(Context ctx, String roleName, String beforeRaw, String afterRaw) {
-        if (ctx == null || TextUtils.isEmpty(roleName)) return null;
+        if (ctx == null || isEmptyStr(roleName)) return null;
         String cached = TRANSIENT_ROLE_VOICES.get(roleName);
-        if (!TextUtils.isEmpty(cached)) {
+        if (!isEmptyStr(cached)) {
             int cnt = TRANSIENT_ROLE_COUNTS.getOrDefault(roleName, 1) + 1;
             TRANSIENT_ROLE_COUNTS.put(roleName, cnt);
             if (cnt == 2) {
@@ -689,13 +687,29 @@ public final class DialogueContextTracker {
         }
 
         String ageKw = "青年";
-        if (ELDER_TITLE.matcher(roleName).find()) ageKw = "老年";
-        else if (YOUTH_TITLE.matcher(roleName).find()) ageKw = "少年";
-        else if (MIDDLE_TITLE.matcher(roleName).find()) ageKw = "中年";
+        if (CHILD_TITLE.matcher(roleName).find()) {
+            ageKw = "female".equals(gender) ? "女童" : ("male".equals(gender) ? "男童" : "儿童");
+        } else if (ELDER_TITLE.matcher(roleName).find()) {
+            ageKw = "老年";
+        } else if (YOUTH_TITLE.matcher(roleName).find()) {
+            ageKw = "少年";
+        } else if (MIDDLE_TITLE.matcher(roleName).find()) {
+            ageKw = "中年";
+        } else {
+            String ctxText = (beforeRaw != null ? beforeRaw : "") + " " + (afterRaw != null ? afterRaw : "");
+            String inferredAge = BackgroundRoleAnalyzer.inferRoleAgeFromContext(ctxText, roleName);
+            if ("child".equals(inferredAge)) {
+                ageKw = "female".equals(gender) ? "女童" : ("male".equals(gender) ? "男童" : "儿童");
+            } else if ("elder".equals(inferredAge)) {
+                ageKw = "老年";
+            } else if ("middle".equals(inferredAge)) {
+                ageKw = "中年";
+            }
+        }
 
         Set<String> used = new LinkedHashSet<>(TRANSIENT_ROLE_VOICES.values());
         String picked = BackgroundRoleAnalyzer.pickVoiceForTransientRole(ctx, gender, ageKw, used);
-        if (TextUtils.isEmpty(picked)) return null;
+        if (isEmptyStr(picked)) return null;
         try {
             Class<?> qb = Class.forName("Q6.b");
             if (qb.getMethod("b", String.class).invoke(null, picked) == null) return null;
@@ -712,28 +726,28 @@ public final class DialogueContextTracker {
     }
 
     private static String resolveMappedVoiceForRole(String roleName) {
-        if (TextUtils.isEmpty(roleName)) return null;
+        if (isEmptyStr(roleName)) return null;
         ensureVoicePairCache();
         try {
             String voice = sVoicePairByPureName.get(roleName);
-            if (TextUtils.isEmpty(voice)) {
+            if (isEmptyStr(voice)) {
                 Class<?> oj = Class.forName("O6.j");
                 try {
                     Object gRes = oj.getMethod("g", String.class, String.class).invoke(null, roleName, "");
-                    if (gRes instanceof String && !TextUtils.isEmpty((String) gRes)) {
+                    if (gRes instanceof String && !isEmptyStr((String) gRes)) {
                         voice = (String) gRes;
                     }
                 } catch (Throwable ignored) {}
-                if (TextUtils.isEmpty(voice)) {
+                if (isEmptyStr(voice)) {
                     try {
                         Object iRes = oj.getMethod("i", String.class).invoke(null, roleName);
-                        if (iRes instanceof String && !TextUtils.isEmpty((String) iRes)) {
+                        if (iRes instanceof String && !isEmptyStr((String) iRes)) {
                             voice = (String) iRes;
                         }
                     } catch (Throwable ignored) {}
                 }
             }
-            if (TextUtils.isEmpty(voice)) return null;
+            if (isEmptyStr(voice)) return null;
             Class<?> qb = Class.forName("Q6.b");
             Object spk = qb.getMethod("b", String.class).invoke(null, voice);
             return spk != null ? voice : null;
@@ -756,7 +770,7 @@ public final class DialogueContextTracker {
                 Object seg = rawList.get(i);
                 if (seg == null || fB.getBoolean(seg)) continue;
                 String text = (String) fD.get(seg);
-                if (TextUtils.isEmpty(text)) continue;
+                if (isEmptyStr(text)) continue;
                 String trimmed = text.trim();
                 int colon = -1;
                 for (int k = 0; k < trimmed.length(); k++) {
@@ -845,8 +859,8 @@ public final class DialogueContextTracker {
 
                 String prevText = getSegText(segments, i - 1);
                 String nextText = getSegText(segments, i + 1);
-                if (TextUtils.isEmpty(prevText) && i == 0 && !TextUtils.isEmpty(sLastNarrationText)) {
-                    boolean hasAfterCue = !TextUtils.isEmpty(nextText) && SPEECH_VERBS_PATTERN.matcher(nextText).find();
+                if (isEmptyStr(prevText) && i == 0 && !isEmptyStr(sLastNarrationText)) {
+                    boolean hasAfterCue = !isEmptyStr(nextText) && SPEECH_VERBS_PATTERN.matcher(nextText).find();
                     if (!hasAfterCue) {
                         prevText = sLastNarrationText;
                     }
@@ -950,12 +964,12 @@ public final class DialogueContextTracker {
                 // 1) 按 Legado MD3 双向核对前文+后文，唯一命中分配表角色则强行覆盖
                 String matchedRole = resolveSingleSpeakerFromContext(prevText, nextText);
                 String mappedVoice = resolveMappedVoiceForRole(matchedRole);
-                if (TextUtils.isEmpty(mappedVoice) && !TRANSIENT_ROLE_VOICES.isEmpty()) {
+                if (isEmptyStr(mappedVoice) && !TRANSIENT_ROLE_VOICES.isEmpty()) {
                     String transientKnown = resolveKnownTransientFromContext(prevText, nextText);
-                    if (!TextUtils.isEmpty(transientKnown)) {
+                    if (!isEmptyStr(transientKnown)) {
                         matchedRole = transientKnown;
                         mappedVoice = TRANSIENT_ROLE_VOICES.get(transientKnown);
-                        if (!TextUtils.isEmpty(mappedVoice)) {
+                        if (!isEmptyStr(mappedVoice)) {
                             int cnt = TRANSIENT_ROLE_COUNTS.getOrDefault(transientKnown, 1) + 1;
                             TRANSIENT_ROLE_COUNTS.put(transientKnown, cnt);
                             if (cnt == 2) {
@@ -964,7 +978,7 @@ public final class DialogueContextTracker {
                         }
                     }
                 }
-                if (!TextUtils.isEmpty(mappedVoice)) {
+                if (!isEmptyStr(mappedVoice)) {
                     fB.setBoolean(seg, true);
                     fE.set(seg, mappedVoice);
                     fC.setBoolean(seg, false);
@@ -975,19 +989,19 @@ public final class DialogueContextTracker {
                 }
 
                 // 1.5) 借鉴 Legado LocalCastGuesser：从紧邻引导语提取说话人，先查分配表再按性别/年龄动态挑池
-                if (ignoreExplicit || TextUtils.isEmpty(explicitSpk)) {
+                if (ignoreExplicit || isEmptyStr(explicitSpk)) {
                     String transientRole = guessTransientSpeakerName(prevText, nextText);
-                    if (!TextUtils.isEmpty(transientRole)) {
+                    if (!isEmptyStr(transientRole)) {
                         String transientVoice = resolveMappedVoiceForRole(transientRole);
-                        if (TextUtils.isEmpty(transientVoice)) {
+                        if (isEmptyStr(transientVoice)) {
                             ensureVoicePairCache();
                             String aliasedRole = resolveTitleAliasRole(transientRole, sSortedRoleNames);
-                            if (!TextUtils.isEmpty(aliasedRole)) {
+                            if (!isEmptyStr(aliasedRole)) {
                                 transientRole = aliasedRole;
                                 transientVoice = resolveMappedVoiceForRole(aliasedRole);
                             }
                         }
-                        if (TextUtils.isEmpty(transientVoice)) {
+                        if (isEmptyStr(transientVoice)) {
                             StringBuilder batchCtx = new StringBuilder();
                             if (sLastNarrationText != null) batchCtx.append(sLastNarrationText).append(' ');
                             for (int bi = Math.max(0, i - 4); bi <= Math.min(n - 1, i + 2); bi++) {
@@ -996,7 +1010,7 @@ public final class DialogueContextTracker {
                             }
                             transientVoice = resolveTransientVoice(ctx, transientRole, prevText, nextText + " " + batchCtx.toString());
                         }
-                        if (!TextUtils.isEmpty(transientVoice)) {
+                        if (!isEmptyStr(transientVoice)) {
                             fB.setBoolean(seg, true);
                             fE.set(seg, transientVoice);
                             fC.setBoolean(seg, false);
@@ -1009,7 +1023,7 @@ public final class DialogueContextTracker {
                 }
 
                 // 2) 若无显式音色且无前文说话引导语：优先延续跨段未闭合长引语，否则按双人对话 [A↔B] 交替接续
-                if (TextUtils.isEmpty(explicitSpk) && !PREV_SPEECH_CUE.matcher(prevText).matches()) {
+                if (isEmptyStr(explicitSpk) && !PREV_SPEECH_CUE.matcher(prevText).matches()) {
                     if (sQuoteCarrySpeaker != null) {
                         fB.setBoolean(seg, true);
                         fE.set(seg, sQuoteCarrySpeaker);
@@ -1025,7 +1039,7 @@ public final class DialogueContextTracker {
                         continue;
                     }
                     String inferred = inferNextSpeaker();
-                    if (!TextUtils.isEmpty(inferred)) {
+                    if (!isEmptyStr(inferred)) {
                         fB.setBoolean(seg, true);
                         fE.set(seg, inferred);
                         fC.setBoolean(seg, false);
@@ -1139,12 +1153,12 @@ public final class DialogueContextTracker {
     }
 
     private static boolean isLikelyEmphasisQuote(String segText, String prevText) {
-        if (TextUtils.isEmpty(segText)) return false;
+        if (isEmptyStr(segText)) return false;
         String t = segText.trim();
         if (HAS_SENTENCE_PUNC.matcher(t).matches() || END_SPEECH_PUNC.matcher(t).matches()) {
             return false;
         }
-        if (!TextUtils.isEmpty(prevText) && (prevText.endsWith("：") || prevText.endsWith(":") || PREV_SPEECH_CUE.matcher(prevText).matches())) {
+        if (!isEmptyStr(prevText) && (prevText.endsWith("：") || prevText.endsWith(":") || PREV_SPEECH_CUE.matcher(prevText).matches())) {
             return false;
         }
         return t.length() < 6;
@@ -1158,7 +1172,7 @@ public final class DialogueContextTracker {
     }
 
     private static void recordActiveSpeaker(String spk) {
-        if (TextUtils.isEmpty(spk) || isNarrationVoiceIdOrName(spk)) return;
+        if (isEmptyStr(spk) || isNarrationVoiceIdOrName(spk)) return;
         RECENT_SPEAKERS.remove(spk);
         RECENT_SPEAKERS.add(0, spk);
         while (RECENT_SPEAKERS.size() > MAX_RECENT_SPEAKERS) {

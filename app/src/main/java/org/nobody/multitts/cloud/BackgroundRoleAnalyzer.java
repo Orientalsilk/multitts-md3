@@ -3,11 +3,14 @@ package org.nobody.multitts.cloud;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
-import android.text.TextUtils;
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -24,7 +27,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * 后台边读边静默自动分析器（固定使用「自动+」前缀，与手动按书名分析彻底隔离）：
+ * 后台边读边静默自动分析器（按性别写入锁定分组 男性配角/女性配角/配角，与手动角色严格隔离）：
  * - 在 TTSService.onSynthesizeText 触发时零阻塞追加滑动窗口（最多 3500 字）。
  * - 优先 AI 提取（有 Key 时），无 Key 或超时时使用严格本地规则（宁缺毋滥，过滤动作/修饰短语）。
  */
@@ -46,8 +49,10 @@ public final class BackgroundRoleAnalyzer {
 
     private static final String LEADING_MODIFIERS =
             "(?:轻声|低声|大声|冷声|沉声|笑着|冷笑|苦笑|微笑|怒|叹|急忙|连忙|赶忙|突然|忽然|回身|转身|起身|低头|抬头|摇头|点头|满脸|满心|惊奇地|愤怒地|无奈地|淡淡地|缓缓地|冷冷地|轻轻地|默默地)?";
+    private static final String RAN_ADVERBS =
+            "(?:谦然|淡然|默然|冷然|毅然|决然|陡然|骤然|欣然|惨然|惘然|黯然|愕然|茫然|骇然|凛然|肃然|傲然|泰然|安然|悠然|飘然|悄然|勃然|愤然|颓然|恍然|悚然|凄然|怅然|粲然|怡然|坦然|断然|幡然|哑然|木然|微笑|轻笑|冷笑|苦笑|大笑|一笑|一愣|一怔|一叹|微怔|微愣|皱眉|挑眉|拱手|抱拳|点头|摇头|起身|转身|沉吟|冷哼)";
     private static final String ADV_MOD =
-            "(?:[\\u4e00-\\u9fa5]{1,2}[地着])?";
+            "(?:(?:[\\u4e00-\\u9fa5]{1,2}[地着]|" + RAN_ADVERBS + ")(?:[地着])?){0,2}";
     private static final String SPEECH_VERBS =
             "(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|低声道|大声道|怒道|骂道|哭道|乐道|道|说|问|喊|叫|叹|喝)";
 
@@ -57,6 +62,14 @@ public final class BackgroundRoleAnalyzer {
     private static final Pattern DIALOGUE_CUE_AFTER = Pattern.compile(
             "[”\"」]\\s*[，,]?" + LEADING_MODIFIERS + "([\\u4e00-\\u9fa5]{2,4}?)" + LEADING_MODIFIERS + ADV_MOD + SPEECH_VERBS
     );
+    private static final Pattern LEADING_MODIFIER_PREFIX = Pattern.compile(
+            "^(?:只见|但见|却见|只听|听到|听见|这时|此时|然后|随后|接着|于是|那个|这个|那名|这名|一名|一位|那位|这位|轻声|低声|大声|冷声|沉声|笑着|冷笑|苦笑|微笑|急忙|连忙|赶忙|突然|忽然|回身|转身|起身|低头|抬头|摇头|点头|满脸|满心)+");
+    private static final Pattern TRAILING_ADVERB_TAIL = Pattern.compile(
+            "(?:" + RAN_ADVERBS + "|轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|连忙|急忙|忽然|突然)$");
+    private static final Pattern PHRASE_OR_RANK_BLOCK = Pattern.compile(
+            ".*(?:口中|之中|之内|之外|眼里|心里|手中|身边|身旁|面前|身后|头顶|脚下|身上|旁边|第[一二三四五六七八九十百千万0-9]+[子女人个位名房室]).*");
+    private static final Pattern RAN_SUFFIX_BLOCK = Pattern.compile(
+            "^[\\u4e00-\\u9fa5]{1,3}(?:谦然|淡然|默然|冷然|毅然|决然|陡然|骤然|欣然|惨然|惘然|黯然|愕然|茫然|骇然|凛然|肃然|傲然|泰然|安然|悠然|飘然|悄然|勃然|愤然|颓然|恍然|悚然|凄然|怅然|粲然|怡然|坦然|断然|幡然|哑然|木然)$");
     private static final Pattern STOP_NAMES = Pattern.compile(
             "^(?:他们|她们|我们|你们|自己|众人|大家|别人|有人|无人|此时|这时|那人|此人|对方|什么|怎么|为什么|因为|所以|但是|可是|不过|然而|如果|虽然|已经|正在|忽然|突然|连忙|立刻|马上|顿时|只见|听见|看见|说道|问道|笑道|冷笑|一声|片刻|随后|接着|低声|大声|轻声|冷声|沉声|回身|转身|满心|抱怨|招呼|招乎|的人|自圆自说|骂骂咧咧|头盖脸地|劈头盖脸|存心逗|见状乐|惊奇的反|继续|父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿|小子|丫头|家伙)$"
     );
@@ -76,18 +89,60 @@ public final class BackgroundRoleAnalyzer {
 
     private static volatile List<PoolVoice> sCachedPool = null;
     private static volatile long sCachedPoolMs = 0L;
+    private static volatile Set<String> sAssetStopwords = Collections.emptySet();
+    private static final AtomicBoolean ASSET_STOPWORDS_LOADED = new AtomicBoolean(false);
+
+    static void ensureAssetStopwordsLoaded(Context ctx) {
+        if (ctx == null || !ASSET_STOPWORDS_LOADED.compareAndSet(false, true)) return;
+        try {
+            Set<String> loaded = new java.util.HashSet<>();
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(ctx.getAssets().open("stopwords.txt"), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    String w = line.trim();
+                    // 仅吸收 2 字及以上整词，跳过单字以免误伤姓氏
+                    if (w.length() >= 2 && w.length() <= 6) {
+                        loaded.add(w);
+                    }
+                }
+            }
+            if (!loaded.isEmpty()) {
+                sAssetStopwords = Collections.unmodifiableSet(loaded);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    static void setAssetStopwordsForTest(Collection<String> words) {
+        if (words == null || words.isEmpty()) {
+            sAssetStopwords = Collections.emptySet();
+            return;
+        }
+        Set<String> set = new java.util.HashSet<>();
+        for (String w : words) {
+            if (w != null) {
+                String t = w.trim();
+                if (t.length() >= 2 && t.length() <= 6) set.add(t);
+            }
+        }
+        sAssetStopwords = Collections.unmodifiableSet(set);
+    }
 
     private static final class FoundRole {
         String name;
         String gender = "unknown";
+        String age = "young";
         List<String> aliases = new ArrayList<>();
     }
 
     private BackgroundRoleAnalyzer() {}
 
+    private static boolean isEmptyStr(String s) { return s == null || s.isEmpty(); }
+
     public static void onUtterance(Context ctx, String text) {
-        if (ctx == null || TextUtils.isEmpty(text)) return;
+        if (ctx == null || isEmptyStr(text)) return;
         if (!AudioPostProcessCallback.isAutoRoleAnalyzeEnabled(ctx)) return;
+        ensureAssetStopwordsLoaded(ctx);
         String clean = text.trim();
         if (clean.length() < 8) return;
 
@@ -131,36 +186,38 @@ public final class BackgroundRoleAnalyzer {
     }
 
     private static void analyzeAndAssign(Context ctx, String sample) {
+        ensureAssetStopwordsLoaded(ctx);
         List<PoolVoice> pool = loadPoolVoices(ctx);
         if (pool.isEmpty()) return;
 
         Map<String, String> existing = loadExistingRoles();
+        Set<String> knownPureNames = extractPureNames(existing);
         List<FoundRole> candidates = null;
 
-        if (AiConfigHelper.isConfigured(ctx) && !TextUtils.isEmpty(AiConfigHelper.getApiKey(ctx)) && sample.length() >= 800) {
+        String apiKey = AiConfigHelper.isConfigured(ctx) ? AiConfigHelper.getApiKey(ctx) : null;
+        if (apiKey != null && !apiKey.trim().isEmpty() && sample.length() >= 800) {
             try {
-                candidates = analyzeWithAi(ctx, sample);
+                candidates = analyzeWithAi(ctx, sample, knownPureNames);
             } catch (Throwable ignored) {}
         }
         if (candidates == null || candidates.isEmpty()) {
-            candidates = analyzeLocally(sample);
+            candidates = analyzeLocally(sample, knownPureNames);
         }
         if (candidates == null || candidates.isEmpty()) return;
 
-        final String prefix = AUTO_PREFIX;
-
         Map<String, Integer> usageCount = new HashMap<>();
         for (String v : existing.values()) {
-            if (!TextUtils.isEmpty(v)) usageCount.put(v, usageCount.getOrDefault(v, 0) + 1);
+            if (!isEmptyStr(v)) usageCount.put(v, usageCount.getOrDefault(v, 0) + 1);
         }
         List<FoundRole> toSave = new ArrayList<>();
         Map<String, String> assignedMap = new LinkedHashMap<>();
 
         for (FoundRole r : candidates) {
-            if (r == null || TextUtils.isEmpty(r.name)) continue;
-            if (isAlreadyAssigned(existing, prefix, r.name, r.aliases)) continue;
-            PoolVoice picked = pickBalancedVoice(pool, r.gender, usageCount);
-            if (picked == null || TextUtils.isEmpty(picked.id)) continue;
+            if (r == null || isEmptyStr(r.name)) continue;
+            String lockedPrefix = resolveLockedRolePrefix(r.gender);
+            if (isAlreadyAssigned(existing, lockedPrefix, r.name, r.aliases)) continue;
+            PoolVoice picked = pickBalancedVoice(pool, r.gender, r.age, usageCount);
+            if (picked == null || isEmptyStr(picked.id)) continue;
             usageCount.put(picked.id, usageCount.getOrDefault(picked.id, 0) + 1);
             toSave.add(r);
             assignedMap.put(r.name, picked.id);
@@ -174,13 +231,13 @@ public final class BackgroundRoleAnalyzer {
 
             for (FoundRole r : toSave) {
                 String voiceId = assignedMap.get(r.name);
-                if (TextUtils.isEmpty(voiceId)) continue;
+                if (isEmptyStr(voiceId)) continue;
                 String rolePrefix = resolveLockedRolePrefix(r.gender);
                 String key = r.name.contains("+") ? r.name : (rolePrefix + "+" + r.name);
                 addMethod.invoke(null, ctor.newInstance(key, voiceId));
                 HostBridge.putRoleMemoryCache(key, voiceId);
                 for (String al : r.aliases) {
-                    if (!TextUtils.isEmpty(al) && !isAlreadyAssigned(existing, rolePrefix, al, null)) {
+                    if (!isEmptyStr(al) && !isAlreadyAssigned(existing, rolePrefix, al, null)) {
                         String alKey = al.contains("+") ? al : (rolePrefix + "+" + al);
                         addMethod.invoke(null, ctor.newInstance(alKey, voiceId));
                         HostBridge.putRoleMemoryCache(alKey, voiceId);
@@ -193,10 +250,18 @@ public final class BackgroundRoleAnalyzer {
 
     private static boolean isAlreadyAssigned(Map<String, String> existing, String prefix, String name, List<String> aliases) {
         if (DialogueContextTracker.isKnownHostManualRole(name)) return true;
+        Set<String> pureNames = extractPureNames(existing);
+        if (pureNames.contains(name) || isDerivedFromKnownRole(name, pureNames)) return true;
         if (existing.containsKey(prefix + "+" + name) || existing.containsKey(name)) return true;
+        String resolvedSelf = DialogueContextTracker.resolveTitleAliasRole(name, pureNames);
+        if (resolvedSelf != null) return true;
         if (aliases != null) {
             for (String al : aliases) {
-                if (existing.containsKey(prefix + "+" + al) || existing.containsKey(al)) return true;
+                if (pureNames.contains(al) || isDerivedFromKnownRole(al, pureNames)
+                        || DialogueContextTracker.resolveTitleAliasRole(al, pureNames) != null
+                        || existing.containsKey(prefix + "+" + al) || existing.containsKey(al)) {
+                    return true;
+                }
             }
         }
         for (String k : existing.keySet()) {
@@ -212,12 +277,14 @@ public final class BackgroundRoleAnalyzer {
         return false;
     }
 
-    private static List<FoundRole> analyzeWithAi(Context ctx, String sample) throws Exception {
-        String sys = "你是小说配音角色提取助手。同一人物的本名/昵称/职务/排行必须归并到同一个主名下（其余放 aliases），仅返回纯JSON数组，不要解释。每个元素格式："
-                + "{\"name\":\"人物主名\",\"aliases\":[\"别名\"],\"gender\":\"male|female|unknown\"}";
+    private static List<FoundRole> analyzeWithAi(Context ctx, String sample, Collection<String> knownPureNames) throws Exception {
+        String sys = "你是小说配音角色提取助手。只提取纯净的人物专名（2-4字），同一人物的本名/昵称/职务必须归并到同一个主名下（其余放 aliases）。"
+                + "严禁把神态副词或动作词并入人名（如“谦然”“淡然”“微笑”“拱手”），严禁提取“XX口中的第X子”等描述性短语。"
+                + "age 取值仅限 child(儿童/幼童)/young(少年/青年)/middle(中年/父母/掌柜/大臣)/elder(老年/长老/老臣/祖辈)。注意“老谋深算/老成持重/有几十年功力”属于性格城府描写不算老年，无明确高龄或长辈称谓请判为 young 或 middle，宁可偏年轻勿误判老年。仅返回纯JSON数组，格式："
+                + "{\"name\":\"人物主名\",\"aliases\":[\"别名\"],\"gender\":\"male|female|unknown\",\"age\":\"child|young|middle|elder\"}";
         String user = "从以下小说片段中提取有对话出场的主要人物（最多12个，合并同一人别名）：\n\n" + sample;
         String resp = AiConfigHelper.chatCompletion(ctx, sys, user, 800);
-        if (TextUtils.isEmpty(resp)) return null;
+        if (resp == null || resp.trim().isEmpty()) return null;
         int start = resp.indexOf('[');
         int end = resp.lastIndexOf(']');
         if (start < 0 || end <= start) return null;
@@ -226,16 +293,27 @@ public final class BackgroundRoleAnalyzer {
         for (int i = 0; i < arr.length(); i++) {
             JSONObject obj = arr.optJSONObject(i);
             if (obj == null) continue;
-            String name = obj.optString("name", "").trim();
-            if (name.length() < 2 || name.length() > 6 || STOP_NAMES.matcher(name).matches()) continue;
+            String rawName = obj.optString("name", "").trim();
+            String name = cleanAndNormalizeRoleName(rawName, knownPureNames);
+            if (name == null) continue;
             FoundRole r = new FoundRole();
             r.name = name;
             r.gender = obj.optString("gender", "unknown");
+            String aiAge = normalizeAgeBucket(obj.optString("age", "young"));
+            if ("young".equals(aiAge)) {
+                String localAge = inferRoleAgeFromContext(sample, name);
+                r.age = !"young".equals(localAge) ? localAge : aiAge;
+            } else {
+                r.age = aiAge;
+            }
             JSONArray alArr = obj.optJSONArray("aliases");
             if (alArr != null) {
                 for (int j = 0; j < alArr.length(); j++) {
-                    String al = alArr.optString(j, "").trim();
-                    if (!TextUtils.isEmpty(al) && !al.equals(name)) r.aliases.add(al);
+                    String rawAl = alArr.optString(j, "").trim();
+                    String al = cleanAndNormalizeRoleName(rawAl, knownPureNames);
+                    if (al != null && !al.equals(name) && !r.aliases.contains(al)) {
+                        r.aliases.add(al);
+                    }
                 }
             }
             out.add(r);
@@ -245,16 +323,16 @@ public final class BackgroundRoleAnalyzer {
 
     public static List<Map.Entry<String, Integer>> extractLocalRoleCounts(String sample) {
         Map<String, Integer> counts = new LinkedHashMap<>();
-        if (TextUtils.isEmpty(sample)) return new ArrayList<>();
+        if (sample == null || sample.isEmpty()) return new ArrayList<>();
         Matcher m1 = DIALOGUE_CUE_BEFORE.matcher(sample);
         while (m1.find()) {
-            String n = m1.group(1);
-            if (isValidRoleName(n)) counts.put(n, counts.getOrDefault(n, 0) + 1);
+            String n = cleanAndNormalizeRoleName(m1.group(1), null);
+            if (n != null) counts.put(n, counts.getOrDefault(n, 0) + 1);
         }
         Matcher m2 = DIALOGUE_CUE_AFTER.matcher(sample);
         while (m2.find()) {
-            String n = m2.group(1);
-            if (isValidRoleName(n)) counts.put(n, counts.getOrDefault(n, 0) + 1);
+            String n = cleanAndNormalizeRoleName(m2.group(1), null);
+            if (n != null) counts.put(n, counts.getOrDefault(n, 0) + 1);
         }
         List<Map.Entry<String, Integer>> sorted = new ArrayList<>();
         for (Map.Entry<String, Integer> e : counts.entrySet()) {
@@ -268,13 +346,16 @@ public final class BackgroundRoleAnalyzer {
         return sorted;
     }
 
-    private static List<FoundRole> analyzeLocally(String sample) {
+    private static List<FoundRole> analyzeLocally(String sample, Collection<String> knownPureNames) {
         List<Map.Entry<String, Integer>> sorted = extractLocalRoleCounts(sample);
         List<FoundRole> out = new ArrayList<>();
         for (Map.Entry<String, Integer> e : sorted) {
+            String cleaned = cleanAndNormalizeRoleName(e.getKey(), knownPureNames);
+            if (cleaned == null) continue;
             FoundRole r = new FoundRole();
-            r.name = e.getKey();
+            r.name = cleaned;
             r.gender = inferRoleGenderFromContext(sample, r.name);
+            r.age = inferRoleAgeFromContext(sample, r.name);
             out.add(r);
             if (out.size() >= 12) break;
         }
@@ -282,13 +363,77 @@ public final class BackgroundRoleAnalyzer {
     }
 
     public static boolean isValidRoleName(String n) {
-        if (TextUtils.isEmpty(n) || n.length() < 2 || n.length() > 4) return false;
+        if (n == null || n.isEmpty() || n.length() < 2 || n.length() > 5) return false;
         if (STOP_NAMES.matcher(n).matches()) return false;
+        if (sAssetStopwords.contains(n)) return false;
         if (BAD_PARTICLES.matcher(n).matches()) return false;
+        if (PHRASE_OR_RANK_BLOCK.matcher(n).matches()) return false;
+        if (RAN_SUFFIX_BLOCK.matcher(n).matches()) return false;
         boolean reduplicated = n.length() >= 3 && n.charAt(n.length() - 1) == n.charAt(n.length() - 2);
         if (!reduplicated && BAD_SUFFIXES.matcher(n).matches()) return false;
         if (BAD_PREFIXES.matcher(n).matches() && !keepsPrepCharSurname(n)) return false;
         return true;
+    }
+
+    public static String cleanAndNormalizeRoleName(String raw, Collection<String> knownRoles) {
+        if (raw == null) return null;
+        String s = raw.trim().replaceAll("[\\s，。！？；：、“”\"‘’「」『』()（）]", "");
+        if (s.isEmpty()) return null;
+        s = LEADING_MODIFIER_PREFIX.matcher(s).replaceFirst("");
+        boolean changed = true;
+        while (changed && s.length() > 2) {
+            changed = false;
+            Matcher tm = TRAILING_ADVERB_TAIL.matcher(s);
+            if (tm.find() && tm.start() >= 2) {
+                s = s.substring(0, tm.start());
+                changed = true;
+            }
+        }
+        if (knownRoles != null && !knownRoles.isEmpty()) {
+            String bestPrefix = null;
+            for (String known : knownRoles) {
+                if (known == null || known.length() < 2 || s.equals(known)) continue;
+                if (s.startsWith(known) && s.length() - known.length() <= 3) {
+                    if (bestPrefix == null || known.length() > bestPrefix.length()) {
+                        bestPrefix = known;
+                    }
+                }
+            }
+            if (bestPrefix != null) {
+                s = bestPrefix;
+            } else {
+                String aliasResolved = DialogueContextTracker.resolveTitleAliasRole(s, knownRoles);
+                if (aliasResolved != null) {
+                    s = aliasResolved;
+                }
+            }
+        }
+        return isValidRoleName(s) ? s : null;
+    }
+
+    private static Set<String> extractPureNames(Map<String, String> existing) {
+        Set<String> out = new LinkedHashSet<>();
+        if (existing == null) return out;
+        for (String k : existing.keySet()) {
+            if (k == null || k.isEmpty()) continue;
+            int plus = k.indexOf('+');
+            String pure = (plus >= 0 && plus + 1 < k.length()) ? k.substring(plus + 1).trim() : k.trim();
+            if (pure.length() >= 2 && !pure.contains("*") && !pure.contains("|")) {
+                out.add(pure);
+            }
+        }
+        return out;
+    }
+
+    private static boolean isDerivedFromKnownRole(String name, Collection<String> knownPureNames) {
+        if (name == null || knownPureNames == null || knownPureNames.isEmpty()) return false;
+        for (String known : knownPureNames) {
+            if (known == null || known.length() < 2 || name.equals(known)) continue;
+            if (name.startsWith(known) && name.length() > known.length()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 姓氏与介词存在歧义时，结合后续字词判断是否为完整人名。 */
@@ -300,15 +445,35 @@ public final class BackgroundRoleAnalyzer {
                 && second != '我' && second != '你' && second != '这' && second != '那';
     }
 
-    private static String inferRoleGenderFromContext(String sample, String name) {
+    private static String extractBoundedClauseWindow(String sample, int idx, int nameLen, int maxBefore, int maxAfter) {
+        int leftLimit = Math.max(0, idx - maxBefore);
+        int start = idx;
+        while (start > leftLimit) {
+            char c = sample.charAt(start - 1);
+            if (c == '。' || c == '！' || c == '？' || c == '；' || c == '\n') break;
+            start--;
+        }
+        int rightLimit = Math.min(sample.length(), idx + nameLen + maxAfter);
+        int end = Math.min(sample.length(), idx + nameLen);
+        while (end < rightLimit) {
+            char c = sample.charAt(end);
+            if (c == '。' || c == '！' || c == '？' || c == '；' || c == '\n') break;
+            end++;
+        }
+        return sample.substring(start, end);
+    }
+
+    static String inferRoleGenderFromContext(String sample, String name) {
+        if (name == null || name.isEmpty()) return "unknown";
+        if (sample == null) sample = "";
         if (name.matches(".*(娘|婆|姑|姨|姐|妹|妃|后|姬|氏|夫人|小姐|姑娘|丫头|公主|才人|婕妤).*")) return "female";
         if (name.matches(".*(爷|叔|伯|公|郎|哥|弟|兄|少爷|公子|大夫|大人|皇帝|王爷).*")) return "male";
         if (name.matches(".*[婉娥莲梅芳婷娟霞燕琳蓉薇颖倩黛珊娜娇媛嫣妍菲菁蕊玲琴婵].*")) return "female";
         int femScore = 0, maleScore = 0;
         int idx = 0;
         while ((idx = sample.indexOf(name, idx)) >= 0) {
-            int end = Math.min(sample.length(), idx + name.length() + 28);
-            String win = sample.substring(idx, end);
+            // 仅看同句内后文，不在句末标点后把下一句的“他/她”串到当前人名上
+            String win = extractBoundedClauseWindow(sample, idx, name.length(), 0, 28);
             win = win.replace("其他", "").replace("其它", "")
                     .replace("他们", "").replace("她们", "").replace("它们", "")
                     .replace("他人", "");
@@ -325,33 +490,112 @@ public final class BackgroundRoleAnalyzer {
         return "女童".equals(ageGroup) || "男童".equals(ageGroup);
     }
 
+    public static String normalizeAgeBucket(String rawAge) {
+        if (rawAge == null) return "young";
+        String a = rawAge.trim().toLowerCase(java.util.Locale.ROOT);
+        if (a.contains("child") || a.contains("kid") || a.contains("童") || a.contains("儿")) return "child";
+        if (a.contains("elder") || a.contains("old") || a.contains("senior") || a.contains("老")) return "elder";
+        if (a.contains("middle") || a.contains("mid") || a.contains("中")) return "middle";
+        return "young";
+    }
+
+    public static String inferRoleAgeFromContext(String sample, String name) {
+        if (name == null || name.isEmpty()) return "young";
+        if (name.matches(".*(?:幼童|孩童|小童|童子|男童|女童|娃娃|小宝|萌宝|奶娃|小孩|小儿).*")) return "child";
+        if (name.matches(".*(?:老者|老头|老翁|老妇|老太|婆婆|爷爷|奶奶|太公|太婆|太君|长老|太师|老爷子|老臣|老夫|老道).*")
+                || (name.length() == 2 && (name.startsWith("老") || name.endsWith("老")))
+                || name.endsWith("爷") || name.endsWith("婆")) return "elder";
+        if (name.matches(".*(?:大叔|大婶|大妈|阿姨|掌柜|员外|老板|夫人|太太|叔|伯|婶|姨|师父|师傅|父亲|母亲).*")) return "middle";
+
+        if (sample == null || sample.isEmpty()) return "young";
+        int childScore = 0, youngScore = 0, middleScore = 0, elderScore = 0;
+        int idx = 0;
+        while ((idx = sample.indexOf(name, idx)) >= 0) {
+            // 同句紧邻窗口（前10字~后16字，遇句号/换行截断），防止“老臣参见李明”等邻句主语串扰
+            String win = extractBoundedClauseWindow(sample, idx, name.length(), 10, 16)
+                    .replace("老谋深算", "")
+                    .replace("老成持重", "")
+                    .replace("老练", "");
+            if (win.matches(".*(?:几岁|幼童|孩童|稚嫩|奶声|童声|小娃娃|玩耍|童稚|抱在怀里).*")) childScore += 2;
+            // 仅当衰老特征直接紧邻该人名且同一短句内无“参见/拜见/扶着/搀着”等他指动词时计分
+            boolean otherSubjectVerb = win.contains("参见") || win.contains("拜见") || win.contains("扶着") || win.contains("搀着");
+            if (!otherSubjectVerb && win.matches(".*(?:白发|苍颜|花甲|古稀|老迈|拄拐|老态|老夫|老朽|老身|年迈).*")) elderScore += 2;
+            if (win.matches(".*(?:中年|蓄须|半百|四十多|五十来岁|父亲|母亲|胡须).*")) middleScore += 2;
+            if (win.matches(".*(?:青年|少年|年轻|毛头小子|年纪轻轻|书生|少女|妙龄|英俊).*")) youngScore += 2;
+            idx += name.length();
+        }
+        // 宁可偏年轻勿错配成老人：仅靠语境判 elder 需至少命中 2 处证据（elderScore >= 4）或明显占优
+        if (elderScore >= 4 && elderScore > youngScore && elderScore >= middleScore) return "elder";
+        if (childScore >= 2 && childScore > youngScore) return "child";
+        if (middleScore >= 2 && middleScore > youngScore) return "middle";
+        return "young";
+    }
+
+    private static List<PoolVoice> filterByGender(List<PoolVoice> candidates, String requiredGender) {
+        List<PoolVoice> match = new ArrayList<>();
+        if (requiredGender != null && !requiredGender.isEmpty() && !"unknown".equalsIgnoreCase(requiredGender)) {
+            for (PoolVoice pv : candidates) {
+                if (requiredGender.equalsIgnoreCase(pv.gender)) match.add(pv);
+            }
+            if (match.isEmpty()) {
+                for (PoolVoice pv : candidates) {
+                    if (pv.gender == null || pv.gender.isEmpty() || "unknown".equalsIgnoreCase(pv.gender)) match.add(pv);
+                }
+            }
+        }
+        return match.isEmpty() ? candidates : match;
+    }
+
+    private static List<PoolVoice> filterByAgeKeyword(List<PoolVoice> candidates, String keyword) {
+        List<PoolVoice> out = new ArrayList<>();
+        for (PoolVoice pv : candidates) {
+            if (pv.ageGroup != null && pv.ageGroup.contains(keyword)) out.add(pv);
+        }
+        return out;
+    }
+
     static PoolVoice pickBalancedVoice(List<PoolVoice> pool, String requiredGender, Map<String, Integer> usageCount) {
+        return pickBalancedVoice(pool, requiredGender, "young", usageCount);
+    }
+
+    static PoolVoice pickBalancedVoice(List<PoolVoice> pool, String requiredGender, String requiredAge, Map<String, Integer> usageCount) {
         List<PoolVoice> nonNar = new ArrayList<>();
         for (PoolVoice pv : pool) {
             if (!pv.isNarration) nonNar.add(pv);
         }
         List<PoolVoice> base = nonNar.isEmpty() ? pool : nonNar;
-        List<PoolVoice> adultBase = new ArrayList<>();
-        for (PoolVoice pv : base) {
-            if (!isChildAgeGroup(pv.ageGroup)) adultBase.add(pv);
-        }
-        List<PoolVoice> searchPool = adultBase.isEmpty() ? base : adultBase;
+        String ageBucket = normalizeAgeBucket(requiredAge);
 
-        List<PoolVoice> match = new ArrayList<>();
-        if (requiredGender != null && !requiredGender.isEmpty() && !"unknown".equalsIgnoreCase(requiredGender)) {
-            for (PoolVoice pv : searchPool) {
-                if (requiredGender.equalsIgnoreCase(pv.gender)) match.add(pv);
+        List<PoolVoice> searchPool;
+        if ("child".equals(ageBucket)) {
+            List<PoolVoice> childPool = new ArrayList<>();
+            for (PoolVoice pv : base) {
+                if (isChildAgeGroup(pv.ageGroup)) childPool.add(pv);
             }
-            if (match.isEmpty()) {
-                for (PoolVoice pv : searchPool) {
-                    if (pv.gender == null || pv.gender.isEmpty() || "unknown".equalsIgnoreCase(pv.gender)) match.add(pv);
-                }
+            searchPool = childPool.isEmpty() ? base : childPool;
+        } else {
+            List<PoolVoice> adultBase = new ArrayList<>();
+            for (PoolVoice pv : base) {
+                if (!isChildAgeGroup(pv.ageGroup)) adultBase.add(pv);
             }
+            searchPool = adultBase.isEmpty() ? base : adultBase;
         }
-        if (match.isEmpty()) match = searchPool;
-        PoolVoice best = match.get(0);
+
+        List<PoolVoice> genderPool = filterByGender(searchPool, requiredGender);
+        List<PoolVoice> ageMatched = Collections.emptyList();
+        if ("elder".equals(ageBucket)) {
+            ageMatched = filterByAgeKeyword(genderPool, "老年");
+            if (ageMatched.isEmpty()) ageMatched = filterByAgeKeyword(genderPool, "中年");
+        } else if ("middle".equals(ageBucket)) {
+            ageMatched = filterByAgeKeyword(genderPool, "中年");
+        } else if ("young".equals(ageBucket)) {
+            ageMatched = filterByAgeKeyword(genderPool, "青年");
+        }
+
+        List<PoolVoice> finalMatch = ageMatched.isEmpty() ? genderPool : ageMatched;
+        PoolVoice best = finalMatch.get(0);
         int bestCnt = usageCount.getOrDefault(best.id, 0);
-        for (PoolVoice pv : match) {
+        for (PoolVoice pv : finalMatch) {
             int cnt = usageCount.getOrDefault(pv.id, 0);
             if (cnt < bestCnt) {
                 best = pv;
@@ -378,7 +622,7 @@ public final class BackgroundRoleAnalyzer {
                     if (item == null) continue;
                     String p = (String) vpCls.getField("person").get(item);
                     String v = (String) vpCls.getField("voice").get(item);
-                    if (!TextUtils.isEmpty(p) && !TextUtils.isEmpty(v)) {
+                    if (!isEmptyStr(p) && !isEmptyStr(v)) {
                         map.put(p, v);
                         int plus = p.indexOf('+');
                         boolean isAuto = p.startsWith(AUTO_PREFIX + "+");
@@ -460,11 +704,11 @@ public final class BackgroundRoleAnalyzer {
                 String trimmed = line.trim();
                 if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
                 if (!line.startsWith(" ") && !line.startsWith("-") && trimmed.endsWith(":")) {
-                    if (cur != null && cur.activate && !TextUtils.isEmpty(cur.id)) out.add(cur);
+                    if (cur != null && cur.activate && !isEmptyStr(cur.id)) out.add(cur);
                     cur = null;
                     curTopGroup = trimmed.substring(0, trimmed.length() - 1).trim();
                 } else if (trimmed.startsWith("- ")) {
-                    if (cur != null && cur.activate && !TextUtils.isEmpty(cur.id)) out.add(cur);
+                    if (cur != null && cur.activate && !isEmptyStr(cur.id)) out.add(cur);
                     cur = new YamlVoiceItem();
                     cur.group = curTopGroup;
                 } else if (cur != null) {
@@ -476,13 +720,13 @@ public final class BackgroundRoleAnalyzer {
                             if (v.length() >= 2) v = v.substring(1, v.length() - 1);
                         }
                         if ("activate".equals(k)) cur.activate = "true".equalsIgnoreCase(v);
-                        else if ("group".equals(k) && !TextUtils.isEmpty(v)) cur.group = v;
+                        else if ("group".equals(k) && !isEmptyStr(v)) cur.group = v;
                         else if ("name".equals(k)) cur.name = v;
                         else if ("value".equals(k)) cur.id = v;
                     }
                 }
             }
-            if (cur != null && cur.activate && !TextUtils.isEmpty(cur.id)) out.add(cur);
+            if (cur != null && cur.activate && !isEmptyStr(cur.id)) out.add(cur);
         } catch (Throwable ignored) {}
         return out;
     }
@@ -508,21 +752,29 @@ public final class BackgroundRoleAnalyzer {
     }
 
     public static void autoPersistTransientRoleAsync(Context ctx, final String roleName, final String voiceId) {
-        if (ctx == null || TextUtils.isEmpty(roleName) || TextUtils.isEmpty(voiceId)) return;
+        if (ctx == null || roleName == null || roleName.isEmpty() || voiceId == null || voiceId.isEmpty()) return;
         if (!AudioPostProcessCallback.isAutoRoleAnalyzeEnabled(ctx)) return;
-        if (!isValidRoleName(roleName)) return;
+        ensureAssetStopwordsLoaded(ctx);
+        final String cleanedRole = cleanAndNormalizeRoleName(roleName, null);
+        if (cleanedRole == null) return;
         final Context appCtx = ctx.getApplicationContext();
+        final String sampleSnapshot;
+        synchronized (BUFFER) {
+            sampleSnapshot = BUFFER.toString();
+        }
         EXECUTOR.execute(() -> {
             try {
                 if (!AudioPostProcessCallback.isAutoRoleAnalyzeEnabled(appCtx)) return;
                 Map<String, String> existing = loadExistingRoles();
-                if (isAlreadyAssigned(existing, AUTO_PREFIX, roleName, null)) return;
+                String normalized = cleanAndNormalizeRoleName(cleanedRole, extractPureNames(existing));
+                if (normalized == null) return;
+                if (isAlreadyAssigned(existing, AUTO_PREFIX, normalized, null)) return;
                 Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
                 Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
                 Method addMethod = vpCls.getMethod("add", vpCls);
-                String inferredGender = inferRoleGenderFromContext(roleName, null);
+                String inferredGender = inferRoleGenderFromContext(sampleSnapshot, normalized);
                 String rolePrefix = resolveLockedRolePrefix(inferredGender);
-                String key = roleName.contains("+") ? roleName : (rolePrefix + "+" + roleName);
+                String key = normalized.contains("+") ? normalized : (rolePrefix + "+" + normalized);
                 addMethod.invoke(null, ctor.newInstance(key, voiceId));
                 HostBridge.putRoleMemoryCache(key, voiceId);
                 DialogueContextTracker.invalidateVoicePairCache();
@@ -545,7 +797,7 @@ public final class BackgroundRoleAnalyzer {
         PoolVoice best = null;
         int bestScore = Integer.MIN_VALUE;
         for (PoolVoice pv : pool) {
-            if (pv == null || TextUtils.isEmpty(pv.id)) continue;
+            if (pv == null || isEmptyStr(pv.id)) continue;
             int score = 0;
             if (pv.isNarration) {
                 score -= 500;
@@ -556,12 +808,12 @@ public final class BackgroundRoleAnalyzer {
             if (excludeVoices == null || !excludeVoices.contains(pv.id)) {
                 score += 60;
             }
-            if (!TextUtils.isEmpty(targetGender) && !"unknown".equals(targetGender)) {
+            if (!isEmptyStr(targetGender) && !"unknown".equals(targetGender)) {
                 if (targetGender.equals(pv.gender)) score += 100;
                 else if ("unknown".equals(pv.gender)) score += 10;
                 else score -= 80;
             }
-            if (!TextUtils.isEmpty(targetAgeKeyword) && pv.ageGroup != null) {
+            if (!isEmptyStr(targetAgeKeyword) && pv.ageGroup != null) {
                 if (pv.ageGroup.contains(targetAgeKeyword)) score += 40;
                 else if ("老年".equals(targetAgeKeyword) && pv.ageGroup.contains("中年")) score += 20;
                 else if ("少年".equals(targetAgeKeyword) && pv.ageGroup.contains("青年")) score += 15;
@@ -592,7 +844,7 @@ public final class BackgroundRoleAnalyzer {
                             try (Cursor cs = db.rawQuery("SELECT `id`, `gender`, `type` FROM `" + spkTbl + "`", null)) {
                                 while (cs.moveToNext()) {
                                     String sid = cs.getString(0);
-                                    if (!TextUtils.isEmpty(sid)) {
+                                    if (!isEmptyStr(sid)) {
                                         dbGenderMap.put(sid, cs.getInt(1));
                                         dbOnlineMap.put(sid, cs.getInt(2) != 0);
                                     }
@@ -635,8 +887,8 @@ public final class BackgroundRoleAnalyzer {
                         String sname = cs.getString(1);
                         String grp = cs.getString(2);
                         int g = cs.getInt(3);
-                        if (!TextUtils.isEmpty(sid)) {
-                            spkGender.put(sid, inferVoiceGender(!TextUtils.isEmpty(sname) ? sname : sid, grp, g));
+                        if (!isEmptyStr(sid)) {
+                            spkGender.put(sid, inferVoiceGender(!isEmptyStr(sname) ? sname : sid, grp, g));
                             spkOnline.put(sid, cs.getInt(4) != 0);
                         }
                     }
@@ -653,7 +905,7 @@ public final class BackgroundRoleAnalyzer {
                     while (c.moveToNext()) {
                         String id = c.getString(0);
                         String grp = c.getString(1);
-                        if (!TextUtils.isEmpty(id)) {
+                        if (!isEmptyStr(id)) {
                             PoolVoice pv = new PoolVoice();
                             pv.id = id;
                             pv.group = grp != null ? grp : "";

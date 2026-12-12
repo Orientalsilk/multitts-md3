@@ -2491,5 +2491,87 @@ public class CloudTtsCoreTest {
         DialogueContextTracker.mergeRoleEntryWithManualPrecedence(roleMap, manualFlags, pureSet, "男性配角+杨密", "中年男度小贤", true);
         assertEquals("中年男度小贤", roleMap.get("杨密"));
     }
+
+    @Test
+    public void testRoleCleaningAndInvalidPhraseFiltering() {
+        java.util.List<String> known = java.util.Arrays.asList("韩谦", "沈鹤", "杨密", "冼寻樵");
+
+        // 1. 状态副词尾（X然）与动作尾剥离及已知角色归并
+        assertEquals("韩谦", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("韩谦谦然", known));
+        assertEquals("沈鹤", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("沈鹤默然", known));
+        assertEquals("杨密", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("杨密淡然", known));
+        assertEquals("韩谦", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("韩谦拱手", known));
+
+        // 2. 拦截含状态词或偏正/排行短语的假人名
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("韩谦谦然"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("沈鹤默然"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("冼寻樵口中的第七子"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("第七子"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("韩府中的管家"));
+
+        // 3. 本地正则提取：从“韩谦谦然说道”中提取干净的韩谦，而非韩谦谦然
+        String sample = "韩谦谦然说道：“陛下所思甚是。”\n沈鹤默然道：“老臣附议。”";
+        java.util.List<java.util.Map.Entry<String, Integer>> extracted = BackgroundRoleAnalyzer.extractLocalRoleCounts(sample);
+        java.util.Set<String> names = new java.util.LinkedHashSet<>();
+        for (java.util.Map.Entry<String, Integer> e : extracted) {
+            names.add(e.getKey());
+        }
+        assertTrue(names.contains("韩谦"));
+        assertTrue(names.contains("沈鹤"));
+        assertFalse(names.contains("韩谦谦然"));
+        assertFalse(names.contains("沈鹤默然"));
+
+        // 4. 跨句上下文提取：从前句剥离状态副词
+        assertEquals("韩谦", DialogueContextTracker.extractSpeakerNameFromPrev("韩谦谦然说道："));
+        assertEquals("杨密", DialogueContextTracker.extractSpeakerNameFromPrev("杨密淡然笑道："));
+
+        // 5. 接入 assets/stopwords.txt（仅收 >=2 字整词，单字姓氏不误杀）
+        try {
+            BackgroundRoleAnalyzer.setAssetStopwordsForTest(
+                    java.util.Arrays.asList("向", "于", "传闻", "急匆匆", "自各儿", "抽冷子"));
+            assertFalse(BackgroundRoleAnalyzer.isValidRoleName("传闻"));
+            assertFalse(BackgroundRoleAnalyzer.isValidRoleName("急匆匆"));
+            assertFalse(BackgroundRoleAnalyzer.isValidRoleName("自各儿"));
+            assertFalse(BackgroundRoleAnalyzer.isValidRoleName("抽冷子"));
+            assertTrue(BackgroundRoleAnalyzer.isValidRoleName("向晚"));
+            assertTrue(BackgroundRoleAnalyzer.isValidRoleName("于谦"));
+        } finally {
+            BackgroundRoleAnalyzer.setAssetStopwordsForTest(null);
+        }
+    }
+
+    @Test
+    public void testAgeBucketInferenceAndVoiceMatching() {
+        assertEquals("elder", BackgroundRoleAnalyzer.inferRoleAgeFromContext("沈老白发苍苍说道：", "沈老"));
+        assertEquals("elder", BackgroundRoleAnalyzer.inferRoleAgeFromContext("杨密已逾花甲之年。杨密白发苍苍叹道：", "杨密"));
+        // 防“老谋深算”与邻句主语串扰误判成老年
+        assertEquals("young", BackgroundRoleAnalyzer.inferRoleAgeFromContext("老谋深算的李明笑了笑。", "李明"));
+        assertEquals("young", BackgroundRoleAnalyzer.inferRoleAgeFromContext("老臣参见李明，李明扶着白发苍苍的沈老。", "李明"));
+        // 防跨句代词串性别
+        assertEquals("unknown", BackgroundRoleAnalyzer.inferRoleGenderFromContext("韩谦走进去。她笑了笑。", "韩谦"));
+        // 称谓别名自动归并到已知主名
+        assertEquals("韩谦", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("韩主事", java.util.Arrays.asList("韩谦", "沈鹤")));
+        assertEquals("child", BackgroundRoleAnalyzer.inferRoleAgeFromContext("小宝奶声奶气地问：", "小宝"));
+        assertEquals("middle", BackgroundRoleAnalyzer.inferRoleAgeFromContext("刘掌柜蓄须笑道：", "刘掌柜"));
+        assertEquals("young", BackgroundRoleAnalyzer.inferRoleAgeFromContext("韩谦年纪轻轻，英俊沉稳。", "韩谦"));
+
+        BackgroundRoleAnalyzer.PoolVoice childM = new BackgroundRoleAnalyzer.PoolVoice();
+        childM.id = "v_child_m"; childM.gender = "male"; childM.ageGroup = "男童";
+        BackgroundRoleAnalyzer.PoolVoice youngM = new BackgroundRoleAnalyzer.PoolVoice();
+        youngM.id = "v_young_m"; youngM.gender = "male"; youngM.ageGroup = "男性青年";
+        BackgroundRoleAnalyzer.PoolVoice midM = new BackgroundRoleAnalyzer.PoolVoice();
+        midM.id = "v_mid_m"; midM.gender = "male"; midM.ageGroup = "男性中年";
+        BackgroundRoleAnalyzer.PoolVoice elderM = new BackgroundRoleAnalyzer.PoolVoice();
+        elderM.id = "v_elder_m"; elderM.gender = "male"; elderM.ageGroup = "男性老年";
+
+        java.util.List<BackgroundRoleAnalyzer.PoolVoice> pool =
+                java.util.Arrays.asList(childM, youngM, midM, elderM);
+        java.util.Map<String, Integer> usage = new java.util.HashMap<>();
+
+        assertEquals("v_child_m", BackgroundRoleAnalyzer.pickBalancedVoice(pool, "male", "child", usage).id);
+        assertEquals("v_young_m", BackgroundRoleAnalyzer.pickBalancedVoice(pool, "male", "young", usage).id);
+        assertEquals("v_mid_m", BackgroundRoleAnalyzer.pickBalancedVoice(pool, "male", "middle", usage).id);
+        assertEquals("v_elder_m", BackgroundRoleAnalyzer.pickBalancedVoice(pool, "male", "elder", usage).id);
+    }
 }
 

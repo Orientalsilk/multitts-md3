@@ -1,7 +1,6 @@
 package org.nobody.multitts.cloud;
 
 import android.content.Context;
-import android.text.TextUtils;
 import android.util.Base64;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -45,6 +44,8 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
     private static final SecureRandom RNG = new SecureRandom();
 
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
+    private static boolean isEmptyStr(String s) { return s == null || s.isEmpty(); }
+
     private volatile HttpURLConnection activeConn;
 
     public static boolean isBuiltInXfPeiyinEngine(Engine engine, Speaker speaker) {
@@ -251,7 +252,7 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
     public void synthesizeToSink(Context ctx, Speaker speaker, float speed, float pitch, float volume,
                                  String text, CloudAiTtsEngine.DirectSink sink) {
         if (sink == null) return;
-        if (TextUtils.isEmpty(text)) {
+        if (isEmptyStr(text)) {
             sink.onDone();
             return;
         }

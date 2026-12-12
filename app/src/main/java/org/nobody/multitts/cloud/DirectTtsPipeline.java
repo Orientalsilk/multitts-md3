@@ -6,7 +6,6 @@ import android.database.sqlite.SQLiteDatabase;
 import android.media.AudioFormat;
 import android.speech.tts.SynthesisCallback;
 import android.speech.tts.TextToSpeech;
-import android.text.TextUtils;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.lang.reflect.Constructor;
@@ -217,7 +216,7 @@ public final class DirectTtsPipeline {
         if (code.contains("bdotts") || name.contains("bdotts") || grp.contains("bdotts") || id.startsWith("bdotts_")) {
             return true;
         }
-        if (engine != null && !TextUtils.isEmpty(engine.url)) {
+        if (engine != null && !isEmptyStr(engine.url)) {
             String low = engine.url.toLowerCase(java.util.Locale.US);
             return low.contains("http://") || low.contains("https://");
         }
@@ -250,14 +249,14 @@ public final class DirectTtsPipeline {
     }
 
     private static String jsHealthKey(Engine engine, Speaker speaker) {
-        String code = (engine != null && !TextUtils.isEmpty(engine.code)) ? engine.code.trim().toLowerCase(java.util.Locale.US) : "";
+        String code = (engine != null && !isEmptyStr(engine.code)) ? engine.code.trim().toLowerCase(java.util.Locale.US) : "";
         if (!code.isEmpty()) return "host_js:" + code;
-        String id = (speaker != null && !TextUtils.isEmpty(speaker.id)) ? speaker.id.trim().toLowerCase(java.util.Locale.US) : "";
+        String id = (speaker != null && !isEmptyStr(speaker.id)) ? speaker.id.trim().toLowerCase(java.util.Locale.US) : "";
         if (id.startsWith("xfpeiyin_")) return "host_js:xfpeiyin";
         if (id.startsWith("bdotts_")) return "host_js:bdotts";
-        String name = (engine != null && !TextUtils.isEmpty(engine.name)) ? engine.name.trim() : "";
+        String name = (engine != null && !isEmptyStr(engine.name)) ? engine.name.trim() : "";
         if (!name.isEmpty()) return "host_js:" + name;
-        String grp = (speaker != null && !TextUtils.isEmpty(speaker.group)) ? speaker.group.trim() : "unknown";
+        String grp = (speaker != null && !isEmptyStr(speaker.group)) ? speaker.group.trim() : "unknown";
         return "host_js:" + grp;
     }
 
@@ -279,7 +278,7 @@ public final class DirectTtsPipeline {
     }
 
     private static Engine resolveEngine(Speaker speaker) {
-        if (speaker == null || TextUtils.isEmpty(speaker.group)) return null;
+        if (speaker == null || isEmptyStr(speaker.group)) return null;
         try {
             Class<?> resolverClass = Class.forName("K6.d");
             Object res = engineResolverMethodFor(resolverClass).invoke(null, speaker.group);
@@ -289,7 +288,7 @@ public final class DirectTtsPipeline {
     }
 
     private static boolean isOrphanSpeaker(Speaker spk, Engine eng, String spkKey) {
-        if (spk == null) return !TextUtils.isEmpty(spkKey);
+        if (spk == null) return !isEmptyStr(spkKey);
         if (eng != null) return false;
         if (isDirectBuiltInEngine(null, spk) || isOfflineBuiltInEngine(null, spk)) {
             return false;
@@ -301,14 +300,14 @@ public final class DirectTtsPipeline {
         String[] primaryPool = isDialogue ? host.dialogues : host.narrators;
         if (primaryPool != null) {
             for (String candKey : primaryPool) {
-                if (TextUtils.isEmpty(candKey) || candKey.equals(badKey)) continue;
+                if (isEmptyStr(candKey) || candKey.equals(badKey)) continue;
                 Speaker s = resolveSpeakerByName(candKey);
                 if (s != null && resolveEngine(s) != null) return s;
             }
         }
         if (isDialogue && host.narrators != null) {
             for (String candKey : host.narrators) {
-                if (TextUtils.isEmpty(candKey) || candKey.equals(badKey)) continue;
+                if (isEmptyStr(candKey) || candKey.equals(badKey)) continue;
                 Speaker s = resolveSpeakerByName(candKey);
                 if (s != null && resolveEngine(s) != null) return s;
             }
@@ -317,7 +316,7 @@ public final class DirectTtsPipeline {
     }
 
     private static void replaceOrphanInHostPools(Object riObj, HostParams host, String badKey, String repKey) {
-        if (TextUtils.isEmpty(badKey) || TextUtils.isEmpty(repKey)) return;
+        if (isEmptyStr(badKey) || isEmptyStr(repKey)) return;
         if (host.narrators != null) {
             for (int i = 0; i < host.narrators.length; i++) {
                 if (badKey.equals(host.narrators[i])) host.narrators[i] = repKey;
@@ -356,7 +355,7 @@ public final class DirectTtsPipeline {
     }
 
     private static void cleanupOrphanAsync(final Context ctx, final String badKey, final String repKey) {
-        if (ctx == null || TextUtils.isEmpty(badKey) || !markOrphanCleanupKey(badKey)) return;
+        if (ctx == null || isEmptyStr(badKey) || !markOrphanCleanupKey(badKey)) return;
         try {
             PREFETCH_POOL.execute(new Runnable() {
             @Override
@@ -371,7 +370,7 @@ public final class DirectTtsPipeline {
                             try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE)) {
                                 String vpTbl = findTableWithColumns(db, "role", "voice", "book");
                                 if (vpTbl != null) {
-                                    if (!TextUtils.isEmpty(repKey)) {
+                                    if (!isEmptyStr(repKey)) {
                                         db.execSQL("UPDATE `" + vpTbl + "` SET `voice` = ? WHERE `voice` = ?", new Object[]{repKey, badKey});
                                     } else {
                                         db.execSQL("DELETE FROM `" + vpTbl + "` WHERE `voice` = ?", new Object[]{badKey});
@@ -388,7 +387,7 @@ public final class DirectTtsPipeline {
                     try {
                         Object roleListObj = Class.forName("O6.d").getField("k").get(null);
                         if (roleListObj instanceof List<?>) {
-                            Speaker repSpk = !TextUtils.isEmpty(repKey) ? resolveSpeakerByName(repKey) : null;
+                            Speaker repSpk = !isEmptyStr(repKey) ? resolveSpeakerByName(repKey) : null;
                             String repName = repSpk != null ? repSpk.name : null;
                             for (Object rc : (List<?>) roleListObj) {
                                 if (rc == null) continue;
@@ -397,12 +396,12 @@ public final class DirectTtsPipeline {
                                     Field fSpkId = rcCls.getField("speakerId");
                                     Object sidObj = fSpkId.get(rc);
                                     String sid = sidObj != null ? String.valueOf(sidObj) : "";
-                                    if (badKey.equals(sid) || (!TextUtils.isEmpty(sid) && resolveSpeakerByName(sid) == null)) {
-                                        if (!TextUtils.isEmpty(repKey)) {
+                                    if (badKey.equals(sid) || (!isEmptyStr(sid) && resolveSpeakerByName(sid) == null)) {
+                                        if (!isEmptyStr(repKey)) {
                                             fSpkId.set(rc, repKey);
                                             try {
                                                 Field fSpkName = rcCls.getField("speakerName");
-                                                if (!TextUtils.isEmpty(repName)) fSpkName.set(rc, repName);
+                                                if (!isEmptyStr(repName)) fSpkName.set(rc, repName);
                                             } catch (Throwable ignored) {}
                                         }
                                     }
@@ -420,7 +419,7 @@ public final class DirectTtsPipeline {
     }
 
     private static Speaker resolveSpeakerByName(String name) {
-        if (TextUtils.isEmpty(name)) return null;
+        if (isEmptyStr(name)) return null;
         try {
             Class<?> qb = Class.forName("Q6.b");
             Method m = qb.getMethod("b", String.class);
@@ -546,8 +545,8 @@ public final class DirectTtsPipeline {
         appendGainKeyPart(key, engine != null ? engine.type : "");
         appendGainKeyPart(key, engine != null ? engine.code : "");
         if (speaker != null) {
-            String speakerId = !TextUtils.isEmpty(speaker.id) ? speaker.id
-                    : (!TextUtils.isEmpty(speaker.code) ? speaker.code : speaker.name);
+            String speakerId = !isEmptyStr(speaker.id) ? speaker.id
+                    : (!isEmptyStr(speaker.code) ? speaker.code : speaker.name);
             appendGainKeyPart(key, speakerId);
             appendGainKeyPart(key, String.valueOf(speaker.type));
             appendGainKeyPart(key, speaker.group);
@@ -687,7 +686,7 @@ public final class DirectTtsPipeline {
                 int poolLen = plan.isNarration
                         ? (host.narrators != null ? host.narrators.length : 0)
                         : (host.dialogues != null ? host.dialogues.length : 0);
-                boolean cursorInvariant = !curFlagA || (!curFlagC && !TextUtils.isEmpty(curExplicit)) || poolLen <= 1;
+                boolean cursorInvariant = !curFlagA || (!curFlagC && !isEmptyStr(curExplicit)) || poolLen <= 1;
                 boolean canMerge = cursorInvariant
                         && prevPlan.speaker != null && plan.speaker != null
                         && canMergeRoleIdentity(host != null ? host.ctx : null, prevPlan, plan)
@@ -825,15 +824,15 @@ public final class DirectTtsPipeline {
 
                 String spkName = null;
                 String roleLabel = !isDialogue
-                        ? ((!flagC && !TextUtils.isEmpty(explicitSpk) && !TextUtils.isEmpty(roleNameField)) ? roleNameField : "旁白")
-                        : (!TextUtils.isEmpty(roleNameField) ? roleNameField : "对话");
+                        ? ((!flagC && !isEmptyStr(explicitSpk) && !isEmptyStr(roleNameField)) ? roleNameField : "旁白")
+                        : (!isEmptyStr(roleNameField) ? roleNameField : "对话");
                 String diagRoleLabel = roleLabel;
                 String hintedRole = DialogueContextTracker.getSegmentRoleHint(seg);
-                if (isDialogue && !TextUtils.isEmpty(hintedRole)) {
+                if (isDialogue && !isEmptyStr(hintedRole)) {
                     roleLabel = hintedRole;
                     diagRoleLabel = "对话(" + hintedRole + ")";
                 }
-                if (!flagC && !TextUtils.isEmpty(explicitSpk)) {
+                if (!flagC && !isEmptyStr(explicitSpk)) {
                     // 逐分支对齐宿主 R6/p.d()：只要 !c && e 非空，无论 b (isDialogue) 均优先使用 explicitSpk
                     spkName = explicitSpk;
                 } else if (!isDialogue) {
@@ -856,13 +855,13 @@ public final class DirectTtsPipeline {
 
                 Speaker spk = resolveSpeakerByName(spkName);
                 Engine eng = resolveEngine(spk);
-                if (!TextUtils.isEmpty(spkName) && isOrphanSpeaker(spk, eng, spkName)) {
+                if (!isEmptyStr(spkName) && isOrphanSpeaker(spk, eng, spkName)) {
                     Speaker repSpk = pickHealthyPoolReplacement(host, isDialogue, spkName);
                     if (repSpk != null) {
                         Engine repEng = resolveEngine(repSpk);
                         if (repEng != null) {
-                            String repKey = !TextUtils.isEmpty(repSpk.id) ? repSpk.id : repSpk.name;
-                            if (!flagC && !TextUtils.isEmpty(explicitSpk)) {
+                            String repKey = !isEmptyStr(repSpk.id) ? repSpk.id : repSpk.name;
+                            if (!flagC && !isEmptyStr(explicitSpk)) {
                                 try { segmentFields.e.set(seg, repKey); } catch (Throwable ignored) {}
                             }
                             spk = repSpk;
@@ -1247,7 +1246,7 @@ public final class DirectTtsPipeline {
                     String jsError = errRef.get();
                     boolean current = isPrefetchResultCurrent(localAborted.get(), myEpoch, PIPELINE_EPOCH.get(),
                             errored.get(), clientStopped.get());
-                    if (!TextUtils.isEmpty(jsError) && !EngineHealthMonitor.isBenignFailure(jsError)) {
+                    if (!isEmptyStr(jsError) && !EngineHealthMonitor.isBenignFailure(jsError)) {
                         EngineHealthMonitor.recordFailure(healthKey, jsError, probeOwner);
                     } else if (!current) {
                         EngineHealthMonitor.releaseProbe(healthKey, probeOwner);
@@ -1256,7 +1255,7 @@ public final class DirectTtsPipeline {
                                 Math.max(1L, System.currentTimeMillis() - prefetchStartMs), probeOwner);
                     } else {
                         EngineHealthMonitor.recordFailure(healthKey,
-                                !TextUtils.isEmpty(jsError) ? jsError
+                                !isEmptyStr(jsError) ? jsError
                                         : (!completed.get() ? "在线JS预取未正常完成" : "在线JS预取未返回音频"), probeOwner);
                     }
                     if (!current) {
@@ -1266,7 +1265,7 @@ public final class DirectTtsPipeline {
                     } else if (overflow.get()) {
                         res.pcm = null;
                         res.error = null;
-                    } else if (ok.get() && isPrefetchAudioComplete(completed.get(), !TextUtils.isEmpty(jsError), bos.size() > 0)) {
+                    } else if (ok.get() && isPrefetchAudioComplete(completed.get(), !isEmptyStr(jsError), bos.size() > 0)) {
                         byte[] pcm = bos.toByteArray();
                         byte[] cachePcm = prepareHostPcmForCache(pcm);
                         if (cachePcm != null && cachePcm.length > 0) {
@@ -1277,7 +1276,7 @@ public final class DirectTtsPipeline {
                             res.sampleRate = jsNormalizer.getSrcRate();
                         }
                     } else if (res.error == null) {
-                        res.error = !TextUtils.isEmpty(jsError) ? jsError
+                        res.error = !isEmptyStr(jsError) ? jsError
                                 : (!completed.get() ? "在线JS预取未正常完成" : "在线JS预取未返回音频");
                     }
                 } catch (Throwable t) {
@@ -1516,7 +1515,7 @@ public final class DirectTtsPipeline {
                 }
 
                 String engineLabel = useDirectBuiltIn ? directBuiltInLabel(plan.engine, plan.speaker) : (plan.engine != null ? plan.engine.name : "CloudAI");
-                String roleSpkLabel = plan.diagRoleLabel + " → " + (!TextUtils.isEmpty(spkDisplayName) ? spkDisplayName : "-");
+                String roleSpkLabel = plan.diagRoleLabel + " → " + (!isEmptyStr(spkDisplayName) ? spkDisplayName : "-");
 
                 // 1. 检查本地 LRU PCM 缓存或后台并发预取结果
                 byte[] readyPcm = null;
@@ -1780,7 +1779,7 @@ public final class DirectTtsPipeline {
                             ? m.failPhase : (segAudioWritten.get() ? "AFTER_FIRST_PCM" : "BEFORE_FIRST_PCM");
                     String eReason = (m != null && !"OK".equals(m.endReason)) ? m.endReason : "ERROR";
                     TtsDiagnostics.recordDetailed(plan.modeLabel, plan.text, roleSpkLabel, engineLabel, elapsed, false,
-                            !TextUtils.isEmpty(fallbackNote) ? fallbackNote : finalErr,
+                            !isEmptyStr(fallbackNote) ? fallbackNote : finalErr,
                             mFirst, mBytes, mKeySwitched, prefetchWaitMs, fPhase, eReason);
                     if (errored.compareAndSet(false, true)) {
                         errorMsg.set(finalErr);
@@ -1827,7 +1826,7 @@ public final class DirectTtsPipeline {
     }
 
     private static String safeMsg(String m) {
-        if (TextUtils.isEmpty(m)) return "error";
+        if (isEmptyStr(m)) return "error";
         return m.length() > 48 ? m.substring(0, 48) + "…" : m;
     }
 
@@ -2093,7 +2092,7 @@ public final class DirectTtsPipeline {
         List<Speaker> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         Speaker first = findFallbackSpeaker(ctx, primary, primaryEngine, narrators);
-        if (first != null && !TextUtils.isEmpty(first.name)) {
+        if (first != null && !isEmptyStr(first.name)) {
             out.add(first);
             seen.add(first.name);
         }
@@ -2101,7 +2100,7 @@ public final class DirectTtsPipeline {
             for (String n : narrators) {
                 if (out.size() >= 3) break;
                 Speaker cand = resolveSpeakerByName(n);
-                if (cand == null || TextUtils.isEmpty(cand.name) || seen.contains(cand.name)) continue;
+                if (cand == null || isEmptyStr(cand.name) || seen.contains(cand.name)) continue;
                 if (primary != null && cand.name.equals(primary.name)) continue;
                 Engine eng = resolveEngine(cand);
                 if (!CloudAiTtsEngine.shouldUseCloudEngine(eng) && !isDirectBuiltInEngine(eng, cand) && !isOnlineJsEngine(eng, cand)) {
@@ -2110,7 +2109,7 @@ public final class DirectTtsPipeline {
                     continue;
                 }
                 String hk = isDirectBuiltInEngine(eng, cand) ? builtInHealthKey(eng, cand) : (eng != null ? eng.name : "");
-                if (!TextUtils.isEmpty(hk) && !EngineHealthMonitor.isCircuitOpen(hk)
+                if (!isEmptyStr(hk) && !EngineHealthMonitor.isCircuitOpen(hk)
                         && (primaryEngine == null || !hk.equals(primaryEngine.name))) {
                     out.add(cand);
                     seen.add(cand.name);
@@ -2122,7 +2121,7 @@ public final class DirectTtsPipeline {
                 && (primaryEngine == null || !EdgeFreeTtsClient.isBuiltInEdgeEngine(primaryEngine, primary))) {
             Speaker edgeCand = resolveSpeakerByName("男青年-云希");
             if (edgeCand == null) edgeCand = resolveSpeakerByName("女青年-晓晓");
-            if (edgeCand != null && !TextUtils.isEmpty(edgeCand.name) && !seen.contains(edgeCand.name)
+            if (edgeCand != null && !isEmptyStr(edgeCand.name) && !seen.contains(edgeCand.name)
                     && (primary == null || !edgeCand.name.equals(primary.name))) {
                 out.add(edgeCand);
                 seen.add(edgeCand.name);
@@ -2148,7 +2147,7 @@ public final class DirectTtsPipeline {
                     return cand;
                 }
                 String hk = isDirectBuiltInEngine(eng, cand) ? builtInHealthKey(eng, cand) : (eng != null ? eng.name : "");
-                if (!TextUtils.isEmpty(hk) && !EngineHealthMonitor.isCircuitOpen(hk)
+                if (!isEmptyStr(hk) && !EngineHealthMonitor.isCircuitOpen(hk)
                         && (primaryEngine == null || !hk.equals(primaryEngine.name))) {
                     return cand;
                 }
@@ -2173,9 +2172,9 @@ public final class DirectTtsPipeline {
                         String id = c.getString(0);
                         String name = c.getString(1);
                         int g = c.getInt(2);
-                        String key = !TextUtils.isEmpty(id) ? id : name;
-                        if (TextUtils.isEmpty(key)) continue;
-                        if (!TextUtils.isEmpty(name) && name.equals(excludeName)) continue;
+                        String key = !isEmptyStr(id) ? id : name;
+                        if (isEmptyStr(key)) continue;
+                        if (!isEmptyStr(name) && name.equals(excludeName)) continue;
                         if (firstAnyKey == null) firstAnyKey = key;
                         if (targetGender != 0 && g == targetGender) {
                             Speaker s = resolveSpeakerByName(key);
@@ -2242,8 +2241,8 @@ public final class DirectTtsPipeline {
         Object segItem = text;
         try {
             Class<?> scCls = Class.forName("S6.c");
-            String spLookupKey = !TextUtils.isEmpty(speaker.id) ? speaker.id : speaker.name;
-            if (!TextUtils.isEmpty(spLookupKey)) {
+            String spLookupKey = !isEmptyStr(speaker.id) ? speaker.id : speaker.name;
+            if (!isEmptyStr(spLookupKey)) {
                 segItem = scCls.getConstructor(String.class, String.class)
                         .newInstance(text != null ? text : "", spLookupKey);
             } else {
@@ -2368,7 +2367,7 @@ public final class DirectTtsPipeline {
                     Object jField = rpCls.getField("j").get(rpInstance);
                     if (jField instanceof AtomicReference<?>) {
                         Object innerErr = ((AtomicReference<?>) jField).get();
-                        if (innerErr != null && !TextUtils.isEmpty(String.valueOf(innerErr))) {
+                        if (innerErr != null && !isEmptyStr(String.valueOf(innerErr))) {
                             err.compareAndSet(null, "Offline fallback: " + String.valueOf(innerErr));
                         }
                     }
@@ -2530,7 +2529,8 @@ public final class DirectTtsPipeline {
                 float fbPitMul = (fbSpeaker != null && fbSpeaker.pitch > 0.0f) ? fbSpeaker.pitch : 1.0f;
                 float fbCloudSpeed = Math.max(5.0f, Math.min(150.0f, effSpeed * fbSpdMul));
                 float fbCloudPitch = Math.max(10.0f, Math.min(150.0f, effPitch * fbPitMul));
-                if (dc != null) dc.synthesizeToSink(host.ctx, fbSpeaker, fbCloudSpeed, fbCloudPitch, host.volume, text, sink);
+                float fbVol = Math.max(10.0f, Math.min(100.0f, host.volume > 0f ? host.volume : 50.0f));
+                if (dc != null) dc.synthesizeToSink(host.ctx, fbSpeaker, fbCloudSpeed, fbCloudPitch, fbVol, text, sink);
                 else eng.synthesizeToSink(fbCloudSpeed, fbCloudPitch, text, sink);
             } finally {
                 if (eng != null) ACTIVE_ENGINES.remove(eng);

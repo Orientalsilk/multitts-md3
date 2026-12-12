@@ -1,7 +1,6 @@
 package org.nobody.multitts.cloud;
 
 import android.content.Context;
-import android.text.TextUtils;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -176,7 +175,7 @@ public final class CloudPcmCache {
     }
 
     public static boolean putNative(Context ctx, String key, int sampleRate, byte[] pcm, long expectedGeneration) {
-        if (TextUtils.isEmpty(key) || pcm == null || pcm.length == 0
+        if (((key) == null || (key).isEmpty()) || pcm == null || pcm.length == 0
                 || sampleRate < 8000 || sampleRate > 96000
                 || pcm.length + 8 > MAX_ENTRY_BYTES) {
             return false;
@@ -196,7 +195,7 @@ public final class CloudPcmCache {
     }
 
     static byte[] get(Context ctx, String key, long expectedGeneration) {
-        if (TextUtils.isEmpty(key)) return null;
+        if (((key) == null || (key).isEmpty())) return null;
         final long generation = expectedGeneration;
         synchronized (MEM_LRU) {
             if (generation != sCacheGeneration) return null;
@@ -231,7 +230,7 @@ public final class CloudPcmCache {
     }
 
     static boolean put(Context ctx, String key, byte[] pcm, long expectedGeneration) {
-        if (TextUtils.isEmpty(key) || pcm == null || pcm.length == 0 || pcm.length > MAX_ENTRY_BYTES) return false;
+        if (((key) == null || (key).isEmpty()) || pcm == null || pcm.length == 0 || pcm.length > MAX_ENTRY_BYTES) return false;
         final long generation = expectedGeneration;
         synchronized (MEM_LRU) {
             if (generation != sCacheGeneration) return false;

@@ -1,7 +1,6 @@
 package org.nobody.multitts.cloud;
 
 import android.content.Context;
-import android.text.TextUtils;
 import android.util.Base64;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
@@ -42,6 +41,8 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
     private static final int READ_TIMEOUT_MS = 15_000;
     private static final int MAX_AUDIO_BYTES = 16 * 1024 * 1024;
     private static final SecureRandom RNG = new SecureRandom();
+    private static boolean isEmptyStr(String s) { return s == null || s.isEmpty(); }
+
 
     private static final java.util.concurrent.ExecutorService CHUNK_POOL =
             java.util.concurrent.Executors.newCachedThreadPool(r -> {
@@ -72,7 +73,7 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
     }
 
     static int resolvePer(Speaker speaker) {
-        if (speaker != null && !TextUtils.isEmpty(speaker.param)) {
+        if (speaker != null && !isEmptyStr(speaker.param)) {
             String[] parts = speaker.param.split(",");
             if (parts.length >= 1) {
                 String p0 = parts[0].trim();
@@ -104,7 +105,7 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
     }
 
     static int resolvePdt(Speaker speaker) {
-        if (speaker != null && !TextUtils.isEmpty(speaker.param)) {
+        if (speaker != null && !isEmptyStr(speaker.param)) {
             String[] parts = speaker.param.split(",");
             if (parts.length >= 2) {
                 String p1 = parts[1].trim();
@@ -214,7 +215,7 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
     public void synthesizeToSink(Context ctx, Speaker speaker, float speed, float pitch, float volume,
                                  String text, CloudAiTtsEngine.DirectSink sink) {
         if (sink == null) return;
-        if (TextUtils.isEmpty(text)) {
+        if (isEmptyStr(text)) {
             sink.onDone();
             return;
         }
