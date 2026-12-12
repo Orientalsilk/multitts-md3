@@ -91,7 +91,7 @@ public final class DirectTtsPipeline {
     }
 
     static ThreadPoolExecutor createPrefetchExecutor(ThreadFactory factory) {
-        return new ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS,
+        return new ThreadPoolExecutor(4, 4, 0L, TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<Runnable>(PREFETCH_QUEUE_CAPACITY), factory,
                 new ThreadPoolExecutor.AbortPolicy());
     }
@@ -1520,6 +1520,7 @@ public final class DirectTtsPipeline {
                 String hitTag = null;
                 String prefetchErr = null;
                 long prefetchWaitMs = -1L;
+                boolean skipForegroundRetry = false;
                 if (enablePrefetchCache && !prep.isBlankSpeak) {
                     if (prep.cacheKey != null) {
                         CloudPcmCache.NativeEntry cachedEntry = CloudPcmCache.getNative(host.ctx, prep.cacheKey, cacheGenerationAtStart);
@@ -1546,10 +1547,15 @@ public final class DirectTtsPipeline {
                                 }
                             } else if (pr != null) {
                                 prefetchErr = pr.error;
+                                if (prefetchErr != null && !"cancelled".equals(prefetchErr)
+                                        && !"prefetch capacity reached".equals(prefetchErr)) {
+                                    skipForegroundRetry = true;
+                                }
                             }
                         } catch (java.util.concurrent.TimeoutException te) {
                             prefetches[idx].cancelAll();
                             prefetchErr = "预取超时 (20s)";
+                            skipForegroundRetry = true;
                         } catch (Throwable pt) {
                             prefetchErr = pt.getMessage();
                         }
@@ -1618,7 +1624,10 @@ public final class DirectTtsPipeline {
                     if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
                         break;
                     }
-                    if (prefetches[idx] == null || readyPcm == null) {
+                    if (skipForegroundRetry) {
+                        segFailed.set(true);
+                        segErrMsg.compareAndSet(null, prefetchErr != null ? prefetchErr : "预取失败");
+                    } else if (prefetches[idx] == null || readyPcm == null) {
                         final int[] segRateRef = { activeRate.get() > 0 ? activeRate.get() : fallbackRate };
                         CloudAiTtsEngine.DirectSink sink = new CloudAiTtsEngine.DirectSink() {
                             @Override

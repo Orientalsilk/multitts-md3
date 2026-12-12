@@ -2366,5 +2366,27 @@ public class CloudTtsCoreTest {
         volcSpk.param = "web";
         assertEquals(VolcTranslateTtsClient.WEB_ENDPOINT, VolcTranslateTtsClient.resolveEndpoint(volcSpk));
     }
+
+    @Test
+    public void testCloudConfigDefaultTimeoutAndBalancedVoiceGenderFallback() {
+        CloudTtsConfig cfg = new CloudTtsConfig();
+        assertEquals(25, cfg.timeoutSeconds);
+
+        BackgroundRoleAnalyzer.PoolVoice maleVoice = new BackgroundRoleAnalyzer.PoolVoice();
+        maleVoice.id = "male_1";
+        maleVoice.gender = "male";
+        maleVoice.ageGroup = "男性青年";
+
+        BackgroundRoleAnalyzer.PoolVoice neutralVoice = new BackgroundRoleAnalyzer.PoolVoice();
+        neutralVoice.id = "neutral_1";
+        neutralVoice.gender = "unknown";
+        neutralVoice.ageGroup = "通用";
+
+        java.util.List<BackgroundRoleAnalyzer.PoolVoice> pool = java.util.Arrays.asList(maleVoice, neutralVoice);
+        BackgroundRoleAnalyzer.PoolVoice picked = BackgroundRoleAnalyzer.pickBalancedVoice(
+                pool, "female", new java.util.HashMap<>());
+        assertNotNull(picked);
+        assertEquals("Should prefer unknown-gender over explicit opposite gender", "neutral_1", picked.id);
+    }
 }
 

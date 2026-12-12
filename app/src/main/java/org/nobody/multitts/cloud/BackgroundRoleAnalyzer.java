@@ -321,7 +321,7 @@ public final class BackgroundRoleAnalyzer {
         return "女童".equals(ageGroup) || "男童".equals(ageGroup);
     }
 
-    private static PoolVoice pickBalancedVoice(List<PoolVoice> pool, String requiredGender, Map<String, Integer> usageCount) {
+    static PoolVoice pickBalancedVoice(List<PoolVoice> pool, String requiredGender, Map<String, Integer> usageCount) {
         List<PoolVoice> nonNar = new ArrayList<>();
         for (PoolVoice pv : pool) {
             if (!pv.isNarration) nonNar.add(pv);
@@ -334,9 +334,14 @@ public final class BackgroundRoleAnalyzer {
         List<PoolVoice> searchPool = adultBase.isEmpty() ? base : adultBase;
 
         List<PoolVoice> match = new ArrayList<>();
-        if (!"unknown".equalsIgnoreCase(requiredGender)) {
+        if (requiredGender != null && !requiredGender.isEmpty() && !"unknown".equalsIgnoreCase(requiredGender)) {
             for (PoolVoice pv : searchPool) {
                 if (requiredGender.equalsIgnoreCase(pv.gender)) match.add(pv);
+            }
+            if (match.isEmpty()) {
+                for (PoolVoice pv : searchPool) {
+                    if (pv.gender == null || pv.gender.isEmpty() || "unknown".equalsIgnoreCase(pv.gender)) match.add(pv);
+                }
             }
         }
         if (match.isEmpty()) match = searchPool;
@@ -493,14 +498,41 @@ public final class BackgroundRoleAnalyzer {
         List<PoolVoice> list = new ArrayList<>();
         List<YamlVoiceItem> yamlItems = parseVoicePoolYaml(ctx);
         if (!yamlItems.isEmpty()) {
+            Map<String, Integer> dbGenderMap = new HashMap<>();
+            Map<String, Boolean> dbOnlineMap = new HashMap<>();
+            String[] dbNames = ctx.databaseList();
+            if (dbNames != null) {
+                for (String dbName : dbNames) {
+                    if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
+                    File dbFile = ctx.getDatabasePath(dbName);
+                    if (dbFile == null || !dbFile.exists()) continue;
+                    try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
+                        String spkTbl = findTableWithColumns(db, "id", "name", "type");
+                        if (spkTbl != null) {
+                            try (Cursor cs = db.rawQuery("SELECT `id`, `gender`, `type` FROM `" + spkTbl + "`", null)) {
+                                while (cs.moveToNext()) {
+                                    String sid = cs.getString(0);
+                                    if (!TextUtils.isEmpty(sid)) {
+                                        dbGenderMap.put(sid, cs.getInt(1));
+                                        dbOnlineMap.put(sid, cs.getInt(2) != 0);
+                                    }
+                                }
+                            } catch (Throwable ignored) {}
+                            if (!dbGenderMap.isEmpty()) break;
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
             for (YamlVoiceItem yi : yamlItems) {
                 PoolVoice pv = new PoolVoice();
                 pv.id = yi.id;
                 pv.name = yi.name != null ? yi.name : "";
                 pv.group = yi.group != null ? yi.group : "";
-                pv.gender = inferVoiceGender(yi.name, yi.group, 0);
+                int dbg = dbGenderMap.containsKey(yi.id) ? dbGenderMap.get(yi.id) : 0;
+                pv.gender = inferVoiceGender(yi.name, yi.group, dbg);
                 pv.ageGroup = inferAgeGroupLabel(yi.name, yi.group, pv.gender);
-                pv.isOnline = yi.id.startsWith("cloud_") || yi.id.startsWith("edgetts_") || yi.id.startsWith("xfpeiyin_") || yi.id.startsWith("bytedance_");
+                Boolean on = dbOnlineMap.get(yi.id);
+                pv.isOnline = on != null ? on : (yi.id.startsWith("cloud_") || yi.id.startsWith("edgetts_") || yi.id.startsWith("xfpeiyin_") || yi.id.startsWith("bytedance_"));
                 pv.isNarration = (pv.name + " " + pv.group).contains("旁白");
                 list.add(pv);
             }
@@ -579,8 +611,8 @@ public final class BackgroundRoleAnalyzer {
         if (dbGender == 2) return "female";
         if (dbGender == 1) return "male";
         String low = ((name != null ? name : "") + " " + (group != null ? group : "")).toLowerCase();
-        if (low.matches(".*(xiaoxiao|xiaoyi|xiaochen|xiaohan|xiaomo|xiaorui|xiaoshuang|xiaoxuan|xiaoyan|xiaoyou|xiaozhen|woman|female|girl|lady|晓|丽|欣|灵|琴|璃|雯|婷|娜|静|敏|雪|梦|瑶|蕾|婉|娇|甜|女|姐|妹|姑|娘|婆).*")) return "female";
-        if (low.matches(".*(yunxi|yunyang|yunyi|yunjian|yunze|yunfeng|yunhao|\\bman\\b|[-_]man\\b|\\bmale\\b|boy|guy|gentleman|云希|云扬|云健|阿龙|忠祥|逍遥|男|叔|爷|哥|少|老|道|博|宇|杰|强|磊|刚|伟).*")) return "male";
+        if (low.matches(".*(xiaoxiao|xiaoyi|xiaochen|xiaohan|xiaomo|xiaorui|xiaoshuang|xiaoxuan|xiaoyan|xiaoyou|xiaozhen|woman|female|girl|lady|晓|丽|欣|灵|琴|璃|雯|婷|娜|静|敏|雪|梦|瑶|蕾|婉|娇|甜|女|姐|妹|姑|娘|婆|奶|妇|婶).*")) return "female";
+        if (low.matches(".*(yunxi|yunyang|yunyi|yunjian|yunze|yunfeng|yunhao|\\bman\\b|[-_]man\\b|\\bmale\\b|boy|guy|gentleman|云希|云扬|云健|阿龙|忠祥|逍遥|男|叔|爷|哥|少爷|少年|少主|公子|正太|老年|老者|老头|老汉|大爷|道|博|宇|杰|强|磊|刚|伟).*")) return "male";
         return "unknown";
     }
 

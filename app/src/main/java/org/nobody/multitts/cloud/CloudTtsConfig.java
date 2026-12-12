@@ -21,7 +21,7 @@ public class CloudTtsConfig {
     public String referenceAudioBase64 = "";
     public String referenceAudioName = "";
     public int maxConcurrency = 2;
-    public int timeoutSeconds = 60;
+    public int timeoutSeconds = 25;
 
     public java.util.List<String> getApiKeyList() {
         java.util.List<String> out = new java.util.ArrayList<>();
@@ -182,7 +182,7 @@ public class CloudTtsConfig {
                 cfg.referenceAudioBase64 = json.optString("referenceAudioBase64", "");
                 cfg.referenceAudioName = json.optString("referenceAudioName", "");
                 cfg.maxConcurrency = json.optInt("maxConcurrency", 2);
-                cfg.timeoutSeconds = json.optInt("timeoutSeconds", 60);
+                cfg.timeoutSeconds = json.optInt("timeoutSeconds", 25);
             } catch (Throwable ignored) {
             }
         }

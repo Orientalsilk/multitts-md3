@@ -627,9 +627,9 @@ public class AiRoleAnalyzerActivity extends Activity {
             if (picked == null && ("male".equalsIgnoreCase(r.gender) || "female".equalsIgnoreCase(r.gender))) {
                 picked = pickBestVoice(null, r.gender, strategy, used, usageCount);
             }
-            // 3) Only if role gender itself is unknown, pick any
-            if (picked == null && "unknown".equalsIgnoreCase(r.gender)) {
-                picked = pickBestVoice(null, null, strategy, used, usageCount);
+            // 3) Prefer unknown-gender voices before ever crossing male <-> female
+            if (picked == null) {
+                picked = pickBestVoice(null, "unknown", strategy, used, usageCount);
             }
             // 4) Last resort if pool truly has zero voices of that gender
             if (picked == null) {
@@ -812,14 +812,18 @@ public class AiRoleAnalyzerActivity extends Activity {
                 org.nobody.multitts.cloud.BackgroundRoleAnalyzer.parseVoicePoolYaml(this);
         if (!yamlPool.isEmpty()) {
             Map<String, Boolean> spkOnlineMap = new HashMap<>();
+            Map<String, Integer> spkDbGenderMap = new HashMap<>();
             if (dbFile != null) {
                 try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
                     String spkTbl = findTableWithColumns(db, "id", "name", "type");
                     if (spkTbl != null) {
-                        try (Cursor cs = db.rawQuery("SELECT `id`, `type` FROM `" + spkTbl + "`", null)) {
+                        try (Cursor cs = db.rawQuery("SELECT `id`, `type`, `gender` FROM `" + spkTbl + "`", null)) {
                             while (cs.moveToNext()) {
                                 String sid = cs.getString(0);
-                                if (!TextUtils.isEmpty(sid)) spkOnlineMap.put(sid, cs.getInt(1) != 0);
+                                if (!TextUtils.isEmpty(sid)) {
+                                    spkOnlineMap.put(sid, cs.getInt(1) != 0);
+                                    spkDbGenderMap.put(sid, cs.getInt(2));
+                                }
                             }
                         } catch (Throwable ignored) {}
                     }
@@ -829,7 +833,8 @@ public class AiRoleAnalyzerActivity extends Activity {
                 PoolVoice pv = new PoolVoice();
                 pv.id = yi.id;
                 pv.displayName = !TextUtils.isEmpty(yi.name) ? yi.name : yi.id;
-                pv.gender = inferVoiceGender(pv.displayName, yi.group, 0);
+                int dbg = spkDbGenderMap.containsKey(yi.id) ? spkDbGenderMap.get(yi.id) : 0;
+                pv.gender = inferVoiceGender(pv.displayName, yi.group, dbg);
                 pv.group = !TextUtils.isEmpty(yi.group) ? yi.group
                         : org.nobody.multitts.cloud.BackgroundRoleAnalyzer.inferAgeGroupLabel(pv.displayName, "", pv.gender);
                 Boolean on = spkOnlineMap.get(pv.id);
@@ -842,16 +847,20 @@ public class AiRoleAnalyzerActivity extends Activity {
         try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
             Map<String, Boolean> spkOnline = new HashMap<>();
             Map<String, String> spkNames = new HashMap<>();
+            Map<String, String> spkGenders = new HashMap<>();
             String spkTbl = findTableWithColumns(db, "id", "name", "type");
             if (spkTbl == null) spkTbl = findTableWithColumns(db, "name", "type", "group");
             if (spkTbl != null) {
-                try (Cursor cs = db.rawQuery("SELECT `id`, `name`, `type` FROM `" + spkTbl + "`", null)) {
+                try (Cursor cs = db.rawQuery("SELECT `id`, `name`, `type`, `group`, `gender` FROM `" + spkTbl + "`", null)) {
                     while (cs.moveToNext()) {
                         String sid = cs.getString(0);
                         String sname = cs.getString(1);
+                        String sgrp = cs.getString(3);
+                        int sg = cs.getInt(4);
                         if (!TextUtils.isEmpty(sid)) {
                             spkOnline.put(sid, cs.getInt(2) != 0);
                             if (!TextUtils.isEmpty(sname)) spkNames.put(sid, sname);
+                            spkGenders.put(sid, inferVoiceGender(!TextUtils.isEmpty(sname) ? sname : sid, sgrp, sg));
                         }
                     }
                 } catch (Throwable ignored) {}
@@ -869,6 +878,9 @@ public class AiRoleAnalyzerActivity extends Activity {
                         pv.id = c.getString(0);
                         pv.displayName = spkNames.containsKey(pv.id) ? spkNames.get(pv.id) : pv.id;
                         pv.group = c.getString(1);
+                        pv.gender = spkGenders.containsKey(pv.id)
+                                ? spkGenders.get(pv.id)
+                                : inferVoiceGender(pv.displayName, pv.group, 0);
                         Boolean on = spkOnline.get(pv.id);
                         pv.isOnline = on != null && on;
                         if (!TextUtils.isEmpty(pv.id)) poolVoices.add(pv);

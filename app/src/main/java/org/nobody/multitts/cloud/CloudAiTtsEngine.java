@@ -3023,7 +3023,7 @@ public class CloudAiTtsEngine implements h {
     private HttpURLConnection openConnection(String method, String urlStr) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod(method);
-        int readMs = Math.max(10, Math.min(180, config != null ? config.timeoutSeconds : 60)) * 1000;
+        int readMs = Math.max(10, Math.min(180, config != null ? config.timeoutSeconds : 25)) * 1000;
         conn.setConnectTimeout(isLocalLoopbackUrl(urlStr) ? 2000 : 8000);
         conn.setReadTimeout(readMs);
         if ("POST".equals(method)) {
