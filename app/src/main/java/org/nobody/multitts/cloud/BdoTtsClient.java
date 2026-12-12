@@ -79,6 +79,14 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
         return Integer.parseInt(DEFAULT_PER);
     }
 
+    static float mapBaiduPitch(float pitch) {
+        if (pitch <= 0f) return 0f;
+        float mapped = (pitch <= 50.0f)
+                ? (pitch * 0.10f)
+                : (5.0f + (pitch - 50.0f) * 0.20f);
+        return Math.max(0f, Math.min(15f, mapped));
+    }
+
     static int resolvePdt(Speaker speaker) {
         if (speaker != null && !TextUtils.isEmpty(speaker.param)) {
             String[] parts = speaker.param.split(",");
@@ -209,7 +217,7 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
         final int per = resolvePer(speaker);
         final int pdt = resolvePdt(speaker);
         final float bdSpeed = Math.max(0f, Math.min(15f, speed * 0.14f));
-        final float bdPitch = Math.max(0f, Math.min(15f, pitch * 0.15f));
+        final float bdPitch = mapBaiduPitch(pitch);
         final int bdVol = Math.max(0, Math.min(15, Math.round(volume * 0.15f)));
         final String cuid = UUID.randomUUID().toString().replace("-", "");
 

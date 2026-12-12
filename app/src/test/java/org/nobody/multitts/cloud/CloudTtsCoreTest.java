@@ -2424,7 +2424,10 @@ public class CloudTtsCoreTest {
         assertEquals((byte) 1, parsed.msgType);
         assertArrayEquals(payload, parsed.body);
 
-        String reqJson = BdoTtsClient.buildRequestJson("sn1", "cuid1", 1337, 4100, 7.0f, 7.5f, 5, "测试");
+        assertEquals(5.0f, BdoTtsClient.mapBaiduPitch(50.0f), 0.001f);
+        assertEquals(0.0f, BdoTtsClient.mapBaiduPitch(0.0f), 0.001f);
+        assertEquals(15.0f, BdoTtsClient.mapBaiduPitch(100.0f), 0.001f);
+        String reqJson = BdoTtsClient.buildRequestJson("sn1", "cuid1", 1337, 4100, 7.0f, BdoTtsClient.mapBaiduPitch(50.0f), 5, "测试");
         assertTrue(reqJson.contains("\"per\":4100"));
         assertTrue(reqJson.contains("\"aue\":3"));
 
