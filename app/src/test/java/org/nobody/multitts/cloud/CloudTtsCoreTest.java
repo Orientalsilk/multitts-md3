@@ -2474,6 +2474,22 @@ public class CloudTtsCoreTest {
         assertTrue(DialogueContextTracker.isAbstractHostRole("对话"));
         assertTrue(DialogueContextTracker.isAbstractHostRole("韩"));
         assertFalse(DialogueContextTracker.isAbstractHostRole("韩谦"));
+        assertTrue(DialogueContextTracker.isAbstractHostRole("自动"));
+
+        assertEquals("男性配角", BackgroundRoleAnalyzer.resolveLockedRolePrefix("male"));
+        assertEquals("女性配角", BackgroundRoleAnalyzer.resolveLockedRolePrefix("female"));
+
+        java.util.Map<String, String> roleMap = new java.util.HashMap<>();
+        java.util.Map<String, Boolean> manualFlags = new java.util.HashMap<>();
+        java.util.Set<String> pureSet = new java.util.LinkedHashSet<>();
+        // 先加载手动，再加载自动：不能被自动覆盖
+        DialogueContextTracker.mergeRoleEntryWithManualPrecedence(roleMap, manualFlags, pureSet, "男性主角+韩谦", "小爱星河", true);
+        DialogueContextTracker.mergeRoleEntryWithManualPrecedence(roleMap, manualFlags, pureSet, "自动+韩谦", "老年孙憨厚", false);
+        assertEquals("小爱星河", roleMap.get("韩谦"));
+        // 先加载自动，再加载手动：手动必须覆盖自动
+        DialogueContextTracker.mergeRoleEntryWithManualPrecedence(roleMap, manualFlags, pureSet, "自动+杨密", "老年磁性男声", false);
+        DialogueContextTracker.mergeRoleEntryWithManualPrecedence(roleMap, manualFlags, pureSet, "男性配角+杨密", "中年男度小贤", true);
+        assertEquals("中年男度小贤", roleMap.get("杨密"));
     }
 }
 

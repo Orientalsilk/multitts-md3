@@ -175,12 +175,13 @@ public final class BackgroundRoleAnalyzer {
             for (FoundRole r : toSave) {
                 String voiceId = assignedMap.get(r.name);
                 if (TextUtils.isEmpty(voiceId)) continue;
-                String key = r.name.contains("+") ? r.name : (prefix + "+" + r.name);
+                String rolePrefix = resolveLockedRolePrefix(r.gender);
+                String key = r.name.contains("+") ? r.name : (rolePrefix + "+" + r.name);
                 addMethod.invoke(null, ctor.newInstance(key, voiceId));
                 HostBridge.putRoleMemoryCache(key, voiceId);
                 for (String al : r.aliases) {
-                    if (!TextUtils.isEmpty(al) && !isAlreadyAssigned(existing, prefix, al, null)) {
-                        String alKey = al.contains("+") ? al : (prefix + "+" + al);
+                    if (!TextUtils.isEmpty(al) && !isAlreadyAssigned(existing, rolePrefix, al, null)) {
+                        String alKey = al.contains("+") ? al : (rolePrefix + "+" + al);
                         addMethod.invoke(null, ctor.newInstance(alKey, voiceId));
                         HostBridge.putRoleMemoryCache(alKey, voiceId);
                     }
@@ -359,8 +360,15 @@ public final class BackgroundRoleAnalyzer {
         return best;
     }
 
+    static String resolveLockedRolePrefix(String gender) {
+        if ("female".equalsIgnoreCase(gender)) return "女性配角";
+        if ("male".equalsIgnoreCase(gender)) return "男性配角";
+        return "配角";
+    }
+
     private static Map<String, String> loadExistingRoles() {
         Map<String, String> map = new LinkedHashMap<>();
+        Map<String, Boolean> isManual = new HashMap<>();
         try {
             Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
             Object res = vpCls.getMethod("load").invoke(null);
@@ -372,15 +380,48 @@ public final class BackgroundRoleAnalyzer {
                     if (!TextUtils.isEmpty(p) && !TextUtils.isEmpty(v)) {
                         map.put(p, v);
                         int plus = p.indexOf('+');
-                        if (plus >= 0 && plus + 1 < p.length()) {
-                            String pure = p.substring(plus + 1);
-                            if (!map.containsKey(pure)) map.put(pure, v);
+                        boolean isAuto = p.startsWith(AUTO_PREFIX + "+");
+                        String pure = (plus >= 0 && plus + 1 < p.length()) ? p.substring(plus + 1).trim() : p.trim();
+                        if (!pure.isEmpty()) {
+                            boolean hadManual = Boolean.TRUE.equals(isManual.get(pure));
+                            if (!isAuto || !hadManual) {
+                                map.put(pure, v);
+                                if (!isAuto) isManual.put(pure, Boolean.TRUE);
+                            }
                         }
                     }
                 }
             }
         } catch (Throwable ignored) {}
+        // 手动权重大于自动：同步读取宿主「角色管理」(O6.d.k) 中已配置的固定角色
+        try {
+            Object roleListObj = Class.forName("O6.d").getField("k").get(null);
+            if (roleListObj instanceof List<?>) {
+                for (Object rc : (List<?>) roleListObj) {
+                    if (rc == null) continue;
+                    String rName = readFirstNonEmptyStringField(rc, "name", "role", "person");
+                    String rVoice = readFirstNonEmptyStringField(rc, "speakerId", "speakerName");
+                    if (!TextUtils.isEmpty(rName) && !TextUtils.isEmpty(rVoice)) {
+                        map.put(rName.trim(), rVoice.trim());
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
         return map;
+    }
+
+    private static String readFirstNonEmptyStringField(Object obj, String... names) {
+        if (obj == null || names == null) return null;
+        Class<?> cls = obj.getClass();
+        for (String fn : names) {
+            try {
+                Object val = cls.getField(fn).get(obj);
+                if (val instanceof String && !((String) val).trim().isEmpty()) {
+                    return (String) val;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
     }
 
 
@@ -465,7 +506,9 @@ public final class BackgroundRoleAnalyzer {
                 Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
                 Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
                 Method addMethod = vpCls.getMethod("add", vpCls);
-                String key = roleName.contains("+") ? roleName : (AUTO_PREFIX + "+" + roleName);
+                String inferredGender = inferRoleGenderFromContext(roleName, null);
+                String rolePrefix = resolveLockedRolePrefix(inferredGender);
+                String key = roleName.contains("+") ? roleName : (rolePrefix + "+" + roleName);
                 addMethod.invoke(null, ctor.newInstance(key, voiceId));
                 HostBridge.putRoleMemoryCache(key, voiceId);
                 DialogueContextTracker.invalidateVoicePairCache();
