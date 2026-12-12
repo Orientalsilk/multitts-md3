@@ -466,7 +466,7 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
                 }
                 String jsonStr = new String(frame.body, 4, jsonLen, StandardCharsets.UTF_8);
                 JSONObject respJson = new JSONObject(jsonStr);
-                if (!TextUtils.equals(respJson.optString("sn", ""), sn)) {
+                if (sn != null && !sn.equals(respJson.optString("sn", ""))) {
                     continue;
                 }
                 int errNo = respJson.optInt("err_no", 0);

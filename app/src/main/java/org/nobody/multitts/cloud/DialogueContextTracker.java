@@ -302,7 +302,7 @@ public final class DialogueContextTracker {
         if (m.find()) {
             String cand = stripAdverbTail(m.group(1));
             cand = LEADING_JUNK.matcher(cand).replaceFirst("");
-            String cleaned = BackgroundRoleAnalyzer.cleanAndNormalizeRoleName(cand, sPureNameCache);
+            String cleaned = BackgroundRoleAnalyzer.cleanAndNormalizeRoleName(cand, sSortedRoleNames);
             if (cleaned != null) {
                 return cleaned;
             }
@@ -547,7 +547,7 @@ public final class DialogueContextTracker {
                 return null;
             }
         }
-        return BackgroundRoleAnalyzer.cleanAndNormalizeRoleName(s, sPureNameCache);
+        return BackgroundRoleAnalyzer.cleanAndNormalizeRoleName(s, sSortedRoleNames);
     }
 
     private static String guessTransientSpeakerName(String beforeRaw, String afterRaw) {

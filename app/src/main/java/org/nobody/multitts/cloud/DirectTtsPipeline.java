@@ -46,6 +46,8 @@ import org.nobody.multitts.tts.speaker.Speaker;
  */
 public final class DirectTtsPipeline {
 
+    private static boolean isEmptyStr(String s) { return s == null || s.isEmpty(); }
+
     public static final String UNHANDLED = "__UNHANDLED__";
     private static final AtomicLong PIPELINE_EPOCH = new AtomicLong(0L);
     private static final Set<CloudAiTtsEngine> ACTIVE_ENGINES = ConcurrentHashMap.newKeySet();
