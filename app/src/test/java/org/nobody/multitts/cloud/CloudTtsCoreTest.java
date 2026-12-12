@@ -2301,4 +2301,66 @@ public class CloudTtsCoreTest {
         assertNotNull(decoded);
         assertEquals(0, decoded.pcm.length);
     }
+
+    @Test
+    public void testXfPeiyinClientProtocolHelpersAndRouting() throws Exception {
+        org.nobody.multitts.tts.speaker.Speaker offlineSpk = new org.nobody.multitts.tts.speaker.Speaker();
+        offlineSpk.id = "xfpeiyin_local";
+        offlineSpk.group = "xfpeiyin";
+        offlineSpk.type = 0;
+        Engine xfEng = new Engine("xfpeiyin", "讯飞配音");
+        assertFalse("Offline type=0 must never be intercepted", XfPeiyinTtsClient.isBuiltInXfPeiyinEngine(xfEng, offlineSpk));
+
+        org.nobody.multitts.tts.speaker.Speaker onlineSpk = new org.nobody.multitts.tts.speaker.Speaker();
+        onlineSpk.id = "xfpeiyin_60110";
+        onlineSpk.group = "xfpeiyin";
+        onlineSpk.type = 1;
+        onlineSpk.code = "60110";
+        onlineSpk.param = "60110,extra";
+        assertTrue(XfPeiyinTtsClient.isBuiltInXfPeiyinEngine(xfEng, onlineSpk));
+        assertEquals("60110", XfPeiyinTtsClient.resolveVid(onlineSpk));
+
+        Engine cloudEng = new Engine("cloud_openai", "OpenAI");
+        cloudEng.url = "https://api.openai.com/v1/audio/speech";
+        assertFalse(XfPeiyinTtsClient.isBuiltInXfPeiyinEngine(cloudEng, onlineSpk));
+
+        assertEquals(0, XfPeiyinTtsClient.mapSpeed(50.0f));
+        assertEquals(200, XfPeiyinTtsClient.mapSpeed(100.0f));
+        assertEquals(0, XfPeiyinTtsClient.mapVolume(50.0f));
+
+        String sample = "{\"synth_text_hash_code\":\"" + XfPeiyinTtsClient.md5Hex("测试") + "\"}";
+        byte[] enc = XfPeiyinTtsClient.aesEncrypt(sample.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        byte[] dec = XfPeiyinTtsClient.aesDecrypt(enc);
+        assertEquals(sample, new String(dec, java.nio.charset.StandardCharsets.UTF_8));
+
+        String url = XfPeiyinTtsClient.buildSynthUrl("12345", "abc", "60110", 0, 0, "你好");
+        assertTrue(url.contains("https://peiyin.xunfei.cn/synth?ts=12345&sign=abc"));
+        assertTrue(url.contains("&vid=60110&volume=0&speed=0&"));
+        assertEquals(2, XfPeiyinTtsClient.splitSentences("第一句话比较长一点。第二句话也在这里！").size());
+    }
+
+    @Test
+    public void testVolcTranslateRoutingNeverInterceptsOfflineByteDance() {
+        org.nobody.multitts.tts.speaker.Speaker offlineBd = new org.nobody.multitts.tts.speaker.Speaker();
+        offlineBd.id = "bytedance_zh_01";
+        offlineBd.group = "bytedance";
+        offlineBd.type = 0;
+        Engine bdOfflineEng = new Engine("bytedance", "字节跳动");
+        assertFalse("Offline ByteDance type=0 must never be intercepted",
+                VolcTranslateTtsClient.isBuiltInVolcTranslateEngine(bdOfflineEng, offlineBd));
+
+        org.nobody.multitts.tts.speaker.Speaker volcSpk = new org.nobody.multitts.tts.speaker.Speaker();
+        volcSpk.id = "volc_zh_female";
+        volcSpk.group = "volcengine";
+        volcSpk.type = 1;
+        volcSpk.locale = "zh-CN";
+        Engine volcEng = new Engine("volcengine", "火山翻译");
+        assertTrue(VolcTranslateTtsClient.isBuiltInVolcTranslateEngine(volcEng, volcSpk));
+        assertEquals("zh", VolcTranslateTtsClient.resolveLanguage(volcSpk));
+        assertEquals(VolcTranslateTtsClient.CRX_ENDPOINT, VolcTranslateTtsClient.resolveEndpoint(volcSpk));
+
+        volcSpk.param = "web";
+        assertEquals(VolcTranslateTtsClient.WEB_ENDPOINT, VolcTranslateTtsClient.resolveEndpoint(volcSpk));
+    }
 }
+

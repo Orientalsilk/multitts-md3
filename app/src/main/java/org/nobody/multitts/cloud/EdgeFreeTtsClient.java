@@ -34,7 +34,7 @@ import org.nobody.multitts.tts.speaker.Speaker;
  * 接管 MultiTTS 原版内置微软 EdgeTTS (F6/f)，使用 2026-10 新版 Sec-MS-GEC v2 令牌协议
  * (<16 hex>-<64 hex>, Sec-MS-GEC-Version=2-143.0.3650.75 + Cookie muid)，修复 403 Forbidden。
  */
-public final class EdgeFreeTtsClient {
+public final class EdgeFreeTtsClient implements DirectBuiltInTtsClient {
 
     private static final String HOST = "speech.platform.bing.com";
     private static final int PORT = 443;
