@@ -2402,7 +2402,7 @@ public class CloudTtsCoreTest {
 
     @Test
     public void testBdoTtsRoutingLvtvAndCrossLineRoleExtraction() throws Exception {
-        Speaker bdSpk = new Speaker();
+        org.nobody.multitts.tts.speaker.Speaker bdSpk = new org.nobody.multitts.tts.speaker.Speaker();
         bdSpk.id = "bdotts_4100";
         bdSpk.type = 1;
         bdSpk.param = "4100,1337";
@@ -2411,7 +2411,7 @@ public class CloudTtsCoreTest {
         assertEquals(4100, BdoTtsClient.resolvePer(bdSpk));
         assertEquals(1337, BdoTtsClient.resolvePdt(bdSpk));
 
-        Speaker offSpk = new Speaker();
+        org.nobody.multitts.tts.speaker.Speaker offSpk = new org.nobody.multitts.tts.speaker.Speaker();
         offSpk.id = "bdetts_1";
         offSpk.type = 0;
         Engine offEng = new Engine("bdetts", "百度离线");
