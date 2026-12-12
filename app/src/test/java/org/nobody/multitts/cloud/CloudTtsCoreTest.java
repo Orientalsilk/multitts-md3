@@ -2393,6 +2393,11 @@ public class CloudTtsCoreTest {
                 pool, "female", new java.util.HashMap<>());
         assertNotNull(picked);
         assertEquals("Should prefer unknown-gender over explicit opposite gender", "neutral_1", picked.id);
+
+        assertEquals("unknown", BackgroundRoleAnalyzer.inferVoiceGender("中性音色", "青年", 0));
+        assertEquals("female", BackgroundRoleAnalyzer.inferVoiceGender("角色A", "少妇", 0));
+        assertEquals("female", BackgroundRoleAnalyzer.inferVoiceGender("老奶奶", "", 0));
+        assertEquals("male", BackgroundRoleAnalyzer.inferVoiceGender("青年男飞碟哥", "青年", 0));
     }
 }
 

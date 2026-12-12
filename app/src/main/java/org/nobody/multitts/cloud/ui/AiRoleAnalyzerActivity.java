@@ -669,20 +669,7 @@ public class AiRoleAnalyzerActivity extends Activity {
     }
 
     private static String inferVoiceGender(String id, String group, int dbGender) {
-        if (group != null) {
-            if (group.matches(".*(女|姐|妹|娘|婆|姑|姨|萝莉|御姐|少女|女神).*")) return "female";
-            if (group.matches(".*(男|叔|爷|哥|少|伯|弟|公|正太|大叔|青年|老者).*") && !group.contains("女")) return "male";
-        }
-        if (dbGender == 2) return "female";
-        if (dbGender == 1) return "male";
-        String low = ((id != null ? id : "") + " " + (group != null ? group : "")).toLowerCase();
-        if (low.matches(".*(xiaoxiao|xiaoyi|xiaochen|xiaohan|xiaomo|xiaorui|xiaoshuang|xiaoxuan|xiaoyan|xiaoyou|xiaozhen|woman|female|girl|lady|晓|丽|欣|灵|琴|璃|雯|婷|娜|静|敏|雪|梦|瑶|蕾|婉|娇|甜|女|姐|妹|姑|娘|婆).*")) {
-            return "female";
-        }
-        if (low.matches(".*(yunxi|yunyang|yunyi|yunjian|yunze|yunfeng|yunhao|\\bman\\b|[-_]man\\b|\\bmale\\b|boy|guy|gentleman|云希|云扬|云健|阿龙|忠祥|逍遥|男|叔|爷|哥|少|老|道|博|宇|杰|强|磊|刚|伟).*")) {
-            return "male";
-        }
-        return "unknown";
+        return org.nobody.multitts.cloud.BackgroundRoleAnalyzer.inferVoiceGender(id, group, dbGender);
     }
 
     private static String mapGroup(String gender, String age) {

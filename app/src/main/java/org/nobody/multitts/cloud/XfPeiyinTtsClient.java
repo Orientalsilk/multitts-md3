@@ -281,8 +281,7 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
             }
 
             int streamRate = -1;
-            boolean started = false;
-            boolean anyAudio = false;
+            ByteArrayOutputStream fullPcm = new ByteArrayOutputStream(32768);
 
             for (int ci = 0; ci < chunks.size(); ci++) {
                 if (cancelled.get()) {
@@ -312,7 +311,7 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
                 }
 
                 int detectedRate = outRate[0] > 0 ? outRate[0] : 24000;
-                if (!started) {
+                if (streamRate <= 0) {
                     int targetRate = sink.getTargetSampleRate(detectedRate);
                     streamRate = targetRate > 0 ? targetRate : detectedRate;
                 }
@@ -323,36 +322,27 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
                 if (evenLen <= 0) {
                     throw new IOException("讯飞配音重采样后音频为空");
                 }
-                if (evenLen != pcm.length) {
-                    pcm = Arrays.copyOf(pcm, evenLen);
-                }
-                Pcm16Framer.applyEdgeFadePcm16Mono(pcm, streamRate, ci == 0, ci == chunks.size() - 1);
-
-                if (!anyAudio) {
-                    anyAudio = true;
-                    providerAudioReady.set(true);
-                    EngineHealthMonitor.recordSuccess(HEALTH_KEY, System.currentTimeMillis() - startMs, this);
-                }
-                if (!started) {
-                    started = true;
-                    sink.onStart(streamRate);
-                    if (cancelled.get()) {
-                        EngineHealthMonitor.releaseProbe(HEALTH_KEY, this);
-                        return;
-                    }
-                }
-                sink.onPcmAvailable(pcm, 0, pcm.length);
+                fullPcm.write(pcm, 0, evenLen);
             }
 
             if (cancelled.get()) {
                 EngineHealthMonitor.releaseProbe(HEALTH_KEY, this);
                 return;
             }
-            if (!anyAudio) {
+            byte[] allPcm = fullPcm.toByteArray();
+            if (allPcm.length <= 0 || streamRate <= 0) {
                 EngineHealthMonitor.recordFailure(HEALTH_KEY, "讯飞配音未产出有效音频", this);
                 notifyErrorOnce(sink, "讯飞配音未产出有效音频", errorCallbackSent);
                 return;
             }
+            Pcm16Framer.applyEdgeFadePcm16Mono(allPcm, streamRate, true, true);
+            providerAudioReady.set(true);
+            EngineHealthMonitor.recordSuccess(HEALTH_KEY, System.currentTimeMillis() - startMs, this);
+            sink.onStart(streamRate);
+            if (cancelled.get()) {
+                return;
+            }
+            sink.onPcmAvailable(allPcm, 0, allPcm.length);
             sink.onDone();
         } catch (Throwable t) {
             if (!cancelled.get()) {

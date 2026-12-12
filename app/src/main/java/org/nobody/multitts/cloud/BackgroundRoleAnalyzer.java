@@ -603,10 +603,10 @@ public final class BackgroundRoleAnalyzer {
         return list;
     }
 
-    private static String inferVoiceGender(String name, String group, int dbGender) {
+    public static String inferVoiceGender(String name, String group, int dbGender) {
         if (group != null) {
-            if (group.matches(".*(女|姐|妹|娘|婆|姑|姨|萝莉|御姐|少女|女神).*")) return "female";
-            if (group.matches(".*(男|叔|爷|哥|少|伯|弟|公|正太|大叔|青年|老者).*") && !group.contains("女")) return "male";
+            if (group.matches(".*(女|姐|妹|娘|婆|姑|姨|奶|妇|婶|萝莉|御姐|少女|女神).*")) return "female";
+            if (group.matches(".*(男|叔|爷|哥|少爷|少年|少主|公子|正太|大叔|青年男|男青年|老年男|老者|老头|老汉|伯|弟|公).*") && !group.contains("女")) return "male";
         }
         if (dbGender == 2) return "female";
         if (dbGender == 1) return "male";
