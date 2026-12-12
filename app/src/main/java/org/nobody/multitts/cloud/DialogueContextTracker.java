@@ -307,7 +307,7 @@ public final class DialogueContextTracker {
                                                    String voice,
                                                    boolean isManual) {
         if (map == null || isManualMap == null || pureNames == null
-                || TextUtils.isEmpty(rawPerson) || TextUtils.isEmpty(voice)) return;
+                || rawPerson == null || rawPerson.isEmpty() || voice == null || voice.isEmpty()) return;
         String p = rawPerson.trim();
         String v = voice.trim();
         map.put(p, v);
@@ -396,14 +396,14 @@ public final class DialogueContextTracker {
     );
 
     static String resolveTitleAliasRole(String roleCandidate, java.util.Collection<String> knownRoles) {
-        if (TextUtils.isEmpty(roleCandidate) || knownRoles == null || knownRoles.isEmpty()) return null;
+        if (roleCandidate == null || roleCandidate.isEmpty() || knownRoles == null || knownRoles.isEmpty()) return null;
         Matcher m = TITLE_ALIAS_PATTERN.matcher(roleCandidate.trim());
         if (!m.matches()) return null;
         String stem = m.group(1);
-        if (TextUtils.isEmpty(stem)) return null;
+        if (stem == null || stem.isEmpty()) return null;
         String uniqueMatch = null;
         for (String r : knownRoles) {
-            if (TextUtils.isEmpty(r)) continue;
+            if (r == null || r.isEmpty()) continue;
             if (r.length() > stem.length() && r.startsWith(stem)) {
                 if (uniqueMatch != null && !uniqueMatch.equals(r)) {
                     return null; // 同姓多角色存在歧义，宁可不合并也不错配
@@ -835,26 +835,26 @@ public final class DialogueContextTracker {
                     } catch (Throwable ignored) {}
                     if (trackDialogue && isAbstractHostRole(hostRoleTag)) {
                         String specificRole = resolveSingleSpeakerFromContext(prevText, nextText);
-                        String specificVoice = !TextUtils.isEmpty(specificRole) ? resolveMappedVoiceForRole(specificRole) : null;
-                        if (TextUtils.isEmpty(specificVoice) && !TRANSIENT_ROLE_VOICES.isEmpty()) {
+                        String specificVoice = (specificRole != null && !specificRole.isEmpty()) ? resolveMappedVoiceForRole(specificRole) : null;
+                        if ((specificVoice == null || specificVoice.isEmpty()) && !TRANSIENT_ROLE_VOICES.isEmpty()) {
                             String trKnown = resolveKnownTransientFromContext(prevText, nextText);
-                            if (!TextUtils.isEmpty(trKnown)) {
+                            if (trKnown != null && !trKnown.isEmpty()) {
                                 specificRole = trKnown;
                                 specificVoice = TRANSIENT_ROLE_VOICES.get(trKnown);
                             }
                         }
-                        if (TextUtils.isEmpty(specificVoice)) {
+                        if (specificVoice == null || specificVoice.isEmpty()) {
                             String guessed = guessTransientSpeakerName(prevText, nextText);
-                            if (!TextUtils.isEmpty(guessed)) {
+                            if (guessed != null && !guessed.isEmpty()) {
                                 String gVoice = resolveMappedVoiceForRole(guessed);
-                                if (TextUtils.isEmpty(gVoice)) gVoice = TRANSIENT_ROLE_VOICES.get(guessed);
-                                if (!TextUtils.isEmpty(gVoice)) {
+                                if (gVoice == null || gVoice.isEmpty()) gVoice = TRANSIENT_ROLE_VOICES.get(guessed);
+                                if (gVoice != null && !gVoice.isEmpty()) {
                                     specificRole = guessed;
                                     specificVoice = gVoice;
                                 }
                             }
                         }
-                        if (!TextUtils.isEmpty(specificVoice)) {
+                        if (specificVoice != null && !specificVoice.isEmpty()) {
                             fB.setBoolean(seg, true);
                             fE.set(seg, specificVoice);
                             fC.setBoolean(seg, false);
@@ -872,9 +872,10 @@ public final class DialogueContextTracker {
                             fE.set(seg, directMapped);
                             SEG_ROLE_HINTS.put(seg, explicitSpk);
                         }
-                        if (!isAbstractHostRole(hostRoleTag) && !TextUtils.isEmpty(finalVoice)) {
+                        if (!isAbstractHostRole(hostRoleTag) && finalVoice != null && !finalVoice.isEmpty()) {
                             String cleanHostRole = hostRoleTag.trim();
-                            if (TextUtils.isEmpty(resolveMappedVoiceForRole(cleanHostRole))) {
+                            String mappedHost = resolveMappedVoiceForRole(cleanHostRole);
+                            if (mappedHost == null || mappedHost.isEmpty()) {
                                 TRANSIENT_ROLE_VOICES.putIfAbsent(cleanHostRole, finalVoice);
                             }
                         }
