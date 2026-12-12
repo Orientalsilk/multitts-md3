@@ -104,6 +104,27 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
         return Math.max(-20, Math.min(20, val));
     }
 
+    private static boolean isSentenceBoundary(char c) {
+        return c == '。' || c == '！' || c == '？' || c == '；'
+                || c == '\n' || c == '!' || c == '?' || c == ';';
+    }
+
+    private static boolean isTrailingClosingPunct(char c) {
+        return c == '”' || c == '’' || c == '"' || c == '\''
+                || c == '）' || c == ')' || c == '】' || c == ']'
+                || c == '》' || c == '」' || c == '』'
+                || c == '。' || c == '！' || c == '？' || c == '!';
+    }
+
+    static boolean hasSpeakableChar(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isLetterOrDigit(c)) return true;
+        }
+        return false;
+    }
+
     static List<String> splitSentences(String text) {
         List<String> out = new ArrayList<>();
         if (text == null) return out;
@@ -114,16 +135,28 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
         for (int i = 0; i < trimmed.length(); i++) {
             char c = trimmed.charAt(i);
             cur.append(c);
-            boolean isBoundary = (c == '。' || c == '！' || c == '？' || c == '；'
-                    || c == '\n' || c == '!' || c == '?' || c == ';');
-            if ((isBoundary && cur.length() >= 8) || cur.length() >= MAX_CHUNK_CHARS) {
+            if ((isSentenceBoundary(c) && cur.length() >= 8) || cur.length() >= MAX_CHUNK_CHARS) {
+                while (i + 1 < trimmed.length() && isTrailingClosingPunct(trimmed.charAt(i + 1))) {
+                    i++;
+                    cur.append(trimmed.charAt(i));
+                }
                 String seg = cur.toString().trim();
-                if (!seg.isEmpty()) out.add(seg);
+                if (hasSpeakableChar(seg)) {
+                    out.add(seg);
+                } else if (!seg.isEmpty() && !out.isEmpty()) {
+                    int lastIdx = out.size() - 1;
+                    out.set(lastIdx, out.get(lastIdx) + seg);
+                }
                 cur.setLength(0);
             }
         }
         String tail = cur.toString().trim();
-        if (!tail.isEmpty()) out.add(tail);
+        if (hasSpeakableChar(tail)) {
+            out.add(tail);
+        } else if (!tail.isEmpty() && !out.isEmpty()) {
+            int lastIdx = out.size() - 1;
+            out.set(lastIdx, out.get(lastIdx) + tail);
+        }
         return out;
     }
 

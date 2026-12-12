@@ -2337,6 +2337,10 @@ public class CloudTtsCoreTest {
         assertTrue(url.contains("https://peiyin.xunfei.cn/synth?ts=12345&sign=abc"));
         assertTrue(url.contains("&vid=60110&volume=0&speed=0&"));
         assertEquals(2, XfPeiyinTtsClient.splitSentences("第一句话比较长一点。第二句话也在这里！").size());
+        java.util.List<String> quoted = XfPeiyinTtsClient.splitSentences("“芸娘的兄嫂以及幼弟，都赎回来了，大人要不要召他们来见。”");
+        assertEquals("Closing quote must stay with previous sentence", 1, quoted.size());
+        assertEquals("“芸娘的兄嫂以及幼弟，都赎回来了，大人要不要召他们来见。”", quoted.get(0));
+        assertFalse(XfPeiyinTtsClient.hasSpeakableChar("”。！"));
     }
 
     @Test
