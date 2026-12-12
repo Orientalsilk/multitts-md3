@@ -350,7 +350,7 @@ public final class DialogueContextTracker {
             "^([\\u4e00-\\u9fa5]{1,2}?)(?:大人|老|公|爷|少爷|公子|小姐|姑娘|夫人|太太|师父|师傅|长老|宗主|掌门|殿下|陛下|王爷|将军|统领|主事|尚书|侍郎|先生|医生|教授|队长|警官|老板|总)$"
     );
 
-    static String resolveTitleAliasRole(String roleCandidate, Collection<String> knownRoles) {
+    static String resolveTitleAliasRole(String roleCandidate, java.util.Collection<String> knownRoles) {
         if (TextUtils.isEmpty(roleCandidate) || knownRoles == null || knownRoles.isEmpty()) return null;
         Matcher m = TITLE_ALIAS_PATTERN.matcher(roleCandidate.trim());
         if (!m.matches()) return null;
