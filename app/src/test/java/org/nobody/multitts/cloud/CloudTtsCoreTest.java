@@ -525,8 +525,8 @@ public class CloudTtsCoreTest {
             @Override public Thread newThread(Runnable r) { return new Thread(r); }
         });
         try {
-            assertEquals(2, executor.getCorePoolSize());
-            assertEquals(2, executor.getMaximumPoolSize());
+            assertEquals(4, executor.getCorePoolSize());
+            assertEquals(4, executor.getMaximumPoolSize());
             assertEquals(8, executor.getQueue().remainingCapacity());
             assertTrue(executor.getRejectedExecutionHandler() instanceof ThreadPoolExecutor.AbortPolicy);
         } finally {
