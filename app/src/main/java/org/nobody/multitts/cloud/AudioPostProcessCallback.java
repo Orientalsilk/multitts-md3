@@ -13,6 +13,8 @@ import android.speech.tts.SynthesisCallback;
 import android.speech.tts.SynthesisRequest;
 import android.speech.tts.TextToSpeech;
 import android.widget.CheckBox;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -36,6 +38,141 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     public static final String KEY_AUTO_FALLBACK = "auto_offline_fallback";
     public static final String KEY_CONTEXT_EMOTION = "context_emotion_prosody";
     public static final String KEY_CLOUD_PREFETCH_CACHE = "cloud_prefetch_cache";
+    public static final String KEY_ROLE_ASSIGN_MODE = "role_assign_mode";
+    public static final String ROLE_ASSIGN_MODE_LEGACY = "legacy";
+    public static final String ROLE_ASSIGN_MODE_AI = "ai";
+
+    public static final String HOST_PREF_AUTO_ASSIGN_ROLE = "config_auto_assign_role";
+    public static final String HOST_PREF_RECORD_VOICE = "config_record_voice";
+    public static final String HOST_PREF_RECORD_TEXT = "config_record_text";
+    public static final String HOST_PREF_CONTINUE_DIALOGUE = "config_continue_dialogue";
+
+    public static SharedPreferences getHostDefaultPrefs(Context ctx) {
+        return ctx.getSharedPreferences(ctx.getPackageName() + "_preferences", Context.MODE_PRIVATE);
+    }
+
+    public static String getRoleAssignMode(Context ctx) {
+        if (ctx == null) return ROLE_ASSIGN_MODE_LEGACY;
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (sp.getBoolean(KEY_AUTO_ROLE_ANALYZE, false)) {
+            return ROLE_ASSIGN_MODE_AI;
+        }
+        String saved = sp.getString(KEY_ROLE_ASSIGN_MODE, null);
+        if (ROLE_ASSIGN_MODE_AI.equals(saved)) {
+            SharedPreferences hostSp = getHostDefaultPrefs(ctx);
+            if (!hostSp.getBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, false)) {
+                return ROLE_ASSIGN_MODE_AI;
+            }
+        }
+        return ROLE_ASSIGN_MODE_LEGACY;
+    }
+
+    public static String getRoleAssignModeLabel(Context ctx) {
+        return ROLE_ASSIGN_MODE_AI.equals(getRoleAssignMode(ctx))
+                ? "2. AI 分配（插件接管）"
+                : "1. 原来的分配（宿主原生）";
+    }
+
+    public static void applyRoleAssignMode(Context ctx, String mode) {
+        if (ctx == null) return;
+        boolean useAi = ROLE_ASSIGN_MODE_AI.equals(mode);
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        SharedPreferences.Editor spEd = sp.edit()
+                .putString(KEY_ROLE_ASSIGN_MODE, useAi ? ROLE_ASSIGN_MODE_AI : ROLE_ASSIGN_MODE_LEGACY)
+                .putBoolean(KEY_AUTO_ROLE_ANALYZE, useAi);
+        if (useAi) {
+            spEd.putBoolean(KEY_DIALOGUE_TRACKER, true);
+        }
+        spEd.apply();
+
+        SharedPreferences hostSp = getHostDefaultPrefs(ctx);
+        SharedPreferences.Editor hostEd = hostSp.edit();
+        if (useAi) {
+            hostEd.putBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, false)
+                  .putBoolean(HOST_PREF_RECORD_VOICE, false)
+                  .putBoolean(HOST_PREF_RECORD_TEXT, false)
+                  .putBoolean(HOST_PREF_CONTINUE_DIALOGUE, false);
+        } else {
+            hostEd.putBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, true);
+        }
+        hostEd.apply();
+    }
+
+    public static void showRoleAssignModeDialog(final Activity activity) {
+        showRoleAssignModeDialog(activity, null);
+    }
+
+    public static void showRoleAssignModeDialog(final Activity activity, final Runnable onChanged) {
+        if (activity == null || activity.isFinishing()) return;
+        final String curMode = getRoleAssignMode(activity);
+
+        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "角色自动分配模式", null);
+        LinearLayout card = CloudThemeHelper.createCard(activity);
+
+        TextView tvHint = new TextView(activity);
+        tvHint.setText("统一选择角色自动分配方式（切换时会自动同步关闭另一套开关，避免冲突）：");
+        tvHint.setTextSize(13f);
+        tvHint.setTextColor(CloudThemeHelper.textSecondary(activity));
+        int hp = CloudThemeHelper.dp(activity, 4);
+        tvHint.setPadding(hp, 0, hp, CloudThemeHelper.dp(activity, 8));
+        card.addView(tvHint);
+
+        final RadioGroup rg = new RadioGroup(activity);
+        rg.setOrientation(RadioGroup.VERTICAL);
+
+        final RadioButton rbLegacy = new RadioButton(activity);
+        rbLegacy.setText("1. 原来的分配（宿主原生）\n使用软件自带的自动分配声音，同时关闭插件后台静默分析");
+        rbLegacy.setTextSize(13.5f);
+        rbLegacy.setTextColor(CloudThemeHelper.textPrimary(activity));
+        rbLegacy.setPadding(hp, CloudThemeHelper.dp(activity, 6), hp, CloudThemeHelper.dp(activity, 8));
+
+        final RadioButton rbAi = new RadioButton(activity);
+        rbAi.setText("2. AI 分配（插件接管）\n统一由插件识别人物、合并称谓别名（如韩主事→韩谦）、锁定男女配角分组，并自动关闭宿主 4 个原生开关");
+        rbAi.setTextSize(13.5f);
+        rbAi.setTextColor(CloudThemeHelper.textPrimary(activity));
+        rbAi.setPadding(hp, CloudThemeHelper.dp(activity, 6), hp, CloudThemeHelper.dp(activity, 6));
+
+        rg.addView(rbLegacy);
+        rg.addView(rbAi);
+        if (ROLE_ASSIGN_MODE_AI.equals(curMode)) {
+            rbAi.setChecked(true);
+        } else {
+            rbLegacy.setChecked(true);
+        }
+        card.addView(rg);
+        outer.addView(card);
+
+        LinearLayout btnRow = new LinearLayout(activity);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brLp.topMargin = CloudThemeHelper.dp(activity, 6);
+        btnRow.setLayoutParams(brLp);
+
+        Button btnCancel = CloudThemeHelper.createPillButton(activity, "取消", false);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cLp.rightMargin = CloudThemeHelper.dp(activity, 8);
+        btnRow.addView(btnCancel, cLp);
+
+        Button btnSave = CloudThemeHelper.createPillButton(activity, "确定并同步", true);
+        btnRow.addView(btnSave, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
+        outer.addView(btnRow);
+
+        final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
+        btnCancel.setOnClickListener(v -> dialog.dismiss());
+        btnSave.setOnClickListener(v -> {
+            String nextMode = rbAi.isChecked() ? ROLE_ASSIGN_MODE_AI : ROLE_ASSIGN_MODE_LEGACY;
+            applyRoleAssignMode(activity, nextMode);
+            dialog.dismiss();
+            if (onChanged != null) onChanged.run();
+            Toast.makeText(activity,
+                    ROLE_ASSIGN_MODE_AI.equals(nextMode)
+                            ? "已切换为：2. AI 分配（已自动关闭宿主原生分配）"
+                            : "已切换为：1. 原来的分配（宿主原生）",
+                    Toast.LENGTH_SHORT).show();
+        });
+        CloudThemeHelper.safeShowDialog(activity, dialog);
+    }
 
     private static final float TARGET_RMS = 3200.0f;
     private static final float GAIN_SMOOTH_REFERENCE_MS = 20.0f;
@@ -509,6 +646,11 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         Button btnDiag = CloudThemeHelper.createPillButton(activity, "打开实时合成诊断与日志", false);
         btnDiag.setTextSize(13f);
         cardQuick.addView(btnDiag, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        final Button btnRoleMode = CloudThemeHelper.createPillButton(activity, "角色分配模式：" + getRoleAssignModeLabel(activity), false);
+        btnRoleMode.setTextSize(13f);
+        LinearLayout.LayoutParams rmLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rmLp.topMargin = CloudThemeHelper.dp(activity, 6);
+        cardQuick.addView(btnRoleMode, rmLp);
         body.addView(cardQuick);
 
         // 卡片 1：智能语速、多角色与弱网兜底
@@ -551,8 +693,15 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
         final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
         btnDiag.setOnClickListener(v -> TtsDiagnostics.showDialog(activity));
+        btnRoleMode.setOnClickListener(v -> showRoleAssignModeDialog(activity, () -> {
+            boolean isAi = ROLE_ASSIGN_MODE_AI.equals(getRoleAssignMode(activity));
+            cbAutoRole.setChecked(isAi);
+            if (isAi) cbTracker.setChecked(true);
+            btnRoleMode.setText("角色分配模式：" + getRoleAssignModeLabel(activity));
+        }));
         btnCancel.setOnClickListener(v -> dialog.dismiss());
         btnSave.setOnClickListener(v -> {
+            boolean prevAutoRole = sp.getBoolean(KEY_AUTO_ROLE_ANALYZE, false);
             sp.edit()
                     .putBoolean(KEY_POST_PROCESS_V2, false)
                     .putBoolean(KEY_AUTO_LOUDNESS, cbAutoLoudness.isChecked())
@@ -565,6 +714,9 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                     .putBoolean(KEY_AUTO_FALLBACK, cbFallback.isChecked())
                     .putBoolean(KEY_CLOUD_PREFETCH_CACHE, cbPrefetch.isChecked())
                     .apply();
+            if (prevAutoRole != cbAutoRole.isChecked()) {
+                applyRoleAssignMode(activity, cbAutoRole.isChecked() ? ROLE_ASSIGN_MODE_AI : ROLE_ASSIGN_MODE_LEGACY);
+            }
             SPEAKER_GAINS.clear();
             dialog.dismiss();
             Toast.makeText(activity, "听书增强设置已保存并立即生效", Toast.LENGTH_SHORT).show();

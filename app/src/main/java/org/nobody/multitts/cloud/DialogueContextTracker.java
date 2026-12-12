@@ -49,6 +49,13 @@ public final class DialogueContextTracker {
     private static final List<String> RECENT_SPEAKERS = new ArrayList<>();
     private static final Map<Object, String> SEG_ROLE_HINTS = new WeakHashMap<>();
     private static final Map<String, String> TRANSIENT_ROLE_VOICES = new HashMap<>();
+    private static final Set<String> HOST_MANUAL_ROLES = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+
+    public static boolean isKnownHostManualRole(String roleName) {
+        if (roleName == null) return false;
+        String clean = roleName.trim();
+        return !clean.isEmpty() && HOST_MANUAL_ROLES.contains(clean);
+    }
     private static final Map<String, Integer> TRANSIENT_ROLE_COUNTS = new HashMap<>();
     private static final Pattern CLAUSE_SPLIT = Pattern.compile("[。！？…；，,、\\s“”‘’「」『』:：]");
     private static final Pattern ADVERB_TAIL_PHRASE = Pattern.compile(
@@ -327,6 +334,23 @@ public final class DialogueContextTracker {
         return name != null && (name.contains("*") || name.contains("|") || name.contains("[") || name.contains("("));
     }
 
+    private static String findLikelyRoleNameInObject(Object obj, String excludeVoice) {
+        if (obj == null) return null;
+        for (Field f : obj.getClass().getDeclaredFields()) {
+            try {
+                if (f.getType() != String.class) continue;
+                f.setAccessible(true);
+                String val = (String) f.get(obj);
+                if (val == null) continue;
+                String t = val.trim();
+                if (t.length() < 2 || t.length() > 6 || t.equals(excludeVoice)) continue;
+                if (isAbstractHostRole(t) || isRegexLikeRole(t)) continue;
+                if (BackgroundRoleAnalyzer.isValidRoleName(t)) return t;
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
     private static String readRoleStringField(Object obj, String... names) {
         if (obj == null || names == null) return null;
         Class<?> cls = obj.getClass();
@@ -369,10 +393,15 @@ public final class DialogueContextTracker {
             if (roleListObj instanceof List<?>) {
                 for (Object rc : (List<?>) roleListObj) {
                     if (rc == null) continue;
-                    String rName = readRoleStringField(rc, "name", "role", "person");
                     String rVoice = readRoleStringField(rc, "speakerId", "speakerName");
-                    if (!TextUtils.isEmpty(rName) && !TextUtils.isEmpty(rVoice) && !isRegexLikeRole(rName)) {
-                        mergeRoleEntryWithManualPrecedence(map, isManualMap, pureNames, rName, rVoice, true);
+                    String rName = readRoleStringField(rc, "name", "role", "person", "title", "rule");
+                    if ((rName == null || rName.trim().isEmpty()) && rVoice != null) {
+                        rName = findLikelyRoleNameInObject(rc, rVoice);
+                    }
+                    if (rName != null && !rName.trim().isEmpty() && rVoice != null && !rVoice.trim().isEmpty() && !isRegexLikeRole(rName)) {
+                        String clean = rName.trim();
+                        HOST_MANUAL_ROLES.add(clean);
+                        mergeRoleEntryWithManualPrecedence(map, isManualMap, pureNames, clean, rVoice, true);
                     }
                 }
             }
@@ -874,6 +903,7 @@ public final class DialogueContextTracker {
                         }
                         if (!isAbstractHostRole(hostRoleTag) && finalVoice != null && !finalVoice.isEmpty()) {
                             String cleanHostRole = hostRoleTag.trim();
+                            HOST_MANUAL_ROLES.add(cleanHostRole);
                             String mappedHost = resolveMappedVoiceForRole(cleanHostRole);
                             if (mappedHost == null || mappedHost.isEmpty()) {
                                 TRANSIENT_ROLE_VOICES.putIfAbsent(cleanHostRole, finalVoice);

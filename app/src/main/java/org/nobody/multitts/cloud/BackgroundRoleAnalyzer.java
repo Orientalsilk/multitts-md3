@@ -192,6 +192,7 @@ public final class BackgroundRoleAnalyzer {
     }
 
     private static boolean isAlreadyAssigned(Map<String, String> existing, String prefix, String name, List<String> aliases) {
+        if (DialogueContextTracker.isKnownHostManualRole(name)) return true;
         if (existing.containsKey(prefix + "+" + name) || existing.containsKey(name)) return true;
         if (aliases != null) {
             for (String al : aliases) {
@@ -399,10 +400,23 @@ public final class BackgroundRoleAnalyzer {
             if (roleListObj instanceof List<?>) {
                 for (Object rc : (List<?>) roleListObj) {
                     if (rc == null) continue;
-                    String rName = readFirstNonEmptyStringField(rc, "name", "role", "person");
                     String rVoice = readFirstNonEmptyStringField(rc, "speakerId", "speakerName");
-                    if (!TextUtils.isEmpty(rName) && !TextUtils.isEmpty(rVoice)) {
+                    String rName = readFirstNonEmptyStringField(rc, "name", "role", "person", "title", "rule");
+                    if (rName != null && !rName.trim().isEmpty() && rVoice != null && !rVoice.trim().isEmpty()) {
                         map.put(rName.trim(), rVoice.trim());
+                    }
+                    // 兜底扫描宿主 Role 对象所有 String 字段（兼容混淆字段名），防止重复生成已知手动角色
+                    for (java.lang.reflect.Field f : rc.getClass().getDeclaredFields()) {
+                        try {
+                            if (f.getType() != String.class) continue;
+                            f.setAccessible(true);
+                            String val = (String) f.get(rc);
+                            if (val == null) continue;
+                            String t = val.trim();
+                            if (t.length() >= 2 && t.length() <= 6 && !t.equals(rVoice) && isValidRoleName(t)) {
+                                map.putIfAbsent(t, rVoice != null ? rVoice.trim() : "HOST_MANUAL");
+                            }
+                        } catch (Throwable ignored) {}
                     }
                 }
             }

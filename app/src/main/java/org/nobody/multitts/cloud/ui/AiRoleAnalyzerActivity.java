@@ -229,11 +229,11 @@ public class AiRoleAnalyzerActivity extends Activity {
         cbBgAuto.setTextColor(CloudThemeHelper.textPrimary(this));
         cbBgAuto.setChecked(org.nobody.multitts.cloud.AudioPostProcessCallback.isAutoRoleAnalyzeEnabled(this));
         cbBgAuto.setOnCheckedChangeListener((btn, checked) -> {
-            getSharedPreferences(org.nobody.multitts.cloud.AudioPostProcessCallback.PREFS_NAME, MODE_PRIVATE)
-                    .edit()
-                    .putBoolean(org.nobody.multitts.cloud.AudioPostProcessCallback.KEY_AUTO_ROLE_ANALYZE, checked)
-                    .apply();
-            Toast.makeText(this, checked ? "已开启后台边读边静默分析" : "已关闭后台边读边静默分析", Toast.LENGTH_SHORT).show();
+            org.nobody.multitts.cloud.AudioPostProcessCallback.applyRoleAssignMode(
+                    this,
+                    checked ? org.nobody.multitts.cloud.AudioPostProcessCallback.ROLE_ASSIGN_MODE_AI
+                            : org.nobody.multitts.cloud.AudioPostProcessCallback.ROLE_ASSIGN_MODE_LEGACY);
+            Toast.makeText(this, checked ? "已切换为 AI 分配（已关闭宿主原生分配）" : "已切换为原来的分配（宿主原生）", Toast.LENGTH_SHORT).show();
         });
         actionCard.addView(cbBgAuto);
 
