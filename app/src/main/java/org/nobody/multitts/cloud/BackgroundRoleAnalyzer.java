@@ -50,10 +50,10 @@ public final class BackgroundRoleAnalyzer {
             "(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|低声道|大声道|怒道|骂道|哭道|乐道|道|说|问|喊|叫|叹|喝)";
 
     private static final Pattern DIALOGUE_CUE_BEFORE = Pattern.compile(
-            "(?:^|[，。！？；：\\s”\"」])" + LEADING_MODIFIERS + "([\\u4e00-\\u9fa5]{2,4}?)" + LEADING_MODIFIERS + SPEECH_VERBS + "[：:，,]?[“\"「]"
+            "(?:^|[，。！？；：\\s”\"」])" + LEADING_MODIFIERS + "([\\u4e00-\\u9fa5]{2,4}?)" + LEADING_MODIFIERS + SPEECH_VERBS + "[：:，,。]?\\s*[“\"「]"
     );
     private static final Pattern DIALOGUE_CUE_AFTER = Pattern.compile(
-            "[”\"」][，,]?" + LEADING_MODIFIERS + "([\\u4e00-\\u9fa5]{2,4}?)" + LEADING_MODIFIERS + SPEECH_VERBS
+            "[”\"」]\\s*[，,]?" + LEADING_MODIFIERS + "([\\u4e00-\\u9fa5]{2,4}?)" + LEADING_MODIFIERS + SPEECH_VERBS
     );
     private static final Pattern STOP_NAMES = Pattern.compile(
             "^(?:他们|她们|我们|你们|自己|众人|大家|别人|有人|无人|此时|这时|那人|此人|对方|什么|怎么|为什么|因为|所以|但是|可是|不过|然而|如果|虽然|已经|正在|忽然|突然|连忙|立刻|马上|顿时|只见|听见|看见|说道|问道|笑道|冷笑|一声|片刻|随后|接着|低声|大声|轻声|冷声|沉声|回身|转身|满心|抱怨|招呼|招乎|的人|自圆自说|骂骂咧咧|头盖脸地|劈头盖脸|存心逗|见状乐|惊奇的反|继续|父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿|小子|丫头|家伙)$"
@@ -448,6 +448,27 @@ public final class BackgroundRoleAnalyzer {
         if (fem) return "女性青年";
         if (male) return "男性青年";
         return "通用";
+    }
+
+    public static void autoPersistTransientRoleAsync(Context ctx, final String roleName, final String voiceId) {
+        if (ctx == null || TextUtils.isEmpty(roleName) || TextUtils.isEmpty(voiceId)) return;
+        if (!AudioPostProcessCallback.isAutoRoleAnalyzeEnabled(ctx)) return;
+        if (!isValidRoleName(roleName)) return;
+        final Context appCtx = ctx.getApplicationContext();
+        EXECUTOR.execute(() -> {
+            try {
+                if (!AudioPostProcessCallback.isAutoRoleAnalyzeEnabled(appCtx)) return;
+                Map<String, String> existing = loadExistingRoles();
+                if (isAlreadyAssigned(existing, AUTO_PREFIX, roleName, null)) return;
+                Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+                Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
+                Method addMethod = vpCls.getMethod("add", vpCls);
+                String key = roleName.contains("+") ? roleName : (AUTO_PREFIX + "+" + roleName);
+                addMethod.invoke(null, ctor.newInstance(key, voiceId));
+                HostBridge.putRoleMemoryCache(key, voiceId);
+                DialogueContextTracker.invalidateVoicePairCache();
+            } catch (Throwable ignored) {}
+        });
     }
 
     public static String pickVoiceForTransientRole(Context ctx, String targetGender, String targetAgeKeyword, java.util.Set<String> excludeVoices) {

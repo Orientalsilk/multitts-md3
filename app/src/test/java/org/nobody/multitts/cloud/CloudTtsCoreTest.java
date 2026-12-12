@@ -2399,5 +2399,46 @@ public class CloudTtsCoreTest {
         assertEquals("female", BackgroundRoleAnalyzer.inferVoiceGender("老奶奶", "", 0));
         assertEquals("male", BackgroundRoleAnalyzer.inferVoiceGender("青年男飞碟哥", "青年", 0));
     }
+
+    @Test
+    public void testBdoTtsRoutingLvtvAndCrossLineRoleExtraction() throws Exception {
+        Speaker bdSpk = new Speaker();
+        bdSpk.id = "bdotts_4100";
+        bdSpk.type = 1;
+        bdSpk.param = "4100,1337";
+        Engine bdEng = new Engine("bdotts", "BDoTTS");
+        assertTrue(BdoTtsClient.isBuiltInBdoTtsEngine(bdEng, bdSpk));
+        assertEquals(4100, BdoTtsClient.resolvePer(bdSpk));
+        assertEquals(1337, BdoTtsClient.resolvePdt(bdSpk));
+
+        Speaker offSpk = new Speaker();
+        offSpk.id = "bdetts_1";
+        offSpk.type = 0;
+        Engine offEng = new Engine("bdetts", "百度离线");
+        assertFalse(BdoTtsClient.isBuiltInBdoTtsEngine(offEng, offSpk));
+
+        byte[] payload = "{"tex":"你好"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] lvtv = BdoTtsClient.buildLvtvFrame(1, payload, 3);
+        BdoTtsClient.LvtvFrame parsed = BdoTtsClient.parseLvtvFrame(lvtv);
+        assertEquals((byte) 3, parsed.seq);
+        assertEquals((byte) 1, parsed.msgType);
+        assertArrayEquals(payload, parsed.body);
+
+        String reqJson = BdoTtsClient.buildRequestJson("sn1", "cuid1", 1337, 4100, 7.0f, 7.5f, 5, "测试");
+        assertTrue(reqJson.contains("\"per\":4100"));
+        assertTrue(reqJson.contains("\"aue\":3"));
+
+        String crossLine = "见韩谦沉默不语，冯文澜说道：\n“贤侄若能助冯家渡过此劫……”\n"
+                + "冯文澜苦涩地说道，\n“而想必贤侄也知道。”";
+        java.util.List<java.util.Map.Entry<String, Integer>> counts =
+                BackgroundRoleAnalyzer.extractLocalRoleCounts(crossLine);
+        boolean foundFeng = false;
+        for (java.util.Map.Entry<String, Integer> e : counts) {
+            if ("冯文澜".equals(e.getKey()) && e.getValue() >= 2) {
+                foundFeng = true;
+            }
+        }
+        assertTrue("Cross-line narration+dialogue should extract 冯文澜", foundFeng);
+    }
 }
 

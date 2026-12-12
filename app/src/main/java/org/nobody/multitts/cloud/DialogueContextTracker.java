@@ -49,6 +49,7 @@ public final class DialogueContextTracker {
     private static final List<String> RECENT_SPEAKERS = new ArrayList<>();
     private static final Map<Object, String> SEG_ROLE_HINTS = new WeakHashMap<>();
     private static final Map<String, String> TRANSIENT_ROLE_VOICES = new HashMap<>();
+    private static final Map<String, Integer> TRANSIENT_ROLE_COUNTS = new HashMap<>();
     private static final Pattern CLAUSE_SPLIT = Pattern.compile("[。！？…；，,、\\s“”‘’「」『』:：]");
     private static final Pattern ADVERB_TAIL_PHRASE = Pattern.compile(
             "(?:轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|继续|不确定|忍不住|不由|下意识的|下意识地|连忙|急忙|随即|接着|终于|立刻|忽然|突然|撇嘴|抿嘴|摇摇头|摇头|点点头|点头|皱眉|挑眉|咧嘴|瞪眼|叹了口气|叹气|低头|抬头|转身|拱手|抱拳|笑着|冷笑|苦笑|冷哼|大怒|大惊|大喜|大笑|狂笑)$");
@@ -557,7 +558,14 @@ public final class DialogueContextTracker {
     private static String resolveTransientVoice(Context ctx, String roleName, String beforeRaw, String afterRaw) {
         if (ctx == null || TextUtils.isEmpty(roleName)) return null;
         String cached = TRANSIENT_ROLE_VOICES.get(roleName);
-        if (!TextUtils.isEmpty(cached)) return cached;
+        if (!TextUtils.isEmpty(cached)) {
+            int cnt = TRANSIENT_ROLE_COUNTS.getOrDefault(roleName, 1) + 1;
+            TRANSIENT_ROLE_COUNTS.put(roleName, cnt);
+            if (cnt == 2) {
+                BackgroundRoleAnalyzer.autoPersistTransientRoleAsync(ctx, roleName, cached);
+            }
+            return cached;
+        }
 
         String gender = "unknown";
         if (FEMALE_TITLE.matcher(roleName).find()) gender = "female";
@@ -598,6 +606,11 @@ public final class DialogueContextTracker {
             return null;
         }
         TRANSIENT_ROLE_VOICES.put(roleName, picked);
+        int cnt = TRANSIENT_ROLE_COUNTS.getOrDefault(roleName, 0) + 1;
+        TRANSIENT_ROLE_COUNTS.put(roleName, cnt);
+        if (cnt >= 2) {
+            BackgroundRoleAnalyzer.autoPersistTransientRoleAsync(ctx, roleName, picked);
+        }
         return picked;
     }
 
@@ -821,6 +834,13 @@ public final class DialogueContextTracker {
                     if (!TextUtils.isEmpty(transientKnown)) {
                         matchedRole = transientKnown;
                         mappedVoice = TRANSIENT_ROLE_VOICES.get(transientKnown);
+                        if (!TextUtils.isEmpty(mappedVoice)) {
+                            int cnt = TRANSIENT_ROLE_COUNTS.getOrDefault(transientKnown, 1) + 1;
+                            TRANSIENT_ROLE_COUNTS.put(transientKnown, cnt);
+                            if (cnt == 2) {
+                                BackgroundRoleAnalyzer.autoPersistTransientRoleAsync(ctx, transientKnown, mappedVoice);
+                            }
+                        }
                     }
                 }
                 if (!TextUtils.isEmpty(mappedVoice)) {

@@ -177,13 +177,15 @@ public final class DirectTtsPipeline {
     private static boolean isDirectBuiltInEngine(Engine engine, Speaker speaker) {
         return EdgeFreeTtsClient.isBuiltInEdgeEngine(engine, speaker)
                 || XfPeiyinTtsClient.isBuiltInXfPeiyinEngine(engine, speaker)
-                || VolcTranslateTtsClient.isBuiltInVolcTranslateEngine(engine, speaker);
+                || VolcTranslateTtsClient.isBuiltInVolcTranslateEngine(engine, speaker)
+                || BdoTtsClient.isBuiltInBdoTtsEngine(engine, speaker);
     }
 
     private static DirectBuiltInTtsClient createDirectBuiltInClient(Engine engine, Speaker speaker) {
         if (EdgeFreeTtsClient.isBuiltInEdgeEngine(engine, speaker)) return new EdgeFreeTtsClient();
         if (XfPeiyinTtsClient.isBuiltInXfPeiyinEngine(engine, speaker)) return new XfPeiyinTtsClient();
         if (VolcTranslateTtsClient.isBuiltInVolcTranslateEngine(engine, speaker)) return new VolcTranslateTtsClient();
+        if (BdoTtsClient.isBuiltInBdoTtsEngine(engine, speaker)) return new BdoTtsClient();
         return null;
     }
 
@@ -191,6 +193,7 @@ public final class DirectTtsPipeline {
         if (EdgeFreeTtsClient.isBuiltInEdgeEngine(engine, speaker)) return "EdgeV2";
         if (XfPeiyinTtsClient.isBuiltInXfPeiyinEngine(engine, speaker)) return "讯飞配音";
         if (VolcTranslateTtsClient.isBuiltInVolcTranslateEngine(engine, speaker)) return "火山翻译";
+        if (BdoTtsClient.isBuiltInBdoTtsEngine(engine, speaker)) return "BDoTTS";
         return engine != null ? engine.name : "BuiltInDirect";
     }
 
@@ -198,6 +201,7 @@ public final class DirectTtsPipeline {
         if (EdgeFreeTtsClient.isBuiltInEdgeEngine(engine, speaker)) return "EdgeTTS";
         if (XfPeiyinTtsClient.isBuiltInXfPeiyinEngine(engine, speaker)) return XfPeiyinTtsClient.HEALTH_KEY;
         if (VolcTranslateTtsClient.isBuiltInVolcTranslateEngine(engine, speaker)) return VolcTranslateTtsClient.HEALTH_KEY;
+        if (BdoTtsClient.isBuiltInBdoTtsEngine(engine, speaker)) return BdoTtsClient.HEALTH_KEY;
         return engine != null ? engine.name : "";
     }
 
