@@ -2417,7 +2417,7 @@ public class CloudTtsCoreTest {
         Engine offEng = new Engine("bdetts", "百度离线");
         assertFalse(BdoTtsClient.isBuiltInBdoTtsEngine(offEng, offSpk));
 
-        byte[] payload = "{"tex":"你好"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] payload = "{\"tex\":\"你好\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         byte[] lvtv = BdoTtsClient.buildLvtvFrame(1, payload, 3);
         BdoTtsClient.LvtvFrame parsed = BdoTtsClient.parseLvtvFrame(lvtv);
         assertEquals((byte) 3, parsed.seq);
