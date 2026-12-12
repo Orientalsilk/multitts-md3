@@ -2468,6 +2468,12 @@ public class CloudTtsCoreTest {
         String perf = TtsDiagnostics.buildEnginePerfSummary(diagEntries);
         assertTrue(perf.contains("BDoTTS：2/2 成功 · 均值 400ms · P95 600ms"));
         assertTrue(perf.contains("讯飞配音：0/1 成功 · 均值 1000ms · P95 1000ms"));
+
+        assertTrue(DialogueContextTracker.isAbstractHostRole(null));
+        assertTrue(DialogueContextTracker.isAbstractHostRole(""));
+        assertTrue(DialogueContextTracker.isAbstractHostRole("对话"));
+        assertTrue(DialogueContextTracker.isAbstractHostRole("韩"));
+        assertFalse(DialogueContextTracker.isAbstractHostRole("韩谦"));
     }
 }
 

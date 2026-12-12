@@ -790,17 +790,33 @@ public final class DialogueContextTracker {
                     } catch (Throwable ignored) {}
                     if (trackDialogue && isAbstractHostRole(hostRoleTag)) {
                         String specificRole = resolveSingleSpeakerFromContext(prevText, nextText);
-                        if (specificRole != null && !specificRole.isEmpty()) {
-                            String specificVoice = resolveMappedVoiceForRole(specificRole);
-                            if (specificVoice != null && !specificVoice.isEmpty()) {
-                                fB.setBoolean(seg, true);
-                                fE.set(seg, specificVoice);
-                                fC.setBoolean(seg, false);
-                                SEG_ROLE_HINTS.put(seg, specificRole);
-                                recordActiveSpeaker(specificVoice);
-                                updateQuoteCarryAfterDialogue(segText, specificVoice, specificRole);
-                                continue;
+                        String specificVoice = !TextUtils.isEmpty(specificRole) ? resolveMappedVoiceForRole(specificRole) : null;
+                        if (TextUtils.isEmpty(specificVoice) && !TRANSIENT_ROLE_VOICES.isEmpty()) {
+                            String trKnown = resolveKnownTransientFromContext(prevText, nextText);
+                            if (!TextUtils.isEmpty(trKnown)) {
+                                specificRole = trKnown;
+                                specificVoice = TRANSIENT_ROLE_VOICES.get(trKnown);
                             }
+                        }
+                        if (TextUtils.isEmpty(specificVoice)) {
+                            String guessed = guessTransientSpeakerName(prevText, nextText);
+                            if (!TextUtils.isEmpty(guessed)) {
+                                String gVoice = resolveMappedVoiceForRole(guessed);
+                                if (TextUtils.isEmpty(gVoice)) gVoice = TRANSIENT_ROLE_VOICES.get(guessed);
+                                if (!TextUtils.isEmpty(gVoice)) {
+                                    specificRole = guessed;
+                                    specificVoice = gVoice;
+                                }
+                            }
+                        }
+                        if (!TextUtils.isEmpty(specificVoice)) {
+                            fB.setBoolean(seg, true);
+                            fE.set(seg, specificVoice);
+                            fC.setBoolean(seg, false);
+                            SEG_ROLE_HINTS.put(seg, specificRole);
+                            recordActiveSpeaker(specificVoice);
+                            updateQuoteCarryAfterDialogue(segText, specificVoice, specificRole);
+                            continue;
                         }
                     }
                     if (trackDialogue) {
@@ -811,8 +827,14 @@ public final class DialogueContextTracker {
                             fE.set(seg, directMapped);
                             SEG_ROLE_HINTS.put(seg, explicitSpk);
                         }
+                        if (!isAbstractHostRole(hostRoleTag) && !TextUtils.isEmpty(finalVoice)) {
+                            String cleanHostRole = hostRoleTag.trim();
+                            if (TextUtils.isEmpty(resolveMappedVoiceForRole(cleanHostRole))) {
+                                TRANSIENT_ROLE_VOICES.putIfAbsent(cleanHostRole, finalVoice);
+                            }
+                        }
                         recordActiveSpeaker(finalVoice);
-                        updateQuoteCarryAfterDialogue(segText, finalVoice, explicitSpk);
+                        updateQuoteCarryAfterDialogue(segText, finalVoice, !isAbstractHostRole(hostRoleTag) ? hostRoleTag.trim() : explicitSpk);
                     }
                     TtsDiagnostics.incExplicitEPreserved();
                     continue;
@@ -942,10 +964,10 @@ public final class DialogueContextTracker {
         }
     }
 
-    private static boolean isAbstractHostRole(String roleTag) {
-        if (roleTag == null) return false;
+    static boolean isAbstractHostRole(String roleTag) {
+        if (roleTag == null) return true;
         String t = roleTag.trim();
-        if (t.isEmpty()) return false;
+        if (t.isEmpty() || "对话".equals(t) || t.length() <= 1) return true;
         return t.contains("主角") || t.contains("女童") || t.contains("男童")
                 || t.contains("少年") || t.contains("青年") || t.contains("中年")
                 || t.contains("老年") || t.contains("旁白") || t.contains("未知")
