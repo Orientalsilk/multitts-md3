@@ -121,7 +121,8 @@ public final class CloudPcmCache {
 
     public static String buildKey(String speakerId, float speed, float pitch, int sampleRate,
                                   String styleHint, String instructionHint, String text) {
-        if (TextUtils.isEmpty(text) || text.length() > 2500) return null;
+        String normText = text != null ? text.trim() : "";
+        if (normText.isEmpty() || normText.length() > 2500) return null;
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             String raw = "v73|" + (speakerId != null ? speakerId : "")
@@ -132,7 +133,7 @@ public final class CloudPcmCache {
                     + "|" + sampleRate
                     + "|" + (styleHint != null ? styleHint : "")
                     + "|" + (instructionHint != null ? instructionHint : "")
-                    + "|" + text;
+                    + "|" + normText;
             byte[] digest = md.digest(raw.getBytes(StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder(digest.length * 2);
             for (byte b : digest) {

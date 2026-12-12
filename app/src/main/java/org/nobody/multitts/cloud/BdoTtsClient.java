@@ -43,8 +43,15 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
     private static final int MAX_AUDIO_BYTES = 16 * 1024 * 1024;
     private static final SecureRandom RNG = new SecureRandom();
 
+    private static final java.util.concurrent.ExecutorService CHUNK_POOL =
+            java.util.concurrent.Executors.newCachedThreadPool(r -> {
+                Thread t = new Thread(r, "bdotts-chunk");
+                t.setDaemon(true);
+                return t;
+            });
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
-    private volatile Socket activeSocket;
+    private final java.util.Set<Socket> activeSockets =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
 
     public static boolean isBuiltInBdoTtsEngine(Engine engine, Speaker speaker) {
         // 绝不拦截本地离线 .so 音色 (type == 0) 或离线 bdetts
@@ -77,6 +84,15 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
             }
         }
         return Integer.parseInt(DEFAULT_PER);
+    }
+
+    static int mapBaiduVolume(float volume) {
+        if (volume <= 0f) return 0;
+        // 默认 50 -> 4（比百度标准 5 略低 1 档留出余量，减少源头 32767 硬削波）
+        float mapped = (volume <= 50.0f)
+                ? (volume * 0.08f)
+                : (4.0f + (volume - 50.0f) * 0.18f);
+        return Math.max(0, Math.min(13, Math.round(mapped)));
     }
 
     static float mapBaiduPitch(float pitch) {
@@ -180,9 +196,10 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
     public void cancel() {
         cancelled.set(true);
         EngineHealthMonitor.releaseProbe(HEALTH_KEY, this);
-        Socket sock = activeSocket;
-        if (sock != null) {
-            try { sock.close(); } catch (Throwable ignored) {}
+        for (Socket sock : activeSockets) {
+            if (sock != null) {
+                try { sock.close(); } catch (Throwable ignored) {}
+            }
         }
     }
 
@@ -218,7 +235,7 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
         final int pdt = resolvePdt(speaker);
         final float bdSpeed = Math.max(0f, Math.min(15f, speed * 0.14f));
         final float bdPitch = mapBaiduPitch(pitch);
-        final int bdVol = Math.max(0, Math.min(15, Math.round(volume * 0.15f)));
+        final int bdVol = mapBaiduVolume(volume);
         final String cuid = UUID.randomUUID().toString().replace("-", "");
 
         try {
@@ -231,20 +248,65 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
 
             int streamRate = -1;
             ByteArrayOutputStream fullPcm = new ByteArrayOutputStream(32768);
+            int nChunks = chunks.size();
+            byte[][] mp3List = new byte[nChunks][];
+            if (nChunks == 1) {
+                if (cancelled.get()) {
+                    EngineHealthMonitor.releaseProbe(HEALTH_KEY, this);
+                    notifyErrorOnce(sink, "Cancelled", errorCallbackSent);
+                    return;
+                }
+                mp3List[0] = synthesizeChunkOnce(pdt, per, bdSpeed, bdPitch, bdVol, cuid, chunks.get(0), 1);
+            } else {
+                // 多分片并发合成（保持整句落盘后统一 onStart，兼顾低延迟与失败可降级）
+                final java.util.concurrent.Semaphore sem = new java.util.concurrent.Semaphore(Math.min(3, nChunks));
+                @SuppressWarnings("unchecked")
+                java.util.concurrent.Future<byte[]>[] futures = new java.util.concurrent.Future[nChunks];
+                for (int ci = 0; ci < nChunks; ci++) {
+                    final int idx = ci;
+                    final String chunkText = chunks.get(ci);
+                    futures[ci] = CHUNK_POOL.submit(() -> {
+                        sem.acquire();
+                        try {
+                            if (cancelled.get()) throw new IOException("Cancelled");
+                            return synthesizeChunkOnce(pdt, per, bdSpeed, bdPitch, bdVol, cuid, chunkText, idx + 1);
+                        } finally {
+                            sem.release();
+                        }
+                    });
+                }
+                try {
+                    for (int ci = 0; ci < nChunks; ci++) {
+                        if (cancelled.get()) {
+                            for (java.util.concurrent.Future<byte[]> f : futures) {
+                                if (f != null) f.cancel(true);
+                            }
+                            EngineHealthMonitor.releaseProbe(HEALTH_KEY, this);
+                            notifyErrorOnce(sink, "Cancelled", errorCallbackSent);
+                            return;
+                        }
+                        try {
+                            mp3List[ci] = futures[ci].get();
+                        } catch (java.util.concurrent.ExecutionException ee) {
+                            Throwable cause = ee.getCause();
+                            if (cause instanceof Exception) throw (Exception) cause;
+                            throw new IOException(cause != null ? cause.getMessage() : "BdoTTS 分片失败");
+                        }
+                    }
+                } finally {
+                    for (java.util.concurrent.Future<byte[]> f : futures) {
+                        if (f != null && !f.isDone()) f.cancel(true);
+                    }
+                }
+            }
 
-            for (int ci = 0; ci < chunks.size(); ci++) {
+            for (int ci = 0; ci < nChunks; ci++) {
                 if (cancelled.get()) {
                     EngineHealthMonitor.releaseProbe(HEALTH_KEY, this);
                     notifyErrorOnce(sink, "Cancelled", errorCallbackSent);
                     return;
                 }
-                String chunk = chunks.get(ci);
-                byte[] mp3 = synthesizeChunkOnce(pdt, per, bdSpeed, bdPitch, bdVol, cuid, chunk, ci + 1);
-                if (cancelled.get()) {
-                    EngineHealthMonitor.releaseProbe(HEALTH_KEY, this);
-                    notifyErrorOnce(sink, "Cancelled", errorCallbackSent);
-                    return;
-                }
+                byte[] mp3 = mp3List[ci];
                 if (mp3 == null || mp3.length == 0) {
                     throw new IOException("百度在线返回空音频");
                 }
@@ -320,7 +382,7 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
             raw.setSoTimeout(READ_TIMEOUT_MS);
             ssl = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(raw, HOST, PORT, true);
             ssl.setSoTimeout(READ_TIMEOUT_MS);
-            activeSocket = ssl;
+            activeSockets.add(ssl);
             if (cancelled.get()) throw new IOException("Cancelled");
             ssl.startHandshake();
 
@@ -428,7 +490,7 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
             }
             return audioOut.toByteArray();
         } finally {
-            if (activeSocket == ssl) activeSocket = null;
+            if (ssl != null) activeSockets.remove(ssl);
             if (ssl != null) {
                 try { ssl.close(); } catch (Throwable ignored) {}
             }

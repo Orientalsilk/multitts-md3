@@ -116,8 +116,9 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
     }
 
     static int mapVolume(float volume) {
-        int val = (int) ((volume * 0.4d) - 20.0d);
-        return Math.max(-20, Math.min(20, val));
+        // 预留 -4 源头动态余量，降低讯飞服务端满幅削波；最终响度由 AudioPostProcessCallback 统一拉齐
+        int val = (int) Math.round((volume * 0.4d) - 24.0d);
+        return Math.max(-20, Math.min(16, val));
     }
 
     private static boolean isSentenceBoundary(char c) {

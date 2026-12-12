@@ -2332,7 +2332,7 @@ public class CloudTtsCoreTest {
 
         assertEquals(0, XfPeiyinTtsClient.mapSpeed(50.0f));
         assertEquals(200, XfPeiyinTtsClient.mapSpeed(100.0f));
-        assertEquals(0, XfPeiyinTtsClient.mapVolume(50.0f));
+        assertEquals(-4, XfPeiyinTtsClient.mapVolume(50.0f));
 
         String sample = "{\"synth_text_hash_code\":\"" + XfPeiyinTtsClient.md5Hex("测试") + "\"}";
         byte[] enc = XfPeiyinTtsClient.aesEncrypt(sample.getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -2442,6 +2442,32 @@ public class CloudTtsCoreTest {
             }
         }
         assertTrue("Cross-line narration+dialogue should extract 冯文澜", foundFeng);
+    }
+
+    @Test
+    public void testVolumeHeadroomAliasNormalizationCacheTrimAndDiagPerf() {
+        assertEquals(4, BdoTtsClient.mapBaiduVolume(50.0f));
+        assertEquals(0, BdoTtsClient.mapBaiduVolume(0.0f));
+        assertEquals(13, BdoTtsClient.mapBaiduVolume(100.0f));
+
+        java.util.List<String> boundRoles = java.util.Arrays.asList("韩谦", "冯文澜", "冯翊");
+        assertEquals("韩谦", DialogueContextTracker.resolveTitleAliasRole("韩主事", boundRoles));
+        assertEquals("韩谦", DialogueContextTracker.resolveTitleAliasRole("韩公子", boundRoles));
+        assertNull("Ambiguous surname must not merge", DialogueContextTracker.resolveTitleAliasRole("冯大人", boundRoles));
+
+        String k1 = CloudPcmCache.buildKey("spk", 1.0f, 1.0f, 24000, "", "", "  你好，世界  ");
+        String k2 = CloudPcmCache.buildKey("spk", 1.0f, 1.0f, 24000, "", "", "你好，世界");
+        assertNotNull(k1);
+        assertEquals(k1, k2);
+
+        java.util.List<TtsDiagnostics.Entry> diagEntries = java.util.Arrays.asList(
+                new TtsDiagnostics.Entry(1L, "单音色", "a", "r", "BDoTTS", 200L, true, "", -1, -1, false, -1, "NONE", "OK"),
+                new TtsDiagnostics.Entry(2L, "单音色", "b", "r", "BDoTTS", 600L, true, "", -1, -1, false, -1, "NONE", "OK"),
+                new TtsDiagnostics.Entry(3L, "单音色", "c", "r", "讯飞配音", 1000L, false, "err", -1, -1, false, -1, "BEFORE_FIRST_PCM", "ERROR")
+        );
+        String perf = TtsDiagnostics.buildEnginePerfSummary(diagEntries);
+        assertTrue(perf.contains("BDoTTS：2/2 成功 · 均值 400ms · P95 600ms"));
+        assertTrue(perf.contains("讯飞配音：0/1 成功 · 均值 1000ms · P95 1000ms"));
     }
 }
 

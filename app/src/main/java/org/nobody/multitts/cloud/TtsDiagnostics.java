@@ -195,6 +195,11 @@ public final class TtsDiagnostics {
         synchronized (ENTRIES) {
             copy = new ArrayList<>(ENTRIES);
         }
+        String perfSummary = buildEnginePerfSummary(copy);
+        if (!perfSummary.isEmpty()) {
+            sb.append("【各引擎耗时分布（近 ").append(copy.size()).append(" 条）】\n")
+                    .append(perfSummary).append("\n\n");
+        }
         sb.append("【最近合成记录（共 ").append(copy.size()).append(" 条，最新在前）】\n");
         if (copy.isEmpty()) {
             sb.append("暂无记录，开始在阅读器中听书或点击试听后将自动采集。");
@@ -220,6 +225,37 @@ public final class TtsDiagnostics {
             sb.append("\n");
         }
         return sb.toString().trim();
+    }
+
+    static String buildEnginePerfSummary(List<Entry> entries) {
+        if (entries == null || entries.isEmpty()) return "";
+        java.util.LinkedHashMap<String, List<Long>> latByEng = new java.util.LinkedHashMap<>();
+        java.util.LinkedHashMap<String, int[]> countsByEng = new java.util.LinkedHashMap<>();
+        for (Entry e : entries) {
+            if (e == null) continue;
+            String eng = (e.enginePath == null || e.enginePath.isEmpty()) ? "-" : e.enginePath;
+            latByEng.computeIfAbsent(eng, k -> new ArrayList<>()).add(e.latencyMs);
+            int[] c = countsByEng.computeIfAbsent(eng, k -> new int[2]);
+            c[0]++;
+            if (e.ok) c[1]++;
+        }
+        StringBuilder out = new StringBuilder();
+        for (java.util.Map.Entry<String, List<Long>> me : latByEng.entrySet()) {
+            List<Long> lats = me.getValue();
+            java.util.Collections.sort(lats);
+            long sum = 0L;
+            for (long v : lats) sum += v;
+            long avg = sum / Math.max(1, lats.size());
+            int p95Idx = Math.min(lats.size() - 1, Math.max(0, (int) Math.ceil(lats.size() * 0.95) - 1));
+            long p95 = lats.get(p95Idx);
+            int[] c = countsByEng.get(me.getKey());
+            if (out.length() > 0) out.append("\n");
+            out.append("• ").append(me.getKey())
+                    .append("：").append(c[1]).append("/").append(c[0]).append(" 成功")
+                    .append(" · 均值 ").append(avg).append("ms")
+                    .append(" · P95 ").append(p95).append("ms");
+        }
+        return out.toString();
     }
 
     private static String formatMetrics(Entry e) {

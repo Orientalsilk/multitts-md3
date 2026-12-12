@@ -346,6 +346,29 @@ public final class DialogueContextTracker {
         sVoicePairLoadMs = now;
     }
 
+    private static final Pattern TITLE_ALIAS_PATTERN = Pattern.compile(
+            "^([\\u4e00-\\u9fa5]{1,2}?)(?:大人|老|公|爷|少爷|公子|小姐|姑娘|夫人|太太|师父|师傅|长老|宗主|掌门|殿下|陛下|王爷|将军|统领|主事|尚书|侍郎|先生|医生|教授|队长|警官|老板|总)$"
+    );
+
+    static String resolveTitleAliasRole(String roleCandidate, Collection<String> knownRoles) {
+        if (TextUtils.isEmpty(roleCandidate) || knownRoles == null || knownRoles.isEmpty()) return null;
+        Matcher m = TITLE_ALIAS_PATTERN.matcher(roleCandidate.trim());
+        if (!m.matches()) return null;
+        String stem = m.group(1);
+        if (TextUtils.isEmpty(stem)) return null;
+        String uniqueMatch = null;
+        for (String r : knownRoles) {
+            if (TextUtils.isEmpty(r)) continue;
+            if (r.length() > stem.length() && r.startsWith(stem)) {
+                if (uniqueMatch != null && !uniqueMatch.equals(r)) {
+                    return null; // 同姓多角色存在歧义，宁可不合并也不错配
+                }
+                uniqueMatch = r;
+            }
+        }
+        return uniqueMatch;
+    }
+
     private static String resolveSingleSpeakerFromContext(String beforeRaw, String afterRaw) {
         ensureVoicePairCache();
         List<String> candidates = sSortedRoleNames;
@@ -859,6 +882,14 @@ public final class DialogueContextTracker {
                     if (!TextUtils.isEmpty(transientRole)) {
                         String transientVoice = resolveMappedVoiceForRole(transientRole);
                         if (TextUtils.isEmpty(transientVoice)) {
+                            ensureVoicePairCache();
+                            String aliasedRole = resolveTitleAliasRole(transientRole, sSortedRoleNames);
+                            if (!TextUtils.isEmpty(aliasedRole)) {
+                                transientRole = aliasedRole;
+                                transientVoice = resolveMappedVoiceForRole(aliasedRole);
+                            }
+                        }
+                        if (TextUtils.isEmpty(transientVoice)) {
                             StringBuilder batchCtx = new StringBuilder();
                             if (sLastNarrationText != null) batchCtx.append(sLastNarrationText).append(' ');
                             for (int bi = Math.max(0, i - 4); bi <= Math.min(n - 1, i + 2); bi++) {
@@ -879,8 +910,22 @@ public final class DialogueContextTracker {
                     }
                 }
 
-                // 2) 若无显式音色且无前文说话引导语，且正处于双人对话 [A↔B] 中，则按双人交替接续
+                // 2) 若无显式音色且无前文说话引导语：优先延续跨段未闭合长引语，否则按双人对话 [A↔B] 交替接续
                 if (TextUtils.isEmpty(explicitSpk) && !PREV_SPEECH_CUE.matcher(prevText).matches()) {
+                    if (sQuoteCarrySpeaker != null) {
+                        fB.setBoolean(seg, true);
+                        fE.set(seg, sQuoteCarrySpeaker);
+                        fC.setBoolean(seg, false);
+                        if (sQuoteCarryRole != null && !sQuoteCarryRole.isEmpty()) {
+                            SEG_ROLE_HINTS.put(seg, sQuoteCarryRole);
+                        }
+                        sLastDialogueSpeaker = sQuoteCarrySpeaker;
+                        if (countCloseQuotes(segText) >= countOpenQuotes(segText)) {
+                            sQuoteCarrySpeaker = null;
+                            sQuoteCarryRole = null;
+                        }
+                        continue;
+                    }
                     String inferred = inferNextSpeaker();
                     if (!TextUtils.isEmpty(inferred)) {
                         fB.setBoolean(seg, true);
