@@ -407,6 +407,16 @@ public class CloudAiTtsEngine implements h {
         return CloudHttpHelper.isQuotaOrAuthError(t);
     }
 
+    private static java.util.concurrent.Future<byte[]> submitPreSynthesisOrNull(
+            String engineKey, int effConcurrency, java.util.concurrent.Callable<byte[]> task) {
+        try {
+            return SynthesisLimiter.submitPreSynthesis(engineKey, effConcurrency, task);
+        } catch (java.util.concurrent.RejectedExecutionException rex) {
+            TtsDiagnostics.recordRuntimeWarning("CloudAiTtsEngine", "PreSynthesis saturated, fallback to inline");
+            return null;
+        }
+    }
+
     private String resolveLimiterKey() {
         String key = activeApiKey();
         if (!TextUtils.isEmpty(key)) {
@@ -620,7 +630,7 @@ public class CloudAiTtsEngine implements h {
                 try {
                     while (nextSubmit < chunks.size() && futures.size() < winSize) {
                         final String chunk = chunks.get(nextSubmit++);
-                        futures.add(SynthesisLimiter.submitPreSynthesis(engineKey, effConcurrency, () -> {
+                        futures.add(submitPreSynthesisOrNull(engineKey, effConcurrency, () -> {
                             if (isCancelled(myEpoch)) return new byte[0];
                             return synthesizeInternal(speed, pitch, chunk, myEpoch);
                         }));
@@ -733,10 +743,21 @@ public class CloudAiTtsEngine implements h {
                             }
                             return;
                         }
-                        byte[] audioBytes = futures.get(i).get(45_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+                        java.util.concurrent.Future<byte[]> chunkFut = futures.get(i);
+                        byte[] audioBytes;
+                        if (chunkFut != null) {
+                            audioBytes = chunkFut.get(45_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+                        } else {
+                            SynthesisLimiter.PermitPool fallbackPool = SynthesisLimiter.acquirePool(engineKey, effConcurrency);
+                            try {
+                                audioBytes = isCancelled(myEpoch) ? new byte[0] : synthesizeInternal(speed, pitch, chunks.get(i), myEpoch);
+                            } finally {
+                                SynthesisLimiter.releasePool(fallbackPool);
+                            }
+                        }
                         if (nextSubmit < chunks.size() && !isCancelled(myEpoch)) {
                             final String chunk = chunks.get(nextSubmit++);
-                            futures.add(SynthesisLimiter.submitPreSynthesis(engineKey, effConcurrency, () -> {
+                            futures.add(submitPreSynthesisOrNull(engineKey, effConcurrency, () -> {
                                 if (isCancelled(myEpoch)) return new byte[0];
                                 return synthesizeInternal(speed, pitch, chunk, myEpoch);
                             }));
