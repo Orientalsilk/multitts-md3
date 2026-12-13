@@ -376,11 +376,16 @@ public final class AppUpdateChecker {
     private static final java.util.Map<Object, Object> ORIG_PREF_CLICK_LISTENERS =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
+    private static final java.util.Map<android.app.Activity, Boolean> WATCHED_SETTINGS_ACTS =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
     private static void syncHostRolePreferencesUi(final Class<?> prefCls, final Object aboutPref,
                                                   final Object parentGroup, final Context ctx) {
         try {
             final java.lang.ref.WeakReference<Object> aboutRef = new java.lang.ref.WeakReference<>(aboutPref);
             final java.lang.ref.WeakReference<Object> parentRef = new java.lang.ref.WeakReference<>(parentGroup);
+            final Activity act = findActivity(ctx);
+            final java.lang.ref.WeakReference<Activity> actRef = new java.lang.ref.WeakReference<>(act);
             final Context appCtx = ctx.getApplicationContext();
             AudioPostProcessCallback.setHostUiRefreshHook(() -> {
                 Object a = aboutRef.get();
@@ -388,9 +393,130 @@ public final class AppUpdateChecker {
                 if (a != null && g != null) {
                     applyHostRolePreferencesUiState(prefCls, a, g, appCtx);
                 }
+                Activity hostAct = actRef.get();
+                if (CloudThemeHelper.isActivityAlive(hostAct)) {
+                    applyHostRoleUiLockToActivity(hostAct);
+                }
             });
             applyHostRolePreferencesUiState(prefCls, aboutPref, parentGroup, ctx);
+            if (CloudThemeHelper.isActivityAlive(act)) {
+                attachHostSettingsScrollLock(act);
+            }
         } catch (Throwable ignored) {}
+    }
+
+    private static void attachHostSettingsScrollLock(final Activity act) {
+        if (!CloudThemeHelper.isActivityAlive(act)) return;
+        final android.view.View decor = act.getWindow() != null ? act.getWindow().getDecorView() : null;
+        if (decor == null) return;
+        decor.post(() -> applyHostRoleUiLockToActivity(act));
+        if (Boolean.TRUE.equals(WATCHED_SETTINGS_ACTS.get(act))) return;
+        WATCHED_SETTINGS_ACTS.put(act, Boolean.TRUE);
+        final java.lang.ref.WeakReference<Activity> actRef = new java.lang.ref.WeakReference<>(act);
+        final android.view.ViewTreeObserver vto = decor.getViewTreeObserver();
+        if (vto != null && vto.isAlive()) {
+            vto.addOnScrollChangedListener(() -> {
+                Activity a = actRef.get();
+                if (CloudThemeHelper.isActivityAlive(a)) {
+                    applyHostRoleUiLockToActivity(a);
+                }
+            });
+            vto.addOnGlobalLayoutListener(() -> {
+                Activity a = actRef.get();
+                if (CloudThemeHelper.isActivityAlive(a)) {
+                    applyHostRoleUiLockToActivity(a);
+                }
+            });
+        }
+    }
+
+    private static void applyHostRoleUiLockToActivity(Activity act) {
+        if (!CloudThemeHelper.isActivityAlive(act) || act.getWindow() == null) return;
+        android.view.View decor = act.getWindow().getDecorView();
+        if (decor == null) return;
+        boolean aiActive = AudioPostProcessCallback.shouldUseAiAutoAssign(act);
+        SharedPreferences hostSp = AudioPostProcessCallback.getHostDefaultPrefs(act);
+        scanAndLockPreferenceRows(decor, act.getApplicationContext(), aiActive, hostSp);
+    }
+
+    private static void scanAndLockPreferenceRows(android.view.View view, final Context appCtx,
+                                                  boolean aiActive, SharedPreferences hostSp) {
+        if (!(view instanceof android.view.ViewGroup)) return;
+        android.view.ViewGroup vg = (android.view.ViewGroup) view;
+        android.view.View titleView = vg.findViewById(android.R.id.title);
+        if (titleView instanceof android.widget.TextView && !(vg instanceof android.widget.ListView)) {
+            CharSequence cs = ((android.widget.TextView) titleView).getText();
+            String title = cs != null ? cs.toString().trim() : "";
+            String prefKey = null;
+            if ("记录最近声音".equals(title)) {
+                prefKey = AudioPostProcessCallback.HOST_PREF_RECORD_VOICE;
+            } else if ("记录上文段落".equals(title)) {
+                prefKey = AudioPostProcessCallback.HOST_PREF_RECORD_TEXT;
+            } else if ("继续未完对话".equals(title)) {
+                prefKey = AudioPostProcessCallback.HOST_PREF_CONTINUE_DIALOGUE;
+            }
+            android.widget.CompoundButton sw = findSwitchInViewGroup(vg);
+            if (prefKey != null) {
+                if (aiActive) {
+                    vg.setAlpha(0.45f);
+                    vg.setOnTouchListener((v, ev) -> {
+                        if (AudioPostProcessCallback.shouldUseAiAutoAssign(appCtx)) {
+                            if (ev.getAction() == android.view.MotionEvent.ACTION_UP) {
+                                Toast.makeText(appCtx, "当前由 AI 后台人物分析接管，请先开启上方「自动分配声音」切回宿主模式", Toast.LENGTH_SHORT).show();
+                            }
+                            return true;
+                        }
+                        return false;
+                    });
+                    if (sw != null) {
+                        if (sw.isChecked()) sw.setChecked(false);
+                        sw.setEnabled(false);
+                        sw.setClickable(false);
+                    }
+                } else {
+                    vg.setAlpha(1.0f);
+                    vg.setOnTouchListener(null);
+                    if (sw != null) {
+                        sw.setEnabled(true);
+                        sw.setClickable(true);
+                        boolean want = hostSp.getBoolean(prefKey, false);
+                        if (sw.isChecked() != want) sw.setChecked(want);
+                    }
+                }
+                return;
+            } else {
+                // 防止 RecyclerView 复用 View 导致其他行残留拦截状态
+                vg.setAlpha(1.0f);
+                vg.setOnTouchListener(null);
+                if (sw != null && !sw.isEnabled()) {
+                    sw.setEnabled(true);
+                    sw.setClickable(true);
+                }
+            }
+        }
+        int count = vg.getChildCount();
+        for (int i = 0; i < count; i++) {
+            scanAndLockPreferenceRows(vg.getChildAt(i), appCtx, aiActive, hostSp);
+        }
+    }
+
+    private static android.widget.CompoundButton findSwitchInViewGroup(android.view.ViewGroup vg) {
+        android.view.View swView = vg.findViewById(android.R.id.switch_widget);
+        if (swView instanceof android.widget.CompoundButton) {
+            return (android.widget.CompoundButton) swView;
+        }
+        int count = vg.getChildCount();
+        for (int i = 0; i < count; i++) {
+            android.view.View ch = vg.getChildAt(i);
+            if (ch instanceof android.widget.CompoundButton) {
+                return (android.widget.CompoundButton) ch;
+            }
+            if (ch instanceof android.view.ViewGroup) {
+                android.widget.CompoundButton nested = findSwitchInViewGroup((android.view.ViewGroup) ch);
+                if (nested != null) return nested;
+            }
+        }
+        return null;
     }
 
     private static void applyHostRolePreferencesUiState(Class<?> prefCls, Object aboutPref, Object parentGroup, Context ctx) {
