@@ -532,7 +532,7 @@ public final class BackgroundRoleAnalyzer {
     public static boolean isValidRoleName(String n) {
         if (n == null || n.isEmpty() || n.length() < 2 || n.length() > 5) return false;
         if (STOP_NAMES.matcher(n).matches()) return false;
-        if (TRAILING_ADVERB_TAIL.matcher(n).matches()) return false;
+        if (TRAILING_ADVERB_TAIL.matcher(n).find()) return false;
         if (sAssetStopwords.contains(n)) return false;
         if (BAD_PARTICLES.matcher(n).matches()) return false;
         if (PHRASE_OR_RANK_BLOCK.matcher(n).matches()) return false;
