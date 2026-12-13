@@ -651,11 +651,6 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         LinearLayout.LayoutParams rmLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rmLp.topMargin = CloudThemeHelper.dp(activity, 6);
         cardQuick.addView(btnRoleMode, rmLp);
-        final Button btnTemplate = CloudThemeHelper.createPillButton(activity, "一键补全通用角色与声音池模板", false);
-        btnTemplate.setTextSize(13f);
-        LinearLayout.LayoutParams tplLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tplLp.topMargin = CloudThemeHelper.dp(activity, 6);
-        cardQuick.addView(btnTemplate, tplLp);
         body.addView(cardQuick);
 
         // 卡片 1：智能语速、多角色与弱网兜底
@@ -698,18 +693,6 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
         final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
         btnDiag.setOnClickListener(v -> TtsDiagnostics.showDialog(activity));
-        btnTemplate.setOnClickListener(v -> {
-            btnTemplate.setEnabled(false);
-            btnTemplate.setText("正在按本地音色库补全模板...");
-            SynthesisLimiter.runCriticalBackground(() -> {
-                final RoleTemplateHelper.TemplateResult res = RoleTemplateHelper.completeTemplates(activity.getApplicationContext());
-                CloudThemeHelper.safeRunOnUi(activity, () -> {
-                    btnTemplate.setEnabled(true);
-                    btnTemplate.setText("一键补全通用角色与声音池模板");
-                    Toast.makeText(activity, res.message, Toast.LENGTH_LONG).show();
-                });
-            });
-        });
         btnRoleMode.setOnClickListener(v -> showRoleAssignModeDialog(activity, () -> {
             boolean isAi = ROLE_ASSIGN_MODE_AI.equals(getRoleAssignMode(activity));
             cbAutoRole.setChecked(isAi);

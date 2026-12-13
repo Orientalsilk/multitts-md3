@@ -24,7 +24,7 @@ import java.util.regex.Pattern;
  */
 public final class DialogueContextTracker {
 
-    private static final long SESSION_TIMEOUT_MS = 15 * 60_000L;
+    private static final long SESSION_TIMEOUT_MS = 25_000L;
     private static final int SCENE_BREAK_NARRATION_LEN = 80;
     private static final int MAX_RECENT_SPEAKERS = 4;
     private static final int CONTEXT_LENGTH = 64;
@@ -49,30 +49,11 @@ public final class DialogueContextTracker {
     private static final Map<Object, String> SEG_ROLE_HINTS = new WeakHashMap<>();
     private static final Map<String, String> TRANSIENT_ROLE_VOICES = new HashMap<>();
     private static final Set<String> HOST_MANUAL_ROLES = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
-    private static volatile List<BackgroundRoleAnalyzer.HostRoleRule> sHostRoleRules = Collections.emptyList();
-    private static final Set<String> CLEANED_AUTO_KEYS = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
 
     public static boolean isKnownHostManualRole(String roleName) {
         if (roleName == null) return false;
         String clean = roleName.trim();
-        if (clean.isEmpty()) return false;
-        if (HOST_MANUAL_ROLES.contains(clean)) return true;
-        for (BackgroundRoleAnalyzer.HostRoleRule rule : sHostRoleRules) {
-            if (rule != null && rule.matchesRoleName(clean)) return true;
-        }
-        return false;
-    }
-
-    private static String matchHostRuleVoice(String roleName) {
-        if (roleName == null || roleName.trim().isEmpty()) return null;
-        String clean = roleName.trim();
-        for (BackgroundRoleAnalyzer.HostRoleRule rule : sHostRoleRules) {
-            if (rule != null && rule.matchesRoleName(clean)
-                    && !isEmptyStr(rule.speakerId) && !"HOST_MANUAL".equals(rule.speakerId)) {
-                return rule.speakerId;
-            }
-        }
-        return null;
+        return !clean.isEmpty() && HOST_MANUAL_ROLES.contains(clean);
     }
     private static final Map<String, Integer> TRANSIENT_ROLE_COUNTS = new HashMap<>();
     private static final Pattern CLAUSE_SPLIT = Pattern.compile("[。！？…；，,、\\s“”‘’「」『』:：]");
@@ -129,10 +110,9 @@ public final class DialogueContextTracker {
         }
         return false;
     }
-    private static final Pattern TRANSIENT_THROWAWAY = Pattern.compile("^(?:众人|大家|所有人|有人|对方|那人|此人|旁人|其他人|大伙|他们|她们|我们|你们|咱们|两人|三人|二人|几人|一人|来人|自己|别人|无人|声音|话音|气愤|愤怒|生气|高兴|开心|兴奋|激动|惊恐|惊讶|疑惑|好奇|无奈|得意|欣喜|悲伤|凄然|黯然|傲然|冷然|漠然|默然|茫然|愕然|骇然|恍然|微笑|苦笑|冷笑|大笑|轻笑|继续)$");
-    private static final Pattern KINSHIP_ANONYMOUS = Pattern.compile("^(?:父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿|小子|丫头|师父|师傅|家伙)$");
+    private static final Pattern TRANSIENT_THROWAWAY = Pattern.compile("^(?:众人|大家|所有人|有人|对方|那人|此人|旁人|其他人|大伙|他们|她们|我们|你们|咱们|两人|三人|二人|几人|一人|来人|自己|别人|无人|声音|话音|气愤|愤怒|生气|高兴|开心|兴奋|激动|惊恐|惊讶|疑惑|好奇|无奈|得意|欣喜|悲伤|凄然|黯然|傲然|冷然|漠然|默然|茫然|愕然|骇然|恍然|微笑|苦笑|冷笑|大笑|轻笑|继续|父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿|小子|丫头|家伙)$");
     private static final Pattern FEMALE_TITLE = Pattern.compile("(?:女|姑娘|小姐|夫人|太太|妈|娘|姐|妹|嫂|婆|姨|婶|妃|皇后|太后|王后|姬|妾|婢|丫鬟|丫头|公主|格格|仙子|少妇|闺|媳|妇|尼姑|道姑|才人|婕妤|女官|女卫|老太|[\u4e00-\u9fa5]氏$)");
-    private static final Pattern FEMALE_NAME_CHARS = Pattern.compile("[婉娥婷娟霞琳薇颖倩黛珊娜娇媛嫣妍菲菁蕊婵]");
+    private static final Pattern FEMALE_NAME_CHARS = Pattern.compile("[婉娥莲梅芳婷娟霞燕琳蓉薇颖倩黛珊娜娇媛嫣妍菲菁蕊玲琴婵]");
     private static final Pattern MALE_TITLE = Pattern.compile("(?:男|少爷|公子|大叔|叔|伯|爷|父|哥|弟|兄|汉|先生|将军|老者|老头|老翁|道长|老道|道士|和尚|相公|官人|丈夫|皇帝|太子|大侠|书生|郎|翁|叟|僧|师傅|师父|掌柜|员外|老爷|公公|徒弟|道童|小厮|小子)");
     private static final Pattern ELDER_TITLE = Pattern.compile("(?:老[者头翁妇妪人太婆汉爷道]|爷爷|奶奶|婆婆|祖|翁|叟|太后|老太|公公|老爷子)");
     private static final Pattern CHILD_TITLE = Pattern.compile("(?:幼童|孩童|小童|童子|男童|女童|娃娃|小宝|萌宝|奶娃|小孩)");
@@ -212,21 +192,6 @@ public final class DialogueContextTracker {
         sQuoteCarrySpeaker = null;
         sQuoteCarryRole = null;
         RECENT_SPEAKERS.clear();
-    }
-
-    /** 切章时仅重置局部对话交替与旁白衔接，保留已分配的临时角色音色以防同书角色反复变声。 */
-    private static void onChapterBreak() {
-        resetSceneAlternation();
-        sLastNarrationText = null;
-        // 亲属匿名称谓按章隔离，换章重绑，避免跨章不同家庭成员串音
-        java.util.Iterator<String> it = TRANSIENT_ROLE_VOICES.keySet().iterator();
-        while (it.hasNext()) {
-            String k = it.next();
-            if (KINSHIP_ANONYMOUS.matcher(k).matches()) {
-                it.remove();
-                TRANSIENT_ROLE_COUNTS.remove(k);
-            }
-        }
     }
 
     private static String stripAdverbTail(String raw) {
@@ -411,7 +376,6 @@ public final class DialogueContextTracker {
         Map<String, String> map = new HashMap<>();
         Map<String, Boolean> isManualMap = new HashMap<>();
         Set<String> pureNames = new LinkedHashSet<>();
-        List<String[]> autoEntries = new ArrayList<>();
         try {
             Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
             Object res = vpCls.getMethod("load").invoke(null);
@@ -421,52 +385,30 @@ public final class DialogueContextTracker {
                     String p = (String) vpCls.getField("person").get(item);
                     String v = (String) vpCls.getField("voice").get(item);
                     if (isEmptyStr(p) || isEmptyStr(v)) continue;
-                    boolean isAuto = BackgroundRoleAnalyzer.isAutoGeneratedPersonKey(p);
-                    if (isAuto) {
-                        int plus = p.indexOf('+');
-                        String pure = (plus >= 0 && plus + 1 < p.length()) ? p.substring(plus + 1).trim() : p.trim();
-                        if (!pure.isEmpty()) autoEntries.add(new String[]{p, pure});
-                    }
+                    boolean isAuto = p.startsWith(BackgroundRoleAnalyzer.AUTO_PREFIX + "+");
                     mergeRoleEntryWithManualPrecedence(map, isManualMap, pureNames, p, v, !isAuto);
                 }
             }
         } catch (Throwable ignored) {}
-        // 手动权重大于自动：宿主「角色管理」(O6.d.k) 激活规则（含长正则）优先级最高
-        List<BackgroundRoleAnalyzer.HostRoleRule> hostRules = BackgroundRoleAnalyzer.collectActiveHostRoleRules();
-        sHostRoleRules = hostRules;
-        for (BackgroundRoleAnalyzer.HostRoleRule rule : hostRules) {
-            if (!rule.isAbstract && !isEmptyStr(rule.name) && !isRegexLikeRole(rule.name)) {
-                String clean = rule.name.trim();
-                HOST_MANUAL_ROLES.add(clean);
-                if (!"HOST_MANUAL".equals(rule.speakerId)) {
-                    mergeRoleEntryWithManualPrecedence(map, isManualMap, pureNames, clean, rule.speakerId, true);
-                }
-            }
-        }
-        // 自动清理与手动条目或角色管理规则冲突的冗余自动条目
-        for (String[] ae : autoEntries) {
-            String rawKey = ae[0];
-            String pure = ae[1];
-            boolean coveredByManual = Boolean.TRUE.equals(isManualMap.get(pure));
-            String hostRuleVoice = null;
-            for (BackgroundRoleAnalyzer.HostRoleRule rule : hostRules) {
-                if (rule != null && rule.matchesRoleName(pure)) {
-                    coveredByManual = true;
-                    if (!isEmptyStr(rule.speakerId) && !"HOST_MANUAL".equals(rule.speakerId)) {
-                        hostRuleVoice = rule.speakerId;
+        // 手动权重大于自动：宿主「角色管理」(O6.d.k) 手动规则优先级最高
+        try {
+            Object roleListObj = Class.forName("O6.d").getField("k").get(null);
+            if (roleListObj instanceof List<?>) {
+                for (Object rc : (List<?>) roleListObj) {
+                    if (rc == null) continue;
+                    String rVoice = readRoleStringField(rc, "speakerId", "speakerName");
+                    String rName = readRoleStringField(rc, "name", "role", "person", "title", "rule");
+                    if ((rName == null || rName.trim().isEmpty()) && rVoice != null) {
+                        rName = findLikelyRoleNameInObject(rc, rVoice);
                     }
-                    break;
+                    if (rName != null && !rName.trim().isEmpty() && rVoice != null && !rVoice.trim().isEmpty() && !isRegexLikeRole(rName)) {
+                        String clean = rName.trim();
+                        HOST_MANUAL_ROLES.add(clean);
+                        mergeRoleEntryWithManualPrecedence(map, isManualMap, pureNames, clean, rVoice, true);
+                    }
                 }
             }
-            if (coveredByManual) {
-                map.remove(rawKey);
-                if (hostRuleVoice != null && !Boolean.TRUE.equals(isManualMap.get(pure))) {
-                    map.put(pure, hostRuleVoice);
-                    isManualMap.put(pure, Boolean.TRUE);
-                }
-
-            }
-        }
+        } catch (Throwable ignored) {}
         List<String> sorted = new ArrayList<>(pureNames);
         Collections.sort(sorted, (a, b) -> Integer.compare(b.length(), a.length()));
         Map<String, RolePatterns> patMap = new HashMap<>(sorted.size() * 2);
@@ -605,10 +547,6 @@ public final class DialogueContextTracker {
                 return null;
             }
         }
-        if (KINSHIP_ANONYMOUS.matcher(s).matches()) {
-            String aliased = resolveTitleAliasRole(s, sSortedRoleNames);
-            return aliased != null ? aliased : s;
-        }
         return BackgroundRoleAnalyzer.cleanAndNormalizeRoleName(s, sSortedRoleNames);
     }
 
@@ -718,7 +656,7 @@ public final class DialogueContextTracker {
         if (!isEmptyStr(cached)) {
             int cnt = TRANSIENT_ROLE_COUNTS.getOrDefault(roleName, 1) + 1;
             TRANSIENT_ROLE_COUNTS.put(roleName, cnt);
-            if (cnt == 2 && !KINSHIP_ANONYMOUS.matcher(roleName).matches()) {
+            if (cnt == 2) {
                 BackgroundRoleAnalyzer.autoPersistTransientRoleAsync(ctx, roleName, cached);
             }
             return cached;
@@ -781,7 +719,7 @@ public final class DialogueContextTracker {
         TRANSIENT_ROLE_VOICES.put(roleName, picked);
         int cnt = TRANSIENT_ROLE_COUNTS.getOrDefault(roleName, 0) + 1;
         TRANSIENT_ROLE_COUNTS.put(roleName, cnt);
-        if (cnt >= 2 && !KINSHIP_ANONYMOUS.matcher(roleName).matches()) {
+        if (cnt >= 2) {
             BackgroundRoleAnalyzer.autoPersistTransientRoleAsync(ctx, roleName, picked);
         }
         return picked;
@@ -791,10 +729,7 @@ public final class DialogueContextTracker {
         if (isEmptyStr(roleName)) return null;
         ensureVoicePairCache();
         try {
-            String voice = matchHostRuleVoice(roleName);
-            if (isEmptyStr(voice)) {
-                voice = sVoicePairByPureName.get(roleName);
-            }
+            String voice = sVoicePairByPureName.get(roleName);
             if (isEmptyStr(voice)) {
                 Class<?> oj = Class.forName("O6.j");
                 try {
@@ -908,7 +843,7 @@ public final class DialogueContextTracker {
                     }
                     String trimmed = segText != null ? segText.trim() : "";
                     if (isChapterBreak(trimmed)) {
-                        onChapterBreak();
+                        reset();
                         sLastTimeMs = now;
                     } else if (trimmed.length() > SCENE_BREAK_NARRATION_LEN) {
                         resetSceneAlternation();
@@ -963,16 +898,12 @@ public final class DialogueContextTracker {
                             }
                         }
                         if (specificVoice != null && !specificVoice.isEmpty()) {
-                            // 若该具体角色已被宿主「角色管理」规则命中，保留宿主原始音色，不用自动/临时音色反手覆盖
-                            boolean keepHostVoice = isKnownHostManualRole(specificRole)
-                                    && explicitSpk.equals(matchHostRuleVoice(specificRole));
-                            String chosenVoice = keepHostVoice ? explicitSpk : specificVoice;
                             fB.setBoolean(seg, true);
-                            fE.set(seg, chosenVoice);
+                            fE.set(seg, specificVoice);
                             fC.setBoolean(seg, false);
                             SEG_ROLE_HINTS.put(seg, specificRole);
-                            recordActiveSpeaker(chosenVoice);
-                            updateQuoteCarryAfterDialogue(segText, chosenVoice, specificRole);
+                            recordActiveSpeaker(specificVoice);
+                            updateQuoteCarryAfterDialogue(segText, specificVoice, specificRole);
                             continue;
                         }
                     }
@@ -1048,8 +979,6 @@ public final class DialogueContextTracker {
                     }
                 }
                 if (!isEmptyStr(mappedVoice)) {
-                    TtsDiagnostics.recordRoleHitSource(
-                            KINSHIP_ANONYMOUS.matcher(matchedRole != null ? matchedRole : "").matches() ? "匿名称谓" : "专名表");
                     fB.setBoolean(seg, true);
                     fE.set(seg, mappedVoice);
                     fC.setBoolean(seg, false);
@@ -1082,8 +1011,6 @@ public final class DialogueContextTracker {
                             transientVoice = resolveTransientVoice(ctx, transientRole, prevText, nextText + " " + batchCtx.toString());
                         }
                         if (!isEmptyStr(transientVoice)) {
-                            TtsDiagnostics.recordRoleHitSource(
-                                    KINSHIP_ANONYMOUS.matcher(transientRole).matches() ? "匿名称谓" : "临时池");
                             fB.setBoolean(seg, true);
                             fE.set(seg, transientVoice);
                             fC.setBoolean(seg, false);
@@ -1111,10 +1038,13 @@ public final class DialogueContextTracker {
                         }
                         continue;
                     }
-                    TtsDiagnostics.recordRoleHitSource("未命中旁白");
-                    fB.setBoolean(seg, false);
-                    fC.setBoolean(seg, true);
-                    fE.set(seg, null);
+                    String inferred = inferNextSpeaker();
+                    if (!isEmptyStr(inferred)) {
+                        fB.setBoolean(seg, true);
+                        fE.set(seg, inferred);
+                        fC.setBoolean(seg, false);
+                        sLastDialogueSpeaker = inferred;
+                    }
                 }
                 String finalSpk = (String) fE.get(seg);
                 if (finalSpk != null && !finalSpk.isEmpty()) {
@@ -1128,13 +1058,6 @@ public final class DialogueContextTracker {
         if (roleTag == null) return true;
         String t = roleTag.trim();
         if (t.isEmpty() || "对话".equals(t) || "自动".equals(t) || t.length() <= 1) return true;
-        int plus = t.indexOf('+');
-        if (plus >= 0 && plus + 1 < t.length()) {
-            String right = t.substring(plus + 1).trim();
-            if (right.length() >= 2 && BackgroundRoleAnalyzer.isValidRoleName(right)) {
-                return false;
-            }
-        }
         return t.contains("主角") || t.contains("女童") || t.contains("男童")
                 || t.contains("少年") || t.contains("青年") || t.contains("中年")
                 || t.contains("老年") || t.contains("旁白") || t.contains("未知")
