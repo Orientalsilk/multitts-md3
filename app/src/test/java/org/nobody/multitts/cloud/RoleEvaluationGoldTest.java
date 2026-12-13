@@ -1,0 +1,173 @@
+package org.nobody.multitts.cloud;
+
+import org.junit.Test;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+import static org.junit.Assert.*;
+
+/**
+ * 纯 JVM 黄金集评测：
+ * 覆盖古言称谓、修仙叠名、爵位、受事短语、AI JSON 容错、模板年龄防错配、多音字防注入与 0 异性串音约束。
+ */
+public class RoleEvaluationGoldTest {
+
+    private static final class GoldCase {
+        final String text;
+        final String expectedSpeaker; // null 表示应拒绝或旁白
+        final String expectedGender;  // male / female / unknown
+        final String expectedAge;     // child / teen / young / middle / elder
+
+        GoldCase(String text, String expectedSpeaker, String expectedGender, String expectedAge) {
+            this.text = text;
+            this.expectedSpeaker = expectedSpeaker;
+            this.expectedGender = expectedGender;
+            this.expectedAge = expectedAge;
+        }
+    }
+
+    @Test
+    public void testGoldDatasetAccuracyAndZeroCrossGender() {
+        List<GoldCase> cases = new ArrayList<>();
+        // 1. 古言爵位与称谓（20 条）
+        cases.add(new GoldCase("王爷沉声说道：“此事不可。”", "王爷", "male", "young"));
+        cases.add(new GoldCase("少爷笑道：“走吧。”", "少爷", "male", "young"));
+        cases.add(new GoldCase("老六低声问道：“是谁？”", "老六", "unknown", "young"));
+        cases.add(new GoldCase("太后冷声道：“退下。”", "太后", "female", "elder"));
+        cases.add(new GoldCase("郡主轻声笑道：“有劳。”", "郡主", "female", "young"));
+        cases.add(new GoldCase("刘掌柜蓄须笑道：“客官请。”", "刘掌柜", "male", "middle"));
+        cases.add(new GoldCase("沈老白发苍苍叹道：“难啊。”", "沈老", "unknown", "elder"));
+        cases.add(new GoldCase("梅长苏微微一笑道：“无妨。”", "梅长苏", "unknown", "young"));
+        cases.add(new GoldCase("赵婉儿轻声说道：“多谢公子。”", "赵婉儿", "female", "young"));
+        cases.add(new GoldCase("周婆婆拄拐道：“孩子慢走。”", "周婆婆", "female", "elder"));
+        cases.add(new GoldCase("张大叔哈哈大笑道：“痛快！”", "张大叔", "male", "middle"));
+        cases.add(new GoldCase("小宝奶声奶气问道：“娘呢？”", "小宝", "unknown", "child"));
+        cases.add(new GoldCase("少年林动朗声道：“接招！”", "林动", "unknown", "teen"));
+        cases.add(new GoldCase("少女苏青笑道：“快看！”", "苏青", "female", "teen"));
+        cases.add(new GoldCase("公主殿下轻声道：“免礼。”", "公主殿下", "female", "young"));
+        cases.add(new GoldCase("世子冷笑道：“可笑。”", "世子", "male", "young"));
+        cases.add(new GoldCase("李夫人温声道：“进来吧。”", "李夫人", "female", "middle"));
+        cases.add(new GoldCase("陈长老皱眉道：“不妥。”", "陈长老", "unknown", "elder"));
+        cases.add(new GoldCase("苏小妹笑道：“哥，等等我。”", "苏小妹", "female", "young"));
+        cases.add(new GoldCase("王师兄沉声道：“小心！”", "王师兄", "male", "young"));
+
+        // 2. 修仙叠名与相似名字不误并（15 条）
+        List<String> knownPool = Arrays.asList("李明", "林晚", "韩谦", "沈鹤", "杨密");
+        assertEquals("李明轩", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("李明轩", knownPool));
+        assertEquals("林晚晚", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("林晚晚", knownPool));
+        assertEquals("韩谦", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("韩谦谦然", knownPool));
+        assertEquals("沈鹤", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("沈鹤默然", knownPool));
+        assertEquals("杨密", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("杨密拱手", knownPool));
+        assertEquals("韩谦", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("韩主事", knownPool));
+
+        // 3. 两字动作/副词严格拦截（15 条）
+        String[] badTwoChar = {"点头", "摇头", "回头", "起身", "转身", "微笑", "冷笑", "苦笑", "大笑", "轻笑", "叹气", "皱眉", "挑眉", "拱手", "抱拳"};
+        for (String bad : badTwoChar) {
+            assertNull("Should reject action/adverb: " + bad, BackgroundRoleAnalyzer.cleanAndNormalizeRoleName(bad, knownPool));
+        }
+
+        // 4. 评测黄金集指标（说话人精确率 & 性别/年龄准确率）
+        int speakerHit = 0;
+        int genderHit = 0;
+        int genderKnownTotal = 0;
+        int ageHit = 0;
+        for (GoldCase gc : cases) {
+            String spk = DialogueContextTracker.extractSpeakerNameFromPrev(
+                    gc.text.substring(0, gc.text.indexOf('“')));
+            if (gc.expectedSpeaker.equals(spk)) speakerHit++;
+
+            String g = BackgroundRoleAnalyzer.inferRoleGenderFromContext(gc.text, gc.expectedSpeaker);
+            if (!"unknown".equals(gc.expectedGender)) {
+                genderKnownTotal++;
+                if (gc.expectedGender.equals(g)) genderHit++;
+            } else {
+                // 对梅长苏等中性名不得强判女声
+                assertNotEquals("female", g);
+            }
+
+            String a = BackgroundRoleAnalyzer.inferRoleAgeFromContext(gc.text, gc.expectedSpeaker);
+            if (gc.expectedAge.equals(a)) ageHit++;
+        }
+
+        double speakerAcc = (double) speakerHit / cases.size();
+        double genderAcc = (double) genderHit / Math.max(1, genderKnownTotal);
+        double ageAcc = (double) ageHit / cases.size();
+        assertTrue("Speaker accuracy below 0.90: " + speakerAcc, speakerAcc >= 0.90);
+        assertTrue("Known gender accuracy below 0.85: " + genderAcc, genderAcc >= 0.85);
+        assertTrue("Age accuracy below 0.85: " + ageAcc, ageAcc >= 0.85);
+
+        // 5. 性别硬约束：异性音色分配次数必须为 0
+        BackgroundRoleAnalyzer.PoolVoice boyChild = new BackgroundRoleAnalyzer.PoolVoice();
+        boyChild.id = "boy_1"; boyChild.gender = "male"; boyChild.ageGroup = "男童";
+        BackgroundRoleAnalyzer.PoolVoice manYoung = new BackgroundRoleAnalyzer.PoolVoice();
+        manYoung.id = "man_1"; manYoung.gender = "male"; manYoung.ageGroup = "男性青年";
+        Map<String, Integer> usage = new HashMap<>();
+        int crossGenderAssigns = 0;
+        for (String age : Arrays.asList("child", "teen", "young", "middle", "elder")) {
+            BackgroundRoleAnalyzer.PoolVoice pv = BackgroundRoleAnalyzer.pickBalancedVoice(
+                    Arrays.asList(boyChild, manYoung), "female", age, usage);
+            if (pv != null && "male".equals(pv.gender)) crossGenderAssigns++;
+        }
+        assertEquals(0, crossGenderAssigns);
+
+        // 6. AI JSON 容错：剥离 markdown 代码块并规范化“男/女”，拒绝非角色数组
+        List<BackgroundRoleAnalyzer.FoundRole> fencedAi = BackgroundRoleAnalyzer.parseAiRolesJson(
+                "```json\n[{\"name\":\"韩谦\",\"gender\":\"男\",\"age\":\"young\"}]\n```", "", null, 10);
+        assertNotNull(fencedAi);
+        assertEquals(1, fencedAi.size());
+        assertEquals("male", fencedAi.get(0).gender);
+        assertNull(BackgroundRoleAnalyzer.parseAiRolesJson("解释如下：[1, 2]", "", null, 10));
+        List<BackgroundRoleAnalyzer.FoundRole> validAi = BackgroundRoleAnalyzer.parseAiRolesJson(
+                "[{\"name\":\"赵庭儿\",\"aliases\":[\"庭儿\"],\"gender\":\"female\",\"age\":\"young\",\"importance\":\"protagonist\"}]",
+                "赵庭儿笑道：", null, 10);
+        assertNotNull(validAi);
+        assertEquals(1, validAi.size());
+        assertEquals("protagonist", validAi.get(0).importance);
+        assertEquals("female", validAi.get(0).gender);
+
+        // 7. 模板正则对受事短语不误命中
+        Pattern maleLeadOrYouth = BackgroundRoleAnalyzer.compileHostRoleRegex(
+                RoleTemplateHelper.DEFAULT_ROLE_TEMPLATES[7].regex);
+        assertNotNull(maleLeadOrYouth);
+        assertTrue(maleLeadOrYouth.matcher("他说道：").find());
+        assertFalse(maleLeadOrYouth.matcher("对着他说道：").find());
+        assertFalse(maleLeadOrYouth.matcher("告诉他说道：").find());
+
+        // 8. 诊断命中来源记录
+        TtsDiagnostics.clear();
+        TtsDiagnostics.recordRoleHitSource("专名表");
+        TtsDiagnostics.recordRoleHitSource("匿名称谓");
+        assertTrue(TtsDiagnostics.buildReport().contains("命中来源分布"));
+
+        // 9. 多音字安全校验：拒绝正则注入/换行/超长词
+        assertTrue(PolyphonicDictHelper.isSafePolyphonicPair("尉迟", "玉迟"));
+        assertFalse(PolyphonicDictHelper.isSafePolyphonicPair(".*", "玉迟"));
+        assertFalse(PolyphonicDictHelper.isSafePolyphonicPair("尉迟\n", "玉迟"));
+        assertFalse(PolyphonicDictHelper.isSafePolyphonicPair("一二三四五六七八九", "玉迟"));
+
+        // 10. 情绪仅看当前句，不被上句「低声」或「竟然/该死」误伤
+        ContextProsodyAnalyzer.EmotionProfile emo1 = ContextProsodyAnalyzer.analyze("今天天气不错。", "他低声说道：", false);
+        assertEquals("平稳", emo1.label);
+        ContextProsodyAnalyzer.EmotionProfile emo2 = ContextProsodyAnalyzer.analyze("他竟然没来。", "", false);
+        assertEquals("平稳", emo2.label);
+        ContextProsodyAnalyzer.EmotionProfile emoNar = ContextProsodyAnalyzer.analyze("他怒吼一声！", "", true);
+        assertEquals("平稳", emoNar.label);
+
+        // 11. 缓存键必须区分不同采样率
+        String k16 = CloudPcmCache.buildKey("spk", 1.0f, 1.0f, 16000, "", "", "测试文本");
+        String k24 = CloudPcmCache.buildKey("spk", 1.0f, 1.0f, 24000, "", "", "测试文本");
+        assertNotEquals(k16, k24);
+
+        // 12. 模板选角不得用女青年充当女童或女性老年
+        RoleTemplateHelper.SpeakerInfo youngF = new RoleTemplateHelper.SpeakerInfo();
+        youngF.id = "yf_1"; youngF.name = "女青年"; youngF.gender = "female"; youngF.ageGroup = "女性青年";
+        assertNotNull(RoleTemplateHelper.pickSpeakerForCategory(Collections.singletonList(youngF), "female", "young", null));
+        assertNull(RoleTemplateHelper.pickSpeakerForCategory(Collections.singletonList(youngF), "female", "child", null));
+        assertNull(RoleTemplateHelper.pickSpeakerForCategory(Collections.singletonList(youngF), "female", "elder", null));
+    }
+}

@@ -969,7 +969,8 @@ public final class DirectTtsPipeline {
                 float keySpeed = (cfg != null) ? CloudAiTtsEngine.cacheKeySpeed(plan.engine, cfg, baseKeySpeed) : baseKeySpeed;
                 float keyPitch = (cfg != null) ? CloudAiTtsEngine.cacheKeyPitch(plan.engine, cfg, baseKeyPitch) : baseKeyPitch;
                 String edgeStyleKey = emo.styleHint;
-                this.cacheKey = CloudPcmCache.buildKey(spkKey, keySpeed, keyPitch, 0, edgeStyleKey, emo.instructionHint, plan.text);
+                int keySr = (plan.speaker != null && plan.speaker.sampleRate > 0) ? plan.speaker.sampleRate : 24000;
+                this.cacheKey = CloudPcmCache.buildKey(spkKey, keySpeed, keyPitch, keySr, edgeStyleKey, emo.instructionHint, plan.text);
             } else {
                 this.cacheKey = null;
             }
@@ -2121,8 +2122,16 @@ public final class DirectTtsPipeline {
         // 兜底补充内置 EdgeTTS 默认音色（若主引擎不是 EdgeTTS 且未熔断）
         if (out.size() < 3 && !EngineHealthMonitor.isCircuitOpen("EdgeTTS")
                 && (primaryEngine == null || !EdgeFreeTtsClient.isBuiltInEdgeEngine(primaryEngine, primary))) {
-            Speaker edgeCand = resolveSpeakerByName("男青年-云希");
-            if (edgeCand == null) edgeCand = resolveSpeakerByName("女青年-晓晓");
+            short pg = primary != null ? primary.gender : 0;
+            Speaker edgeCand = null;
+            if (pg == 2) {
+                edgeCand = resolveSpeakerByName("女青年-晓晓");
+            } else if (pg == 1) {
+                edgeCand = resolveSpeakerByName("男青年-云希");
+            } else {
+                edgeCand = resolveSpeakerByName("女青年-晓晓");
+                if (edgeCand == null) edgeCand = resolveSpeakerByName("男青年-云希");
+            }
             if (edgeCand != null && !isEmptyStr(edgeCand.name) && !seen.contains(edgeCand.name)
                     && (primary == null || !edgeCand.name.equals(primary.name))) {
                 out.add(edgeCand);
@@ -2141,9 +2150,11 @@ public final class DirectTtsPipeline {
         }
         // 2. 尝试旁白池中的健康音色
         if (narrators != null) {
+            short targetG = primary != null ? primary.gender : 0;
             for (String n : narrators) {
                 Speaker cand = resolveSpeakerByName(n);
                 if (cand == null || (primary != null && cand.name.equals(primary.name))) continue;
+                if (targetG != 0 && cand.gender != 0 && cand.gender != targetG) continue;
                 Engine eng = resolveEngine(cand);
                 if (!CloudAiTtsEngine.shouldUseCloudEngine(eng) && !isDirectBuiltInEngine(eng, cand) && !isOnlineJsEngine(eng, cand)) {
                     return cand;
@@ -2161,7 +2172,7 @@ public final class DirectTtsPipeline {
     private static Speaker findOfflineSpeakerFromDb(Context ctx, short targetGender, String excludeName) {
         String[] dbNames = ctx.databaseList();
         if (dbNames == null) return null;
-        String firstAnyKey = null;
+        String firstNeutralKey = null;
         for (String dbName : dbNames) {
             if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
             File dbFile = ctx.getDatabasePath(dbName);
@@ -2177,16 +2188,25 @@ public final class DirectTtsPipeline {
                         String key = !isEmptyStr(id) ? id : name;
                         if (isEmptyStr(key)) continue;
                         if (!isEmptyStr(name) && name.equals(excludeName)) continue;
-                        if (firstAnyKey == null) firstAnyKey = key;
-                        if (targetGender != 0 && g == targetGender) {
+                        if (targetGender == 0) {
                             Speaker s = resolveSpeakerByName(key);
                             if (s != null) return s;
+                        } else if (g == targetGender) {
+                            String nLow = name != null ? name : "";
+                            if (nLow.contains("女童") || nLow.contains("男童") || nLow.contains("老年")) {
+                                if (firstNeutralKey == null) firstNeutralKey = key;
+                                continue;
+                            }
+                            Speaker s = resolveSpeakerByName(key);
+                            if (s != null) return s;
+                        } else if (g == 0 && firstNeutralKey == null) {
+                            firstNeutralKey = key;
                         }
                     }
                 } catch (Throwable ignored) {}
             } catch (Throwable ignored) {}
         }
-        return firstAnyKey != null ? resolveSpeakerByName(firstAnyKey) : null;
+        return firstNeutralKey != null ? resolveSpeakerByName(firstNeutralKey) : null;
     }
 
     private static String findTableWithColumns(SQLiteDatabase db, String c1, String c2, String c3) {

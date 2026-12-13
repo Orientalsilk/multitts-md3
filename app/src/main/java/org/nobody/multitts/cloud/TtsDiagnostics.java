@@ -38,6 +38,21 @@ public final class TtsDiagnostics {
     private static final java.util.concurrent.atomic.AtomicLong AUDIO_FORMAT_REJECTED = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong AUDIO_PCM_CLIP_EVENTS = new java.util.concurrent.atomic.AtomicLong(0L);
     private static volatile String LAST_AUDIO_FORMAT_NOTE = "";
+    private static final java.util.concurrent.atomic.AtomicLong RUNTIME_WARNINGS = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static volatile String LAST_RUNTIME_WARNING = "";
+    private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong> ROLE_HIT_SOURCES =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static void recordRoleHitSource(String source) {
+        if (source == null || source.isEmpty()) return;
+        java.util.concurrent.atomic.AtomicLong c = ROLE_HIT_SOURCES.get(source);
+        if (c == null) {
+            c = new java.util.concurrent.atomic.AtomicLong(0L);
+            java.util.concurrent.atomic.AtomicLong prev = ROLE_HIT_SOURCES.putIfAbsent(source, c);
+            if (prev != null) c = prev;
+        }
+        c.incrementAndGet();
+    }
 
     public static void incExplicitEPreserved() { EXPLICIT_E_PRESERVED.incrementAndGet(); }
     public static void incCancelIgnoredFail() { CANCEL_IGNORED_FAILS.incrementAndGet(); }
@@ -46,6 +61,12 @@ public final class TtsDiagnostics {
     public static void incCacheMiss() { CACHE_MISSES.incrementAndGet(); }
     public static long getCacheHits() { return CACHE_HITS.get(); }
     public static long getCacheMisses() { return CACHE_MISSES.get(); }
+    public static void recordRuntimeWarning(String tag, String detail) {
+        RUNTIME_WARNINGS.incrementAndGet();
+        LAST_RUNTIME_WARNING = (tag != null ? tag : "CloudTts") + ": " + (detail != null ? detail : "");
+    }
+    public static long getRuntimeWarningCount() { return RUNTIME_WARNINGS.get(); }
+    public static String getLastRuntimeWarning() { return LAST_RUNTIME_WARNING; }
 
     public static void recordAudioFormatConversion(int sampleRate, int audioFormat, int channelCount, String source) {
         AUDIO_FORMAT_CONVERSIONS.incrementAndGet();
@@ -158,6 +179,7 @@ public final class TtsDiagnostics {
         AUDIO_FORMAT_REJECTED.set(0L);
         AUDIO_PCM_CLIP_EVENTS.set(0L);
         LAST_AUDIO_FORMAT_NOTE = "";
+        ROLE_HIT_SOURCES.clear();
     }
 
     public static int size() {
@@ -171,7 +193,18 @@ public final class TtsDiagnostics {
         sb.append("【引擎健康与熔断】\n");
         sb.append(EngineHealthMonitor.buildSummaryReport()).append("\n\n");
         sb.append("【跨句对话记忆状态】\n");
-        sb.append(DialogueContextTracker.getTrackerSummary()).append("\n\n");
+        sb.append(DialogueContextTracker.getTrackerSummary()).append("\n");
+        if (!ROLE_HIT_SOURCES.isEmpty()) {
+            sb.append("• 命中来源分布: ");
+            boolean first = true;
+            for (java.util.Map.Entry<String, java.util.concurrent.atomic.AtomicLong> e : ROLE_HIT_SOURCES.entrySet()) {
+                if (!first) sb.append(" · ");
+                sb.append(e.getKey()).append("=").append(e.getValue().get());
+                first = false;
+            }
+            sb.append("\n");
+        }
+        sb.append("\n");
         long hits = CACHE_HITS.get();
         long misses = CACHE_MISSES.get();
         long totalCache = hits + misses;

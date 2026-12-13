@@ -1,0 +1,407 @@
+package org.nobody.multitts.cloud;
+
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 通用角色管理（roles.yaml）与声音池（voice_pool.yaml）一键补全工具：
+ * - 仅补全缺失的通用分类，绝不覆盖用户已有的规则、正则或禁用开关。
+ * - 自动从当前本地已安装音色库中按性别与年龄段匹配最佳音色，不硬编码特定引擎或个人配置。
+ */
+public final class RoleTemplateHelper {
+
+    public static final class TemplateResult {
+        public int addedRoles;
+        public int addedPoolVoices;
+        public String message;
+    }
+
+    static final class SpeakerInfo {
+        String id;
+        String name;
+        String group;
+        String gender;
+        String ageGroup;
+        boolean isOnline;
+        boolean isNarration;
+    }
+
+    static final class RoleTemplateDef {
+        final String displayName;
+        final String coreKey;
+        final String gender;
+        final String ageBucket;
+        final String regex;
+
+        RoleTemplateDef(String displayName, String coreKey, String gender, String ageBucket, String regex) {
+            this.displayName = displayName;
+            this.coreKey = coreKey;
+            this.gender = gender;
+            this.ageBucket = ageBucket;
+            this.regex = regex;
+        }
+    }
+
+    private static final String OBJ_LOOKBEHIND =
+            "(?<!对着|向着|朝着|冲着|看着|盯着|望着|拉着|扶着|陪着|跟着|告诉|提醒|询问)(?<![对把将跟给朝向着冲看见到瞅望问被让叫请令使找喊唤骂瞪盯拉推扶抱拍抓碰摸拦挡追随陪替从与和同答])";
+    private static final String PREV_SPEECH_LOOKBEHIND = "(?<!^(__ALLROLE__)[一-龥，。]{0,40})";
+    private static final String LEAD_SPEECH_LOOKAHEAD =
+            "(?=(?:[，,\\s]*(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|轻声道|低声道|冷声道|沉声道|怒道|说|问|答|喊|叫|叹|道))?[：:，,\\s]*$)";
+
+    static final RoleTemplateDef[] DEFAULT_ROLE_TEMPLATES = new RoleTemplateDef[]{
+            new RoleTemplateDef("女性主角", "女性主角", "female", "young",
+                    OBJ_LOOKBEHIND + "(?:女主角|女主)" + LEAD_SPEECH_LOOKAHEAD),
+            new RoleTemplateDef("男主角", "男性主角", "male", "young",
+                    OBJ_LOOKBEHIND + "(?:男主角|男主)" + LEAD_SPEECH_LOOKAHEAD),
+            new RoleTemplateDef("女童", "女童", "female", "child",
+                    OBJ_LOOKBEHIND + PREV_SPEECH_LOOKBEHIND + "(?:小女孩|女童|幼女|小女娃|女娃|小丫头|小萝莉|小闺女|小孙女|小妹妹)(?![弟夫家])"),
+            new RoleTemplateDef("男童", "男童", "male", "child",
+                    OBJ_LOOKBEHIND + PREV_SPEECH_LOOKBEHIND + "(?:小男孩|男童|幼童|小男娃|男娃|小屁孩|小家伙|小朋友|奶娃|顽童|牧童|小孙子)"),
+            new RoleTemplateDef("女性少年", "女性少年", "female", "teen",
+                    OBJ_LOOKBEHIND + PREV_SPEECH_LOOKBEHIND + "(?:少女|女少年|小姑娘|丫头|丫鬟|丫环|婢女|小师妹|女学生|女生|学妹|闺女|小公主)(?![们])"),
+            new RoleTemplateDef("男性少年", "男性少年", "male", "teen",
+                    OBJ_LOOKBEHIND + PREV_SPEECH_LOOKBEHIND + "(?:少年|男少年|少爷|小少爷|小公子|小师弟|男学生|男生|学弟|[道药书]童|沙弥|小和尚|小道士|小太监|小厮|书童|小子)(?![们])"),
+            new RoleTemplateDef("女性青年", "女性青年", "female", "young",
+                    OBJ_LOOKBEHIND + PREV_SPEECH_LOOKBEHIND + "(?:(?:女青年|年轻女子|姑娘|小姐|少奶奶|少夫人|小夫人|闺蜜|新娘|未婚妻|师姐|师妹|仙子|公主|郡主|才人|婕妤|女侠|女修|女官|女警|女医生|女律师|女老师|女秘书|女助理|女老板|女经理|花魁|空姐|护士)|她(?=(?:轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|笑着|冷笑|苦笑)?(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|说|问|答|喊|叫|叹|道)[：:，,\\s]*$))"),
+            new RoleTemplateDef("男性青年", "男性青年", "male", "young",
+                    OBJ_LOOKBEHIND + PREV_SPEECH_LOOKBEHIND + "(?:(?:男青年|年轻人|青年男子|公子|世子|太子|王爷|少主|[少大]侠|侠士|剑客|书生|师兄|师弟|新郎|未婚夫|夫君|相公|官人|驸马|进士|状元|举人|修士|男医生|男律师|男老师|男秘书|男助理)|他(?=(?:轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|笑着|冷笑|苦笑)?(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|说|问|答|喊|叫|叹|道)[：:，,\\s]*$))"),
+            new RoleTemplateDef("女性中年", "女性中年", "female", "middle",
+                    OBJ_LOOKBEHIND + PREV_SPEECH_LOOKBEHIND + "(?:中年女[人子士性]?|中年妇女|大[婶嫂]|嫂子|婶[婶子]|阿姨|师[母娘]|姑母|姑姑|姨妈|姨娘|伯母|舅妈|少妇|熟女|贵妇|美妇|老板娘|妇人|夫人|太太|娘亲|母亲|妈妈|皇后|贵妃|王妃)"),
+            new RoleTemplateDef("男性中年", "男性中年", "male", "middle",
+                    OBJ_LOOKBEHIND + PREV_SPEECH_LOOKBEHIND + "(?:中年男[人子士性]?|中年大叔|中年汉子|大叔|大伯|叔叔|伯父|舅父|舅舅|姑父|姨夫|糙汉|硬汉|镖头|教头|掌柜|员外|老爷|大人|将军|统领|校尉|副将|队长|老板|经理|道长|法师|大师|师父|师傅|父亲|爹爹|爸爸|皇帝|陛下)"),
+            new RoleTemplateDef("女性老年", "女性老年", "female", "elder",
+                    OBJ_LOOKBEHIND + PREV_SPEECH_LOOKBEHIND + "(?:(?<!少)奶奶|祖母|外婆|姥姥|(?<!少)婆婆|太后|太夫人|老夫人|老太太|老太婆|老妇人|老妇|老婆婆|老奶奶|老祖宗|老尼|老道姑|阿婆|婆子|嬷嬷|奶娘|岳母|丈母|婆母)"),
+            new RoleTemplateDef("男性老年", "男性老年", "male", "elder",
+                    OBJ_LOOKBEHIND + PREV_SPEECH_LOOKBEHIND + "(?:老者|老人|老头|老头子|老翁|老汉|老伯|老丈|老先生|老爷爷|爷爷|祖父|外公|姥爷|太爷|太公|老太爷|太上皇|老祖|祖师|师祖|长老|老前辈|老道|老僧|老和尚|住持|禅师|方丈|老管家|老仆|老奴|公公|丈人)")
+    };
+
+    private RoleTemplateHelper() {}
+
+    static String normalizeCategoryKey(String name) {
+        if (name == null) return "";
+        String s = name.replaceAll("[^\\u4e00-\\u9fa5A-Za-z0-9]", "").trim();
+        if ("男主角".equals(s)) return "男性主角";
+        if ("女主角".equals(s)) return "女性主角";
+        return s;
+    }
+
+    static SpeakerInfo pickSpeakerForCategory(List<SpeakerInfo> speakers, String gender, String ageBucket, Set<String> preferredExclude) {
+        if (speakers == null || speakers.isEmpty()) return null;
+        SpeakerInfo best = null;
+        int bestScore = Integer.MIN_VALUE;
+        for (SpeakerInfo sp : speakers) {
+            if (sp == null || sp.id == null || sp.id.isEmpty()) continue;
+            int score = 0;
+            if (sp.isNarration) score -= 500;
+            if ("female".equals(gender)) {
+                if ("female".equals(sp.gender)) score += 200;
+                else if ("male".equals(sp.gender)) score -= 300;
+            } else if ("male".equals(gender)) {
+                if ("male".equals(sp.gender)) score += 200;
+                else if ("female".equals(sp.gender)) score -= 300;
+            }
+            boolean isChild = "女童".equals(sp.ageGroup) || "男童".equals(sp.ageGroup);
+            if ("child".equals(ageBucket)) {
+                if (isChild) score += 160;
+                else score -= 120;
+            } else {
+                if (isChild) score -= 500;
+                if ("elder".equals(ageBucket)) {
+                    if (sp.ageGroup.contains("老年")) score += 140;
+                    else if (sp.ageGroup.contains("中年")) score += 60;
+                } else if ("middle".equals(ageBucket)) {
+                    if (sp.ageGroup.contains("中年")) score += 140;
+                } else if ("teen".equals(ageBucket)) {
+                    if (sp.ageGroup.contains("少年")) score += 140;
+                    else if (sp.ageGroup.contains("青年")) score += 70;
+                } else {
+                    if (sp.ageGroup.contains("青年")) score += 120;
+                }
+            }
+            if (!sp.isOnline) score += 20;
+            if (preferredExclude == null || !preferredExclude.contains(sp.id)) score += 15;
+            if (score > bestScore) {
+                bestScore = score;
+                best = sp;
+            }
+        }
+        int minScore = ("young".equals(ageBucket)) ? 200 : 280;
+        return bestScore >= minScore ? best : null;
+    }
+
+    public static TemplateResult completeTemplates(Context ctx) {
+        TemplateResult res = new TemplateResult();
+        if (ctx == null) {
+            res.message = "上下文无效";
+            return res;
+        }
+        List<SpeakerInfo> speakers = loadAllSpeakers(ctx);
+        if (speakers.isEmpty()) {
+            res.message = "未检测到本地可用音色，请先导入或启用语音引擎";
+            return res;
+        }
+
+        File filesDir = ctx.getFilesDir();
+        res.addedRoles = completeRolesYaml(new File(filesDir, "roles.yaml"), speakers);
+        res.addedPoolVoices = completeVoicePoolYaml(new File(filesDir, "voice_pool.yaml"), speakers);
+        HostBridge.reloadHostCaches();
+        DialogueContextTracker.invalidateVoicePairCache();
+
+        if (res.addedRoles == 0 && res.addedPoolVoices == 0) {
+            res.message = "你的角色管理与声音池已经完整，无需补全（已有配置均未改动）";
+        } else {
+            res.message = "一键补全完成：角色管理 +" + res.addedRoles + " 条、声音池 +" + res.addedPoolVoices + " 条（已有规则与开关均完整保留）";
+        }
+        return res;
+    }
+
+    static int completeRolesYaml(File rolesFile, List<SpeakerInfo> speakers) {
+        String existingText = readTextFile(rolesFile);
+        Set<String> existingKeys = new LinkedHashSet<>();
+        if (!existingText.isEmpty()) {
+            for (String line : existingText.split("\\r?\\n")) {
+                String t = line.trim();
+                if (t.startsWith("name:")) {
+                    String val = unquoteYaml(t.substring(5).trim());
+                    String key = normalizeCategoryKey(val);
+                    if (!key.isEmpty()) existingKeys.add(key);
+                }
+            }
+        }
+
+        Set<String> usedIds = new LinkedHashSet<>();
+        StringBuilder appendBuf = new StringBuilder();
+        int added = 0;
+        for (RoleTemplateDef def : DEFAULT_ROLE_TEMPLATES) {
+            if (existingKeys.contains(def.coreKey) || existingKeys.contains(normalizeCategoryKey(def.displayName))) {
+                continue;
+            }
+            SpeakerInfo picked = pickSpeakerForCategory(speakers, def.gender, def.ageBucket, usedIds);
+            if (picked == null) continue;
+            usedIds.add(picked.id);
+            String spkDisplay = (!picked.name.isEmpty() ? picked.name : picked.id);
+            appendBuf.append("- activate: true\n")
+                    .append("  group: 通用模板\n")
+                    .append("  isAbstract: true\n")
+                    .append("  matchAfter: true\n")
+                    .append("  matchBefore: true\n")
+                    .append("  message: null\n")
+                    .append("  mode: 2\n")
+                    .append("  name: ").append(def.displayName).append("\n")
+                    .append("  regex: ").append(def.regex).append("\n")
+                    .append("  speakerId: ").append(picked.id).append("\n")
+                    .append("  speakerName: ").append(spkDisplay).append("\n");
+            added++;
+        }
+        if (added == 0) return 0;
+
+        String out;
+        if (existingText.trim().isEmpty()) {
+            out = "!!org.nobody.multitts.tts.role.RoleConfig\nroles:\n" + appendBuf;
+        } else {
+            String base = existingText.endsWith("\n") ? existingText : (existingText + "\n");
+            if (!base.contains("roles:")) {
+                base += "roles:\n";
+            }
+            out = base + appendBuf;
+        }
+        writeTextFile(rolesFile, out);
+        return added;
+    }
+
+    static int completeVoicePoolYaml(File poolFile, List<SpeakerInfo> speakers) {
+        String existingText = readTextFile(poolFile);
+        Set<String> existingIds = new LinkedHashSet<>();
+        if (!existingText.isEmpty()) {
+            for (String line : existingText.split("\\r?\\n")) {
+                String t = line.trim();
+                if (t.startsWith("- ")) t = t.substring(2).trim();
+                if (t.startsWith("value:") || t.startsWith("id:")) {
+                    int colon = t.indexOf(':');
+                    if (colon > 0) {
+                        String val = unquoteYaml(t.substring(colon + 1).trim());
+                        if (!val.isEmpty()) existingIds.add(val);
+                    }
+                }
+            }
+        }
+
+        final int maxPerBucket = 3;
+        Map<String, List<SpeakerInfo>> grouped = new LinkedHashMap<>();
+        String[] groupOrder = {
+                "女性主角", "男性主角", "女童", "男童",
+                "女性少年", "男性少年", "女性青年", "男性青年",
+                "女性中年", "男性中年", "女性老年", "男性老年", "通用"
+        };
+        for (String g : groupOrder) grouped.put(g, new ArrayList<SpeakerInfo>());
+
+        boolean hasLeadF = existingText.contains("女性主角");
+        boolean hasLeadM = existingText.contains("男性主角") || existingText.contains("男主角");
+
+        int added = 0;
+        for (SpeakerInfo sp : speakers) {
+            if (sp == null || sp.id == null || sp.id.isEmpty() || sp.isNarration) continue;
+            if (existingIds.contains(sp.id)) continue;
+
+            String targetGroup = mapSpeakerToPoolGroup(sp);
+            if ("女性青年".equals(targetGroup) && !hasLeadF) {
+                targetGroup = "女性主角";
+                hasLeadF = true;
+            } else if ("男性青年".equals(targetGroup) && !hasLeadM) {
+                targetGroup = "男性主角";
+                hasLeadM = true;
+            }
+            List<SpeakerInfo> bucket = grouped.get(targetGroup);
+            if (bucket != null) {
+                int cap = ("女性主角".equals(targetGroup) || "男性主角".equals(targetGroup)) ? 1 : maxPerBucket;
+                if (bucket.size() < cap) {
+                    bucket.add(sp);
+                    added++;
+                }
+            }
+        }
+        if (added == 0) return 0;
+
+        StringBuilder sb = new StringBuilder();
+        if (!existingText.trim().isEmpty()) {
+            sb.append(existingText.endsWith("\n") ? existingText : (existingText + "\n"));
+        }
+        for (Map.Entry<String, List<SpeakerInfo>> entry : grouped.entrySet()) {
+            List<SpeakerInfo> items = entry.getValue();
+            if (items.isEmpty()) continue;
+            sb.append(entry.getKey()).append(":\n");
+            for (SpeakerInfo sp : items) {
+                String disp = !sp.name.isEmpty() ? sp.name : sp.id;
+                sb.append("  - activate: true\n")
+                        .append("    group: ").append(entry.getKey()).append("\n")
+                        .append("    name: ").append(quoteYamlIfNeeded(disp)).append("\n")
+                        .append("    value: ").append(quoteYamlIfNeeded(sp.id)).append("\n");
+            }
+        }
+        writeTextFile(poolFile, sb.toString());
+        return added;
+    }
+
+    private static String mapSpeakerToPoolGroup(SpeakerInfo sp) {
+        String age = sp.ageGroup != null ? sp.ageGroup : "通用";
+        boolean fem = "female".equals(sp.gender);
+        boolean male = "male".equals(sp.gender);
+        if ("女童".equals(age)) return "女童";
+        if ("男童".equals(age)) return "男童";
+        if (age.contains("老年")) return fem ? "女性老年" : "男性老年";
+        if (age.contains("中年")) return fem ? "女性中年" : "男性中年";
+        if (age.contains("少年")) return fem ? "女性少年" : "男性少年";
+        if (fem) return "女性青年";
+        if (male) return "男性青年";
+        return "通用";
+    }
+
+    private static List<SpeakerInfo> loadAllSpeakers(Context ctx) {
+        List<SpeakerInfo> list = new ArrayList<>();
+        String[] dbNames = ctx.databaseList();
+        if (dbNames == null) return list;
+        for (String dbName : dbNames) {
+            if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
+            File dbFile = ctx.getDatabasePath(dbName);
+            if (dbFile == null || !dbFile.exists()) continue;
+            try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
+                String spkTbl = findSpeakerTable(db);
+                if (spkTbl != null) {
+                    try (Cursor cs = db.rawQuery("SELECT `id`, `name`, `group`, `gender`, `type` FROM `" + spkTbl + "`", null)) {
+                        while (cs.moveToNext()) {
+                            String sid = cs.getString(0);
+                            if (sid == null || sid.isEmpty()) continue;
+                            SpeakerInfo sp = new SpeakerInfo();
+                            sp.id = sid;
+                            sp.name = cs.getString(1) != null ? cs.getString(1) : "";
+                            sp.group = cs.getString(2) != null ? cs.getString(2) : "";
+                            int dbg = cs.getInt(3);
+                            sp.isOnline = cs.getInt(4) != 0;
+                            sp.gender = BackgroundRoleAnalyzer.inferVoiceGender(sp.name, sp.group, dbg);
+                            sp.ageGroup = BackgroundRoleAnalyzer.inferAgeGroupLabel(sp.name, sp.group, sp.gender);
+                            String narSrc = sp.name + " " + sp.group;
+                            sp.isNarration = narSrc.contains("旁白") || narSrc.contains("解说") || narSrc.contains("叙述");
+                            list.add(sp);
+                        }
+                    } catch (Throwable ignored) {}
+                    if (!list.isEmpty()) break;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return list;
+    }
+
+    private static String findSpeakerTable(SQLiteDatabase db) {
+        try (Cursor c = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null)) {
+            while (c.moveToNext()) {
+                String tbl = c.getString(0);
+                if (hasColumns(db, tbl, "id", "name", "type")) return tbl;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static boolean hasColumns(SQLiteDatabase db, String tbl, String... cols) {
+        Set<String> set = new LinkedHashSet<>();
+        try (Cursor c = db.rawQuery("PRAGMA table_info(`" + tbl + "`)", null)) {
+            while (c.moveToNext()) set.add(c.getString(1));
+        } catch (Throwable ignored) {
+            return false;
+        }
+        for (String col : cols) {
+            if (!set.contains(col)) return false;
+        }
+        return true;
+    }
+
+    private static String unquoteYaml(String v) {
+        if (v == null) return "";
+        if ((v.startsWith("'") && v.endsWith("'")) || (v.startsWith("\"") && v.endsWith("\""))) {
+            if (v.length() >= 2) return v.substring(1, v.length() - 1);
+        }
+        return v;
+    }
+
+    private static String quoteYamlIfNeeded(String v) {
+        if (v == null) return "''";
+        if (v.contains(":") || v.contains("#") || v.contains(" ")) {
+            return "'" + v.replace("'", "''") + "'";
+        }
+        return v;
+    }
+
+    private static String readTextFile(File f) {
+        if (f == null || !f.isFile() || f.length() <= 0) return "";
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                sb.append(line).append('\n');
+            }
+        } catch (Throwable ignored) {}
+        return sb.toString();
+    }
+
+    private static void writeTextFile(File f, String content) {
+        if (f == null || content == null) return;
+        File parent = f.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        try (FileOutputStream fos = new FileOutputStream(f, false)) {
+            fos.write(content.getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {}
+    }
+}

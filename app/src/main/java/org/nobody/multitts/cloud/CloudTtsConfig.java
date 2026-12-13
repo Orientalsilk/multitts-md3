@@ -147,10 +147,10 @@ public class CloudTtsConfig {
             cfg.model = matched.defaultModel;
             cfg.voice = matched.defaultVoice;
         }
-        if (!TextUtils.isEmpty(engine.name)) {
+        if (!isBlank(engine.name)) {
             cfg.name = engine.name;
         }
-        if (!TextUtils.isEmpty(engine.url)) {
+        if (!isBlank(engine.url)) {
             String clean = engine.url.trim();
             int commaIdx = clean.indexOf(",={");
             if (commaIdx > 0) {
@@ -158,7 +158,7 @@ public class CloudTtsConfig {
             }
             cfg.baseUrl = clean;
         }
-        if (!TextUtils.isEmpty(engine.param)) {
+        if (!isBlank(engine.param)) {
             try {
                 JSONObject json = new JSONObject(engine.param);
                 String pType = json.optString("providerType", "");
@@ -166,30 +166,37 @@ public class CloudTtsConfig {
                 if (pMatched != null) {
                     cfg.providerType = pMatched;
                 }
-                if (json.has("baseUrl") && TextUtils.isEmpty(cfg.baseUrl)) {
+                if (json.has("baseUrl") && isBlank(cfg.baseUrl)) {
                     cfg.baseUrl = json.optString("baseUrl", "");
                 }
                 cfg.apiKey = json.optString("apiKey", "");
                 cfg.secretKey = json.optString("secretKey", "");
                 cfg.region = json.optString("region", "");
                 cfg.appId = json.optString("appId", "");
+                boolean hasKnownProvider = (matched != null || pMatched != null);
                 String m = json.optString("model", "");
-                cfg.model = !TextUtils.isEmpty(m) ? m : (matched != null ? cfg.providerType.defaultModel : "");
+                cfg.model = !isBlank(m) ? m : (hasKnownProvider ? cfg.providerType.defaultModel : "");
                 String v = json.optString("voice", "");
-                cfg.voice = !TextUtils.isEmpty(v) ? v : (matched != null ? cfg.providerType.defaultVoice : "");
+                cfg.voice = !isBlank(v) ? v : (hasKnownProvider ? cfg.providerType.defaultVoice : "");
                 cfg.style = json.optString("style", "");
                 cfg.instructions = json.optString("instructions", "");
                 cfg.referenceAudioBase64 = json.optString("referenceAudioBase64", "");
                 cfg.referenceAudioName = json.optString("referenceAudioName", "");
                 cfg.maxConcurrency = json.optInt("maxConcurrency", 2);
                 cfg.timeoutSeconds = json.optInt("timeoutSeconds", 25);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                TtsDiagnostics.recordRuntimeWarning("CloudTtsConfig.parseEngine",
+                        t.getClass().getSimpleName() + ": " + t.getMessage());
             }
         }
         if (cfg.providerType == CloudTtsProviderType.GEMINI) {
             cfg.model = migrateRetiredGeminiModel(cfg.model);
         }
         return cfg;
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.trim().isEmpty();
     }
 
     public static String migrateRetiredGeminiModel(String model) {
@@ -273,7 +280,10 @@ public class CloudTtsConfig {
                 helper.getMethod("k").invoke(null);
             } catch (Throwable ignored) {}
             invalidateRuntimeEngineCache();
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            TtsDiagnostics.recordRuntimeWarning("CloudTtsConfig.restoreEngines",
+                    t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
     }
 
     public static void invalidateRuntimeEngineCache() {
@@ -285,7 +295,10 @@ public class CloudTtsConfig {
             if (cache != null) {
                 cache.getClass().getMethod("invalidateAll").invoke(cache);
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            TtsDiagnostics.recordRuntimeWarning("CloudTtsConfig.invalidateRuntimeEngineCache",
+                    t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
     }
 
     private static android.content.Context resolveAppContext() {
