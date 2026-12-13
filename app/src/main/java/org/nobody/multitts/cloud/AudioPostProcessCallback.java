@@ -701,14 +701,27 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         btnTemplate.setOnClickListener(v -> {
             btnTemplate.setEnabled(false);
             btnTemplate.setText("正在按本地音色库补全模板...");
-            SynthesisLimiter.runCriticalBackground(() -> {
-                final RoleTemplateHelper.TemplateResult res = RoleTemplateHelper.completeTemplates(activity.getApplicationContext());
-                CloudThemeHelper.safeRunOnUi(activity, () -> {
-                    btnTemplate.setEnabled(true);
-                    btnTemplate.setText("一键补全通用角色与声音池模板");
-                    Toast.makeText(activity, res.message, Toast.LENGTH_LONG).show();
-                });
+            boolean accepted = SynthesisLimiter.runCriticalBackground(() -> {
+                try {
+                    final RoleTemplateHelper.TemplateResult res = RoleTemplateHelper.completeTemplates(activity.getApplicationContext());
+                    CloudThemeHelper.safeRunOnUi(activity, () -> {
+                        btnTemplate.setEnabled(true);
+                        btnTemplate.setText("一键补全通用角色与声音池模板");
+                        Toast.makeText(activity, res.message, Toast.LENGTH_LONG).show();
+                    });
+                } catch (Throwable t) {
+                    CloudThemeHelper.safeRunOnUi(activity, () -> {
+                        btnTemplate.setEnabled(true);
+                        btnTemplate.setText("一键补全通用角色与声音池模板");
+                        Toast.makeText(activity, "补全失败: " + t.getMessage(), Toast.LENGTH_SHORT).show();
+                    });
+                }
             });
+            if (!accepted) {
+                btnTemplate.setEnabled(true);
+                btnTemplate.setText("一键补全通用角色与声音池模板");
+                Toast.makeText(activity, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT).show();
+            }
         });
         btnRoleMode.setOnClickListener(v -> showRoleAssignModeDialog(activity, () -> {
             boolean isAi = ROLE_ASSIGN_MODE_AI.equals(getRoleAssignMode(activity));

@@ -255,7 +255,7 @@ public final class CloudBackupManager {
                         return;
                     }
                     final String finalRaw = raw;
-                    SynthesisLimiter.runCriticalBackground(() -> {
+                    if (!SynthesisLimiter.runCriticalBackground(() -> {
                         final boolean ok = importFullBackupJson(activity, finalRaw);
                         CloudThemeHelper.safeRunOnUi(activity, () -> {
                             CloudThemeHelper.safeToast(activity, ok ? "本地备份已恢复" : "备份格式无效", Toast.LENGTH_SHORT);
@@ -264,7 +264,9 @@ public final class CloudBackupManager {
                                 if (onRestored != null) onRestored.run();
                             }
                         });
-                    });
+                    })) {
+                        CloudThemeHelper.safeToast(activity, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT);
+                    }
                 })
                 .show();
     }
@@ -556,8 +558,7 @@ public final class CloudBackupManager {
             return;
         }
         final String payload = exportFullBackupJson(act);
-        Toast.makeText(act, "正在上传备份…", Toast.LENGTH_SHORT).show();
-        SynthesisLimiter.runCriticalBackground(() -> {
+        if (!SynthesisLimiter.runCriticalBackground(() -> {
             HttpURLConnection conn = null;
             try {
                 byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
@@ -630,7 +631,11 @@ public final class CloudBackupManager {
                     try { conn.disconnect(); } catch (Throwable ignored) {}
                 }
             }
-        });
+        })) {
+            CloudThemeHelper.safeToast(act, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT);
+        } else {
+            Toast.makeText(act, "正在上传备份…", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private static void restoreWebDav(final Activity act, final String urlStr, final String user, final String pass, final Runnable onRestored) {
@@ -638,8 +643,7 @@ public final class CloudBackupManager {
             Toast.makeText(act, "请填写 WebDAV 地址", Toast.LENGTH_SHORT).show();
             return;
         }
-        Toast.makeText(act, "正在拉取 WebDAV 备份…", Toast.LENGTH_SHORT).show();
-        SynthesisLimiter.runCriticalBackground(() -> {
+        if (!SynthesisLimiter.runCriticalBackground(() -> {
             HttpURLConnection conn = null;
             try {
                 conn = (HttpURLConnection) new URL(urlStr).openConnection();
@@ -673,7 +677,11 @@ public final class CloudBackupManager {
                     try { conn.disconnect(); } catch (Throwable ignored) {}
                 }
             }
-        });
+        })) {
+            CloudThemeHelper.safeToast(act, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT);
+        } else {
+            Toast.makeText(act, "正在拉取 WebDAV 备份…", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private static String readUtf8(File f) throws Exception {

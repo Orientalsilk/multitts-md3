@@ -1377,7 +1377,7 @@ public final class DirectTtsPipeline {
                             }
                             writeSilencePause(callback, bRate, 120, myEpoch, errored, clientStopped);
                             if (isLast && started.get() && !errored.get() && !clientStopped.get()) {
-                                callback.done();
+                                completeCallbackSafely(callback, clientStopped, errored, null);
                             }
                         }
                         continue;
@@ -1438,7 +1438,7 @@ public final class DirectTtsPipeline {
                                 writeSilencePause(callback, playRate, extraPauseMs, myEpoch, errored, clientStopped);
                             }
                             if (isLast && started.get() && !errored.get() && !clientStopped.get()) {
-                                callback.done();
+                                completeCallbackSafely(callback, clientStopped, errored, null);
                             }
                             long playMs = System.currentTimeMillis() - segStartMs;
                             TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel, offEng, 0L, true,
@@ -1597,7 +1597,7 @@ public final class DirectTtsPipeline {
                         writeSilencePause(callback, playRate, extraPauseMs, myEpoch, errored, clientStopped);
                     }
                     if (isLast && started.get() && !errored.get() && !clientStopped.get()) {
-                        callback.done();
+                        completeCallbackSafely(callback, clientStopped, errored, null);
                     }
                     long totalMs = System.currentTimeMillis() - segStartMs;
                     long waitMs = "命中本地缓存".equals(hitTag) ? 0L : Math.max(0L, prefetchWaitMs);
@@ -1697,7 +1697,7 @@ public final class DirectTtsPipeline {
                                     writeSilencePause(callback, playRate, extraPauseMs, myEpoch, errored, clientStopped);
                                 }
                                 if (isLast && started.get() && !errored.get() && !clientStopped.get()) {
-                                    callback.done();
+                                    completeCallbackSafely(callback, clientStopped, segFailed, segErrMsg);
                                 }
                             }
 
@@ -1731,7 +1731,7 @@ public final class DirectTtsPipeline {
                 long mFirst = m != null ? m.firstPcmMs : -1L;
                 long mBytes = (m != null && m.pcmBytes > 0L) ? m.pcmBytes : (cacheTee != null ? cacheTee.size() : -1L);
                 boolean mKeySwitched = m != null && m.keySwitched;
-                if (!segFailed.get() && segAudioWritten.get()) {
+                if (!segFailed.get() && !clientStopped.get() && !errored.get() && segAudioWritten.get()) {
                     String prosodyTag = String.format(java.util.Locale.US, "语速=%.1f→%.2fx 音高=%.1f 音量=%.1f",
                             host.speed, CloudAiTtsEngine.normalizeHttpSpeed(prep.cloudSpeed), prep.cloudPitch, host.volume);
                     String okNote = ("平稳".equals(emo.label) ? "" : ("情绪:" + emo.label + " · "))
@@ -1806,15 +1806,35 @@ public final class DirectTtsPipeline {
             if (!started.get()) {
                 try {
                     int endRate = activeRate.get() > 0 ? activeRate.get() : fallbackRate;
-                    if (callback.start(endRate, AudioFormat.ENCODING_PCM_16BIT, 1) == TextToSpeech.SUCCESS) {
+                    int ret = callback.start(endRate, AudioFormat.ENCODING_PCM_16BIT, 1);
+                    if (ret == TextToSpeech.SUCCESS) {
                         activeRate.compareAndSet(0, endRate);
                         started.set(true);
+                    } else {
+                        clientStopped.set(true);
+                        errored.set(true);
+                        errorMsg.compareAndSet(null, "Host audio callback start rejected");
                     }
-                } catch (Throwable ignored) {}
+                } catch (RuntimeException e) {
+                    clientStopped.set(true);
+                    errored.set(true);
+                    errorMsg.compareAndSet(null, "Host audio callback start exception: " + e.getClass().getSimpleName());
+                }
             }
-            if (started.get() && !callback.hasFinished()) {
-                try { callback.done(); } catch (Throwable ignored) {}
+            boolean finished = false;
+            try {
+                finished = callback.hasFinished();
+            } catch (RuntimeException e) {
+                clientStopped.set(true);
+                errored.set(true);
+                errorMsg.compareAndSet(null, "Host audio callback hasFinished exception: " + e.getClass().getSimpleName());
             }
+            if (started.get() && !finished && !errored.get()) {
+                completeCallbackSafely(callback, clientStopped, errored, errorMsg);
+            }
+        }
+        if (errored.get()) {
+            return errorMsg.get() != null ? errorMsg.get() : "Host audio callback completion failed";
         }
         return null;
     }
@@ -2047,6 +2067,37 @@ public final class DirectTtsPipeline {
         max &= ~1;
         if (max < 2) max = 2;
         return Math.min(max, remaining & ~1);
+    }
+
+    static boolean completeCallbackSafely(SynthesisCallback callback, AtomicBoolean clientStopped,
+                                          AtomicBoolean failedFlag, java.util.concurrent.atomic.AtomicReference<String> errMsg) {
+        if (callback == null) {
+            if (clientStopped != null) clientStopped.set(true);
+            if (failedFlag != null) failedFlag.set(true);
+            if (errMsg != null) errMsg.compareAndSet(null, "Host audio callback is null");
+            return false;
+        }
+        try {
+            int ret = callback.done();
+            if (ret != TextToSpeech.SUCCESS) {
+                if (clientStopped != null) clientStopped.set(true);
+                if (failedFlag != null) failedFlag.set(true);
+                if (errMsg != null) errMsg.compareAndSet(null, "Host audio callback rejected completion");
+                return false;
+            }
+            return true;
+        } catch (RuntimeException e) {
+            if (clientStopped != null) clientStopped.set(true);
+            if (failedFlag != null) failedFlag.set(true);
+            if (errMsg != null) {
+                String msg = e.getMessage();
+                errMsg.compareAndSet(null, "Host audio callback done exception: "
+                        + (msg != null ? msg : e.getClass().getSimpleName()));
+            }
+            TtsDiagnostics.recordRuntimeWarning("DirectTtsPipeline",
+                    "Host audio callback done threw " + e.getClass().getSimpleName());
+            return false;
+        }
     }
 
     private static void writePcmChunked(SynthesisCallback callback, byte[] pcm, int offset, int length,
@@ -2495,6 +2546,7 @@ public final class DirectTtsPipeline {
         if (isCloudOrEdge) {
             final AtomicBoolean ok = new AtomicBoolean(false);
             final AtomicBoolean completed = new AtomicBoolean(false);
+            final AtomicBoolean completionFailed = new AtomicBoolean(false);
             final AtomicBoolean sinkTerminal = new AtomicBoolean(false);
             final AtomicReference<String> err = new AtomicReference<>(null);
             final boolean useDirect = !CloudAiTtsEngine.shouldUseCloudEngine(fbEng)
@@ -2538,7 +2590,10 @@ public final class DirectTtsPipeline {
                             completed.set(true);
                         }
                         if (isLast && ok.get() && started.get() && !clientStopped.get()) {
-                            mainCallback.done();
+                            if (!completeCallbackSafely(mainCallback, clientStopped, completionFailed, err)) {
+                                ok.set(false);
+                                completed.set(false);
+                            }
                         }
                     }
                     @Override public void onError(String message) {
@@ -2558,7 +2613,8 @@ public final class DirectTtsPipeline {
                 if (eng != null) ACTIVE_ENGINES.remove(eng);
                 if (dc != null) ACTIVE_DIRECT_CLIENTS.remove(dc);
             }
-            return isFallbackCloudComplete(completed.get(), ok.get(), err.get())
+            return (isFallbackCloudComplete(completed.get(), ok.get(), err.get())
+                    && !clientStopped.get() && !completionFailed.get())
                     ? null : (err.get() != null ? err.get() : "Fallback cloud did not complete successfully");
         }
 

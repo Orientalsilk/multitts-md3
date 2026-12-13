@@ -2837,17 +2837,64 @@ public class CloudTtsCoreTest {
     @Test
     public void testSynthesisLimiterCriticalBackgroundExecutesAllSubmittedTasks() throws Exception {
         assertTrue(SynthesisLimiter.getCriticalBackgroundQueueRemainingCapacityForTest() <= 32);
-        int count = 12;
-        CountDownLatch done = new CountDownLatch(count);
+        int capacity = 36; // 4 max threads + 32 bounded queue
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(capacity);
         AtomicInteger executed = new AtomicInteger(0);
-        for (int i = 0; i < count; i++) {
-            SynthesisLimiter.runCriticalBackground(() -> {
-                executed.incrementAndGet();
-                done.countDown();
-            });
+        try {
+            for (int i = 0; i < capacity; i++) {
+                assertTrue("Task " + i + " should be accepted", SynthesisLimiter.runCriticalBackground(() -> {
+                    try {
+                        release.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        executed.incrementAndGet();
+                        done.countDown();
+                    }
+                }));
+            }
+            long beforeWarn = TtsDiagnostics.getRuntimeWarningCount();
+            assertFalse("37th concurrent task must be rejected", SynthesisLimiter.runCriticalBackground(() -> {}));
+            assertTrue(TtsDiagnostics.getRuntimeWarningCount() > beforeWarn);
+        } finally {
+            release.countDown();
         }
         assertTrue(done.await(10, TimeUnit.SECONDS));
-        assertEquals(count, executed.get());
+        assertEquals(capacity, executed.get());
+    }
+
+    @Test
+    public void testDirectTtsPipelineCompleteCallbackSafelyHandlesErrorsAndExceptions() {
+        AtomicBoolean stopped = new AtomicBoolean(false);
+        AtomicBoolean failed = new AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicReference<String> err = new java.util.concurrent.atomic.AtomicReference<>();
+        assertFalse(DirectTtsPipeline.completeCallbackSafely(null, stopped, failed, err));
+        assertTrue(stopped.get());
+        assertTrue(failed.get());
+        assertNotNull(err.get());
+
+        android.speech.tts.SynthesisCallback throwingCb = (android.speech.tts.SynthesisCallback)
+                java.lang.reflect.Proxy.newProxyInstance(
+                        android.speech.tts.SynthesisCallback.class.getClassLoader(),
+                        new Class<?>[] { android.speech.tts.SynthesisCallback.class },
+                        (proxy, method, args) -> {
+                            if ("done".equals(method.getName())) {
+                                throw new IllegalStateException("mock done crash");
+                            }
+                            if ("hasStarted".equals(method.getName())) return true;
+                            if ("hasFinished".equals(method.getName())) return false;
+                            return 0;
+                        });
+        AtomicBoolean stopped2 = new AtomicBoolean(false);
+        AtomicBoolean failed2 = new AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicReference<String> err2 = new java.util.concurrent.atomic.AtomicReference<>();
+        long beforeWarn = TtsDiagnostics.getRuntimeWarningCount();
+        assertFalse(DirectTtsPipeline.completeCallbackSafely(throwingCb, stopped2, failed2, err2));
+        assertTrue(stopped2.get());
+        assertTrue(failed2.get());
+        assertTrue(err2.get().contains("mock done crash"));
+        assertTrue(TtsDiagnostics.getRuntimeWarningCount() > beforeWarn);
     }
 }
 

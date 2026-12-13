@@ -11,9 +11,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * 并发与限流调度器（v25 性能调优版）：
- * 1. 弹性线程池（4~16 线程，音频优先调度，CallerRunsPolicy 防拒绝）解决低并发阻塞饥饿死锁。
- * 2. 每个引擎复用稳定 PermitPool，动态缩放时等待活动任务自然回落，不产生新旧信号量并行超限。
+ * 并发与限流调度器：
+ * 1. 预合成线程池（8~16 线程，有界队列 64，AbortPolicy + 同步工作线程兜底）避免主线程网络 I/O。
+ * 2. 关键后台线程池（2~4 线程，有界队列 32，AbortPolicy + 调用方显式恢复状态/提示）。
+ * 3. 每个引擎复用稳定 PermitPool（60s 超时等待），动态缩放时不产生新旧信号量并行超限。
  */
 public final class SynthesisLimiter {
 
