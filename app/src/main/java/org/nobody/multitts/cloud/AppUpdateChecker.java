@@ -426,7 +426,7 @@ public final class AppUpdateChecker {
             SharedPreferences hostSp = AudioPostProcessCallback.getHostDefaultPrefs(ctx);
             final Context appCtx = ctx.getApplicationContext();
             java.util.List<Object> allPrefs = new ArrayList<>();
-            collectPreferences(rootGroup, allPrefs, 0);
+            collectPreferences(prefCls, rootGroup, allPrefs, 0);
             for (Object p : allPrefs) {
                 if (p == null) continue;
                 Object kObj = keyField.get(p);
@@ -569,25 +569,28 @@ public final class AppUpdateChecker {
         } catch (Throwable ignored) {}
     }
 
-    private static void collectPreferences(Object group, List<Object> out, int depth) {
+    private static void collectPreferences(Class<?> prefCls, Object group, List<Object> out, int depth) {
         if (group == null || depth > 6) return;
         for (Class<?> c = group.getClass(); c != null; c = c.getSuperclass()) {
-            if (!"androidx.preference.PreferenceGroup".equals(c.getName())) continue;
             for (Field f : c.getDeclaredFields()) {
                 if (!List.class.isAssignableFrom(f.getType())) continue;
                 try {
                     f.setAccessible(true);
                     Object v = f.get(group);
-                    if (v instanceof List) {
-                        for (Object item : (List<?>) v) {
-                            if (item == null) continue;
+                    if (!(v instanceof List)) continue;
+                    List<?> list = (List<?>) v;
+                    if (list.isEmpty()) continue;
+                    boolean hasPref = false;
+                    for (Object item : list) {
+                        if (item != null && prefCls.isInstance(item)) {
+                            hasPref = true;
                             out.add(item);
                             if (isInstanceOfClassName(item.getClass(), "androidx.preference.PreferenceGroup")) {
-                                collectPreferences(item, out, depth + 1);
+                                collectPreferences(prefCls, item, out, depth + 1);
                             }
                         }
-                        return;
                     }
+                    if (hasPref) return;
                 } catch (Throwable ignored) {}
             }
         }

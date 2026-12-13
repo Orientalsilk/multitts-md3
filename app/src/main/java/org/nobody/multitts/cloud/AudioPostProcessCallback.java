@@ -97,22 +97,42 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         try {
             SharedPreferences hostSp = getHostDefaultPrefs(appCtx);
             sHostPrefListener = (sp, key) -> {
-                if (sSyncingHostPrefs || !HOST_PREF_AUTO_ASSIGN_ROLE.equals(key)) return;
-                boolean hostAutoOn = sp.getBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, false);
-                if (hostAutoOn && isAutoRoleAnalyzeEnabled(appCtx)) {
-                    appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                            .putString(KEY_ROLE_ASSIGN_MODE, ROLE_ASSIGN_MODE_LEGACY)
-                            .putBoolean(KEY_AUTO_ROLE_ANALYZE, false)
-                            .apply();
-                    restoreHostSubPrefsIfBackedUp(appCtx, sp);
-                    BackgroundRoleAnalyzer.clearPendingBuffer();
-                    new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                if (sSyncingHostPrefs || key == null) return;
+                if (HOST_PREF_AUTO_ASSIGN_ROLE.equals(key)) {
+                    boolean hostAutoOn = sp.getBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, false);
+                    if (hostAutoOn && isAutoRoleAnalyzeEnabled(appCtx)) {
+                        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                                .putString(KEY_ROLE_ASSIGN_MODE, ROLE_ASSIGN_MODE_LEGACY)
+                                .putBoolean(KEY_AUTO_ROLE_ANALYZE, false)
+                                .apply();
+                        restoreHostSubPrefsIfBackedUp(appCtx, sp);
+                        BackgroundRoleAnalyzer.clearPendingBuffer();
+                        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                            try {
+                                Runnable hook = sHostUiRefreshHook;
+                                if (hook != null) hook.run();
+                                Toast.makeText(appCtx, "已开启宿主自动分配，AI 后台人物分析已自动关闭", Toast.LENGTH_SHORT).show();
+                            } catch (Throwable ignored) {}
+                        });
+                    }
+                } else if (HOST_PREF_RECORD_VOICE.equals(key)
+                        || HOST_PREF_RECORD_TEXT.equals(key)
+                        || HOST_PREF_CONTINUE_DIALOGUE.equals(key)) {
+                    if (sp.getBoolean(key, false) && shouldUseAiAutoAssign(appCtx)) {
+                        sSyncingHostPrefs = true;
                         try {
-                            Runnable hook = sHostUiRefreshHook;
-                            if (hook != null) hook.run();
-                            Toast.makeText(appCtx, "已开启宿主自动分配，AI 后台人物分析已自动关闭", Toast.LENGTH_SHORT).show();
-                        } catch (Throwable ignored) {}
-                    });
+                            sp.edit().putBoolean(key, false).apply();
+                        } finally {
+                            sSyncingHostPrefs = false;
+                        }
+                        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                            try {
+                                Runnable hook = sHostUiRefreshHook;
+                                if (hook != null) hook.run();
+                                Toast.makeText(appCtx, "当前由 AI 后台人物分析接管，请先开启上方「自动分配声音」切回宿主模式", Toast.LENGTH_SHORT).show();
+                            } catch (Throwable ignored) {}
+                        });
+                    }
                 }
             };
             hostSp.registerOnSharedPreferenceChangeListener(sHostPrefListener);
