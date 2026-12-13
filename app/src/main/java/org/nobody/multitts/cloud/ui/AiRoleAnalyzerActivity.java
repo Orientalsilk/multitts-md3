@@ -780,105 +780,174 @@ public class AiRoleAnalyzerActivity extends Activity {
     private void loadVoicePoolFromDb() {
         poolVoices.clear();
         File dbFile = findAppDbFile();
-        java.util.List<org.nobody.multitts.cloud.BackgroundRoleAnalyzer.YamlVoiceItem> yamlPool =
-                org.nobody.multitts.cloud.BackgroundRoleAnalyzer.parseVoicePoolYaml(this);
-        if (!yamlPool.isEmpty()) {
-            Map<String, Boolean> spkOnlineMap = new HashMap<>();
-            Map<String, Integer> spkDbGenderMap = new HashMap<>();
-            if (dbFile != null) {
-                try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
-                    String spkTbl = findTableWithColumns(db, "id", "name", "type");
-                    if (spkTbl != null) {
-                        try (Cursor cs = db.rawQuery("SELECT `id`, `type`, `gender` FROM `" + spkTbl + "`", null)) {
-                            while (cs.moveToNext()) {
-                                String sid = cs.getString(0);
-                                if (!TextUtils.isEmpty(sid)) {
-                                    spkOnlineMap.put(sid, cs.getInt(1) != 0);
-                                    spkDbGenderMap.put(sid, cs.getInt(2));
-                                }
+        Map<String, Boolean> spkOnline = new HashMap<>();
+        Map<String, String> spkNames = new HashMap<>();
+        Map<String, String> spkGenders = new HashMap<>();
+        Map<String, Integer> spkDbGender = new HashMap<>();
+        String spkTbl = null;
+        if (dbFile != null) {
+            try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
+                spkTbl = findTableWithColumns(db, "id", "name", "type");
+                if (spkTbl == null) spkTbl = findTableWithColumns(db, "name", "type", "group");
+                if (spkTbl != null) {
+                    try (Cursor cs = db.rawQuery("SELECT `id`, `name`, `type`, `group`, `gender` FROM `" + spkTbl + "`", null)) {
+                        while (cs.moveToNext()) {
+                            String sid = cs.getString(0);
+                            String sname = cs.getString(1);
+                            String sgrp = cs.getString(3);
+                            int sg = cs.getInt(4);
+                            if (!TextUtils.isEmpty(sid)) {
+                                spkOnline.put(sid, cs.getInt(2) != 0);
+                                if (!TextUtils.isEmpty(sname)) spkNames.put(sid, sname);
+                                spkDbGender.put(sid, sg);
+                                spkGenders.put(sid, inferVoiceGender(!TextUtils.isEmpty(sname) ? sname : sid, sgrp, sg));
                             }
-                        } catch (Throwable ignored) {}
-                    }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        // 1. 优先读取宿主内存中的官版声音池（O6.j.f / O6.j.g），与声音池界面显示数量完全一致
+        java.util.Set<String> seenIds = new java.util.HashSet<>();
+        try {
+            Class<?> ojCls = Class.forName("O6.j");
+            Object mapObj = null;
+            try {
+                mapObj = ojCls.getField("g").get(null);
+            } catch (Throwable ignored) {}
+            if (!(mapObj instanceof Map) || ((Map<?, ?>) mapObj).isEmpty()) {
+                try {
+                    mapObj = ojCls.getField("f").get(null);
                 } catch (Throwable ignored) {}
             }
+            if (mapObj instanceof Map) {
+                for (Map.Entry<?, ?> entry : ((Map<?, ?>) mapObj).entrySet()) {
+                    Object listObj = entry.getValue();
+                    if (!(listObj instanceof List)) continue;
+                    String mapGroup = entry.getKey() != null ? String.valueOf(entry.getKey()) : "";
+                    for (Object vi : (List<?>) listObj) {
+                        if (vi == null) continue;
+                        Class<?> viCls = vi.getClass();
+                        boolean act = true;
+                        try { act = viCls.getField("activate").getBoolean(vi); } catch (Throwable ignored) {}
+                        if (!act) continue;
+                        String val = null;
+                        try { val = (String) viCls.getField("value").get(vi); } catch (Throwable ignored) {}
+                        String vName = null;
+                        try { vName = (String) viCls.getField("name").get(vi); } catch (Throwable ignored) {}
+                        String vGrp = mapGroup;
+                        try {
+                            String gField = (String) viCls.getField("group").get(vi);
+                            if (!TextUtils.isEmpty(gField)) vGrp = gField;
+                        } catch (Throwable ignored) {}
+                        if (TextUtils.isEmpty(val)) continue;
+                        if (!seenIds.add(val)) continue;
+                        PoolVoice pv = new PoolVoice();
+                        pv.id = val;
+                        pv.displayName = !TextUtils.isEmpty(vName) ? vName : (spkNames.containsKey(val) ? spkNames.get(val) : val);
+                        pv.group = !TextUtils.isEmpty(vGrp) ? vGrp : "";
+                        int dbg = spkDbGender.containsKey(val) ? spkDbGender.get(val) : 0;
+                        pv.gender = spkGenders.containsKey(val) ? spkGenders.get(val) : inferVoiceGender(pv.displayName, pv.group, dbg);
+                        Boolean on = spkOnline.get(val);
+                        pv.isOnline = on != null ? on : (val.startsWith("cloud_") || val.startsWith("edgetts_") || val.startsWith("xfpeiyin_") || val.startsWith("bytedance_"));
+                        poolVoices.add(pv);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        // 2. 若内存声音池尚未加载，直接读取数据库 VoiceItem 表（value/name/group/activate）
+        if (poolVoices.isEmpty() && dbFile != null) {
+            try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
+                String viTbl = findTableWithColumns(db, "value", "group", "activate");
+                String idCol = "value";
+                String actCol = "activate";
+                if (viTbl == null) {
+                    viTbl = findTableWithColumns(db, "id", "group", "activate");
+                    idCol = "id";
+                }
+                if (viTbl == null) {
+                    viTbl = findTableWithColumns(db, "value", "group", "enable");
+                    idCol = "value";
+                    actCol = "enable";
+                }
+                if (viTbl == null) {
+                    viTbl = findTableWithColumns(db, "id", "group", "enable");
+                    idCol = "id";
+                    actCol = "enable";
+                }
+                if (viTbl != null) {
+                    boolean hasNameCol = findTableWithColumns(db, idCol, "name", "group") != null;
+                    String sql = hasNameCol
+                            ? ("SELECT `" + idCol + "`, `group`, `name` FROM `" + viTbl + "` WHERE `" + actCol + "` = 1")
+                            : ("SELECT `" + idCol + "`, `group` FROM `" + viTbl + "` WHERE `" + actCol + "` = 1");
+                    try (Cursor c = db.rawQuery(sql, null)) {
+                        while (c.moveToNext()) {
+                            String rawId = c.getString(0);
+                            String grp = c.getString(1);
+                            String dbName = (hasNameCol && c.getColumnCount() > 2) ? c.getString(2) : null;
+                            if (TextUtils.isEmpty(rawId)) continue;
+                            String val = rawId;
+                            if ("id".equals(idCol) && !TextUtils.isEmpty(grp) && val.startsWith(grp + "+")) {
+                                val = val.substring(grp.length() + 1);
+                            }
+                            if (!seenIds.add(val)) continue;
+                            PoolVoice pv = new PoolVoice();
+                            pv.id = val;
+                            pv.displayName = !TextUtils.isEmpty(dbName) ? dbName : (spkNames.containsKey(val) ? spkNames.get(val) : val);
+                            pv.group = grp != null ? grp : "";
+                            pv.gender = spkGenders.containsKey(val)
+                                    ? spkGenders.get(val)
+                                    : inferVoiceGender(pv.displayName, pv.group, 0);
+                            Boolean on = spkOnline.get(val);
+                            pv.isOnline = on != null && on;
+                            poolVoices.add(pv);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        // 3. 仅当宿主的内存与数据库声音池都为空时，才回退到 voice_pool.yaml 或全部 Speaker
+        if (poolVoices.isEmpty()) {
+            java.util.List<org.nobody.multitts.cloud.BackgroundRoleAnalyzer.YamlVoiceItem> yamlPool =
+                    org.nobody.multitts.cloud.BackgroundRoleAnalyzer.parseVoicePoolYaml(this);
             for (org.nobody.multitts.cloud.BackgroundRoleAnalyzer.YamlVoiceItem yi : yamlPool) {
+                if (TextUtils.isEmpty(yi.id) || !seenIds.add(yi.id)) continue;
                 PoolVoice pv = new PoolVoice();
                 pv.id = yi.id;
                 pv.displayName = !TextUtils.isEmpty(yi.name) ? yi.name : yi.id;
-                int dbg = spkDbGenderMap.containsKey(yi.id) ? spkDbGenderMap.get(yi.id) : 0;
+                int dbg = spkDbGender.containsKey(yi.id) ? spkDbGender.get(yi.id) : 0;
                 pv.gender = inferVoiceGender(pv.displayName, yi.group, dbg);
                 pv.group = !TextUtils.isEmpty(yi.group) ? yi.group
                         : org.nobody.multitts.cloud.BackgroundRoleAnalyzer.inferAgeGroupLabel(pv.displayName, "", pv.gender);
-                Boolean on = spkOnlineMap.get(pv.id);
+                Boolean on = spkOnline.get(pv.id);
                 pv.isOnline = on != null ? on : (pv.id.startsWith("cloud_") || pv.id.startsWith("edgetts_") || pv.id.startsWith("xfpeiyin_") || pv.id.startsWith("bytedance_"));
                 poolVoices.add(pv);
             }
-            return;
         }
-        if (dbFile == null) return;
-        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
-            Map<String, Boolean> spkOnline = new HashMap<>();
-            Map<String, String> spkNames = new HashMap<>();
-            Map<String, String> spkGenders = new HashMap<>();
-            String spkTbl = findTableWithColumns(db, "id", "name", "type");
-            if (spkTbl == null) spkTbl = findTableWithColumns(db, "name", "type", "group");
-            if (spkTbl != null) {
-                try (Cursor cs = db.rawQuery("SELECT `id`, `name`, `type`, `group`, `gender` FROM `" + spkTbl + "`", null)) {
-                    while (cs.moveToNext()) {
-                        String sid = cs.getString(0);
-                        String sname = cs.getString(1);
-                        String sgrp = cs.getString(3);
-                        int sg = cs.getInt(4);
-                        if (!TextUtils.isEmpty(sid)) {
-                            spkOnline.put(sid, cs.getInt(2) != 0);
-                            if (!TextUtils.isEmpty(sname)) spkNames.put(sid, sname);
-                            spkGenders.put(sid, inferVoiceGender(!TextUtils.isEmpty(sname) ? sname : sid, sgrp, sg));
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
-            String viTbl = findTableWithColumns(db, "id", "group", "activate");
-            String actCol = "activate";
-            if (viTbl == null) {
-                viTbl = findTableWithColumns(db, "id", "group", "enable");
-                actCol = "enable";
-            }
-            if (viTbl != null) {
-                try (Cursor c = db.rawQuery("SELECT `id`, `group` FROM `" + viTbl + "` WHERE `" + actCol + "` = 1", null)) {
-                    while (c.moveToNext()) {
-                        PoolVoice pv = new PoolVoice();
-                        pv.id = c.getString(0);
-                        pv.displayName = spkNames.containsKey(pv.id) ? spkNames.get(pv.id) : pv.id;
-                        pv.group = c.getString(1);
-                        pv.gender = spkGenders.containsKey(pv.id)
-                                ? spkGenders.get(pv.id)
-                                : inferVoiceGender(pv.displayName, pv.group, 0);
-                        Boolean on = spkOnline.get(pv.id);
-                        pv.isOnline = on != null && on;
-                        if (!TextUtils.isEmpty(pv.id)) poolVoices.add(pv);
-                    }
-                } catch (Throwable ignored) {}
-            }
-            // If VoicePool has no activated entries, fall back to enabled/all Speakers in DB using Speaker.id!
-            if (poolVoices.isEmpty() && spkTbl != null) {
-                try (Cursor cs = db.rawQuery("SELECT `id`, `name`, `group`, `gender`, `type` FROM `" + spkTbl + "`", null)) {
-                    while (cs.moveToNext()) {
-                        PoolVoice pv = new PoolVoice();
-                        pv.id = cs.getString(0);
-                        String sname = cs.getString(1);
-                        pv.displayName = !TextUtils.isEmpty(sname) ? sname : pv.id;
-                        String grp = cs.getString(2);
-                        int g = cs.getInt(3); // 1=male, 2=female
-                        pv.gender = inferVoiceGender(pv.displayName, grp, g);
-                        pv.group = org.nobody.multitts.cloud.BackgroundRoleAnalyzer.inferAgeGroupLabel(pv.displayName, grp, pv.gender) + (TextUtils.isEmpty(grp) ? "" : ("·" + grp));
-                        pv.isOnline = cs.getInt(4) != 0;
-                        if (!TextUtils.isEmpty(pv.id)) poolVoices.add(pv);
-                    }
-                } catch (Throwable ignored) {}
-            }
-        } catch (Throwable ignored) {}
-    }
 
+        if (poolVoices.isEmpty() && dbFile != null && spkTbl != null) {
+            try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+                 Cursor cs = db.rawQuery("SELECT `id`, `name`, `group`, `gender`, `type` FROM `" + spkTbl + "`", null)) {
+                while (cs.moveToNext()) {
+                    String sid = cs.getString(0);
+                    if (TextUtils.isEmpty(sid) || !seenIds.add(sid)) continue;
+                    PoolVoice pv = new PoolVoice();
+                    pv.id = sid;
+                    String sname = cs.getString(1);
+                    pv.displayName = !TextUtils.isEmpty(sname) ? sname : sid;
+                    String grp = cs.getString(2);
+                    int g = cs.getInt(3);
+                    pv.gender = inferVoiceGender(pv.displayName, grp, g);
+                    pv.group = org.nobody.multitts.cloud.BackgroundRoleAnalyzer.inferAgeGroupLabel(pv.displayName, grp, pv.gender) + (TextUtils.isEmpty(grp) ? "" : ("·" + grp));
+                    pv.isOnline = cs.getInt(4) != 0;
+                    poolVoices.add(pv);
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
     private static String extractBookTitleFromName(String rawName) {
         if (TextUtils.isEmpty(rawName)) return "";
         String s = rawName;
