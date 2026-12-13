@@ -369,7 +369,29 @@ public final class AppUpdateChecker {
         } catch (Throwable ignored) {}
     }
 
-    private static void syncHostRolePreferencesUi(Class<?> prefCls, Object aboutPref, Object parentGroup, Context ctx) {
+    private static final java.util.Map<Object, CharSequence> ORIG_PREF_SUMMARIES =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final java.util.Map<Object, Object> ORIG_PREF_CHANGE_LISTENERS =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    private static void syncHostRolePreferencesUi(final Class<?> prefCls, final Object aboutPref,
+                                                  final Object parentGroup, final Context ctx) {
+        try {
+            final java.lang.ref.WeakReference<Object> aboutRef = new java.lang.ref.WeakReference<>(aboutPref);
+            final java.lang.ref.WeakReference<Object> parentRef = new java.lang.ref.WeakReference<>(parentGroup);
+            final Context appCtx = ctx.getApplicationContext();
+            AudioPostProcessCallback.setHostUiRefreshHook(() -> {
+                Object a = aboutRef.get();
+                Object g = parentRef.get();
+                if (a != null && g != null) {
+                    applyHostRolePreferencesUiState(prefCls, a, g, appCtx);
+                }
+            });
+            applyHostRolePreferencesUiState(prefCls, aboutPref, parentGroup, ctx);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void applyHostRolePreferencesUiState(Class<?> prefCls, Object aboutPref, Object parentGroup, Context ctx) {
         try {
             Field keyField = null;
             for (Field f : prefCls.getDeclaredFields()) {
@@ -383,6 +405,8 @@ public final class AppUpdateChecker {
             }
             if (keyField == null) return;
 
+            Field changeListenerField = findOnPreferenceChangeListenerField(prefCls);
+
             Object rootGroup = parentGroup;
             for (int depth = 0; depth < 6 && rootGroup != null; depth++) {
                 Object up = findParentPreferenceGroup(prefCls, rootGroup);
@@ -392,6 +416,8 @@ public final class AppUpdateChecker {
             if (rootGroup == null) return;
 
             boolean aiActive = AudioPostProcessCallback.shouldUseAiAutoAssign(ctx);
+            SharedPreferences hostSp = AudioPostProcessCallback.getHostDefaultPrefs(ctx);
+            final Context appCtx = ctx.getApplicationContext();
             java.util.List<Object> allPrefs = new ArrayList<>();
             collectPreferences(rootGroup, allPrefs, 0);
             for (Object p : allPrefs) {
@@ -399,18 +425,91 @@ public final class AppUpdateChecker {
                 Object kObj = keyField.get(p);
                 if (!(kObj instanceof CharSequence)) continue;
                 String k = kObj.toString();
-                if (AudioPostProcessCallback.HOST_PREF_AUTO_ASSIGN_ROLE.equals(k)
-                        || AudioPostProcessCallback.HOST_PREF_RECORD_VOICE.equals(k)
+                if (AudioPostProcessCallback.HOST_PREF_AUTO_ASSIGN_ROLE.equals(k)) {
+                    // 保留「自动分配声音」可点击，作为从 AI 切回宿主原生的入口
+                    tryInvokeBooleanMethod(p, "setEnabled", true);
+                    tryInvokeBooleanMethod(p, "setChecked", hostSp.getBoolean(k, !aiActive));
+                } else if (AudioPostProcessCallback.HOST_PREF_RECORD_VOICE.equals(k)
                         || AudioPostProcessCallback.HOST_PREF_RECORD_TEXT.equals(k)
                         || AudioPostProcessCallback.HOST_PREF_CONTINUE_DIALOGUE.equals(k)) {
+                    if (!ORIG_PREF_SUMMARIES.containsKey(p)) {
+                        CharSequence origSum = tryGetSummary(p);
+                        if (origSum != null) ORIG_PREF_SUMMARIES.put(p, origSum);
+                    }
                     tryInvokeBooleanMethod(p, "setEnabled", !aiActive);
                     if (aiActive) {
                         tryInvokeBooleanMethod(p, "setChecked", false);
-                        tryInvokeCharSeqMethod(p, "setSummary", "当前由 AI 后台人物分析接管（关闭 AI 分析后恢复）");
+                        tryInvokeCharSeqMethod(p, "setSummary", "AI 静默分析接管中（开启上方「自动分配声音」即可切回）");
+                        installBlockedChangeListener(p, changeListenerField, appCtx);
+                    } else {
+                        restoreChangeListener(p, changeListenerField);
+                        CharSequence origSum = ORIG_PREF_SUMMARIES.get(p);
+                        if (origSum != null) {
+                            tryInvokeCharSeqMethod(p, "setSummary", origSum);
+                        }
+                        tryInvokeBooleanMethod(p, "setChecked", hostSp.getBoolean(k, false));
                     }
                 }
             }
         } catch (Throwable ignored) {}
+    }
+
+    private static Field findOnPreferenceChangeListenerField(Class<?> prefCls) {
+        for (Field f : prefCls.getDeclaredFields()) {
+            Class<?> t = f.getType();
+            if (!t.isInterface()) continue;
+            Method[] ms = t.getMethods();
+            if (ms.length == 1 && ms[0].getReturnType() == boolean.class && ms[0].getParameterTypes().length == 2) {
+                f.setAccessible(true);
+                return f;
+            }
+        }
+        return null;
+    }
+
+    private static void installBlockedChangeListener(Object pref, Field changeField, final Context appCtx) {
+        if (pref == null || changeField == null) return;
+        try {
+            Object cur = changeField.get(pref);
+            if (!ORIG_PREF_CHANGE_LISTENERS.containsKey(pref)) {
+                ORIG_PREF_CHANGE_LISTENERS.put(pref, cur);
+            }
+            Class<?> listenerCls = changeField.getType();
+            Object proxy = Proxy.newProxyInstance(
+                    listenerCls.getClassLoader(),
+                    new Class<?>[] { listenerCls },
+                    (p, m, args) -> {
+                        if (AudioPostProcessCallback.shouldUseAiAutoAssign(appCtx)) {
+                            Toast.makeText(appCtx, "当前由 AI 后台人物分析接管，请先开启上方「自动分配声音」切回宿主模式", Toast.LENGTH_SHORT).show();
+                            return Boolean.FALSE;
+                        }
+                        Object orig = ORIG_PREF_CHANGE_LISTENERS.get(pref);
+                        if (orig != null) {
+                            return m.invoke(orig, args);
+                        }
+                        return Boolean.TRUE;
+                    });
+            changeField.set(pref, proxy);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void restoreChangeListener(Object pref, Field changeField) {
+        if (pref == null || changeField == null) return;
+        try {
+            if (ORIG_PREF_CHANGE_LISTENERS.containsKey(pref)) {
+                changeField.set(pref, ORIG_PREF_CHANGE_LISTENERS.get(pref));
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static CharSequence tryGetSummary(Object target) {
+        try {
+            Method m = target.getClass().getMethod("getSummary");
+            Object res = m.invoke(target);
+            return res instanceof CharSequence ? (CharSequence) res : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static Object findParentPreferenceGroup(Class<?> prefCls, Object pref) {

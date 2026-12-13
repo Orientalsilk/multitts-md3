@@ -183,6 +183,13 @@ public final class BackgroundRoleAnalyzer {
 
     private BackgroundRoleAnalyzer() {}
 
+    public static void clearPendingBuffer() {
+        synchronized (BUFFER) {
+            BUFFER.setLength(0);
+            sCharsSinceLast = 0;
+        }
+    }
+
     private static boolean isEmptyStr(String s) { return s == null || s.isEmpty(); }
 
     public static void onUtterance(Context ctx, String text) {

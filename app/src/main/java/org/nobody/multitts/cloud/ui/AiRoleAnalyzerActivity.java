@@ -96,6 +96,8 @@ public class AiRoleAnalyzerActivity extends Activity {
     private TextView tvStatus;
     private EditText etPreviewText;
     private Spinner spStrategy;
+    private CheckBox cbBgAuto;
+    private boolean syncingBgAuto = false;
     private final List<AnalyzedRole> analyzedRoles = new ArrayList<>();
     private final List<PoolVoice> poolVoices = new ArrayList<>();
     private final Map<String, String> existingRoles = new LinkedHashMap<>();
@@ -226,12 +228,13 @@ public class AiRoleAnalyzerActivity extends Activity {
         runRow.addView(localRunBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f));
         actionCard.addView(runRow);
 
-        CheckBox cbBgAuto = new CheckBox(this);
+        cbBgAuto = new CheckBox(this);
         cbBgAuto.setText("朗读时后台边读边静默分析新人物并自动入表");
         cbBgAuto.setTextSize(12.5f);
         cbBgAuto.setTextColor(CloudThemeHelper.textPrimary(this));
         cbBgAuto.setChecked(org.nobody.multitts.cloud.AudioPostProcessCallback.shouldUseAiAutoAssign(this));
         cbBgAuto.setOnCheckedChangeListener((btn, checked) -> {
+            if (syncingBgAuto) return;
             if (checked && !org.nobody.multitts.cloud.AiConfigHelper.isConfigured(this)) {
                 btn.setChecked(false);
                 Toast.makeText(this, "请先在「AI 模型与服务配置」中配置可用 AI Key，再开启 AI 后台分析", Toast.LENGTH_SHORT).show();
@@ -277,6 +280,17 @@ public class AiRoleAnalyzerActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (cbBgAuto != null) {
+            boolean effective = org.nobody.multitts.cloud.AudioPostProcessCallback.shouldUseAiAutoAssign(this);
+            if (cbBgAuto.isChecked() != effective) {
+                syncingBgAuto = true;
+                try {
+                    cbBgAuto.setChecked(effective);
+                } finally {
+                    syncingBgAuto = false;
+                }
+            }
+        }
         reloadPoolAndRoles();
     }
 
