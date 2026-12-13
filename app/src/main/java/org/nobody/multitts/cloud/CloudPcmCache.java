@@ -118,22 +118,29 @@ public final class CloudPcmCache {
         }
     }
 
+    private static void appendLenField(StringBuilder sb, String s) {
+        String v = s != null ? s : "";
+        sb.append(v.length()).append(':').append(v).append('|');
+    }
+
     public static String buildKey(String speakerId, float speed, float pitch, int sampleRate,
                                   String styleHint, String instructionHint, String text) {
         String normText = text != null ? text.trim() : "";
         if (normText.isEmpty() || normText.length() > 2500) return null;
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
-            String raw = "v73|" + (speakerId != null ? speakerId : "")
-                    // Match CloudAiTtsEngine's 0.01 precision. Coarser rounding can
-                    // reuse PCM generated with a visibly different speed or pitch.
-                    + "|" + Math.round(speed * 100f)
-                    + "|" + Math.round(pitch * 100f)
-                    + "|" + sampleRate
-                    + "|" + (styleHint != null ? styleHint : "")
-                    + "|" + (instructionHint != null ? instructionHint : "")
-                    + "|" + normText;
-            byte[] digest = md.digest(raw.getBytes(StandardCharsets.UTF_8));
+            StringBuilder raw = new StringBuilder(128);
+            raw.append("v73|");
+            appendLenField(raw, speakerId);
+            // Match CloudAiTtsEngine's 0.01 precision. Coarser rounding can
+            // reuse PCM generated with a visibly different speed or pitch.
+            raw.append(Math.round(speed * 100f)).append('|')
+                    .append(Math.round(pitch * 100f)).append('|')
+                    .append(sampleRate).append('|');
+            appendLenField(raw, styleHint);
+            appendLenField(raw, instructionHint);
+            appendLenField(raw, normText);
+            byte[] digest = md.digest(raw.toString().getBytes(StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder(digest.length * 2);
             for (byte b : digest) {
                 sb.append(Character.forDigit((b >> 4) & 0xF, 16));
@@ -200,7 +207,7 @@ public final class CloudPcmCache {
         synchronized (MEM_LRU) {
             if (generation != sCacheGeneration) return null;
             byte[] hit = MEM_LRU.get(key);
-            if (hit != null && hit.length > 0) return hit;
+            if (hit != null && hit.length > 0) return java.util.Arrays.copyOf(hit, hit.length);
         }
         if (ctx == null) return null;
         File f = new File(getCacheDir(ctx), key + ".pcm");
@@ -232,9 +239,10 @@ public final class CloudPcmCache {
     static boolean put(Context ctx, String key, byte[] pcm, long expectedGeneration) {
         if (((key) == null || (key).isEmpty()) || pcm == null || pcm.length == 0 || pcm.length > MAX_ENTRY_BYTES) return false;
         final long generation = expectedGeneration;
+        final byte[] snapshot = java.util.Arrays.copyOf(pcm, pcm.length);
         synchronized (MEM_LRU) {
             if (generation != sCacheGeneration) return false;
-            putMemoryLocked(key, pcm);
+            putMemoryLocked(key, snapshot);
         }
         if (ctx == null) return true;
         File dir = getCacheDir(ctx);
@@ -248,7 +256,7 @@ public final class CloudPcmCache {
         try {
             tmp = File.createTempFile(key + ".", ".tmp", dir);
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                fos.write(pcm);
+                fos.write(snapshot);
                 fos.flush();
             }
             if (publishTempFileIfCurrent(tmp, f, generation)) {
@@ -285,11 +293,12 @@ public final class CloudPcmCache {
         }
     }
 
-    private static void putMemoryLocked(String key, byte[] pcm) {
+    // Callers (put() snapshot and get() fresh disk read) must pass an exclusively owned array.
+    private static void putMemoryLocked(String key, byte[] ownedPcm) {
         byte[] old = MEM_LRU.remove(key);
         if (old != null) sMemBytes -= old.length;
-        MEM_LRU.put(key, pcm);
-        sMemBytes += pcm.length;
+        MEM_LRU.put(key, ownedPcm);
+        sMemBytes += ownedPcm.length;
         while (sMemBytes > MAX_MEM_BYTES && !MEM_LRU.isEmpty()) {
             Map.Entry<String, byte[]> eldest = MEM_LRU.entrySet().iterator().next();
             MEM_LRU.remove(eldest.getKey());
