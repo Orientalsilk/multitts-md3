@@ -1051,7 +1051,7 @@ public final class AppUpdateChecker {
                     if (!CharSequence.class.isAssignableFrom(f.getType()) || f == keyField) continue;
                     f.setAccessible(true);
                     Object v = f.get(autoAssignPref);
-                    if (v instanceof CharSequence && v.length() > 0) {
+                    if (v instanceof CharSequence && ((CharSequence) v).length() > 0) {
                         titleField = f;
                         break;
                     }
