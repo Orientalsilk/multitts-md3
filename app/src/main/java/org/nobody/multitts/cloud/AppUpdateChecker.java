@@ -322,6 +322,7 @@ public final class AppUpdateChecker {
             if (ctx == null) return;
 
             silentCheckIfNeeded(ctx);
+            AudioPostProcessCallback.ensureHostRolePrefSyncRegistered(ctx);
 
             Object parentGroup = null;
             for (Field f : prefCls.getDeclaredFields()) {
@@ -364,6 +365,101 @@ public final class AppUpdateChecker {
                         Activity act = findActivity(finalCtx);
                         if (act != null) checkAndPrompt(act);
                     });
+            syncHostRolePreferencesUi(prefCls, aboutPref, parentGroup, ctx);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void syncHostRolePreferencesUi(Class<?> prefCls, Object aboutPref, Object parentGroup, Context ctx) {
+        try {
+            Field keyField = null;
+            for (Field f : prefCls.getDeclaredFields()) {
+                if (!CharSequence.class.isAssignableFrom(f.getType())) continue;
+                f.setAccessible(true);
+                Object val = f.get(aboutPref);
+                if (val instanceof CharSequence && "about_disclaimer".equals(val.toString())) {
+                    keyField = f;
+                    break;
+                }
+            }
+            if (keyField == null) return;
+
+            Object rootGroup = parentGroup;
+            for (int depth = 0; depth < 6 && rootGroup != null; depth++) {
+                Object up = findParentPreferenceGroup(prefCls, rootGroup);
+                if (up == null) break;
+                rootGroup = up;
+            }
+            if (rootGroup == null) return;
+
+            boolean aiActive = AudioPostProcessCallback.shouldUseAiAutoAssign(ctx);
+            java.util.List<Object> allPrefs = new ArrayList<>();
+            collectPreferences(rootGroup, allPrefs, 0);
+            for (Object p : allPrefs) {
+                if (p == null) continue;
+                Object kObj = keyField.get(p);
+                if (!(kObj instanceof CharSequence)) continue;
+                String k = kObj.toString();
+                if (AudioPostProcessCallback.HOST_PREF_AUTO_ASSIGN_ROLE.equals(k)
+                        || AudioPostProcessCallback.HOST_PREF_RECORD_VOICE.equals(k)
+                        || AudioPostProcessCallback.HOST_PREF_RECORD_TEXT.equals(k)
+                        || AudioPostProcessCallback.HOST_PREF_CONTINUE_DIALOGUE.equals(k)) {
+                    tryInvokeBooleanMethod(p, "setEnabled", !aiActive);
+                    if (aiActive) {
+                        tryInvokeBooleanMethod(p, "setChecked", false);
+                        tryInvokeCharSeqMethod(p, "setSummary", "当前由 AI 后台人物分析接管（关闭 AI 分析后恢复）");
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static Object findParentPreferenceGroup(Class<?> prefCls, Object pref) {
+        for (Field f : prefCls.getDeclaredFields()) {
+            try {
+                f.setAccessible(true);
+                Object val = f.get(pref);
+                if (val != null && val != pref && isInstanceOfClassName(val.getClass(), "androidx.preference.PreferenceGroup")) {
+                    return val;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    private static void collectPreferences(Object group, List<Object> out, int depth) {
+        if (group == null || depth > 6) return;
+        for (Class<?> c = group.getClass(); c != null; c = c.getSuperclass()) {
+            for (Field f : c.getDeclaredFields()) {
+                if (!List.class.isAssignableFrom(f.getType())) continue;
+                try {
+                    f.setAccessible(true);
+                    Object v = f.get(group);
+                    if (v instanceof List) {
+                        for (Object item : (List<?>) v) {
+                            if (item == null) continue;
+                            out.add(item);
+                            if (isInstanceOfClassName(item.getClass(), "androidx.preference.PreferenceGroup")) {
+                                collectPreferences(item, out, depth + 1);
+                            }
+                        }
+                        return;
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static void tryInvokeBooleanMethod(Object target, String name, boolean arg) {
+        try {
+            Method m = target.getClass().getMethod(name, boolean.class);
+            m.invoke(target, arg);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void tryInvokeCharSeqMethod(Object target, String name, CharSequence arg) {
+        try {
+            Method m = target.getClass().getMethod(name, CharSequence.class);
+            m.invoke(target, arg);
         } catch (Throwable ignored) {}
     }
 

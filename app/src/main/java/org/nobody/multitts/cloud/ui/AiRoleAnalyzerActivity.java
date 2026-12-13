@@ -230,8 +230,13 @@ public class AiRoleAnalyzerActivity extends Activity {
         cbBgAuto.setText("朗读时后台边读边静默分析新人物并自动入表");
         cbBgAuto.setTextSize(12.5f);
         cbBgAuto.setTextColor(CloudThemeHelper.textPrimary(this));
-        cbBgAuto.setChecked(org.nobody.multitts.cloud.AudioPostProcessCallback.isAutoRoleAnalyzeEnabled(this));
+        cbBgAuto.setChecked(org.nobody.multitts.cloud.AudioPostProcessCallback.shouldUseAiAutoAssign(this));
         cbBgAuto.setOnCheckedChangeListener((btn, checked) -> {
+            if (checked && !org.nobody.multitts.cloud.AiConfigHelper.isConfigured(this)) {
+                btn.setChecked(false);
+                Toast.makeText(this, "请先在「AI 模型与服务配置」中配置可用 AI Key，再开启 AI 后台分析", Toast.LENGTH_SHORT).show();
+                return;
+            }
             org.nobody.multitts.cloud.AudioPostProcessCallback.applyRoleAssignMode(
                     this,
                     checked ? org.nobody.multitts.cloud.AudioPostProcessCallback.ROLE_ASSIGN_MODE_AI

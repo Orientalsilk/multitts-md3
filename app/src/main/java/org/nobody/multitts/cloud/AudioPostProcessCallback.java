@@ -56,20 +56,58 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         return isAutoRoleAnalyzeEnabled(ctx) && AiConfigHelper.isConfigured(ctx);
     }
 
+    private static final java.util.concurrent.atomic.AtomicBoolean sHostPrefListenerRegistered =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static volatile boolean sSyncingHostPrefs = false;
+    private static SharedPreferences.OnSharedPreferenceChangeListener sHostPrefListener;
+
+    public static void ensureHostRolePrefSyncRegistered(Context ctx) {
+        if (ctx == null) return;
+        final Context appCtx = ctx.getApplicationContext();
+        if (!sHostPrefListenerRegistered.compareAndSet(false, true)) return;
+        try {
+            SharedPreferences hostSp = getHostDefaultPrefs(appCtx);
+            sHostPrefListener = (sp, key) -> {
+                if (sSyncingHostPrefs || !HOST_PREF_AUTO_ASSIGN_ROLE.equals(key)) return;
+                boolean hostAutoOn = sp.getBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, false);
+                if (hostAutoOn && isAutoRoleAnalyzeEnabled(appCtx)) {
+                    appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                            .putString(KEY_ROLE_ASSIGN_MODE, ROLE_ASSIGN_MODE_LEGACY)
+                            .putBoolean(KEY_AUTO_ROLE_ANALYZE, false)
+                            .apply();
+                    new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                        try {
+                            Toast.makeText(appCtx, "已开启宿主自动分配，AI 后台人物分析已自动关闭", Toast.LENGTH_SHORT).show();
+                        } catch (Throwable ignored) {}
+                    });
+                }
+            };
+            hostSp.registerOnSharedPreferenceChangeListener(sHostPrefListener);
+        } catch (Throwable ignored) {
+            sHostPrefListenerRegistered.set(false);
+        }
+    }
+
     public static void syncHostAutoAssignPrefs(Context ctx) {
         if (ctx == null) return;
+        ensureHostRolePrefSyncRegistered(ctx);
         boolean useAi = shouldUseAiAutoAssign(ctx);
         SharedPreferences hostSp = getHostDefaultPrefs(ctx);
-        SharedPreferences.Editor hostEd = hostSp.edit();
-        if (useAi) {
-            hostEd.putBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, false)
-                  .putBoolean(HOST_PREF_RECORD_VOICE, false)
-                  .putBoolean(HOST_PREF_RECORD_TEXT, false)
-                  .putBoolean(HOST_PREF_CONTINUE_DIALOGUE, false);
-        } else {
-            hostEd.putBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, true);
+        sSyncingHostPrefs = true;
+        try {
+            SharedPreferences.Editor hostEd = hostSp.edit();
+            if (useAi) {
+                hostEd.putBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, false)
+                      .putBoolean(HOST_PREF_RECORD_VOICE, false)
+                      .putBoolean(HOST_PREF_RECORD_TEXT, false)
+                      .putBoolean(HOST_PREF_CONTINUE_DIALOGUE, false);
+            } else {
+                hostEd.putBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, true);
+            }
+            hostEd.apply();
+        } finally {
+            sSyncingHostPrefs = false;
         }
-        hostEd.apply();
     }
 
     public static String getRoleAssignMode(Context ctx) {
@@ -577,7 +615,13 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         final CheckBox cbEmotion = makeStyledCheck(activity, "上下文情绪与语速自适应（紧张加快/悲伤放缓）", sp.getBoolean(KEY_CONTEXT_EMOTION, true));
         final CheckBox cbTracker = makeStyledCheck(activity, "跨句对话记忆（双人/多人交替 + 章节重置）", sp.getBoolean(KEY_DIALOGUE_TRACKER, true));
         final CheckBox cbEmp = makeStyledCheck(activity, "表强调双引号按旁白朗读（不乱切配角）", sp.getBoolean(KEY_FILTER_EMPHASIS_QUOTES, true));
-        final CheckBox cbAutoRole = makeStyledCheck(activity, "边读边静默分析新人物（勾选且已配 AI Key 时启用 AI 辅助，否则走原宿主）", sp.getBoolean(KEY_AUTO_ROLE_ANALYZE, false));
+        final CheckBox cbAutoRole = makeStyledCheck(activity, "边读边静默分析新人物（开启后自动接管并关闭宿主原生自动分配）", shouldUseAiAutoAssign(activity));
+        cbAutoRole.setOnCheckedChangeListener((btn, isChecked) -> {
+            if (isChecked && !AiConfigHelper.isConfigured(activity)) {
+                btn.setChecked(false);
+                Toast.makeText(activity, "请先在「AI 模型与服务配置」中配置可用 AI Key，再开启 AI 后台分析", Toast.LENGTH_SHORT).show();
+            }
+        });
         final CheckBox cbFallback = makeStyledCheck(activity, "弱网/熔断自动降级本地兜底音色（不断流）", sp.getBoolean(KEY_AUTO_FALLBACK, true));
         final CheckBox cbPrefetch = makeStyledCheck(activity, "云端分段并发预取 + 本地 PCM 缓存（大幅降低换角色延迟）", sp.getBoolean(KEY_CLOUD_PREFETCH_CACHE, true));
         cardRole.addView(cbAutoLoudness);
