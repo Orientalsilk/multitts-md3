@@ -354,10 +354,11 @@ public final class PolyphonicDictHelper {
 
     public static boolean isSafePolyphonicPair(String k, String v) {
         if (k == null || v == null) return false;
+        if (k.indexOf('\n') >= 0 || k.indexOf('\r') >= 0 || v.indexOf('\n') >= 0 || v.indexOf('\r') >= 0) return false;
         String kt = k.trim();
         String vt = v.trim();
         if (kt.isEmpty() || vt.isEmpty() || kt.equals(vt)) return false;
-        return kt.matches("^[\\u4e00-\\u9fa5]{2,8}$") && vt.matches("^[\\u4e00-\\u9fa5]{2,8}$");
+        return kt.matches("\\A[\\u4e00-\\u9fa5]{2,8}\\z") && vt.matches("\\A[\\u4e00-\\u9fa5]{2,8}\\z");
     }
 
     private static void appendToReplacesYaml(Context ctx, String entries) {
