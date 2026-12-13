@@ -376,6 +376,12 @@ public final class AppUpdateChecker {
     private static final java.util.Map<Object, Object> ORIG_PREF_CLICK_LISTENERS =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
+    private static final String PREF_KEY_AI_AUTO_ROLE = "cloud_ai_auto_role_bg";
+    private static final String PREF_TITLE_AI_AUTO_ROLE = "AI 边读边静默分析新人物";
+    private static final String SUMMARY_AI_AUTO_ROLE_ON = "已接管人物分析（关闭此项或开启上方「自动分配声音」可切回宿主）";
+    private static final String SUMMARY_AI_AUTO_ROLE_OFF = "开启后由 AI 后台接管人物分析，并自动锁定下方宿主子开关";
+    private static long sLastLockedToastAt = 0L;
+
     private static final java.util.Map<android.app.Activity, Boolean> WATCHED_SETTINGS_ACTS =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
@@ -447,6 +453,31 @@ public final class AppUpdateChecker {
         if (titleView instanceof android.widget.TextView && !(vg instanceof android.widget.ListView)) {
             CharSequence cs = ((android.widget.TextView) titleView).getText();
             String title = cs != null ? cs.toString().trim() : "";
+            android.widget.CompoundButton sw = findSwitchInViewGroup(vg);
+            if ("自动分配声音".equals(title)) {
+                vg.setAlpha(1.0f);
+                vg.setOnTouchListener(null);
+                if (sw != null) {
+                    sw.setEnabled(true);
+                    sw.setClickable(true);
+                    boolean want = hostSp.getBoolean(AudioPostProcessCallback.HOST_PREF_AUTO_ASSIGN_ROLE, !aiActive);
+                    if (sw.isChecked() != want) sw.setChecked(want);
+                }
+                return;
+            } else if (PREF_TITLE_AI_AUTO_ROLE.equals(title)) {
+                vg.setAlpha(1.0f);
+                vg.setOnTouchListener(null);
+                if (sw != null) {
+                    sw.setEnabled(true);
+                    sw.setClickable(true);
+                    if (sw.isChecked() != aiActive) sw.setChecked(aiActive);
+                }
+                android.view.View sumView = vg.findViewById(android.R.id.summary);
+                if (sumView instanceof android.widget.TextView) {
+                    ((android.widget.TextView) sumView).setText(aiActive ? SUMMARY_AI_AUTO_ROLE_ON : SUMMARY_AI_AUTO_ROLE_OFF);
+                }
+                return;
+            }
             String prefKey = null;
             if ("记录最近声音".equals(title)) {
                 prefKey = AudioPostProcessCallback.HOST_PREF_RECORD_VOICE;
@@ -455,14 +486,17 @@ public final class AppUpdateChecker {
             } else if ("继续未完对话".equals(title)) {
                 prefKey = AudioPostProcessCallback.HOST_PREF_CONTINUE_DIALOGUE;
             }
-            android.widget.CompoundButton sw = findSwitchInViewGroup(vg);
             if (prefKey != null) {
                 if (aiActive) {
                     vg.setAlpha(0.45f);
                     vg.setOnTouchListener((v, ev) -> {
                         if (AudioPostProcessCallback.shouldUseAiAutoAssign(appCtx)) {
-                            if (ev.getAction() == android.view.MotionEvent.ACTION_UP) {
-                                Toast.makeText(appCtx, "当前由 AI 后台人物分析接管，请先开启上方「自动分配声音」切回宿主模式", Toast.LENGTH_SHORT).show();
+                            if (ev.getAction() == android.view.MotionEvent.ACTION_DOWN) {
+                                long now = android.os.SystemClock.uptimeMillis();
+                                if (now - sLastLockedToastAt > 1500L) {
+                                    sLastLockedToastAt = now;
+                                    Toast.makeText(appCtx, "当前由 AI 后台人物分析接管，请先关闭「AI 边读边静默分析新人物」或开启「自动分配声音」切回宿主模式", Toast.LENGTH_SHORT).show();
+                                }
                             }
                             return true;
                         }
@@ -920,15 +954,261 @@ public final class AppUpdateChecker {
             AudioPostProcessCallback.ensureHostRolePrefSyncRegistered(rawCtx);
             Activity act = unwrapActivity(rawCtx);
             if (!CloudThemeHelper.isActivityAlive(act)) return;
+            final Object aiSwitchPref = ensureAiAutoRolePreferenceInserted(pref, act);
+            final java.lang.ref.WeakReference<Object> aiPrefRef = new java.lang.ref.WeakReference<>(aiSwitchPref);
             final java.lang.ref.WeakReference<Activity> actRef = new java.lang.ref.WeakReference<>(act);
             AudioPostProcessCallback.setHostUiRefreshHook(() -> {
                 Activity hostAct = actRef.get();
+                Object spObj = aiPrefRef.get();
+                if (spObj != null && CloudThemeHelper.isActivityAlive(hostAct)) {
+                    trySetTwoStateChecked(spObj, AudioPostProcessCallback.shouldUseAiAutoAssign(hostAct));
+                }
                 if (CloudThemeHelper.isActivityAlive(hostAct)) {
                     applyHostRoleUiLockToActivity(hostAct);
                 }
             });
             attachHostSettingsScrollLock(act);
         } catch (Throwable ignored) {}
+    }
+
+    private static Object ensureAiAutoRolePreferenceInserted(Object anyPref, final Activity act) {
+        try {
+            Class<?> prefCls = anyPref.getClass();
+            while (prefCls != null && !"androidx.preference.Preference".equals(prefCls.getName())) {
+                prefCls = prefCls.getSuperclass();
+            }
+            if (prefCls == null) return null;
+
+            Object rootGroup = findParentPreferenceGroup(prefCls, anyPref);
+            for (int depth = 0; depth < 6 && rootGroup != null; depth++) {
+                Object up = findParentPreferenceGroup(prefCls, rootGroup);
+                if (up == null) break;
+                rootGroup = up;
+            }
+            if (rootGroup == null) return null;
+
+            List<Object> allPrefs = new ArrayList<>();
+            collectPreferences(prefCls, rootGroup, allPrefs, 0);
+
+            Field keyField = null;
+            Object autoAssignPref = null;
+            Object aiCfgPref = null;
+            for (Field f : prefCls.getDeclaredFields()) {
+                if (!CharSequence.class.isAssignableFrom(f.getType())) continue;
+                f.setAccessible(true);
+                for (Object p : allPrefs) {
+                    if (p == null) continue;
+                    Object val = f.get(p);
+                    if (!(val instanceof CharSequence)) continue;
+                    String s = val.toString();
+                    if (PREF_KEY_AI_AUTO_ROLE.equals(s)) {
+                        return p;
+                    }
+                    if (AudioPostProcessCallback.HOST_PREF_AUTO_ASSIGN_ROLE.equals(s)) {
+                        keyField = f;
+                        autoAssignPref = p;
+                    } else if ("cloud_ai_config".equals(s)) {
+                        aiCfgPref = p;
+                    }
+                }
+                if (autoAssignPref != null) break;
+            }
+            if (keyField == null || autoAssignPref == null) return null;
+
+            Object autoAssignParent = findParentPreferenceGroup(prefCls, autoAssignPref);
+            if (autoAssignParent == null) return null;
+
+            List<Object> children = findGroupChildrenList(prefCls, autoAssignParent);
+            if (children == null || children.isEmpty()) return null;
+
+            Field orderField = findOrderField(prefCls, children);
+            if (orderField == null) return null;
+
+            int autoIdx = children.indexOf(autoAssignPref);
+            if (autoIdx < 0) return null;
+            for (int i = 0; i < children.size(); i++) {
+                orderField.setInt(children.get(i), i * 10);
+            }
+
+            Field titleField = null;
+            Field summaryField = null;
+            Object samplePref = aiCfgPref != null ? aiCfgPref : autoAssignPref;
+            for (Field f : prefCls.getDeclaredFields()) {
+                if (!CharSequence.class.isAssignableFrom(f.getType()) || f == keyField) continue;
+                f.setAccessible(true);
+                Object v = f.get(samplePref);
+                if (!(v instanceof CharSequence)) continue;
+                String s = v.toString();
+                if (aiCfgPref != null) {
+                    if ("AI 模型与服务配置".equals(s)) titleField = f;
+                    else if (s.startsWith("全局唯一配置")) summaryField = f;
+                } else if ("自动分配声音".equals(s)) {
+                    titleField = f;
+                }
+            }
+            if (titleField == null) {
+                for (Field f : prefCls.getDeclaredFields()) {
+                    if (!CharSequence.class.isAssignableFrom(f.getType()) || f == keyField) continue;
+                    f.setAccessible(true);
+                    Object v = f.get(autoAssignPref);
+                    if (v instanceof CharSequence && v.length() > 0) {
+                        titleField = f;
+                        break;
+                    }
+                }
+            }
+            if (summaryField == null) {
+                for (Field f : prefCls.getDeclaredFields()) {
+                    if (!CharSequence.class.isAssignableFrom(f.getType()) || f == keyField || f == titleField) continue;
+                    f.setAccessible(true);
+                    if (f.get(autoAssignPref) == null) {
+                        summaryField = f;
+                        break;
+                    }
+                }
+            }
+
+            Field aField = prefCls.getDeclaredField("a");
+            aField.setAccessible(true);
+            Object prefCtxObj = aField.get(autoAssignPref);
+            if (!(prefCtxObj instanceof Context)) return null;
+            Context prefCtx = (Context) prefCtxObj;
+
+            java.lang.reflect.Constructor<?> ctor = autoAssignPref.getClass()
+                    .getConstructor(Context.class, android.util.AttributeSet.class);
+            final Object aiSwitchPref = ctor.newInstance(prefCtx, null);
+
+            final Context appCtx = act.getApplicationContext();
+            final boolean aiActive = AudioPostProcessCallback.shouldUseAiAutoAssign(appCtx);
+            SharedPreferences hostSp = AudioPostProcessCallback.getHostDefaultPrefs(appCtx);
+            hostSp.edit().putBoolean(PREF_KEY_AI_AUTO_ROLE, aiActive).apply();
+
+            keyField.set(aiSwitchPref, PREF_KEY_AI_AUTO_ROLE);
+            if (titleField != null) titleField.set(aiSwitchPref, PREF_TITLE_AI_AUTO_ROLE);
+            if (summaryField != null) {
+                summaryField.set(aiSwitchPref, aiActive ? SUMMARY_AI_AUTO_ROLE_ON : SUMMARY_AI_AUTO_ROLE_OFF);
+            }
+            orderField.setInt(aiSwitchPref, autoIdx * 10 + 5);
+
+            final Field finalSummaryField = summaryField;
+            final java.lang.ref.WeakReference<Activity> actRef = new java.lang.ref.WeakReference<>(act);
+            Field changeField = findOnPreferenceChangeListenerField(prefCls);
+            if (changeField != null) {
+                Class<?> listenerCls = changeField.getType();
+                Object proxy = Proxy.newProxyInstance(
+                        listenerCls.getClassLoader(),
+                        new Class<?>[] { listenerCls },
+                        (p, m, args) -> {
+                            Object newVal = (args != null && args.length >= 2) ? args[1] : null;
+                            boolean wantAi = Boolean.TRUE.equals(newVal);
+                            if (wantAi && !AiConfigHelper.isConfigured(appCtx)) {
+                                Toast.makeText(appCtx, "请先在「AI 模型与服务配置」中配置可用 AI Key，再开启 AI 后台分析", Toast.LENGTH_SHORT).show();
+                                return Boolean.FALSE;
+                            }
+                            AudioPostProcessCallback.applyRoleAssignMode(
+                                    appCtx,
+                                    wantAi ? AudioPostProcessCallback.ROLE_ASSIGN_MODE_AI
+                                           : AudioPostProcessCallback.ROLE_ASSIGN_MODE_LEGACY);
+                            if (finalSummaryField != null) {
+                                try {
+                                    finalSummaryField.set(aiSwitchPref, wantAi ? SUMMARY_AI_AUTO_ROLE_ON : SUMMARY_AI_AUTO_ROLE_OFF);
+                                } catch (Throwable ignored) {}
+                            }
+                            Toast.makeText(
+                                    appCtx,
+                                    wantAi ? "已开启 AI 静默分析，已接管并锁定下方宿主子开关"
+                                           : "已关闭 AI 静默分析，已切回宿主自动分配",
+                                    Toast.LENGTH_SHORT).show();
+                            Activity hostAct = actRef.get();
+                            if (CloudThemeHelper.isActivityAlive(hostAct) && hostAct.getWindow() != null) {
+                                android.view.View decor = hostAct.getWindow().getDecorView();
+                                if (decor != null) {
+                                    decor.post(() -> {
+                                        Activity a = actRef.get();
+                                        if (CloudThemeHelper.isActivityAlive(a)) {
+                                            applyHostRoleUiLockToActivity(a);
+                                        }
+                                    });
+                                }
+                            }
+                            return Boolean.TRUE;
+                        });
+                changeField.set(aiSwitchPref, proxy);
+            }
+
+            int beforeCount = getGroupListSize(autoAssignParent);
+            for (Class<?> c = autoAssignParent.getClass(); c != null; c = c.getSuperclass()) {
+                for (Method m : c.getDeclaredMethods()) {
+                    Class<?>[] pts = m.getParameterTypes();
+                    if (pts.length == 1 && pts[0] == prefCls && m.getReturnType() == boolean.class) {
+                        m.setAccessible(true);
+                        Object res = m.invoke(autoAssignParent, aiSwitchPref);
+                        int afterCount = getGroupListSize(autoAssignParent);
+                        if (Boolean.TRUE.equals(res) && (beforeCount < 0 || afterCount > beforeCount)) {
+                            trySetTwoStateChecked(aiSwitchPref, aiActive);
+                            return aiSwitchPref;
+                        }
+                    }
+                }
+            }
+            return aiSwitchPref;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Object> findGroupChildrenList(Class<?> prefCls, Object group) {
+        for (Class<?> c = group.getClass(); c != null; c = c.getSuperclass()) {
+            for (Field f : c.getDeclaredFields()) {
+                if (!List.class.isAssignableFrom(f.getType())) continue;
+                try {
+                    f.setAccessible(true);
+                    Object v = f.get(group);
+                    if (v instanceof List) {
+                        List<?> list = (List<?>) v;
+                        if (!list.isEmpty() && prefCls.isInstance(list.get(0))) {
+                            return (List<Object>) list;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private static Field findOrderField(Class<?> prefCls, List<Object> children) {
+        if (children.size() < 2) return null;
+        for (Field f : prefCls.getDeclaredFields()) {
+            if (f.getType() != int.class) continue;
+            try {
+                f.setAccessible(true);
+                int prev = f.getInt(children.get(0));
+                if (prev < 0 || prev > 1000) continue;
+                boolean strictlyInc = true;
+                for (int i = 1; i < children.size(); i++) {
+                    int cur = f.getInt(children.get(i));
+                    if (cur <= prev || cur > 1000) {
+                        strictlyInc = false;
+                        break;
+                    }
+                    prev = cur;
+                }
+                if (strictlyInc) return f;
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    private static void trySetTwoStateChecked(Object pref, boolean checked) {
+        if (pref == null) return;
+        for (String name : new String[] { "B", "setChecked" }) {
+            try {
+                Method m = pref.getClass().getMethod(name, boolean.class);
+                m.invoke(pref, checked);
+                return;
+            } catch (Throwable ignored) {}
+        }
     }
 
     public static void bindDisclaimerPreference(Object disclaimerPref) {
