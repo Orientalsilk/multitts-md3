@@ -655,8 +655,8 @@ public final class BackgroundRoleAnalyzer {
     static String inferRoleGenderFromContext(String sample, String name) {
         if (name == null || name.isEmpty()) return "unknown";
         if (sample == null) sample = "";
-        if (name.matches(".*(娘|婆|姑|姨|姐|妹|妃|太后|皇后|王后|姬|夫人|小姐|姑娘|丫头|公主|郡主|才人|婕妤).*")) return "female";
-        if (name.matches(".*(少爷|公子|皇帝|王爷|世子|太子|叔父|伯父|老爷|老翁|老汉|哥哥|弟弟|师兄|师弟).*")) return "male";
+        if (name.matches(".*(娘|婆|姑|姨|姐|妹|妃|太后|皇后|王后|姬|夫人|小姐|姑娘|丫头|公主|郡主|才人|婕妤|大婶|大妈).*")) return "female";
+        if (name.matches(".*(少爷|公子|皇帝|王爷|世子|太子|叔父|伯父|大叔|大伯|大爷|老爷|老翁|老汉|哥哥|弟弟|师兄|师弟).*")) return "male";
         if (name.matches(".*[婉娥婷娟霞琳薇颖倩黛珊娜娇媛嫣妍菲菁蕊婵].*")) return "female";
         int femScore = 0, maleScore = 0;
         int idx = 0;
@@ -666,7 +666,7 @@ public final class BackgroundRoleAnalyzer {
             win = win.replace("其他", "").replace("其它", "")
                     .replace("他们", "").replace("她们", "").replace("它们", "")
                     .replace("他人", "");
-            if (win.contains("她") || win.contains("姑娘") || win.contains("小姐") || win.contains("夫人")) femScore++;
+            if (win.contains("她") || win.contains("姑娘") || win.contains("小姐") || win.contains("夫人") || win.contains("少女")) femScore++;
             if (win.contains("他") || win.contains("公子") || win.contains("少爷") || win.contains("大人")) maleScore++;
             idx += name.length();
         }
