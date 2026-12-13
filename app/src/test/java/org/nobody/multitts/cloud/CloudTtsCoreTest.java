@@ -2896,5 +2896,49 @@ public class CloudTtsCoreTest {
         assertTrue(err2.get().contains("mock done crash"));
         assertTrue(TtsDiagnostics.getRuntimeWarningCount() > beforeWarn);
     }
+
+    @Test
+    public void testRoleNoiseAndAdverbTailFiltering() {
+        java.util.List<String> known = java.util.Arrays.asList("韩谦", "郡主", "陈行墨");
+        assertEquals("韩谦", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("韩谦又", known));
+        assertEquals("赵阔", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("赵阔猜测", known));
+        assertNull(BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("感慨", known));
+        assertNull(BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("声音", known));
+        assertNull(BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("当即跪头", known));
+        assertNull(BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("厉色斥", known));
+        assertNull(BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("附耳", known));
+
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("韩谦又"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("赵阔猜测"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("感慨"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("声音"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("当即跪头"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("厉色斥"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("附耳"));
+
+        String sample = "韩谦又说道：“先看看。”"
+                + "赵阔猜测道：“莫非有变？”"
+                + "赵阔猜测道：“再探。”"
+                + "厉色斥道：“住口！”"
+                + "当即跪头道：“饶命！”"
+                + "感慨道：“世事难料。”"
+                + "一个声音道：“是谁？”"
+                + "附耳道：“小心。”";
+        java.util.List<java.util.Map.Entry<String, Integer>> counts =
+                BackgroundRoleAnalyzer.extractLocalRoleCounts(sample);
+        java.util.Set<String> names = new java.util.HashSet<>();
+        for (java.util.Map.Entry<String, Integer> e : counts) {
+            names.add(e.getKey());
+        }
+        assertTrue(names.contains("韩谦"));
+        assertTrue(names.contains("赵阔"));
+        assertFalse(names.contains("韩谦又"));
+        assertFalse(names.contains("赵阔猜测"));
+        assertFalse(names.contains("厉色斥"));
+        assertFalse(names.contains("当即跪头"));
+        assertFalse(names.contains("感慨"));
+        assertFalse(names.contains("声音"));
+        assertFalse(names.contains("附耳"));
+    }
 }
 

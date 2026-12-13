@@ -48,11 +48,13 @@ public final class BackgroundRoleAnalyzer {
     private static long sLastUtteranceMs = 0L;
 
     private static final String LEADING_MODIFIERS =
-            "(?:轻声|低声|大声|冷声|沉声|笑着|冷笑|苦笑|微笑|怒|叹|急忙|连忙|赶忙|突然|忽然|回身|转身|起身|低头|抬头|摇头|点头|满脸|满心|惊奇地|愤怒地|无奈地|淡淡地|缓缓地|冷冷地|轻轻地|默默地)?";
+            "(?:轻声|低声|大声|冷声|沉声|笑着|冷笑|苦笑|微笑|怒|叹|急忙|连忙|赶忙|突然|忽然|当即|立刻|马上|顿时|随即|当下|登时|立时|旋即|厉色|正色|冷色|沉色|变色|附耳|咬牙|切齿|拱手|抱拳|回身|转身|起身|低头|抬头|摇头|点头|满脸|满心|惊奇地|愤怒地|无奈地|淡淡地|缓缓地|冷冷地|轻轻地|默默地)?";
     private static final String RAN_ADVERBS =
             "(?:谦然|淡然|默然|冷然|毅然|决然|陡然|骤然|欣然|惨然|惘然|黯然|愕然|茫然|骇然|凛然|肃然|傲然|泰然|安然|悠然|飘然|悄然|勃然|愤然|颓然|恍然|悚然|凄然|怅然|粲然|怡然|坦然|断然|幡然|哑然|木然|微笑|轻笑|冷笑|苦笑|大笑|一笑|一愣|一怔|一叹|微怔|微愣|皱眉|挑眉|拱手|抱拳|点头|摇头|起身|转身|沉吟|冷哼)";
+    private static final String SPEECH_MANNER_OR_ACTION_TAILS =
+            "(?:感慨|感叹|叹息|唏嘘|猜测|猜想|推测|揣测|思忖|暗忖|思索|琢磨|盘算|迟疑|犹豫|附和|解释|辩解|反驳|追问|质问|反问|询问|提醒|叮嘱|吩咐|命令|禀报|回禀|汇报|安慰|劝说|劝慰|试探|打趣|调侃|嘲讽|讥讽|抱怨|嘟囔|嘀咕|喃喃|惊呼|痛呼|怒斥|厉斥|呵斥|训斥|求饶|赔罪|道歉|谢罪|发誓|附耳|变色|失声|厉色|正色|冷色|沉色|跪头|磕头|叩首|下跪|跪下|跪倒|跪地|俯首|作揖|行礼)";
     private static final String ADV_MOD =
-            "(?:(?:[\\u4e00-\\u9fa5]{1,2}[地着]|" + RAN_ADVERBS + ")(?:[地着])?){0,2}";
+            "(?:(?:[\\u4e00-\\u9fa5]{1,2}[地着]|" + RAN_ADVERBS + "|" + SPEECH_MANNER_OR_ACTION_TAILS + "|又|也|却|便|就|还|都)(?:[地着])?){0,2}";
     private static final String SPEECH_VERBS =
             "(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|低声道|大声道|怒道|骂道|哭道|乐道|道|说|问|喊|叫|叹|喝)";
 
@@ -63,18 +65,19 @@ public final class BackgroundRoleAnalyzer {
             "[”\"」]\\s*[，,]?" + LEADING_MODIFIERS + "([\\u4e00-\\u9fa5]{2,4}?)" + LEADING_MODIFIERS + ADV_MOD + SPEECH_VERBS
     );
     private static final Pattern LEADING_MODIFIER_PREFIX = Pattern.compile(
-            "^(?:只见|但见|却见|只听|听到|听见|这时|此时|然后|随后|接着|于是|那个|这个|那名|这名|一名|一位|那位|这位|轻声|低声|大声|冷声|沉声|笑着|冷笑|苦笑|微笑|急忙|连忙|赶忙|突然|忽然|回身|转身|起身|低头|抬头|摇头|点头|满脸|满心)+");
+            "^(?:只见|但见|却见|只听|听到|听见|这时|此时|然后|随后|接着|于是|那个|这个|那名|这名|一名|一位|那位|这位|当即|立刻|马上|顿时|随即|当下|登时|立时|旋即|厉色|正色|冷色|沉色|变色|和颜|悦色|怒容|笑容|冷眼|斜眼|横眉|咬牙|切齿|拍案|拍桌|附耳|凑近|俯身|轻声|低声|大声|冷声|沉声|笑着|冷笑|苦笑|微笑|急忙|连忙|赶忙|突然|忽然|回身|转身|起身|低头|抬头|摇头|点头|满脸|满心)+");
     private static final Pattern TRAILING_ADVERB_TAIL = Pattern.compile(
-            "(?:" + RAN_ADVERBS + "|回头|轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|连忙|急忙|忽然|突然)$");
+            "(?:" + RAN_ADVERBS + "|" + SPEECH_MANNER_OR_ACTION_TAILS + "|回头|轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|连忙|急忙|忽然|突然)$");
+    private static final String TRAILING_ADVERB_CHARS = "又也却便就还都更忙才只再仍忽遂竟地";
     private static final Pattern PHRASE_OR_RANK_BLOCK = Pattern.compile(
             ".*(?:口中|之中|之内|之外|眼里|心里|手中|身边|身旁|面前|身后|头顶|脚下|身上|旁边|第[一二三四五六七八九十百千万0-9]+[子女人个位名房室]).*");
     private static final Pattern RAN_SUFFIX_BLOCK = Pattern.compile(
             "^[\\u4e00-\\u9fa5]{1,3}(?:谦然|淡然|默然|冷然|毅然|决然|陡然|骤然|欣然|惨然|惘然|黯然|愕然|茫然|骇然|凛然|肃然|傲然|泰然|安然|悠然|飘然|悄然|勃然|愤然|颓然|恍然|悚然|凄然|怅然|粲然|怡然|坦然|断然|幡然|哑然|木然)$");
     private static final Pattern STOP_NAMES = Pattern.compile(
-            "^(?:他们|她们|我们|你们|自己|众人|大家|别人|有人|无人|此时|这时|那人|此人|对方|什么|怎么|为什么|因为|所以|但是|可是|不过|然而|如果|虽然|已经|正在|忽然|突然|连忙|立刻|马上|顿时|只见|听见|看见|说道|问道|笑道|冷笑|一声|片刻|随后|接着|低声|大声|轻声|冷声|沉声|回身|转身|满心|抱怨|招呼|招乎|的人|自圆自说|骂骂咧咧|头盖脸地|劈头盖脸|存心逗|见状乐|惊奇的反|继续|父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿|小子|丫头|家伙)$"
+            "^(?:他们|她们|我们|你们|自己|众人|大家|别人|有人|无人|此时|这时|那人|此人|对方|什么|怎么|为什么|因为|所以|但是|可是|不过|然而|如果|虽然|已经|正在|忽然|突然|连忙|立刻|马上|顿时|只见|听见|看见|说道|问道|笑道|冷笑|一声|片刻|随后|接着|低声|大声|轻声|冷声|沉声|回身|转身|满心|抱怨|招呼|招乎|的人|自圆自说|骂骂咧咧|头盖脸地|劈头盖脸|存心逗|见状乐|惊奇的反|继续|声音|嗓音|话音|语调|语气|神色|脸色|面色|神情|表情|眼神|目光|视线|心里|心中|脑海|耳边|身后|身旁|门口|门外|窗外|屋里|殿内|堂上|帐内|群臣|百官|大臣|侍卫|太监|宫女|丫鬟|下人|奴才|百姓|路人|旁人|来人|某人|父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿|小子|丫头|家伙)$"
     );
     private static final Pattern BAD_PARTICLES = Pattern.compile(".*[的得地着了过么呢吧啊呀哦吗].*");
-    private static final Pattern BAD_SUFFIXES = Pattern.compile(".*(?:笑|问|喊|叫|骂|说|道|反|逗|乐|叹|喝|哭|嚷|喃|语|言|声|气|意|味)$");
+    private static final Pattern BAD_SUFFIXES = Pattern.compile(".*(?:笑|问|喊|叫|骂|说|道|反|逗|乐|叹|喝|哭|嚷|喃|语|言|声|气|意|味|斥|跪|叩|磕)$");
     private static final Pattern BAD_PREFIXES = Pattern.compile("^(?:他|她|它|我|你|您|这|那|每|某|众|诸|各|有|无|不|没|别|再|又|还|也|都|就|才|却|把|将|被|朝|向|对|给|跟|和|与).*");
 
     static final class PoolVoice {
@@ -253,9 +256,18 @@ public final class BackgroundRoleAnalyzer {
         List<PoolVoice> pool = loadPoolVoices(ctx);
         if (pool.isEmpty()) return;
 
+        // 保留官版实时分配为主，后台静默写入分配表仅在已配置 AI Key 且样本足够时由 AI 精准增强，不再用本地正则乱写杂词
+        if (!AiConfigHelper.isConfigured(ctx) || sample.length() < MIN_TRIGGER_LEN) {
+            return;
+        }
         Map<String, String> existing = loadExistingRoles();
         Set<String> knownPureNames = extractPureNames(existing);
-        List<FoundRole> candidates = analyzeRoles(ctx, sample, 12, false, knownPureNames, sample.length() >= 800);
+        List<FoundRole> candidates;
+        try {
+            candidates = analyzeWithAi(ctx, sample, knownPureNames, 12, true);
+        } catch (Throwable ignored) {
+            return;
+        }
         if (candidates == null || candidates.isEmpty()) return;
 
         int strategy = getVoicePoolStrategy(ctx);
@@ -274,7 +286,6 @@ public final class BackgroundRoleAnalyzer {
         List<FoundRole> toSave = new ArrayList<>();
         Map<String, String> assignedMap = new LinkedHashMap<>();
         Map<String, String> prefixMap = new LinkedHashMap<>();
-        List<String> keysToUpgradeDelete = new ArrayList<>();
 
         for (FoundRole r : candidates) {
             if (r == null || isEmptyStr(r.name)) continue;
@@ -285,9 +296,14 @@ public final class BackgroundRoleAnalyzer {
                 lockedPrefix = "female".equals(r.gender) ? "女性主角" : "男性主角";
             }
 
-            // 若已有自动泛型条目的性别为未知（配角+X），且本次获得了高置信性别（male/female），允许覆盖升级；手动条目永不动
+            // 若已有自动泛型条目的性别为未知（配角+X），且本次获得了高置信性别（male/female），仅在宿主确认可删除旧条目时升级，避免产生重复行
             String upgradeAutoKey = findUpgradeableGenericAutoKey(existing, r.name, r.gender);
-            if (upgradeAutoKey == null && isAlreadyAssigned(existing, lockedPrefix, r.name, r.aliases)) {
+            if (upgradeAutoKey != null) {
+                if (!HostBridge.deleteVoicePair(upgradeAutoKey, existing.get(upgradeAutoKey))) {
+                    continue;
+                }
+                existing.remove(upgradeAutoKey);
+            } else if (isAlreadyAssigned(existing, lockedPrefix, r.name, r.aliases)) {
                 continue;
             }
             PoolVoice picked = canBeProt
@@ -302,14 +318,10 @@ public final class BackgroundRoleAnalyzer {
             toSave.add(r);
             assignedMap.put(r.name, picked.id);
             prefixMap.put(r.name, lockedPrefix);
-            if (upgradeAutoKey != null) keysToUpgradeDelete.add(upgradeAutoKey);
         }
         if (toSave.isEmpty()) return;
 
         try {
-            for (String dk : keysToUpgradeDelete) {
-                HostBridge.deleteRoleBinding(dk);
-            }
             Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
             Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
             Method addMethod = vpCls.getMethod("add", vpCls);
@@ -451,26 +463,10 @@ public final class BackgroundRoleAnalyzer {
                 aiRoles = analyzeWithAi(ctx, sample, knownPureNames, maxRoles, includeImportance);
             } catch (Throwable ignored) {}
         }
-        List<FoundRole> localRoles = analyzeLocally(sample, knownPureNames, maxRoles);
-        if (aiRoles == null || aiRoles.isEmpty()) {
-            return localRoles;
+        if (aiRoles != null && !aiRoles.isEmpty()) {
+            return aiRoles;
         }
-        // 本地说话动词提取 + AI 并集：保留 AI 性别/年龄/别名/主次，同时补回 AI 漏掉的高频本地说话人
-        Set<String> covered = new LinkedHashSet<>();
-        for (FoundRole ar : aiRoles) {
-            if (ar == null) continue;
-            covered.add(ar.name);
-            covered.addAll(ar.aliases);
-        }
-        List<FoundRole> merged = new ArrayList<>(aiRoles);
-        for (FoundRole lr : localRoles) {
-            if (merged.size() >= maxRoles) break;
-            if (lr != null && !covered.contains(lr.name)) {
-                merged.add(lr);
-                covered.add(lr.name);
-            }
-        }
-        return merged;
+        return analyzeLocally(sample, knownPureNames, maxRoles);
     }
 
     private static List<FoundRole> analyzeWithAi(Context ctx, String sample, Collection<String> knownPureNames,
@@ -542,6 +538,7 @@ public final class BackgroundRoleAnalyzer {
         if (PHRASE_OR_RANK_BLOCK.matcher(n).matches()) return false;
         if (RAN_SUFFIX_BLOCK.matcher(n).matches()) return false;
         boolean reduplicated = n.length() >= 3 && n.charAt(n.length() - 1) == n.charAt(n.length() - 2);
+        if (!reduplicated && n.length() >= 3 && TRAILING_ADVERB_CHARS.indexOf(n.charAt(n.length() - 1)) >= 0) return false;
         if (!reduplicated && BAD_SUFFIXES.matcher(n).matches()) return false;
         if (BAD_PREFIXES.matcher(n).matches() && !keepsPrepCharSurname(n)) return false;
         return true;
@@ -558,6 +555,12 @@ public final class BackgroundRoleAnalyzer {
             Matcher tm = TRAILING_ADVERB_TAIL.matcher(s);
             if (tm.find() && tm.start() >= 2) {
                 s = s.substring(0, tm.start());
+                changed = true;
+                continue;
+            }
+            char last = s.charAt(s.length() - 1);
+            if (TRAILING_ADVERB_CHARS.indexOf(last) >= 0 && last != s.charAt(s.length() - 2)) {
+                s = s.substring(0, s.length() - 1);
                 changed = true;
             }
         }
@@ -604,7 +607,7 @@ public final class BackgroundRoleAnalyzer {
     }
 
     private static final Pattern KNOWN_TITLE_OR_MOD_TAIL = Pattern.compile(
-            "^(?:" + RAN_ADVERBS + "|大人|主事|公子|少爷|小姐|姑娘|夫人|太太|师父|师傅|长老|宗主|掌门|殿下|陛下|王爷|将军|统领|先生|医生|教授|队长|老板|总)$");
+            "^(?:" + RAN_ADVERBS + "|又|也|却|便|就|还|都|更|大人|主事|公子|少爷|小姐|姑娘|夫人|太太|师父|师傅|长老|宗主|掌门|殿下|陛下|王爷|将军|统领|先生|医生|教授|队长|老板|总)$");
 
     private static boolean isKnownModifierOrTitleTail(String tail) {
         if (tail == null || tail.isEmpty()) return false;

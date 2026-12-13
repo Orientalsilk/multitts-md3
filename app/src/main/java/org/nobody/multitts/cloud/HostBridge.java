@@ -1,6 +1,5 @@
 package org.nobody.multitts.cloud;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
 
@@ -13,9 +12,6 @@ public final class HostBridge {
 
     private static volatile Method cachedZ6oReload;
     private static volatile Method cachedR6iReload;
-    private static volatile Field cachedO6jCacheField;
-    private static volatile Method cachedGuavaPut;
-    private static volatile Method cachedGuavaInvalidateAll;
     private static volatile Method cachedQ6bDelete;
     private static volatile Method cachedQ6cReload;
     private static volatile Method cachedQ6cSaveSpeakers;
@@ -47,52 +43,77 @@ public final class HostBridge {
         }
     }
 
-    private static Object getRoleMemoryCache() {
-        try {
-            Field f = cachedO6jCacheField;
-            if (f == null) {
-                f = Class.forName("O6.j").getField("d");
-                cachedO6jCacheField = f;
-            }
-            return f.get(null);
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
-            return null;
-        }
-    }
-
     /**
-     * 向宿主角色记忆缓存（O6.j.d）写入单条映射。
+     * 安全刷新角色缓存：
+     * 官版 O6.j.d（Guava LoadingCache）挂载了 RemovalListener(O6.h)，
+     * 其超过 Z6.a.f 上限触发 LRU 淘汰时会直接调用 VoicePair.delete(key) 物理删库。
+     * 因此此处不再向 O6.j.d 写入新条目以免撑爆缓存导致男主/女主/旧角色被自动淘汰删除，
+     * 仅刷新本地无上限 VoicePair 缓存。
      */
     public static void putRoleMemoryCache(Object key, Object value) {
         if (key == null || value == null) return;
-        Object memCache = getRoleMemoryCache();
-        if (memCache == null) return;
-        try {
-            Method put = cachedGuavaPut;
-            if (put == null) {
-                put = Class.forName("com.google.common.cache.Cache").getMethod("put", Object.class, Object.class);
-                cachedGuavaPut = put;
-            }
-            put.invoke(memCache, key, value);
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
-        }
+        DialogueContextTracker.invalidateVoicePairCache();
     }
 
     /**
-     * 清空宿主角色记忆缓存（O6.j.d.invalidateAll()）。
+     * 安全清空角色缓存：
+     * 绝不调用 O6.j.d.invalidateAll()，因为 Guava invalidateAll 会对所有缓存键触发
+     * RemovalListener(O6.h) -> VoicePair.delete(key) 清空整张分配表；
+     * 仅刷新本地 DialogueContextTracker 缓存。
      */
     public static void invalidateRoleMemoryCache() {
-        Object memCache = getRoleMemoryCache();
-        if (memCache == null) return;
+        DialogueContextTracker.invalidateVoicePairCache();
+    }
+
+    /**
+     * 尝试从宿主 VoicePair 表删除指定角色映射，并通过重载确认是否已实际移除。
+     */
+    public static boolean deleteVoicePair(String personKey, String voiceId) {
+        if (personKey == null || personKey.isEmpty()) return false;
         try {
-            Method inv = cachedGuavaInvalidateAll;
-            if (inv == null) {
-                inv = memCache.getClass().getMethod("invalidateAll");
-                cachedGuavaInvalidateAll = inv;
+            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+            Object targetObj = null;
+            if (voiceId != null) {
+                try {
+                    targetObj = vpCls.getConstructor(String.class, String.class).newInstance(personKey, voiceId);
+                } catch (ReflectiveOperationException | RuntimeException ignored) {}
             }
-            inv.invoke(memCache);
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
-        }
+            boolean invoked = false;
+            String[] objMethods = {"delete", "remove", "del"};
+            if (targetObj != null) {
+                for (String mn : objMethods) {
+                    try {
+                        Method m = vpCls.getMethod(mn, vpCls);
+                        m.invoke(null, targetObj);
+                        invoked = true;
+                        break;
+                    } catch (ReflectiveOperationException | RuntimeException ignored) {}
+                }
+            }
+            if (!invoked) {
+                for (String mn : objMethods) {
+                    try {
+                        Method m = vpCls.getMethod(mn, String.class);
+                        m.invoke(null, personKey);
+                        invoked = true;
+                        break;
+                    } catch (ReflectiveOperationException | RuntimeException ignored) {}
+                }
+            }
+            if (!invoked) return false;
+            Object res = vpCls.getMethod("load").invoke(null);
+            if (res instanceof List) {
+                for (Object item : (List<?>) res) {
+                    if (item == null) continue;
+                    Object p = vpCls.getField("person").get(item);
+                    if (personKey.equals(p)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        return false;
     }
 
     /**
