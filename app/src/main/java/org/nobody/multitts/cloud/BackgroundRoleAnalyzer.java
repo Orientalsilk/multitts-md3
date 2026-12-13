@@ -335,6 +335,9 @@ public final class BackgroundRoleAnalyzer {
                 HostBridge.putRoleMemoryCache(key, voiceId);
                 existing.put(key, voiceId);
                 existing.put(r.name, voiceId);
+                boolean isProt = "protagonist".equalsIgnoreCase(r.importance);
+                DialogueContextTracker.recordRoleAbstractLabel(ctx, key,
+                        DialogueContextTracker.formatAbstractRoleLabel(r.gender, r.age, isProt));
                 DialogueContextTracker.recordRoleAliases(ctx, r.name, r.aliases);
             }
             DialogueContextTracker.invalidateVoicePairCache();

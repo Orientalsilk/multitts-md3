@@ -1267,6 +1267,9 @@ public class AiRoleAnalyzerActivity extends Activity {
                     HostBridge.putRoleMemoryCache(key, r.assignedVoice);
                     existingKeyByPure.put(pureName, key);
                     existingVoiceByKey.put(key, r.assignedVoice);
+                    boolean isProt = "protagonist".equalsIgnoreCase(r.importance);
+                    DialogueContextTracker.recordRoleAbstractLabel(this, key,
+                            DialogueContextTracker.formatAbstractRoleLabel(r.gender, r.age, isProt));
                     DialogueContextTracker.recordRoleAliases(this, cleanBook, pureName, r.aliases);
                     saved++;
                 }

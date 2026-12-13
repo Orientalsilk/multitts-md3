@@ -10,6 +10,8 @@ import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import org.nobody.multitts.cloud.AudioPostProcessCallback;
+import org.nobody.multitts.cloud.BackgroundRoleAnalyzer;
+import org.nobody.multitts.cloud.DialogueContextTracker;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -23,8 +25,9 @@ import java.util.Set;
 
 /**
  * 宿主原生「声音池 → 分配表」（Lg7/c）折叠分组辅助器：
- * - 按《书名》+人名 聚合成可点击展开/收起的折叠分组头；
- * - 未归属任何小说的历史/通用条目统一归入「未分组 / 通用」；
+ * - O6.g 字段定义：a = 纯人名（如 "赵无忌"），b = 前缀/分组（如 "《楚臣》" 或 "男"），c = 音色名；
+ * - 按《书名》聚合成可点击展开/收起的折叠分组头（小说分组置顶，未分组置底）；
+ * - 小说分组内的子行中间橙色列显示对应的抽象角色条目（如 👨男性青年 / 👨男性中年 / 👴男性老年 / 👩女性青年）；
  * - 与宿主原生的删除（LM3/j）和改音色（LZ6/f）完全兼容。
  */
 public final class BookAssignUiHelper {
@@ -52,7 +55,7 @@ public final class BookAssignUiHelper {
     private BookAssignUiHelper() {
     }
 
-    private static String extractPersonKey(Object o6g) {
+    private static String extractPureName(Object o6g) {
         if (o6g == null) return "";
         try {
             Field f = o6g.getClass().getField("a");
@@ -63,7 +66,7 @@ public final class BookAssignUiHelper {
         }
     }
 
-    private static String extractPureName(Object o6g) {
+    private static String extractPrefix(Object o6g) {
         if (o6g == null) return "";
         try {
             Field f = o6g.getClass().getField("b");
@@ -86,12 +89,51 @@ public final class BookAssignUiHelper {
     }
 
     private static String resolveGroupLabel(Object o6g) {
-        String key = extractPersonKey(o6g);
-        String book = AudioPostProcessCallback.extractBookNameFromPersonKey(key);
-        if (!TextUtils.isEmpty(book)) {
-            return "《" + book + "》";
+        String prefix = extractPrefix(o6g).trim();
+        if (prefix.startsWith("《") && prefix.endsWith("》") && prefix.length() >= 3) {
+            String book = AudioPostProcessCallback.cleanBookName(prefix);
+            if (!TextUtils.isEmpty(book)) {
+                return "《" + book + "》";
+            }
+        }
+        String pureName = extractPureName(o6g);
+        String bookFromA = AudioPostProcessCallback.extractBookNameFromPersonKey(pureName);
+        if (!TextUtils.isEmpty(bookFromA)) {
+            return "《" + bookFromA + "》";
         }
         return DEFAULT_GROUP_LABEL;
+    }
+
+    private static String inferAbstractLabelFromVoice(String voiceName) {
+        String v = voiceName == null ? "" : voiceName;
+        String gender = BackgroundRoleAnalyzer.inferVoiceGender(v, null, 0);
+        String age = "young";
+        if (v.contains("老年") || v.contains("老者") || v.contains("老头") || v.contains("老汉") || v.contains("老人")) {
+            age = "elder";
+        } else if (v.contains("中年") || v.contains("大叔") || v.contains("成熟") || v.contains("御姐")) {
+            age = "middle";
+        } else if (v.contains("少年") || v.contains("少女") || v.contains("正太") || v.contains("萝莉") || v.contains("童")) {
+            age = "teen";
+        }
+        return DialogueContextTracker.formatAbstractRoleLabel(gender, age, false);
+    }
+
+    public static void bindItemPrefixView(TextView tv, Object o6g) {
+        if (tv == null) return;
+        String prefix = extractPrefix(o6g).trim();
+        if (prefix.startsWith("《") && prefix.endsWith("》") && prefix.length() >= 3) {
+            String pureName = extractPureName(o6g).trim();
+            String personKey = prefix + "+" + pureName;
+            String abstractLabel = DialogueContextTracker.getRoleAbstractLabel(tv.getContext(), personKey);
+            if (TextUtils.isEmpty(abstractLabel)) {
+                abstractLabel = inferAbstractLabelFromVoice(extractVoiceName(o6g));
+            }
+            tv.setText(abstractLabel);
+            tv.setVisibility(View.VISIBLE);
+        } else {
+            tv.setText(extractPrefix(o6g));
+            tv.setVisibility(View.VISIBLE);
+        }
     }
 
     public static synchronized void initGroups(ArrayList<?> fullList, ArrayList<Object> displayList) {
@@ -196,12 +238,13 @@ public final class BookAssignUiHelper {
         if (fullList == null || fullList.isEmpty()) return;
 
         String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
-        Map<String, List<Object>> grouped = new LinkedHashMap<>();
+        Map<String, List<Object>> bookGroups = new LinkedHashMap<>();
+        List<Object> defaultItems = new ArrayList<>();
 
         for (Object item : fullList) {
             if (item == null) continue;
             if (!q.isEmpty()) {
-                String k = extractPersonKey(item).toLowerCase(Locale.ROOT);
+                String k = extractPrefix(item).toLowerCase(Locale.ROOT);
                 String n = extractPureName(item).toLowerCase(Locale.ROOT);
                 String v = extractVoiceName(item).toLowerCase(Locale.ROOT);
                 if (!k.contains(q) && !n.contains(q) && !v.contains(q)) {
@@ -209,29 +252,38 @@ public final class BookAssignUiHelper {
                 }
             }
             String label = resolveGroupLabel(item);
-            List<Object> list = grouped.get(label);
-            if (list == null) {
-                list = new ArrayList<>();
-                grouped.put(label, list);
+            if (DEFAULT_GROUP_LABEL.equals(label)) {
+                defaultItems.add(item);
+            } else {
+                List<Object> list = bookGroups.get(label);
+                if (list == null) {
+                    list = new ArrayList<>();
+                    bookGroups.put(label, list);
+                }
+                list.add(item);
             }
-            list.add(item);
         }
 
-        if (!sInitializedDefaults && !grouped.isEmpty()) {
+        Map<String, List<Object>> ordered = new LinkedHashMap<>(bookGroups);
+        if (!defaultItems.isEmpty()) {
+            ordered.put(DEFAULT_GROUP_LABEL, defaultItems);
+        }
+
+        if (!sInitializedDefaults && !ordered.isEmpty()) {
             sInitializedDefaults = true;
             String activeBook = ctx != null ? AudioPostProcessCallback.getActiveBookName(ctx) : "";
             String activeLabel = !TextUtils.isEmpty(activeBook) ? ("《" + activeBook + "》") : "";
-            if (!activeLabel.isEmpty() && grouped.containsKey(activeLabel)) {
+            if (!activeLabel.isEmpty() && ordered.containsKey(activeLabel)) {
                 EXPANDED_GROUPS.add(activeLabel);
-            } else if (grouped.size() <= 2) {
-                EXPANDED_GROUPS.addAll(grouped.keySet());
+            } else if (ordered.size() <= 2) {
+                EXPANDED_GROUPS.addAll(ordered.keySet());
             } else {
-                String firstKey = grouped.keySet().iterator().next();
+                String firstKey = ordered.keySet().iterator().next();
                 EXPANDED_GROUPS.add(firstKey);
             }
         }
 
-        for (Map.Entry<String, List<Object>> entry : grouped.entrySet()) {
+        for (Map.Entry<String, List<Object>> entry : ordered.entrySet()) {
             String label = entry.getKey();
             List<Object> items = entry.getValue();
             boolean expanded = !q.isEmpty() || EXPANDED_GROUPS.contains(label);

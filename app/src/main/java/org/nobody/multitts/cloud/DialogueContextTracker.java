@@ -551,6 +551,87 @@ public final class DialogueContextTracker {
         }
     }
 
+    private static final String KEY_ROLE_ABSTRACT_LABEL_MAP = "role_abstract_label_json";
+    private static final ConcurrentHashMap<String, String> ROLE_ABSTRACT_LABELS = new ConcurrentHashMap<>();
+    private static volatile boolean sAbstractLabelMapLoaded = false;
+
+    private static void ensureAbstractLabelMapLoaded(Context ctx) {
+        if (sAbstractLabelMapLoaded || ctx == null) return;
+        synchronized (ROLE_ABSTRACT_LABELS) {
+            if (sAbstractLabelMapLoaded) return;
+            try {
+                String json = ctx.getApplicationContext()
+                        .getSharedPreferences(AudioPostProcessCallback.PREFS_NAME, Context.MODE_PRIVATE)
+                        .getString(KEY_ROLE_ABSTRACT_LABEL_MAP, "");
+                if (!isEmptyStr(json)) {
+                    org.json.JSONObject obj = new org.json.JSONObject(json);
+                    java.util.Iterator<String> it = obj.keys();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        String v = obj.optString(k, "");
+                        if (!isEmptyStr(k) && !isEmptyStr(v)) ROLE_ABSTRACT_LABELS.put(k, v);
+                    }
+                }
+            } catch (Throwable ignored) {}
+            sAbstractLabelMapLoaded = true;
+        }
+    }
+
+    public static String formatAbstractRoleLabel(String gender, String age, boolean isProtagonist) {
+        String g = gender == null ? "" : gender.trim().toLowerCase(Locale.ROOT);
+        String a = age == null ? "" : age.trim().toLowerCase(Locale.ROOT);
+        boolean fem = "female".equals(g) || g.contains("女");
+        boolean male = "male".equals(g) || g.contains("男");
+        if (isProtagonist) {
+            if (fem) return "👩女性主角";
+            if (male) return "👨男性主角";
+        }
+        if ("elder".equals(a) || a.contains("老")) {
+            if (fem) return "👵女性老年";
+            if (male) return "👴男性老年";
+            return "👵老年角色";
+        }
+        if ("middle".equals(a) || a.contains("中")) {
+            if (fem) return "👩女性中年";
+            if (male) return "👨男性中年";
+            return "🧑中年角色";
+        }
+        if ("teen".equals(a) || "child".equals(a) || a.contains("少") || a.contains("童")) {
+            if (fem) return "👧女性少年";
+            if (male) return "👦男性少年";
+            return "🧒少年角色";
+        }
+        if (fem) return "👩女性青年";
+        if (male) return "👨男性青年";
+        return "🧑通用角色";
+    }
+
+    public static void recordRoleAbstractLabel(Context ctx, String personKey, String abstractLabel) {
+        if (ctx == null || isEmptyStr(personKey) || isEmptyStr(abstractLabel)) return;
+        ensureAbstractLabelMapLoaded(ctx);
+        String cleanKey = personKey.trim();
+        String cleanVal = abstractLabel.trim();
+        String prev = ROLE_ABSTRACT_LABELS.put(cleanKey, cleanVal);
+        if (!cleanVal.equals(prev)) {
+            try {
+                org.json.JSONObject obj = new org.json.JSONObject();
+                for (Map.Entry<String, String> e : ROLE_ABSTRACT_LABELS.entrySet()) {
+                    obj.put(e.getKey(), e.getValue());
+                }
+                ctx.getApplicationContext()
+                        .getSharedPreferences(AudioPostProcessCallback.PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().putString(KEY_ROLE_ABSTRACT_LABEL_MAP, obj.toString()).apply();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    public static String getRoleAbstractLabel(Context ctx, String personKey) {
+        if (ctx == null || isEmptyStr(personKey)) return "";
+        ensureAbstractLabelMapLoaded(ctx);
+        String val = ROLE_ABSTRACT_LABELS.get(personKey.trim());
+        return val != null ? val : "";
+    }
+
     public static void recordRoleAliases(Context ctx, String mainRole, java.util.Collection<String> aliases) {
         String book = ctx != null ? AudioPostProcessCallback.getActiveBookName(ctx) : "";
         recordRoleAliases(ctx, book, mainRole, aliases);
