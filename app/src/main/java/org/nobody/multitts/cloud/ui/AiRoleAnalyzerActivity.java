@@ -550,18 +550,31 @@ public class AiRoleAnalyzerActivity extends Activity {
                     + "\n\n--- [中段章节采样] ---\n\n" + text.substring(midStart, midEnd)
                     + (tailEnd > tailStart ? "\n\n--- [后续章节采样] ---\n\n" + text.substring(tailStart, tailEnd) : "");
         }
-        List<org.nobody.multitts.cloud.BackgroundRoleAnalyzer.FoundRole> found =
-                org.nobody.multitts.cloud.BackgroundRoleAnalyzer.analyzeRoles(
-                        this, sample, 25, true, existingRoles.keySet(), true);
-        if (found == null || found.isEmpty()) throw new IllegalStateException("AI 与本地均未提取到有效角色");
+        String sys = "你是专业有声书配音导演。请从小说正文中提取实际剧情里出场说话的角色（忽略作者名、版权页、目录）。归并规则：同一人物的所有称呼（本名、化名、昵称、职务称谓、排行）必须归并为一个角色，统一使用主名并把其余称呼放进 aliases；仅当性别或年龄阶段明显不同时才拆开。返回纯 JSON 数组（不要 markdown 代码块），每项字段："
+                + "name(规范姓名), aliases(字符串数组,可空), gender(male/female/unknown), age(child/young/middle/elder), importance(protagonist/supporting/minor)。最多返回25个主要角色。";
+        String raw = AiConfigHelper.chatCompletion(this, sys, sample, 1800);
+        int s = raw.indexOf('[');
+        int e = raw.lastIndexOf(']');
+        if (s < 0 || e <= s) throw new IllegalStateException("AI 返回格式不含 JSON 数组");
+        JSONArray arr = new JSONArray(raw.substring(s, e + 1));
         List<AnalyzedRole> out = new ArrayList<>();
-        for (org.nobody.multitts.cloud.BackgroundRoleAnalyzer.FoundRole fr : found) {
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String name = o.optString("name", "").trim();
+            if (TextUtils.isEmpty(name)) continue;
             AnalyzedRole r = new AnalyzedRole();
-            r.name = fr.name;
-            r.aliases.addAll(fr.aliases);
-            r.gender = fr.gender;
-            r.age = fr.age;
-            r.importance = fr.importance;
+            r.name = name;
+            JSONArray al = o.optJSONArray("aliases");
+            if (al != null) {
+                for (int j = 0; j < al.length(); j++) {
+                    String a = al.optString(j, "").trim();
+                    if (!TextUtils.isEmpty(a) && !a.equals(name)) r.aliases.add(a);
+                }
+            }
+            r.gender = o.optString("gender", "unknown");
+            r.age = o.optString("age", "young");
+            r.importance = o.optString("importance", "supporting");
             out.add(r);
         }
         Collections.sort(out, (a, b) -> {
@@ -573,16 +586,17 @@ public class AiRoleAnalyzerActivity extends Activity {
     }
 
     private List<AnalyzedRole> analyzeLocally(String text) {
-        List<org.nobody.multitts.cloud.BackgroundRoleAnalyzer.FoundRole> found =
-                org.nobody.multitts.cloud.BackgroundRoleAnalyzer.analyzeLocally(text, existingRoles.keySet(), 20);
+        List<Map.Entry<String, Integer>> list = org.nobody.multitts.cloud.BackgroundRoleAnalyzer.extractLocalRoleCounts(text);
         List<AnalyzedRole> out = new ArrayList<>();
-        for (org.nobody.multitts.cloud.BackgroundRoleAnalyzer.FoundRole fr : found) {
+        for (int i = 0; i < Math.min(20, list.size()); i++) {
             AnalyzedRole r = new AnalyzedRole();
-            r.name = fr.name;
-            r.aliases.addAll(fr.aliases);
-            r.gender = fr.gender;
-            r.age = fr.age;
-            r.importance = fr.importance;
+            r.name = list.get(i).getKey();
+            if (r.name.matches(".*(妹|姐|娘|婆|姑|嫂|妃|姬|氏|公主|仙子|姑娘|小姐|夫人|母)$")) r.gender = "female";
+            else if (r.name.matches(".*(哥|弟|兄|叔|伯|爷|公|少|郎|公子|先生|大叔|长老|老者)$")) r.gender = "male";
+            else if (r.name.matches(".*[婉娥莲梅芳婷娟霞燕琳蓉薇颖倩黛珊娜娇媛嫣妍菲菁蕊玲琴婵].*")) r.gender = "female";
+            if (r.name.matches(".*(老|爷|婆|伯|长老).*")) r.age = "elder";
+            else if (r.name.matches(".*(叔|婶|父|母|先生|夫人).*")) r.age = "middle";
+            r.importance = i == 0 ? "protagonist" : "supporting";
             out.add(r);
         }
         return out;
@@ -590,8 +604,7 @@ public class AiRoleAnalyzerActivity extends Activity {
 
     private void assignVoicesFromPool(List<AnalyzedRole> roles) {
         if (poolVoices.isEmpty() || roles.isEmpty()) return;
-        int strategy = spStrategy != null ? spStrategy.getSelectedItemPosition() : org.nobody.multitts.cloud.BackgroundRoleAnalyzer.getVoicePoolStrategy(this);
-        org.nobody.multitts.cloud.BackgroundRoleAnalyzer.setVoicePoolStrategy(this, strategy);
+        int strategy = spStrategy != null ? spStrategy.getSelectedItemPosition() : 0; // 0=balanced, 1=offline-first, 2=online-first
         Map<String, Integer> usageCount = new HashMap<>();
         for (String v : existingRoles.values()) {
             if (!TextUtils.isEmpty(v)) usageCount.put(v, usageCount.getOrDefault(v, 0) + 1);
@@ -614,9 +627,13 @@ public class AiRoleAnalyzerActivity extends Activity {
             if (picked == null && ("male".equalsIgnoreCase(r.gender) || "female".equalsIgnoreCase(r.gender))) {
                 picked = pickBestVoice(null, r.gender, strategy, used, usageCount);
             }
-            // 3) Only neutral/unknown voices; NEVER cross male <-> female
+            // 3) Prefer unknown-gender voices before ever crossing male <-> female
             if (picked == null) {
                 picked = pickBestVoice(null, "unknown", strategy, used, usageCount);
+            }
+            // 4) Last resort if pool truly has zero voices of that gender
+            if (picked == null) {
+                picked = pickBestVoice(null, null, strategy, used, usageCount);
             }
             if (picked != null) {
                 r.assignedVoice = picked.id;
@@ -630,9 +647,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         List<PoolVoice> cands = new ArrayList<>();
         for (PoolVoice pv : poolVoices) {
             if (targetGroup != null && (pv.group == null || !pv.group.contains(targetGroup))) continue;
-            if ("unknown".equalsIgnoreCase(requiredGender)) {
-                if (!"unknown".equalsIgnoreCase(pv.gender) && !TextUtils.isEmpty(pv.gender)) continue;
-            } else if (!TextUtils.isEmpty(requiredGender)) {
+            if (!TextUtils.isEmpty(requiredGender) && !"unknown".equalsIgnoreCase(requiredGender)) {
                 if (!requiredGender.equalsIgnoreCase(pv.gender)) continue;
             }
             cands.add(pv);
@@ -982,27 +997,15 @@ public class AiRoleAnalyzerActivity extends Activity {
                 java.lang.reflect.Method addMethod = vpCls.getMethod("add", vpCls);
 
                 String cacheErr = "";
-                boolean usedProtF = false;
-                boolean usedProtM = false;
                 for (AnalyzedRole r : snapshot) {
                     if (!r.selected || TextUtils.isEmpty(r.name) || TextUtils.isEmpty(r.assignedVoice)) continue;
-                    String rolePrefix = org.nobody.multitts.cloud.BackgroundRoleAnalyzer.resolveLockedRolePrefix(r.gender);
-                    if ("protagonist".equalsIgnoreCase(r.importance)) {
-                        if ("female".equalsIgnoreCase(r.gender) && !usedProtF) {
-                            rolePrefix = "女性主角";
-                            usedProtF = true;
-                        } else if ("male".equalsIgnoreCase(r.gender) && !usedProtM) {
-                            rolePrefix = "男性主角";
-                            usedProtM = true;
-                        }
-                    }
-                    String key = r.name.contains("+") ? r.name : (rolePrefix + "+" + r.name);
+                    String key = r.name.contains("+") ? r.name : (bookPrefix + "+" + r.name);
                     addMethod.invoke(null, ctor.newInstance(key, r.assignedVoice));
                     HostBridge.putRoleMemoryCache(key, r.assignedVoice);
                     saved++;
                     for (String al : r.aliases) {
                         if (!TextUtils.isEmpty(al)) {
-                            String alKey = al.contains("+") ? al : (rolePrefix + "+" + al);
+                            String alKey = al.contains("+") ? al : (bookPrefix + "+" + al);
                             addMethod.invoke(null, ctor.newInstance(alKey, r.assignedVoice));
                             HostBridge.putRoleMemoryCache(alKey, r.assignedVoice);
                             saved++;

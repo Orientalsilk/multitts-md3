@@ -35,7 +35,7 @@ public final class SynthesisLimiter {
                     t.setDaemon(true);
                     return t;
                 },
-                new ThreadPoolExecutor.AbortPolicy());
+                new ThreadPoolExecutor.CallerRunsPolicy());
         exec.allowCoreThreadTimeOut(true);
         PRE_SYNTHESIS_EXECUTOR = exec;
     }
@@ -52,10 +52,9 @@ public final class SynthesisLimiter {
                     return t;
                 },
                 (r, executor) -> {
-                    if (r instanceof Future<?>) {
-                        ((Future<?>) r).cancel(false);
-                    }
-                    TtsDiagnostics.recordRuntimeWarning("SynthesisLimiter", "BACKGROUND_EXECUTOR saturated, task dropped");
+                    Thread overflow = new Thread(r, "CloudTts-BG-Overflow-" + BG_THREAD_ID.getAndIncrement());
+                    overflow.setDaemon(true);
+                    overflow.start();
                 });
         bg.allowCoreThreadTimeOut(true);
         BACKGROUND_EXECUTOR = bg;
@@ -66,37 +65,9 @@ public final class SynthesisLimiter {
         return BACKGROUND_EXECUTOR.submit(task);
     }
 
-    private static final AtomicInteger CRITICAL_BG_THREAD_ID = new AtomicInteger(1);
-    private static final ThreadPoolExecutor CRITICAL_BACKGROUND_EXECUTOR;
-    static {
-        ThreadPoolExecutor crit = new ThreadPoolExecutor(
-                1, 2, 60L, TimeUnit.SECONDS,
-                new LinkedBlockingQueue<>(),
-                r -> {
-                    Thread t = new Thread(r, "CloudTts-CritBG-" + CRITICAL_BG_THREAD_ID.getAndIncrement());
-                    t.setDaemon(true);
-                    return t;
-                });
-        crit.allowCoreThreadTimeOut(true);
-        CRITICAL_BACKGROUND_EXECUTOR = crit;
-    }
-
     public static void runBackground(Runnable task) {
         if (task == null) return;
         BACKGROUND_EXECUTOR.execute(task);
-    }
-
-    /**
-     * 关键后台任务（WebDAV 备份/恢复、模板补全、多音字保存）：使用独立有界线程+无界排队，避免饱和丢弃。
-     */
-    public static Future<?> submitCriticalBackground(Runnable task) {
-        if (task == null) return null;
-        return CRITICAL_BACKGROUND_EXECUTOR.submit(task);
-    }
-
-    public static void runCriticalBackground(Runnable task) {
-        if (task == null) return;
-        CRITICAL_BACKGROUND_EXECUTOR.execute(task);
     }
 
     private SynthesisLimiter() {
@@ -115,20 +86,9 @@ public final class SynthesisLimiter {
             notifyAll();
         }
 
-        static final long DEFAULT_ACQUIRE_TIMEOUT_MS = 60_000L;
-
         synchronized void acquire() throws InterruptedException {
-            acquire(DEFAULT_ACQUIRE_TIMEOUT_MS);
-        }
-
-        synchronized void acquire(long timeoutMs) throws InterruptedException {
-            long deadlineMs = System.currentTimeMillis() + Math.max(1L, timeoutMs);
             while (inUse >= maxPermits) {
-                long remaining = deadlineMs - System.currentTimeMillis();
-                if (remaining <= 0L) {
-                    throw new IllegalStateException("PermitPool acquire timeout after " + timeoutMs + "ms");
-                }
-                wait(remaining);
+                wait();
             }
             inUse++;
         }
@@ -176,14 +136,6 @@ public final class SynthesisLimiter {
         task.cancel(true);
         return task instanceof Runnable && executor != null
                 && executor.remove((Runnable) task);
-    }
-
-    static java.util.concurrent.RejectedExecutionHandler getPreSynthesisRejectionHandlerForTest() {
-        return PRE_SYNTHESIS_EXECUTOR.getRejectedExecutionHandler();
-    }
-
-    static java.util.concurrent.RejectedExecutionHandler getBackgroundRejectionHandlerForTest() {
-        return BACKGROUND_EXECUTOR.getRejectedExecutionHandler();
     }
 
     public static void cancelPreSynthesis(Future<?> task) {

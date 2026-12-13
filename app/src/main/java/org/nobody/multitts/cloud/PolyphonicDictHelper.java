@@ -262,7 +262,7 @@ public final class PolyphonicDictHelper {
 
     private static void runExtraction(final Activity act, final String sample, final Runnable onSaved) {
         Toast.makeText(act, "AI 正在分析易错多音词（支持多 Key 自动轮询）…", Toast.LENGTH_SHORT).show();
-        SynthesisLimiter.runCriticalBackground(() -> {
+        SynthesisLimiter.runBackground(() -> {
             try {
                 String sys = "你是中文语音合成校对助手。从用户提供的文本中找出TTS容易读错的多音词、古词、生僻人名地名，"
                         + "仅返回一个纯JSON对象，键为原词，值为同音常见汉字替换词（如 {\"尉迟\":\"玉迟\",\"单雄信\":\"善雄信\"}）。"
@@ -292,11 +292,11 @@ public final class PolyphonicDictHelper {
                     String v = dict.optString(k, "");
                     k = k != null ? k.trim() : "";
                     v = v != null ? v.trim() : "";
-                    if (!isSafePolyphonicPair(k, v)) continue;
+                    if (TextUtils.isEmpty(k) || TextUtils.isEmpty(v) || k.equals(v)) continue;
                     validCount++;
-                    yamlAppend.append("\n- name: 'AI纠错-").append(k.replace("'", "''")).append("'")
-                            .append("\n  pattern: '").append(k.replace("'", "''")).append("'")
-                            .append("\n  replacement: '").append(v.replace("'", "''")).append("'")
+                    yamlAppend.append("\n- name: AI纠错-").append(k)
+                            .append("\n  pattern: ").append(k)
+                            .append("\n  replacement: ").append(v)
                             .append("\n  enable: true\n");
                     preview.append(validCount).append(". ").append(k).append("  →  ").append(v).append("\n");
                 }
@@ -350,14 +350,6 @@ public final class PolyphonicDictHelper {
                     }
                 })
                 .show();
-    }
-
-    public static boolean isSafePolyphonicPair(String k, String v) {
-        if (k == null || v == null) return false;
-        String kt = k.trim();
-        String vt = v.trim();
-        if (kt.isEmpty() || vt.isEmpty() || kt.equals(vt)) return false;
-        return kt.matches("^[\\u4e00-\\u9fa5]{2,8}$") && vt.matches("^[\\u4e00-\\u9fa5]{2,8}$");
     }
 
     private static void appendToReplacesYaml(Context ctx, String entries) {

@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class EngineHealthMonitor {
 
-    private static final int FAIL_THRESHOLD = 3;
+    private static final int FAIL_THRESHOLD = 2;
     private static final long COOLDOWN_MS = 20_000L;
 
     public static final class Status {

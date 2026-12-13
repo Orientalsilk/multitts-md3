@@ -32,8 +32,8 @@ public final class ContextProsodyAnalyzer {
     private static final Pattern HAPPY_PATTERN = Pattern.compile("(?:哈哈|嘻嘻|开心|高兴|欣喜|大笑|欢呼|太好了|恭喜|愉快|喜悦|眉开眼笑)");
     private static final Pattern SAD_PATTERN = Pattern.compile("(?:悲伤|伤心|流泪|哭泣|呜咽|哽咽|叹息|叹了口气|绝望|惨然|凄凉|别了|永别)");
     private static final Pattern FEAR_PATTERN = Pattern.compile("(?:惊恐|恐惧|害怕|畏惧|颤声|颤抖|发抖|毛骨悚然|不寒而栗)");
-    private static final Pattern SURPRISE_PATTERN = Pattern.compile("(?:惊讶|震惊|惊呼|失声道|难以置信|怎么可能)");
-    private static final Pattern TENSE_PATTERN = Pattern.compile("(?:杀意|必杀|追杀|格杀|杀无赦|快逃|逃命|快跑|不好了|不妙|找死|滚开|住手|怒道|怒吼|咆哮|大喝|厉声|爆喝|气急|轰然|骤然|猛然|危急|来不及)");
+    private static final Pattern SURPRISE_PATTERN = Pattern.compile("(?:惊讶|震惊|惊呼|失声道|难以置信|怎么可能|竟然|居然)");
+    private static final Pattern TENSE_PATTERN = Pattern.compile("(?:杀意|必杀|追杀|格杀|杀无赦|快逃|逃命|快跑|不好了|不妙|找死|滚开|住手|怒道|怒吼|咆哮|大喝|厉声|爆喝|气急|混蛋|该死|轰然|骤然|猛然|危急|来不及)");
 
     private ContextProsodyAnalyzer() {}
 
@@ -41,8 +41,7 @@ public final class ContextProsodyAnalyzer {
         if (isNarration || text == null) return NEUTRAL;
         String t = text.trim();
         if (t.isEmpty()) return NEUTRAL;
-        // 仅分析当前句（以及明确紧邻的“低声道/轻声道”引导尾），避免上句情绪词串染下一句
-        String ctx = t;
+        String ctx = (prevText != null ? prevText.trim() : "") + " " + t;
 
         // 1. 轻声 / 耳语 / 内心独白（温和降速，不拖沓）
         if (WHISPER_PATTERN.matcher(ctx).find()) {
