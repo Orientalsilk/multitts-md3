@@ -954,15 +954,10 @@ public final class AppUpdateChecker {
             AudioPostProcessCallback.ensureHostRolePrefSyncRegistered(rawCtx);
             Activity act = unwrapActivity(rawCtx);
             if (!CloudThemeHelper.isActivityAlive(act)) return;
-            final Object aiSwitchPref = ensureAiAutoRolePreferenceInserted(pref, act);
-            final java.lang.ref.WeakReference<Object> aiPrefRef = new java.lang.ref.WeakReference<>(aiSwitchPref);
+            AudioPostProcessCallback.syncAiSwitchPrefToHost(rawCtx);
             final java.lang.ref.WeakReference<Activity> actRef = new java.lang.ref.WeakReference<>(act);
             AudioPostProcessCallback.setHostUiRefreshHook(() -> {
                 Activity hostAct = actRef.get();
-                Object spObj = aiPrefRef.get();
-                if (spObj != null && CloudThemeHelper.isActivityAlive(hostAct)) {
-                    trySetTwoStateChecked(spObj, AudioPostProcessCallback.shouldUseAiAutoAssign(hostAct));
-                }
                 if (CloudThemeHelper.isActivityAlive(hostAct)) {
                     applyHostRoleUiLockToActivity(hostAct);
                 }
