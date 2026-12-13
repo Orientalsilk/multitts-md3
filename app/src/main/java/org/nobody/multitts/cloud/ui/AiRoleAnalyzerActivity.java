@@ -96,8 +96,6 @@ public class AiRoleAnalyzerActivity extends Activity {
     private TextView tvStatus;
     private EditText etPreviewText;
     private Spinner spStrategy;
-    private CheckBox cbBgAuto;
-    private boolean syncingBgAuto = false;
     private final List<AnalyzedRole> analyzedRoles = new ArrayList<>();
     private final List<PoolVoice> poolVoices = new ArrayList<>();
     private final Map<String, String> existingRoles = new LinkedHashMap<>();
@@ -228,23 +226,22 @@ public class AiRoleAnalyzerActivity extends Activity {
         runRow.addView(localRunBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f));
         actionCard.addView(runRow);
 
-        cbBgAuto = new CheckBox(this);
+        CheckBox cbBgAuto = new CheckBox(this);
         cbBgAuto.setText("朗读时后台边读边静默分析新人物并自动入表");
         cbBgAuto.setTextSize(12.5f);
         cbBgAuto.setTextColor(CloudThemeHelper.textPrimary(this));
-        cbBgAuto.setChecked(org.nobody.multitts.cloud.AudioPostProcessCallback.shouldUseAiAutoAssign(this));
+        cbBgAuto.setChecked(org.nobody.multitts.cloud.AudioPostProcessCallback.isAutoRoleAnalyzeEnabled(this));
         cbBgAuto.setOnCheckedChangeListener((btn, checked) -> {
-            if (syncingBgAuto) return;
-            if (checked && !org.nobody.multitts.cloud.AiConfigHelper.isConfigured(this)) {
-                btn.setChecked(false);
-                Toast.makeText(this, "请先在「AI 模型与服务配置」中配置可用 AI Key，再开启 AI 后台分析", Toast.LENGTH_SHORT).show();
-                return;
-            }
             org.nobody.multitts.cloud.AudioPostProcessCallback.applyRoleAssignMode(
                     this,
                     checked ? org.nobody.multitts.cloud.AudioPostProcessCallback.ROLE_ASSIGN_MODE_AI
                             : org.nobody.multitts.cloud.AudioPostProcessCallback.ROLE_ASSIGN_MODE_LEGACY);
-            Toast.makeText(this, checked ? "已切换为 AI 分配（已关闭宿主原生分配）" : "已切换为原来的分配（宿主原生）", Toast.LENGTH_SHORT).show();
+            String tip = checked
+                    ? (org.nobody.multitts.cloud.AiConfigHelper.isConfigured(this)
+                        ? "已开启后台静默分析（AI 辅助 + 原宿主底座）"
+                        : "已勾选静默分析，未配置 AI Key 时暂由原宿主处理")
+                    : "已关闭静默分析（由原宿主负责自动分配）";
+            Toast.makeText(this, tip, Toast.LENGTH_SHORT).show();
         });
         actionCard.addView(cbBgAuto);
 
@@ -280,17 +277,6 @@ public class AiRoleAnalyzerActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (cbBgAuto != null) {
-            boolean effective = org.nobody.multitts.cloud.AudioPostProcessCallback.shouldUseAiAutoAssign(this);
-            if (cbBgAuto.isChecked() != effective) {
-                syncingBgAuto = true;
-                try {
-                    cbBgAuto.setChecked(effective);
-                } finally {
-                    syncingBgAuto = false;
-                }
-            }
-        }
         reloadPoolAndRoles();
     }
 
@@ -1120,14 +1106,17 @@ public class AiRoleAnalyzerActivity extends Activity {
             }
         }
         if (!TextUtils.isEmpty(currentBookName)) {
-            String clean = currentBookName.replace("+", "").trim();
+            String clean = AudioPostProcessCallback.cleanBookName(currentBookName);
             if (!TextUtils.isEmpty(clean)) return clean;
         }
+        String activeBook = AudioPostProcessCallback.getActiveBookName(this);
+        if (!TextUtils.isEmpty(activeBook)) return activeBook;
         return "通用";
     }
 
     private void loadExistingRolesFromDb() {
         existingRoles.clear();
+        String curBook = AudioPostProcessCallback.cleanBookName(resolveBookPrefix());
         try {
             Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
             Object res = vpCls.getMethod("load").invoke(null);
@@ -1137,6 +1126,10 @@ public class AiRoleAnalyzerActivity extends Activity {
                     String p = (String) vpCls.getField("person").get(item);
                     String v = (String) vpCls.getField("voice").get(item);
                     if (!TextUtils.isEmpty(p) && !TextUtils.isEmpty(v)) {
+                        String itemBook = AudioPostProcessCallback.extractBookNameFromPersonKey(p);
+                        if (!itemBook.isEmpty() && !curBook.isEmpty() && !itemBook.equals(curBook)) {
+                            continue;
+                        }
                         existingRoles.put(p, v);
                         int plus = p.indexOf('+');
                         if (plus >= 0 && plus + 1 < p.length()) {
@@ -1192,6 +1185,11 @@ public class AiRoleAnalyzerActivity extends Activity {
                 java.lang.reflect.Method addMethod = vpCls.getMethod("add", vpCls);
 
                 HostBridge.ensureRoleCacheCapacity(this, 500);
+                String cleanBook = AudioPostProcessCallback.cleanBookName(bookPrefix);
+                boolean groupByBook = AudioPostProcessCallback.isGroupByBookEnabled(this) && !TextUtils.isEmpty(cleanBook);
+                if (!TextUtils.isEmpty(cleanBook)) {
+                    AudioPostProcessCallback.setActiveBookName(this, cleanBook);
+                }
                 Map<String, String> existingKeyByPure = new LinkedHashMap<>();
                 Map<String, String> existingVoiceByKey = new LinkedHashMap<>();
                 boolean usedProtF = false;
@@ -1204,13 +1202,23 @@ public class AiRoleAnalyzerActivity extends Activity {
                             String p = (String) vpCls.getField("person").get(item);
                             String v = (String) vpCls.getField("voice").get(item);
                             if (TextUtils.isEmpty(p) || TextUtils.isEmpty(v)) continue;
+                            String itemBook = AudioPostProcessCallback.extractBookNameFromPersonKey(p);
+                            if (groupByBook) {
+                                if (!itemBook.equals(cleanBook) && !itemBook.isEmpty()) continue;
+                            } else {
+                                if (!itemBook.isEmpty()) continue;
+                            }
                             existingVoiceByKey.put(p, v);
                             if (p.contains("女性主角") || p.contains("女主角")) usedProtF = true;
                             if (p.contains("男性主角") || p.contains("男主角")) usedProtM = true;
                             int plus = p.indexOf('+');
                             String pure = (plus >= 0 && plus + 1 < p.length()) ? p.substring(plus + 1).trim() : p.trim();
                             if (!TextUtils.isEmpty(pure)) {
-                                existingKeyByPure.putIfAbsent(pure, p);
+                                if (groupByBook && itemBook.equals(cleanBook)) {
+                                    existingKeyByPure.put(pure, p);
+                                } else {
+                                    existingKeyByPure.putIfAbsent(pure, p);
+                                }
                             }
                         }
                     }
@@ -1224,10 +1232,10 @@ public class AiRoleAnalyzerActivity extends Activity {
                     if (plusSelf >= 0 && plusSelf + 1 < pureName.length()) {
                         pureName = pureName.substring(plusSelf + 1).trim();
                     }
-                    String mainFromAlias = DialogueContextTracker.resolveAliasToMainRole(this, pureName);
+                    String mainFromAlias = DialogueContextTracker.resolveAliasToMainRole(this, cleanBook, pureName);
                     if (!TextUtils.isEmpty(mainFromAlias) && !mainFromAlias.equals(pureName)
                             && existingKeyByPure.containsKey(mainFromAlias)) {
-                        DialogueContextTracker.recordRoleAliases(this, mainFromAlias, java.util.Collections.singletonList(pureName));
+                        DialogueContextTracker.recordRoleAliases(this, cleanBook, mainFromAlias, java.util.Collections.singletonList(pureName));
                         continue;
                     }
 
@@ -1236,13 +1244,15 @@ public class AiRoleAnalyzerActivity extends Activity {
                     if (!TextUtils.isEmpty(existingKey)) {
                         String oldVoice = existingVoiceByKey.get(existingKey);
                         if (r.assignedVoice.equals(oldVoice)) {
-                            DialogueContextTracker.recordRoleAliases(this, pureName, r.aliases);
+                            DialogueContextTracker.recordRoleAliases(this, cleanBook, pureName, r.aliases);
                             continue;
                         }
                         key = existingKey;
                     } else {
-                        String rolePrefix = org.nobody.multitts.cloud.BackgroundRoleAnalyzer.resolveLockedRolePrefix(r.gender);
-                        if ("protagonist".equalsIgnoreCase(r.importance)) {
+                        String rolePrefix = groupByBook
+                                ? AudioPostProcessCallback.formatBookGroupPrefix(cleanBook)
+                                : org.nobody.multitts.cloud.BackgroundRoleAnalyzer.resolveLockedRolePrefix(r.gender);
+                        if (!groupByBook && "protagonist".equalsIgnoreCase(r.importance)) {
                             if ("female".equalsIgnoreCase(r.gender) && !usedProtF) {
                                 rolePrefix = "女性主角";
                                 usedProtF = true;
@@ -1257,7 +1267,7 @@ public class AiRoleAnalyzerActivity extends Activity {
                     HostBridge.putRoleMemoryCache(key, r.assignedVoice);
                     existingKeyByPure.put(pureName, key);
                     existingVoiceByKey.put(key, r.assignedVoice);
-                    DialogueContextTracker.recordRoleAliases(this, pureName, r.aliases);
+                    DialogueContextTracker.recordRoleAliases(this, cleanBook, pureName, r.aliases);
                     saved++;
                 }
                 DialogueContextTracker.invalidateVoicePairCache();

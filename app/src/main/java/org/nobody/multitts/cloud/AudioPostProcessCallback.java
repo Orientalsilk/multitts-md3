@@ -38,6 +38,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     public static final String KEY_AUTO_FALLBACK = "auto_offline_fallback";
     public static final String KEY_CONTEXT_EMOTION = "context_emotion_prosody";
     public static final String KEY_CLOUD_PREFETCH_CACHE = "cloud_prefetch_cache";
+    public static final String KEY_ACTIVE_BOOK = "active_role_book_name";
+    public static final String KEY_GROUP_BY_BOOK = "group_role_by_book";
     public static final String KEY_ROLE_ASSIGN_MODE = "role_assign_mode";
     public static final String ROLE_ASSIGN_MODE_LEGACY = "legacy";
     public static final String ROLE_ASSIGN_MODE_AI = "ai";
@@ -46,10 +48,161 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     public static final String HOST_PREF_RECORD_VOICE = "config_record_voice";
     public static final String HOST_PREF_RECORD_TEXT = "config_record_text";
     public static final String HOST_PREF_CONTINUE_DIALOGUE = "config_continue_dialogue";
-    public static final String HOST_PREF_AI_AUTO_ROLE = "cloud_ai_auto_role_bg";
 
     public static SharedPreferences getHostDefaultPrefs(Context ctx) {
         return ctx.getSharedPreferences(ctx.getPackageName() + "_preferences", Context.MODE_PRIVATE);
+    }
+
+    public static String cleanBookName(String raw) {
+        if (raw == null) return "";
+        String s = raw.replace("《", "").replace("》", "").replace("+", "").trim();
+        if ("通用".equals(s) || "不限".equals(s) || "未分组".equals(s)) return "";
+        return s;
+    }
+
+    public static String getActiveBookName(Context ctx) {
+        if (ctx == null) return "";
+        String raw = ctx.getApplicationContext()
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_ACTIVE_BOOK, "");
+        return cleanBookName(raw);
+    }
+
+    public static void setActiveBookName(Context ctx, String bookName) {
+        if (ctx == null) return;
+        String clean = cleanBookName(bookName);
+        ctx.getApplicationContext()
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putString(KEY_ACTIVE_BOOK, clean).apply();
+        DialogueContextTracker.invalidateVoicePairCache();
+    }
+
+    public static boolean isGroupByBookEnabled(Context ctx) {
+        if (ctx == null) return true;
+        return ctx.getApplicationContext()
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_GROUP_BY_BOOK, true);
+    }
+
+    public static String formatBookGroupPrefix(String bookName) {
+        String clean = cleanBookName(bookName);
+        return clean.isEmpty() ? "" : ("《" + clean + "》");
+    }
+
+    public static String extractBookNameFromPersonKey(String personKey) {
+        if (personKey == null) return "";
+        int plus = personKey.indexOf('+');
+        if (plus <= 0) return "";
+        String prefix = personKey.substring(0, plus).trim();
+        if (prefix.startsWith("《") && prefix.endsWith("》") && prefix.length() >= 3) {
+            return cleanBookName(prefix);
+        }
+        return "";
+    }
+
+    public static boolean isBookGroupPersonKey(String personKey) {
+        return !extractBookNameFromPersonKey(personKey).isEmpty();
+    }
+
+    public static java.util.List<String> listKnownBookNames(Context ctx) {
+        java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<>();
+        String cur = getActiveBookName(ctx);
+        if (!cur.isEmpty()) set.add(cur);
+        try {
+            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+            Object res = vpCls.getMethod("load").invoke(null);
+            if (res instanceof java.util.List) {
+                for (Object item : (java.util.List<?>) res) {
+                    if (item == null) continue;
+                    String p = (String) vpCls.getField("person").get(item);
+                    String b = extractBookNameFromPersonKey(p);
+                    if (!b.isEmpty()) set.add(b);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return new java.util.ArrayList<>(set);
+    }
+
+    public static void showActiveBookSelectorDialog(final Activity activity, final Runnable onChanged) {
+        if (activity == null || activity.isFinishing()) return;
+        final java.util.List<String> books = listKnownBookNames(activity);
+        final String cur = getActiveBookName(activity);
+
+        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "当前在听小说（分配表分组）", null);
+        LinearLayout card = CloudThemeHelper.createCard(activity);
+
+        TextView tvHint = new TextView(activity);
+        tvHint.setText("选择当前在听的小说后，同名角色只优先命中本书分组，后台静默分析也会自动归入该书名下：");
+        tvHint.setTextSize(12.5f);
+        tvHint.setTextColor(CloudThemeHelper.textSecondary(activity));
+        card.addView(tvHint);
+
+        final android.widget.EditText etNew = new android.widget.EditText(activity);
+        etNew.setHint("或输入新书名（留空代表下方所选）");
+        etNew.setSingleLine(true);
+        etNew.setTextSize(13.5f);
+        etNew.setTextColor(CloudThemeHelper.textPrimary(activity));
+        etNew.setHintTextColor(CloudThemeHelper.textSecondary(activity));
+        card.addView(etNew);
+
+        final RadioGroup rg = new RadioGroup(activity);
+        rg.setOrientation(RadioGroup.VERTICAL);
+        final RadioButton rbNone = new RadioButton(activity);
+        rbNone.setText("通用（不限定当前小说）");
+        rbNone.setTextSize(13.5f);
+        rbNone.setTextColor(CloudThemeHelper.textPrimary(activity));
+        rbNone.setChecked(cur.isEmpty());
+        rg.addView(rbNone);
+
+        final java.util.List<RadioButton> bookBtns = new java.util.ArrayList<>();
+        for (String b : books) {
+            RadioButton rb = new RadioButton(activity);
+            rb.setText("《" + b + "》");
+            rb.setTag(b);
+            rb.setTextSize(13.5f);
+            rb.setTextColor(CloudThemeHelper.textPrimary(activity));
+            rb.setChecked(b.equals(cur));
+            rg.addView(rb);
+            bookBtns.add(rb);
+        }
+        card.addView(rg);
+        outer.addView(card);
+
+        LinearLayout btnRow = new LinearLayout(activity);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brLp.topMargin = CloudThemeHelper.dp(activity, 6);
+        btnRow.setLayoutParams(brLp);
+        Button btnCancel = CloudThemeHelper.createPillButton(activity, "取消", false);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cLp.rightMargin = CloudThemeHelper.dp(activity, 8);
+        btnRow.addView(btnCancel, cLp);
+        Button btnSave = CloudThemeHelper.createPillButton(activity, "确定", true);
+        btnRow.addView(btnSave, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
+        outer.addView(btnRow);
+
+        final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
+        btnCancel.setOnClickListener(v -> dialog.dismiss());
+        btnSave.setOnClickListener(v -> {
+            String typed = etNew.getText() != null ? cleanBookName(etNew.getText().toString()) : "";
+            String chosen = typed;
+            if (chosen.isEmpty() && !rbNone.isChecked()) {
+                for (RadioButton rb : bookBtns) {
+                    if (rb.isChecked() && rb.getTag() instanceof String) {
+                        chosen = (String) rb.getTag();
+                        break;
+                    }
+                }
+            }
+            setActiveBookName(activity, chosen);
+            dialog.dismiss();
+            if (onChanged != null) onChanged.run();
+            Toast.makeText(activity,
+                    chosen.isEmpty() ? "已切为：通用（不限定小说）" : ("当前小说已切换为：《" + chosen + "》"),
+                    Toast.LENGTH_SHORT).show();
+        });
+        CloudThemeHelper.safeShowDialog(activity, dialog);
     }
 
     public static boolean shouldUseAiAutoAssign(Context ctx) {
@@ -57,177 +210,20 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         return isAutoRoleAnalyzeEnabled(ctx) && AiConfigHelper.isConfigured(ctx);
     }
 
-    private static final String KEY_HOST_SUB_BACKED_UP = "host_sub_prefs_backed_up";
-    private static final String KEY_BACKUP_RECORD_VOICE = "backup_config_record_voice";
-    private static final String KEY_BACKUP_RECORD_TEXT = "backup_config_record_text";
-    private static final String KEY_BACKUP_CONTINUE_DIALOGUE = "backup_config_continue_dialogue";
-
-    private static final java.util.concurrent.atomic.AtomicBoolean sHostPrefListenerRegistered =
-            new java.util.concurrent.atomic.AtomicBoolean(false);
-    private static volatile boolean sSyncingHostPrefs = false;
-    private static SharedPreferences.OnSharedPreferenceChangeListener sHostPrefListener;
-    private static volatile Runnable sHostUiRefreshHook;
-
-    public static void setHostUiRefreshHook(Runnable hook) {
-        sHostUiRefreshHook = hook;
-    }
-
-    private static void restoreHostSubPrefsIfBackedUp(Context appCtx, SharedPreferences hostSp) {
-        SharedPreferences sp = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        if (!sp.getBoolean(KEY_HOST_SUB_BACKED_UP, false)) return;
-        boolean recVoice = sp.getBoolean(KEY_BACKUP_RECORD_VOICE, false);
-        boolean recText = sp.getBoolean(KEY_BACKUP_RECORD_TEXT, false);
-        boolean contDlg = sp.getBoolean(KEY_BACKUP_CONTINUE_DIALOGUE, false);
-        sSyncingHostPrefs = true;
-        try {
-            hostSp.edit()
-                    .putBoolean(HOST_PREF_RECORD_VOICE, recVoice)
-                    .putBoolean(HOST_PREF_RECORD_TEXT, recText)
-                    .putBoolean(HOST_PREF_CONTINUE_DIALOGUE, contDlg)
-                    .apply();
-        } finally {
-            sSyncingHostPrefs = false;
-        }
-        sp.edit().putBoolean(KEY_HOST_SUB_BACKED_UP, false).apply();
-    }
-
-    public static void ensureHostRolePrefSyncRegistered(Context ctx) {
-        if (ctx == null) return;
-        final Context appCtx = ctx.getApplicationContext();
-        if (!sHostPrefListenerRegistered.compareAndSet(false, true)) return;
-        try {
-            SharedPreferences hostSp = getHostDefaultPrefs(appCtx);
-            sHostPrefListener = (sp, key) -> {
-                if (sSyncingHostPrefs || key == null) return;
-                if (HOST_PREF_AUTO_ASSIGN_ROLE.equals(key)) {
-                    boolean hostAutoOn = sp.getBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, false);
-                    if (hostAutoOn && isAutoRoleAnalyzeEnabled(appCtx)) {
-                        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                                .putString(KEY_ROLE_ASSIGN_MODE, ROLE_ASSIGN_MODE_LEGACY)
-                                .putBoolean(KEY_AUTO_ROLE_ANALYZE, false)
-                                .apply();
-                        restoreHostSubPrefsIfBackedUp(appCtx, sp);
-                        sSyncingHostPrefs = true;
-                        try {
-                            sp.edit().putBoolean(HOST_PREF_AI_AUTO_ROLE, false).apply();
-                        } finally {
-                            sSyncingHostPrefs = false;
-                        }
-                        BackgroundRoleAnalyzer.clearPendingBuffer();
-                        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-                            try {
-                                Runnable hook = sHostUiRefreshHook;
-                                if (hook != null) hook.run();
-                                Toast.makeText(appCtx, "已开启宿主自动分配，AI 后台人物分析已自动关闭", Toast.LENGTH_SHORT).show();
-                            } catch (Throwable ignored) {}
-                        });
-                    }
-                } else if (HOST_PREF_AI_AUTO_ROLE.equals(key)) {
-                    boolean wantAi = sp.getBoolean(HOST_PREF_AI_AUTO_ROLE, false);
-                    if (wantAi && !AiConfigHelper.isConfigured(appCtx)) {
-                        sSyncingHostPrefs = true;
-                        try {
-                            sp.edit().putBoolean(HOST_PREF_AI_AUTO_ROLE, false).apply();
-                        } finally {
-                            sSyncingHostPrefs = false;
-                        }
-                        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-                            try {
-                                Runnable hook = sHostUiRefreshHook;
-                                if (hook != null) hook.run();
-                                Toast.makeText(appCtx, "请先在「AI 模型与服务配置」中配置可用 AI Key，再开启 AI 后台分析", Toast.LENGTH_SHORT).show();
-                            } catch (Throwable ignored) {}
-                        });
-                    } else {
-                        applyRoleAssignMode(appCtx, wantAi ? ROLE_ASSIGN_MODE_AI : ROLE_ASSIGN_MODE_LEGACY);
-                        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-                            try {
-                                Runnable hook = sHostUiRefreshHook;
-                                if (hook != null) hook.run();
-                                Toast.makeText(
-                                        appCtx,
-                                        wantAi ? "已开启 AI 静默分析，已接管并锁定下方宿主子开关"
-                                               : "已关闭 AI 静默分析，已切回宿主自动分配",
-                                        Toast.LENGTH_SHORT).show();
-                            } catch (Throwable ignored) {}
-                        });
-                    }
-                } else if (HOST_PREF_RECORD_VOICE.equals(key)
-                        || HOST_PREF_RECORD_TEXT.equals(key)
-                        || HOST_PREF_CONTINUE_DIALOGUE.equals(key)) {
-                    if (sp.getBoolean(key, false) && shouldUseAiAutoAssign(appCtx)) {
-                        sSyncingHostPrefs = true;
-                        try {
-                            sp.edit().putBoolean(key, false).apply();
-                        } finally {
-                            sSyncingHostPrefs = false;
-                        }
-                        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-                            try {
-                                Runnable hook = sHostUiRefreshHook;
-                                if (hook != null) hook.run();
-                                Toast.makeText(appCtx, "当前由 AI 后台人物分析接管，请先开启上方「自动分配声音」切回宿主模式", Toast.LENGTH_SHORT).show();
-                            } catch (Throwable ignored) {}
-                        });
-                    }
-                }
-            };
-            hostSp.registerOnSharedPreferenceChangeListener(sHostPrefListener);
-        } catch (Throwable ignored) {
-            sHostPrefListenerRegistered.set(false);
-        }
-    }
-
     public static void syncHostAutoAssignPrefs(Context ctx) {
         if (ctx == null) return;
-        Context appCtx = ctx.getApplicationContext();
-        ensureHostRolePrefSyncRegistered(appCtx);
-        boolean useAi = shouldUseAiAutoAssign(appCtx);
-        SharedPreferences hostSp = getHostDefaultPrefs(appCtx);
-        SharedPreferences sp = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        sSyncingHostPrefs = true;
-        try {
-            SharedPreferences.Editor hostEd = hostSp.edit();
-            if (useAi) {
-                if (!sp.getBoolean(KEY_HOST_SUB_BACKED_UP, false)) {
-                    sp.edit()
-                            .putBoolean(KEY_BACKUP_RECORD_VOICE, hostSp.getBoolean(HOST_PREF_RECORD_VOICE, false))
-                            .putBoolean(KEY_BACKUP_RECORD_TEXT, hostSp.getBoolean(HOST_PREF_RECORD_TEXT, false))
-                            .putBoolean(KEY_BACKUP_CONTINUE_DIALOGUE, hostSp.getBoolean(HOST_PREF_CONTINUE_DIALOGUE, false))
-                            .putBoolean(KEY_HOST_SUB_BACKED_UP, true)
-                            .apply();
-                }
-                hostEd.putBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, false)
-                      .putBoolean(HOST_PREF_AI_AUTO_ROLE, true)
-                      .putBoolean(HOST_PREF_RECORD_VOICE, false)
-                      .putBoolean(HOST_PREF_RECORD_TEXT, false)
-                      .putBoolean(HOST_PREF_CONTINUE_DIALOGUE, false);
-                hostEd.apply();
-            } else {
-                hostEd.putBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, true)
-                      .putBoolean(HOST_PREF_AI_AUTO_ROLE, false);
-                hostEd.apply();
-                restoreHostSubPrefsIfBackedUp(appCtx, hostSp);
-                BackgroundRoleAnalyzer.clearPendingBuffer();
-            }
-        } finally {
-            sSyncingHostPrefs = false;
+        boolean useAi = shouldUseAiAutoAssign(ctx);
+        SharedPreferences hostSp = getHostDefaultPrefs(ctx);
+        SharedPreferences.Editor hostEd = hostSp.edit();
+        if (useAi) {
+            hostEd.putBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, false)
+                  .putBoolean(HOST_PREF_RECORD_VOICE, false)
+                  .putBoolean(HOST_PREF_RECORD_TEXT, false)
+                  .putBoolean(HOST_PREF_CONTINUE_DIALOGUE, false);
+        } else {
+            hostEd.putBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, true);
         }
-    }
-
-    public static void syncAiSwitchPrefToHost(Context ctx) {
-        if (ctx == null) return;
-        Context appCtx = ctx.getApplicationContext();
-        SharedPreferences hostSp = getHostDefaultPrefs(appCtx);
-        boolean aiActive = shouldUseAiAutoAssign(appCtx);
-        if (hostSp.getBoolean(HOST_PREF_AI_AUTO_ROLE, false) != aiActive) {
-            sSyncingHostPrefs = true;
-            try {
-                hostSp.edit().putBoolean(HOST_PREF_AI_AUTO_ROLE, aiActive).apply();
-            } finally {
-                sSyncingHostPrefs = false;
-            }
-        }
+        hostEd.apply();
     }
 
     public static String getRoleAssignMode(Context ctx) {
@@ -721,6 +717,13 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         btnDiag.setTextSize(13f);
         cardQuick.addView(btnDiag, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        String curBook = getActiveBookName(activity);
+        final Button btnActiveBook = CloudThemeHelper.createPillButton(activity,
+                "当前在听小说：" + (curBook.isEmpty() ? "通用（未指定）" : ("《" + curBook + "》")), false);
+        btnActiveBook.setTextSize(13f);
+        LinearLayout.LayoutParams abLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        abLp.topMargin = CloudThemeHelper.dp(activity, 6);
+        cardQuick.addView(btnActiveBook, abLp);
         final Button btnTemplate = CloudThemeHelper.createPillButton(activity, "一键补全通用角色与声音池模板", false);
         btnTemplate.setTextSize(13f);
         LinearLayout.LayoutParams tplLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -735,12 +738,14 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         final CheckBox cbEmotion = makeStyledCheck(activity, "上下文情绪与语速自适应（紧张加快/悲伤放缓）", sp.getBoolean(KEY_CONTEXT_EMOTION, true));
         final CheckBox cbTracker = makeStyledCheck(activity, "跨句对话记忆（双人/多人交替 + 章节重置）", sp.getBoolean(KEY_DIALOGUE_TRACKER, true));
         final CheckBox cbEmp = makeStyledCheck(activity, "表强调双引号按旁白朗读（不乱切配角）", sp.getBoolean(KEY_FILTER_EMPHASIS_QUOTES, true));
+        final CheckBox cbAutoRole = makeStyledCheck(activity, "边读边静默分析新人物（勾选且已配 AI Key 时启用 AI 辅助，否则走原宿主）", sp.getBoolean(KEY_AUTO_ROLE_ANALYZE, false));
         final CheckBox cbFallback = makeStyledCheck(activity, "弱网/熔断自动降级本地兜底音色（不断流）", sp.getBoolean(KEY_AUTO_FALLBACK, true));
         final CheckBox cbPrefetch = makeStyledCheck(activity, "云端分段并发预取 + 本地 PCM 缓存（大幅降低换角色延迟）", sp.getBoolean(KEY_CLOUD_PREFETCH_CACHE, true));
         cardRole.addView(cbAutoLoudness);
         cardRole.addView(cbEmotion);
         cardRole.addView(cbTracker);
         cardRole.addView(cbEmp);
+        cardRole.addView(cbAutoRole);
         cardRole.addView(cbFallback);
         cardRole.addView(cbPrefetch);
         body.addView(cardRole);
@@ -766,6 +771,10 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
         final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
         btnDiag.setOnClickListener(v -> TtsDiagnostics.showDialog(activity));
+        btnActiveBook.setOnClickListener(v -> showActiveBookSelectorDialog(activity, () -> {
+            String nb = getActiveBookName(activity);
+            btnActiveBook.setText("当前在听小说：" + (nb.isEmpty() ? "通用（未指定）" : ("《" + nb + "》")));
+        }));
         btnTemplate.setOnClickListener(v -> {
             btnTemplate.setEnabled(false);
             btnTemplate.setText("正在按本地音色库补全模板...");
@@ -794,6 +803,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
         btnCancel.setOnClickListener(v -> dialog.dismiss());
         btnSave.setOnClickListener(v -> {
+            boolean prevAutoRole = sp.getBoolean(KEY_AUTO_ROLE_ANALYZE, false);
             sp.edit()
                     .putBoolean(KEY_POST_PROCESS_V2, false)
                     .putBoolean(KEY_AUTO_LOUDNESS, cbAutoLoudness.isChecked())
@@ -802,9 +812,15 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                     .putBoolean(KEY_CONTEXT_EMOTION, cbEmotion.isChecked())
                     .putBoolean(KEY_DIALOGUE_TRACKER, cbTracker.isChecked())
                     .putBoolean(KEY_FILTER_EMPHASIS_QUOTES, cbEmp.isChecked())
+                    .putBoolean(KEY_AUTO_ROLE_ANALYZE, cbAutoRole.isChecked())
                     .putBoolean(KEY_AUTO_FALLBACK, cbFallback.isChecked())
                     .putBoolean(KEY_CLOUD_PREFETCH_CACHE, cbPrefetch.isChecked())
                     .apply();
+            if (prevAutoRole != cbAutoRole.isChecked()) {
+                applyRoleAssignMode(activity, cbAutoRole.isChecked() ? ROLE_ASSIGN_MODE_AI : ROLE_ASSIGN_MODE_LEGACY);
+            } else {
+                syncHostAutoAssignPrefs(activity);
+            }
             SPEAKER_GAINS.clear();
             dialog.dismiss();
             Toast.makeText(activity, "听书增强设置已保存并立即生效", Toast.LENGTH_SHORT).show();
