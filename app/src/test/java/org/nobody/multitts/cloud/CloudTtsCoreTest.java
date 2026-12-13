@@ -2836,6 +2836,7 @@ public class CloudTtsCoreTest {
 
     @Test
     public void testSynthesisLimiterCriticalBackgroundExecutesAllSubmittedTasks() throws Exception {
+        assertTrue(SynthesisLimiter.getCriticalBackgroundQueueRemainingCapacityForTest() <= 32);
         int count = 12;
         CountDownLatch done = new CountDownLatch(count);
         AtomicInteger executed = new AtomicInteger(0);

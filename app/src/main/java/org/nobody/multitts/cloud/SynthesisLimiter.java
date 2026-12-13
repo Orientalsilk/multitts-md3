@@ -70,13 +70,14 @@ public final class SynthesisLimiter {
     private static final ThreadPoolExecutor CRITICAL_BACKGROUND_EXECUTOR;
     static {
         ThreadPoolExecutor crit = new ThreadPoolExecutor(
-                1, 2, 60L, TimeUnit.SECONDS,
-                new LinkedBlockingQueue<>(),
+                2, 4, 60L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(32),
                 r -> {
                     Thread t = new Thread(r, "CloudTts-CritBG-" + CRITICAL_BG_THREAD_ID.getAndIncrement());
                     t.setDaemon(true);
                     return t;
-                });
+                },
+                new ThreadPoolExecutor.AbortPolicy());
         crit.allowCoreThreadTimeOut(true);
         CRITICAL_BACKGROUND_EXECUTOR = crit;
     }
@@ -87,16 +88,26 @@ public final class SynthesisLimiter {
     }
 
     /**
-     * 关键后台任务（WebDAV 备份/恢复、模板补全、多音字保存）：使用独立有界线程+无界排队，避免饱和丢弃。
+     * 关键后台任务（WebDAV 备份/恢复、模板补全、多音字保存）：独立 2~4 线程 + 有界队列(32) + AbortPolicy。
      */
     public static Future<?> submitCriticalBackground(Runnable task) {
         if (task == null) return null;
         return CRITICAL_BACKGROUND_EXECUTOR.submit(task);
     }
 
-    public static void runCriticalBackground(Runnable task) {
-        if (task == null) return;
-        CRITICAL_BACKGROUND_EXECUTOR.execute(task);
+    public static boolean runCriticalBackground(Runnable task) {
+        if (task == null) return false;
+        try {
+            CRITICAL_BACKGROUND_EXECUTOR.execute(task);
+            return true;
+        } catch (java.util.concurrent.RejectedExecutionException rex) {
+            TtsDiagnostics.recordRuntimeWarning("SynthesisLimiter", "CRITICAL_BACKGROUND_EXECUTOR saturated");
+            return false;
+        }
+    }
+
+    static int getCriticalBackgroundQueueRemainingCapacityForTest() {
+        return CRITICAL_BACKGROUND_EXECUTOR.getQueue().remainingCapacity();
     }
 
     private SynthesisLimiter() {

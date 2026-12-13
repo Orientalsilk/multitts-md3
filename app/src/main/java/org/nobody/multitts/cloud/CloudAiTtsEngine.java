@@ -407,6 +407,15 @@ public class CloudAiTtsEngine implements h {
         return CloudHttpHelper.isQuotaOrAuthError(t);
     }
 
+    private static boolean isOnMainThread() {
+        try {
+            android.os.Looper my = android.os.Looper.myLooper();
+            return my != null && my == android.os.Looper.getMainLooper();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static java.util.concurrent.Future<byte[]> submitPreSynthesisOrNull(
             String engineKey, int effConcurrency, java.util.concurrent.Callable<byte[]> task) {
         try {
@@ -748,6 +757,9 @@ public class CloudAiTtsEngine implements h {
                         if (chunkFut != null) {
                             audioBytes = chunkFut.get(45_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
                         } else {
+                            if (isOnMainThread()) {
+                                throw new IllegalStateException("Refusing synchronous network synthesis on main thread");
+                            }
                             SynthesisLimiter.PermitPool fallbackPool = SynthesisLimiter.acquirePool(engineKey, effConcurrency);
                             try {
                                 audioBytes = isCancelled(myEpoch) ? new byte[0] : synthesizeInternal(speed, pitch, chunks.get(i), myEpoch);
