@@ -427,12 +427,6 @@ public final class AppUpdateChecker {
                     applyHostRoleUiLockToActivity(a);
                 }
             });
-            vto.addOnGlobalLayoutListener(() -> {
-                Activity a = actRef.get();
-                if (CloudThemeHelper.isActivityAlive(a)) {
-                    applyHostRoleUiLockToActivity(a);
-                }
-            });
         }
     }
 
@@ -445,86 +439,101 @@ public final class AppUpdateChecker {
         scanAndLockPreferenceRows(decor, act.getApplicationContext(), aiActive, hostSp);
     }
 
+    private static boolean isListContainer(android.view.ViewParent parent) {
+        if (parent instanceof android.widget.ListView) return true;
+        if (parent == null) return false;
+        String name = parent.getClass().getName();
+        return name.contains("RecyclerView");
+    }
+
+    private static void setRowAlphaIfChanged(android.view.View v, float alpha) {
+        if (Math.abs(v.getAlpha() - alpha) > 0.01f) {
+            v.setAlpha(alpha);
+        }
+    }
+
+    private static void setSwitchStateIfChanged(android.widget.CompoundButton sw, boolean enabled, boolean checked) {
+        if (sw == null) return;
+        if (sw.isEnabled() != enabled) sw.setEnabled(enabled);
+        if (sw.isClickable() != enabled) sw.setClickable(enabled);
+        if (sw.isChecked() != checked) {
+            sw.setChecked(checked);
+            sw.jumpDrawablesToCurrentState();
+        }
+    }
+
     private static void scanAndLockPreferenceRows(android.view.View view, final Context appCtx,
                                                   boolean aiActive, SharedPreferences hostSp) {
         if (!(view instanceof android.view.ViewGroup)) return;
         android.view.ViewGroup vg = (android.view.ViewGroup) view;
-        android.view.View titleView = vg.findViewById(android.R.id.title);
-        if (titleView instanceof android.widget.TextView && !(vg instanceof android.widget.ListView)) {
-            CharSequence cs = ((android.widget.TextView) titleView).getText();
-            String title = cs != null ? cs.toString().trim() : "";
-            android.widget.CompoundButton sw = findSwitchInViewGroup(vg);
-            if ("自动分配声音".equals(title)) {
-                vg.setAlpha(1.0f);
-                vg.setOnTouchListener(null);
-                if (sw != null) {
-                    sw.setEnabled(true);
-                    sw.setClickable(true);
-                    boolean want = hostSp.getBoolean(AudioPostProcessCallback.HOST_PREF_AUTO_ASSIGN_ROLE, !aiActive);
-                    if (sw.isChecked() != want) sw.setChecked(want);
-                }
-                return;
-            } else if (PREF_TITLE_AI_AUTO_ROLE.equals(title)) {
-                vg.setAlpha(1.0f);
-                vg.setOnTouchListener(null);
-                if (sw != null) {
-                    sw.setEnabled(true);
-                    sw.setClickable(true);
-                    if (sw.isChecked() != aiActive) sw.setChecked(aiActive);
-                }
-                android.view.View sumView = vg.findViewById(android.R.id.summary);
-                if (sumView instanceof android.widget.TextView) {
-                    ((android.widget.TextView) sumView).setText(aiActive ? SUMMARY_AI_AUTO_ROLE_ON : SUMMARY_AI_AUTO_ROLE_OFF);
-                }
-                return;
-            }
-            String prefKey = null;
-            if ("记录最近声音".equals(title)) {
-                prefKey = AudioPostProcessCallback.HOST_PREF_RECORD_VOICE;
-            } else if ("记录上文段落".equals(title)) {
-                prefKey = AudioPostProcessCallback.HOST_PREF_RECORD_TEXT;
-            } else if ("继续未完对话".equals(title)) {
-                prefKey = AudioPostProcessCallback.HOST_PREF_CONTINUE_DIALOGUE;
-            }
-            if (prefKey != null) {
-                if (aiActive) {
-                    vg.setAlpha(0.45f);
-                    vg.setOnTouchListener((v, ev) -> {
-                        if (AudioPostProcessCallback.shouldUseAiAutoAssign(appCtx)) {
-                            if (ev.getAction() == android.view.MotionEvent.ACTION_DOWN) {
-                                long now = android.os.SystemClock.uptimeMillis();
-                                if (now - sLastLockedToastAt > 1500L) {
-                                    sLastLockedToastAt = now;
-                                    Toast.makeText(appCtx, "当前由 AI 后台人物分析接管，请先关闭「AI 边读边静默分析新人物」或开启「自动分配声音」切回宿主模式", Toast.LENGTH_SHORT).show();
-                                }
-                            }
-                            return true;
-                        }
-                        return false;
-                    });
-                    if (sw != null) {
-                        if (sw.isChecked()) sw.setChecked(false);
-                        sw.setEnabled(false);
-                        sw.setClickable(false);
-                    }
-                } else {
-                    vg.setAlpha(1.0f);
+        if (isListContainer(vg.getParent())) {
+            android.view.View titleView = vg.findViewById(android.R.id.title);
+            if (titleView instanceof android.widget.TextView) {
+                CharSequence cs = ((android.widget.TextView) titleView).getText();
+                String title = cs != null ? cs.toString().trim() : "";
+                android.widget.CompoundButton sw = findSwitchInViewGroup(vg);
+                if ("自动分配声音".equals(title)) {
+                    setRowAlphaIfChanged(vg, 1.0f);
                     vg.setOnTouchListener(null);
-                    if (sw != null) {
+                    boolean want = hostSp.getBoolean(AudioPostProcessCallback.HOST_PREF_AUTO_ASSIGN_ROLE, !aiActive);
+                    setSwitchStateIfChanged(sw, true, want);
+                    return;
+                } else if (PREF_TITLE_AI_AUTO_ROLE.equals(title)) {
+                    setRowAlphaIfChanged(vg, 1.0f);
+                    vg.setOnTouchListener(null);
+                    setSwitchStateIfChanged(sw, true, aiActive);
+                    android.view.View sumView = vg.findViewById(android.R.id.summary);
+                    if (sumView instanceof android.widget.TextView) {
+                        android.widget.TextView tv = (android.widget.TextView) sumView;
+                        String wantSum = aiActive ? SUMMARY_AI_AUTO_ROLE_ON : SUMMARY_AI_AUTO_ROLE_OFF;
+                        CharSequence curSum = tv.getText();
+                        if (curSum == null || !wantSum.contentEquals(curSum)) {
+                            tv.setText(wantSum);
+                        }
+                    }
+                    return;
+                }
+                String prefKey = null;
+                if ("记录最近声音".equals(title)) {
+                    prefKey = AudioPostProcessCallback.HOST_PREF_RECORD_VOICE;
+                } else if ("记录上文段落".equals(title)) {
+                    prefKey = AudioPostProcessCallback.HOST_PREF_RECORD_TEXT;
+                } else if ("继续未完对话".equals(title)) {
+                    prefKey = AudioPostProcessCallback.HOST_PREF_CONTINUE_DIALOGUE;
+                }
+                if (prefKey != null) {
+                    if (aiActive) {
+                        setRowAlphaIfChanged(vg, 0.45f);
+                        vg.setOnTouchListener((v, ev) -> {
+                            if (AudioPostProcessCallback.shouldUseAiAutoAssign(appCtx)) {
+                                if (ev.getAction() == android.view.MotionEvent.ACTION_DOWN) {
+                                    long now = android.os.SystemClock.uptimeMillis();
+                                    if (now - sLastLockedToastAt > 1500L) {
+                                        sLastLockedToastAt = now;
+                                        Toast.makeText(appCtx, "当前由 AI 后台人物分析接管，请先关闭「AI 边读边静默分析新人物」或开启「自动分配声音」切回宿主模式", Toast.LENGTH_SHORT).show();
+                                    }
+                                }
+                                return true;
+                            }
+                            return false;
+                        });
+                        setSwitchStateIfChanged(sw, false, false);
+                    } else {
+                        setRowAlphaIfChanged(vg, 1.0f);
+                        vg.setOnTouchListener(null);
+                        boolean want = hostSp.getBoolean(prefKey, false);
+                        setSwitchStateIfChanged(sw, true, want);
+                    }
+                    return;
+                } else {
+                    // 防止 RecyclerView 复用 View 导致其他行残留拦截状态
+                    setRowAlphaIfChanged(vg, 1.0f);
+                    vg.setOnTouchListener(null);
+                    if (sw != null && (!sw.isEnabled() || !sw.isClickable())) {
                         sw.setEnabled(true);
                         sw.setClickable(true);
-                        boolean want = hostSp.getBoolean(prefKey, false);
-                        if (sw.isChecked() != want) sw.setChecked(want);
                     }
-                }
-                return;
-            } else {
-                // 防止 RecyclerView 复用 View 导致其他行残留拦截状态
-                vg.setAlpha(1.0f);
-                vg.setOnTouchListener(null);
-                if (sw != null && !sw.isEnabled()) {
-                    sw.setEnabled(true);
-                    sw.setClickable(true);
+                    return;
                 }
             }
         }
