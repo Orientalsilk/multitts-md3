@@ -1,5 +1,8 @@
 package org.nobody.multitts.cloud;
 
+import android.content.Context;
+import android.content.SharedPreferences;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
 
@@ -12,6 +15,10 @@ public final class HostBridge {
 
     private static volatile Method cachedZ6oReload;
     private static volatile Method cachedR6iReload;
+    private static volatile java.lang.reflect.Field cachedO6jCacheField;
+    private static volatile Method cachedGuavaPut;
+    private static volatile Method cachedGuavaGetIfPresent;
+    private static volatile boolean roleCacheBackfilled = false;
     private static volatile Method cachedQ6bDelete;
     private static volatile Method cachedQ6cReload;
     private static volatile Method cachedQ6cSaveSpeakers;
@@ -43,15 +50,139 @@ public final class HostBridge {
         }
     }
 
+    private static Object getRoleMemoryCache() {
+        try {
+            java.lang.reflect.Field f = cachedO6jCacheField;
+            if (f == null) {
+                f = Class.forName("O6.j").getField("d");
+                cachedO6jCacheField = f;
+            }
+            return f.get(null);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
     /**
-     * 安全刷新角色缓存：
-     * 官版 O6.j.d（Guava LoadingCache）挂载了 RemovalListener(O6.h)，
-     * 其超过 Z6.a.f 上限触发 LRU 淘汰时会直接调用 VoicePair.delete(key) 物理删库。
-     * 因此此处不再向 O6.j.d 写入新条目以免撑爆缓存导致男主/女主/旧角色被自动淘汰删除，
-     * 仅刷新本地无上限 VoicePair 缓存。
+     * 同步写入宿主角色记忆缓存（O6.j.d）并刷新本地缓存：
+     * 官版「声音池 → 分配表」界面直接读取 O6.j.d（并在保存时回写 VoicePair.save），
+     * 若不写入 O6.j.d，界面上看不到新写入的条目；配合 O6.h.smali 移除淘汰删库即可安全同步。
      */
+    public static String getRoleMemoryCacheIfPresent(Object key) {
+        if (key == null) return null;
+        Object memCache = getRoleMemoryCache();
+        if (memCache == null) return null;
+        try {
+            Method get = cachedGuavaGetIfPresent;
+            if (get == null) {
+                get = Class.forName("com.google.common.cache.Cache").getMethod("getIfPresent", Object.class);
+                cachedGuavaGetIfPresent = get;
+            }
+            Object val = get.invoke(memCache, key);
+            return val instanceof String ? (String) val : null;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * 扩容宿主角色记忆缓存（O6.j.d）上限，避免超过 30 条后早先条目被 Guava LRU 挤出缓存导致「分配表」不可见，
+     * 并在首次扩容时把 VoicePair 表中被挤出的条目补回 O6.j.d（纯 Java 反射，无需修改宿主 smali）。
+     */
+    public static void ensureRoleCacheCapacity(Context ctx, int minCapacity) {
+        int target = Math.max(500, minCapacity);
+        if (ctx != null) {
+            try {
+                SharedPreferences hostSp = ctx.getSharedPreferences(ctx.getPackageName() + "_preferences", Context.MODE_PRIVATE);
+                int cur = hostSp.getInt("config_max_auto_checked_person", 30);
+                if (cur < target) {
+                    hostSp.edit().putInt("config_max_auto_checked_person", target).apply();
+                }
+            } catch (Throwable ignored) {}
+        }
+        try {
+            Class<?> zaCls = Class.forName("z6.a");
+            Object za = zaCls.getField("a0").get(null);
+            if (za != null) {
+                Field fCap = zaCls.getField("f");
+                if (fCap.getInt(za) < target) {
+                    fCap.setInt(za, target);
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        Object memCache = getRoleMemoryCache();
+        if (memCache != null) {
+            try {
+                Field fLocal = memCache.getClass().getDeclaredField("localCache");
+                fLocal.setAccessible(true);
+                Object localCache = fLocal.get(memCache);
+                if (localCache != null) {
+                    Field fMaxWeight = localCache.getClass().getDeclaredField("maxWeight");
+                    fMaxWeight.setAccessible(true);
+                    if (fMaxWeight.getLong(localCache) < target) {
+                        fMaxWeight.setLong(localCache, (long) target);
+                    }
+                    Field fSegs = localCache.getClass().getDeclaredField("segments");
+                    fSegs.setAccessible(true);
+                    Object segsObj = fSegs.get(localCache);
+                    if (segsObj instanceof Object[]) {
+                        Object[] segs = (Object[]) segsObj;
+                        int segTarget = Math.max(64, (target + Math.max(1, segs.length) - 1) / Math.max(1, segs.length) * 2);
+                        for (Object seg : segs) {
+                            if (seg == null) continue;
+                            Field fSegMax = seg.getClass().getDeclaredField("maxSegmentWeight");
+                            fSegMax.setAccessible(true);
+                            if (fSegMax.getInt(seg) < segTarget) {
+                                fSegMax.setInt(seg, segTarget);
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+
+            if (!roleCacheBackfilled) {
+                roleCacheBackfilled = true;
+                try {
+                    Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+                    Object res = vpCls.getMethod("load").invoke(null);
+                    if (res instanceof List) {
+                        Method put = cachedGuavaPut;
+                        if (put == null) {
+                            put = Class.forName("com.google.common.cache.Cache").getMethod("put", Object.class, Object.class);
+                            cachedGuavaPut = put;
+                        }
+                        for (Object item : (List<?>) res) {
+                            if (item == null) continue;
+                            String p = (String) vpCls.getField("person").get(item);
+                            String v = (String) vpCls.getField("voice").get(item);
+                            if (p != null && !p.isEmpty() && v != null && !v.isEmpty()) {
+                                if (getRoleMemoryCacheIfPresent(p) == null) {
+                                    put.invoke(memCache, p, v);
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     public static void putRoleMemoryCache(Object key, Object value) {
         if (key == null || value == null) return;
+        ensureRoleCacheCapacity(null, 500);
+        Object memCache = getRoleMemoryCache();
+        if (memCache != null) {
+            try {
+                Method put = cachedGuavaPut;
+                if (put == null) {
+                    put = Class.forName("com.google.common.cache.Cache").getMethod("put", Object.class, Object.class);
+                    cachedGuavaPut = put;
+                }
+                put.invoke(memCache, key, value);
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+            }
+        }
         DialogueContextTracker.invalidateVoicePairCache();
     }
 

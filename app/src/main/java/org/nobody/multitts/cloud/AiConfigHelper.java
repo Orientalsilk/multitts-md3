@@ -254,6 +254,7 @@ public final class AiConfigHelper {
                 .putString("model", m)
                 .apply();
         CloudPrefs.putSecret(polySp, "api_key", keys.isEmpty() ? "" : keys.get(0));
+        AudioPostProcessCallback.syncHostAutoAssignPrefs(ctx);
     }
 
     public static String chatCompletion(Context ctx, String systemPrompt, String userPrompt, int maxTokens) throws Exception {

@@ -8,6 +8,7 @@ import org.nobody.multitts.cloud.HostBridge;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
@@ -29,7 +30,9 @@ import android.view.Window;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.ArrayAdapter;
@@ -715,22 +718,139 @@ public class AiRoleAnalyzerActivity extends Activity {
                     Toast.makeText(this, "原生声音池暂无已启用音色，请先在「声音池」勾选音色", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                String[] names = new String[poolVoices.size()];
-                for (int i = 0; i < poolVoices.size(); i++) {
-                    PoolVoice pv = poolVoices.get(i);
-                    names[i] = "[" + pv.group + "] " + (!TextUtils.isEmpty(pv.displayName) ? pv.displayName : pv.id);
-                }
-                new AlertDialog.Builder(this)
-                        .setTitle("为「" + r.name + "」选择音色")
-                        .setItems(names, (d, idx) -> {
-                            r.assignedVoice = poolVoices.get(idx).id;
-                            renderRoles();
-                        })
-                        .show();
+                showGroupedVoicePickerDialog(r);
             });
             row.addView(pick);
             listContainer.addView(row);
         }
+    }
+
+    private void showGroupedVoicePickerDialog(final AnalyzedRole r) {
+        final Map<String, List<PoolVoice>> byGroup = new LinkedHashMap<>();
+        for (PoolVoice pv : poolVoices) {
+            String grp = TextUtils.isEmpty(pv.group) ? "未分组" : pv.group;
+            List<PoolVoice> list = byGroup.get(grp);
+            if (list == null) {
+                list = new ArrayList<>();
+                byGroup.put(grp, list);
+            }
+            list.add(pv);
+        }
+
+        final List<String> groupKeys = new ArrayList<>();
+        groupKeys.add("全部");
+        groupKeys.addAll(byGroup.keySet());
+
+        String defaultGroup = mapGroup(r.gender, r.age);
+        final String[] selectedGroup = new String[]{byGroup.containsKey(defaultGroup) ? defaultGroup : "全部"};
+
+        LinearLayout outer = CloudThemeHelper.createDialogShell(
+                this, "为「" + r.name + "」选择音色（共 " + poolVoices.size() + " 个）", null);
+
+        final EditText etSearch = new EditText(this);
+        etSearch.setHint("搜索音色名称或分组...");
+        etSearch.setSingleLine(true);
+        etSearch.setTextSize(13.5f);
+        etSearch.setTextColor(CloudThemeHelper.textPrimary(this));
+        etSearch.setHintTextColor(CloudThemeHelper.textSecondary(this));
+        etSearch.setPadding(CloudThemeHelper.dp(this, 10), CloudThemeHelper.dp(this, 8),
+                CloudThemeHelper.dp(this, 10), CloudThemeHelper.dp(this, 8));
+        outer.addView(etSearch);
+
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout.LayoutParams hsvLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hsvLp.topMargin = CloudThemeHelper.dp(this, 6);
+        hsvLp.bottomMargin = CloudThemeHelper.dp(this, 6);
+        hsv.setLayoutParams(hsvLp);
+        final LinearLayout groupBar = new LinearLayout(this);
+        groupBar.setOrientation(LinearLayout.HORIZONTAL);
+        hsv.addView(groupBar);
+        outer.addView(hsv);
+
+        final List<PoolVoice> filtered = new ArrayList<>();
+        final List<String> displayItems = new ArrayList<>();
+        final ArrayAdapter<String> adapter = new ArrayAdapter<>(
+                this, android.R.layout.simple_list_item_1, displayItems);
+
+        final ListView listView = new ListView(this);
+        listView.setAdapter(adapter);
+        LinearLayout.LayoutParams lvLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, CloudThemeHelper.dp(this, 360));
+        outer.addView(listView, lvLp);
+
+        Button btnClose = CloudThemeHelper.createPillButton(this, "关闭", false);
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        closeLp.topMargin = CloudThemeHelper.dp(this, 6);
+        outer.addView(btnClose, closeLp);
+
+        final Dialog dialog = CloudThemeHelper.createMd3Dialog(this, outer);
+        final Runnable refreshList = new Runnable() {
+            @Override
+            public void run() {
+                String q = etSearch.getText() != null ? etSearch.getText().toString().trim().toLowerCase(java.util.Locale.ROOT) : "";
+                filtered.clear();
+                displayItems.clear();
+                List<PoolVoice> base = !q.isEmpty() || "全部".equals(selectedGroup[0])
+                        ? poolVoices
+                        : byGroup.getOrDefault(selectedGroup[0], poolVoices);
+                for (PoolVoice pv : base) {
+                    String dn = !TextUtils.isEmpty(pv.displayName) ? pv.displayName : pv.id;
+                    String grp = TextUtils.isEmpty(pv.group) ? "未分组" : pv.group;
+                    if (!q.isEmpty()) {
+                        if (!dn.toLowerCase(java.util.Locale.ROOT).contains(q)
+                                && !grp.toLowerCase(java.util.Locale.ROOT).contains(q)
+                                && !pv.id.toLowerCase(java.util.Locale.ROOT).contains(q)) {
+                            continue;
+                        }
+                    }
+                    filtered.add(pv);
+                    String mark = pv.id.equals(r.assignedVoice) ? " ✓" : "";
+                    displayItems.add("[" + grp + "] " + dn + mark);
+                }
+                adapter.notifyDataSetChanged();
+
+                groupBar.removeAllViews();
+                for (final String gk : groupKeys) {
+                    int cnt = "全部".equals(gk) ? poolVoices.size() : byGroup.get(gk).size();
+                    boolean active = gk.equals(selectedGroup[0]) && q.isEmpty();
+                    Button chip = CloudThemeHelper.createPillButton(AiRoleAnalyzerActivity.this, gk + " (" + cnt + ")", active);
+                    chip.setTextSize(12f);
+                    LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    cLp.rightMargin = CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 6);
+                    chip.setOnClickListener(cv -> {
+                        selectedGroup[0] = gk;
+                        if (!TextUtils.isEmpty(etSearch.getText())) {
+                            etSearch.setText("");
+                        } else {
+                            this.run();
+                        }
+                    });
+                    groupBar.addView(chip, cLp);
+                }
+            }
+        };
+
+        etSearch.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) { refreshList.run(); }
+        });
+
+        listView.setOnItemClickListener((parent, view, position, id) -> {
+            if (position >= 0 && position < filtered.size()) {
+                r.assignedVoice = filtered.get(position).id;
+                r.selected = true;
+                renderRoles();
+                dialog.dismiss();
+            }
+        });
+        btnClose.setOnClickListener(cv -> dialog.dismiss());
+        refreshList.run();
+        CloudThemeHelper.safeShowDialog(this, dialog);
     }
 
     private File findAppDbFile() {
@@ -842,7 +962,8 @@ public class AiRoleAnalyzerActivity extends Activity {
                             if (!TextUtils.isEmpty(gField)) vGrp = gField;
                         } catch (Throwable ignored) {}
                         if (TextUtils.isEmpty(val)) continue;
-                        if (!seenIds.add(val)) continue;
+                        String dedupKey = (TextUtils.isEmpty(vGrp) ? "" : vGrp) + "+" + val;
+                        if (!seenIds.add(dedupKey)) continue;
                         PoolVoice pv = new PoolVoice();
                         pv.id = val;
                         pv.displayName = !TextUtils.isEmpty(vName) ? vName : (spkNames.containsKey(val) ? spkNames.get(val) : val);
@@ -892,7 +1013,8 @@ public class AiRoleAnalyzerActivity extends Activity {
                             if ("id".equals(idCol) && !TextUtils.isEmpty(grp) && val.startsWith(grp + "+")) {
                                 val = val.substring(grp.length() + 1);
                             }
-                            if (!seenIds.add(val)) continue;
+                            String dedupKey = (TextUtils.isEmpty(grp) ? "" : grp) + "+" + val;
+                            if (!seenIds.add(dedupKey)) continue;
                             PoolVoice pv = new PoolVoice();
                             pv.id = val;
                             pv.displayName = !TextUtils.isEmpty(dbName) ? dbName : (spkNames.containsKey(val) ? spkNames.get(val) : val);
@@ -1050,34 +1172,76 @@ public class AiRoleAnalyzerActivity extends Activity {
                 java.lang.reflect.Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
                 java.lang.reflect.Method addMethod = vpCls.getMethod("add", vpCls);
 
-                String cacheErr = "";
+                HostBridge.ensureRoleCacheCapacity(this, 500);
+                Map<String, String> existingKeyByPure = new LinkedHashMap<>();
+                Map<String, String> existingVoiceByKey = new LinkedHashMap<>();
                 boolean usedProtF = false;
                 boolean usedProtM = false;
+                try {
+                    Object res = vpCls.getMethod("load").invoke(null);
+                    if (res instanceof List) {
+                        for (Object item : (List<?>) res) {
+                            if (item == null) continue;
+                            String p = (String) vpCls.getField("person").get(item);
+                            String v = (String) vpCls.getField("voice").get(item);
+                            if (TextUtils.isEmpty(p) || TextUtils.isEmpty(v)) continue;
+                            existingVoiceByKey.put(p, v);
+                            if (p.contains("女性主角") || p.contains("女主角")) usedProtF = true;
+                            if (p.contains("男性主角") || p.contains("男主角")) usedProtM = true;
+                            int plus = p.indexOf('+');
+                            String pure = (plus >= 0 && plus + 1 < p.length()) ? p.substring(plus + 1).trim() : p.trim();
+                            if (!TextUtils.isEmpty(pure)) {
+                                existingKeyByPure.putIfAbsent(pure, p);
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+
+                String cacheErr = "";
                 for (AnalyzedRole r : snapshot) {
                     if (!r.selected || TextUtils.isEmpty(r.name) || TextUtils.isEmpty(r.assignedVoice)) continue;
-                    String rolePrefix = org.nobody.multitts.cloud.BackgroundRoleAnalyzer.resolveLockedRolePrefix(r.gender);
-                    if ("protagonist".equalsIgnoreCase(r.importance)) {
-                        if ("female".equalsIgnoreCase(r.gender) && !usedProtF) {
-                            rolePrefix = "女性主角";
-                            usedProtF = true;
-                        } else if ("male".equalsIgnoreCase(r.gender) && !usedProtM) {
-                            rolePrefix = "男性主角";
-                            usedProtM = true;
-                        }
+                    String pureName = r.name.trim();
+                    int plusSelf = pureName.indexOf('+');
+                    if (plusSelf >= 0 && plusSelf + 1 < pureName.length()) {
+                        pureName = pureName.substring(plusSelf + 1).trim();
                     }
-                    String key = r.name.contains("+") ? r.name : (rolePrefix + "+" + r.name);
+                    String mainFromAlias = DialogueContextTracker.resolveAliasToMainRole(this, pureName);
+                    if (!TextUtils.isEmpty(mainFromAlias) && !mainFromAlias.equals(pureName)
+                            && existingKeyByPure.containsKey(mainFromAlias)) {
+                        DialogueContextTracker.recordRoleAliases(this, mainFromAlias, java.util.Collections.singletonList(pureName));
+                        continue;
+                    }
+
+                    String existingKey = existingKeyByPure.get(pureName);
+                    String key;
+                    if (!TextUtils.isEmpty(existingKey)) {
+                        String oldVoice = existingVoiceByKey.get(existingKey);
+                        if (r.assignedVoice.equals(oldVoice)) {
+                            DialogueContextTracker.recordRoleAliases(this, pureName, r.aliases);
+                            continue;
+                        }
+                        key = existingKey;
+                    } else {
+                        String rolePrefix = org.nobody.multitts.cloud.BackgroundRoleAnalyzer.resolveLockedRolePrefix(r.gender);
+                        if ("protagonist".equalsIgnoreCase(r.importance)) {
+                            if ("female".equalsIgnoreCase(r.gender) && !usedProtF) {
+                                rolePrefix = "女性主角";
+                                usedProtF = true;
+                            } else if ("male".equalsIgnoreCase(r.gender) && !usedProtM) {
+                                rolePrefix = "男性主角";
+                                usedProtM = true;
+                            }
+                        }
+                        key = r.name.contains("+") ? r.name : (rolePrefix + "+" + pureName);
+                    }
                     addMethod.invoke(null, ctor.newInstance(key, r.assignedVoice));
                     HostBridge.putRoleMemoryCache(key, r.assignedVoice);
+                    existingKeyByPure.put(pureName, key);
+                    existingVoiceByKey.put(key, r.assignedVoice);
+                    DialogueContextTracker.recordRoleAliases(this, pureName, r.aliases);
                     saved++;
-                    for (String al : r.aliases) {
-                        if (!TextUtils.isEmpty(al)) {
-                            String alKey = al.contains("+") ? al : (rolePrefix + "+" + al);
-                            addMethod.invoke(null, ctor.newInstance(alKey, r.assignedVoice));
-                            HostBridge.putRoleMemoryCache(alKey, r.assignedVoice);
-                            saved++;
-                        }
-                    }
                 }
+                DialogueContextTracker.invalidateVoicePairCache();
                 final int finalSaved = saved;
                 final String finalCacheErr = cacheErr;
                 CloudThemeHelper.safeRunOnUi(this, () -> {

@@ -187,7 +187,7 @@ public final class BackgroundRoleAnalyzer {
 
     public static void onUtterance(Context ctx, String text) {
         if (ctx == null || isEmptyStr(text)) return;
-        if (!AudioPostProcessCallback.isAutoRoleAnalyzeEnabled(ctx)) return;
+        if (!AudioPostProcessCallback.shouldUseAiAutoAssign(ctx)) return;
         ensureAssetStopwordsLoaded(ctx);
         String clean = text.trim();
         if (clean.length() < 8) return;
@@ -252,14 +252,13 @@ public final class BackgroundRoleAnalyzer {
     }
 
     private static void analyzeAndAssign(Context ctx, String sample) {
+        if (!AudioPostProcessCallback.shouldUseAiAutoAssign(ctx) || sample.length() < MIN_TRIGGER_LEN) {
+            return;
+        }
+        HostBridge.ensureRoleCacheCapacity(ctx, 500);
         ensureAssetStopwordsLoaded(ctx);
         List<PoolVoice> pool = loadPoolVoices(ctx);
         if (pool.isEmpty()) return;
-
-        // 保留官版实时分配为主，后台静默写入分配表仅在已配置 AI Key 且样本足够时由 AI 精准增强，不再用本地正则乱写杂词
-        if (!AiConfigHelper.isConfigured(ctx) || sample.length() < MIN_TRIGGER_LEN) {
-            return;
-        }
         Map<String, String> existing = loadExistingRoles();
         Set<String> knownPureNames = extractPureNames(existing);
         List<FoundRole> candidates;
@@ -296,14 +295,8 @@ public final class BackgroundRoleAnalyzer {
                 lockedPrefix = "female".equals(r.gender) ? "女性主角" : "男性主角";
             }
 
-            // 若已有自动泛型条目的性别为未知（配角+X），且本次获得了高置信性别（male/female），仅在宿主确认可删除旧条目时升级，避免产生重复行
-            String upgradeAutoKey = findUpgradeableGenericAutoKey(existing, r.name, r.gender);
-            if (upgradeAutoKey != null) {
-                if (!HostBridge.deleteVoicePair(upgradeAutoKey, existing.get(upgradeAutoKey))) {
-                    continue;
-                }
-                existing.remove(upgradeAutoKey);
-            } else if (isAlreadyAssigned(existing, lockedPrefix, r.name, r.aliases)) {
+            if (isAlreadyAssigned(ctx, existing, lockedPrefix, r.name, r.aliases)) {
+                DialogueContextTracker.recordRoleAliases(ctx, r.name, r.aliases);
                 continue;
             }
             PoolVoice picked = canBeProt
@@ -330,16 +323,16 @@ public final class BackgroundRoleAnalyzer {
                 String voiceId = assignedMap.get(r.name);
                 if (isEmptyStr(voiceId)) continue;
                 String rolePrefix = prefixMap.getOrDefault(r.name, resolveLockedRolePrefix(r.gender));
+                if (isAlreadyAssigned(ctx, existing, rolePrefix, r.name, r.aliases)) {
+                    DialogueContextTracker.recordRoleAliases(ctx, r.name, r.aliases);
+                    continue;
+                }
                 String key = r.name.contains("+") ? r.name : (rolePrefix + "+" + r.name);
                 addMethod.invoke(null, ctor.newInstance(key, voiceId));
                 HostBridge.putRoleMemoryCache(key, voiceId);
-                for (String al : r.aliases) {
-                    if (!isEmptyStr(al) && !isAlreadyAssigned(existing, rolePrefix, al, null)) {
-                        String alKey = al.contains("+") ? al : (rolePrefix + "+" + al);
-                        addMethod.invoke(null, ctor.newInstance(alKey, voiceId));
-                        HostBridge.putRoleMemoryCache(alKey, voiceId);
-                    }
-                }
+                existing.put(key, voiceId);
+                existing.put(r.name, voiceId);
+                DialogueContextTracker.recordRoleAliases(ctx, r.name, r.aliases);
             }
             DialogueContextTracker.invalidateVoicePairCache();
         } catch (Throwable ignored) {}
@@ -359,6 +352,17 @@ public final class BackgroundRoleAnalyzer {
             }
         }
         return null;
+    }
+
+    private static boolean isAlreadyAssigned(Context ctx, Map<String, String> existing, String prefix, String name, List<String> aliases) {
+        if (ctx != null) {
+            String mappedMain = DialogueContextTracker.resolveAliasToMainRole(ctx, name);
+            if (!isEmptyStr(mappedMain) && !mappedMain.equals(name)
+                    && isAlreadyAssigned(null, existing, prefix, mappedMain, null)) {
+                return true;
+            }
+        }
+        return isAlreadyAssigned(existing, prefix, name, aliases);
     }
 
     private static boolean isAlreadyAssigned(Map<String, String> existing, String prefix, String name, List<String> aliases) {
@@ -1054,34 +1058,7 @@ public final class BackgroundRoleAnalyzer {
     }
 
     public static void autoPersistTransientRoleAsync(Context ctx, final String roleName, final String voiceId) {
-        if (ctx == null || roleName == null || roleName.isEmpty() || voiceId == null || voiceId.isEmpty()) return;
-        if (!AudioPostProcessCallback.isAutoRoleAnalyzeEnabled(ctx)) return;
-        ensureAssetStopwordsLoaded(ctx);
-        final String cleanedRole = cleanAndNormalizeRoleName(roleName, null);
-        if (cleanedRole == null) return;
-        final Context appCtx = ctx.getApplicationContext();
-        final String sampleSnapshot;
-        synchronized (BUFFER) {
-            sampleSnapshot = BUFFER.toString();
-        }
-        EXECUTOR.execute(() -> {
-            try {
-                if (!AudioPostProcessCallback.isAutoRoleAnalyzeEnabled(appCtx)) return;
-                Map<String, String> existing = loadExistingRoles();
-                String normalized = cleanAndNormalizeRoleName(cleanedRole, extractPureNames(existing));
-                if (normalized == null) return;
-                if (isAlreadyAssigned(existing, AUTO_PREFIX, normalized, null)) return;
-                Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-                Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
-                Method addMethod = vpCls.getMethod("add", vpCls);
-                String inferredGender = inferRoleGenderFromContext(sampleSnapshot, normalized);
-                String rolePrefix = resolveLockedRolePrefix(inferredGender);
-                String key = normalized.contains("+") ? normalized : (rolePrefix + "+" + normalized);
-                addMethod.invoke(null, ctor.newInstance(key, voiceId));
-                HostBridge.putRoleMemoryCache(key, voiceId);
-                DialogueContextTracker.invalidateVoicePairCache();
-            } catch (Throwable ignored) {}
-        });
+        // 已停用绕开 AI 的临时角色自动写库，避免杂词或别名污染 VoicePair 分配表。
     }
 
     public static String pickVoiceForTransientRole(Context ctx, String targetGender, String targetAgeKeyword, java.util.Set<String> excludeVoices) {
