@@ -910,7 +910,29 @@ public final class AppUpdateChecker {
         }
     }
 
+    private static void initHostRoleSettingsLockFromPref(Object pref) {
+        if (pref == null) return;
+        try {
+            Field ctxField = pref.getClass().getField("a");
+            Object raw = ctxField.get(pref);
+            if (!(raw instanceof Context)) return;
+            Context rawCtx = (Context) raw;
+            AudioPostProcessCallback.ensureHostRolePrefSyncRegistered(rawCtx);
+            Activity act = unwrapActivity(rawCtx);
+            if (!CloudThemeHelper.isActivityAlive(act)) return;
+            final java.lang.ref.WeakReference<Activity> actRef = new java.lang.ref.WeakReference<>(act);
+            AudioPostProcessCallback.setHostUiRefreshHook(() -> {
+                Activity hostAct = actRef.get();
+                if (CloudThemeHelper.isActivityAlive(hostAct)) {
+                    applyHostRoleUiLockToActivity(hostAct);
+                }
+            });
+            attachHostSettingsScrollLock(act);
+        } catch (Throwable ignored) {}
+    }
+
     public static void bindDisclaimerPreference(Object disclaimerPref) {
+        initHostRoleSettingsLockFromPref(disclaimerPref);
         bindClick(disclaimerPref, new ActivityAction() {
             @Override
             public void run(Activity act) {
@@ -938,6 +960,8 @@ public final class AppUpdateChecker {
      * 直接绑定 root_preferences.xml 中声明的三个云端增强入口，彻底规避 R8 反射创建 Preference 失败问题。
      */
     public static void bindSettingPreferences(Object webdavPref, Object dictPref, Object updatePref, Object audioPref, Object aiCfgPref, Object analyzeRolePref) {
+        Object anyPref = aiCfgPref != null ? aiCfgPref : (webdavPref != null ? webdavPref : (updatePref != null ? updatePref : audioPref));
+        initHostRoleSettingsLockFromPref(anyPref);
         bindClick(aiCfgPref, new ActivityAction() {
             @Override
             public void run(Activity act) {
