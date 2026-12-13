@@ -373,6 +373,8 @@ public final class AppUpdateChecker {
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
     private static final java.util.Map<Object, Object> ORIG_PREF_CHANGE_LISTENERS =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final java.util.Map<Object, Object> ORIG_PREF_CLICK_LISTENERS =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
     private static void syncHostRolePreferencesUi(final Class<?> prefCls, final Object aboutPref,
                                                   final Object parentGroup, final Context ctx) {
@@ -406,6 +408,11 @@ public final class AppUpdateChecker {
             if (keyField == null) return;
 
             Field changeListenerField = findOnPreferenceChangeListenerField(prefCls);
+            Field clickListenerField = null;
+            try {
+                clickListenerField = prefCls.getDeclaredField("f");
+                clickListenerField.setAccessible(true);
+            } catch (Throwable ignored) {}
 
             Object rootGroup = parentGroup;
             for (int depth = 0; depth < 6 && rootGroup != null; depth++) {
@@ -440,8 +447,10 @@ public final class AppUpdateChecker {
                     if (aiActive) {
                         tryInvokeBooleanMethod(p, "setChecked", false);
                         tryInvokeCharSeqMethod(p, "setSummary", "AI 静默分析接管中（开启上方「自动分配声音」即可切回）");
+                        installBlockedClickListener(p, clickListenerField, appCtx);
                         installBlockedChangeListener(p, changeListenerField, appCtx);
                     } else {
+                        restoreClickListener(p, clickListenerField);
                         restoreChangeListener(p, changeListenerField);
                         CharSequence origSum = ORIG_PREF_SUMMARIES.get(p);
                         if (origSum != null) {
@@ -525,9 +534,45 @@ public final class AppUpdateChecker {
         return null;
     }
 
+    private static void installBlockedClickListener(Object pref, Field clickField, final Context appCtx) {
+        if (pref == null || clickField == null) return;
+        try {
+            Object cur = clickField.get(pref);
+            if (!ORIG_PREF_CLICK_LISTENERS.containsKey(pref)) {
+                ORIG_PREF_CLICK_LISTENERS.put(pref, cur);
+            }
+            Class<?> listenerCls = clickField.getType();
+            Object proxy = Proxy.newProxyInstance(
+                    listenerCls.getClassLoader(),
+                    new Class<?>[] { listenerCls },
+                    (p, m, args) -> {
+                        if (AudioPostProcessCallback.shouldUseAiAutoAssign(appCtx)) {
+                            Toast.makeText(appCtx, "当前由 AI 后台人物分析接管，请先开启上方「自动分配声音」切回宿主模式", Toast.LENGTH_SHORT).show();
+                            return Boolean.TRUE;
+                        }
+                        Object orig = ORIG_PREF_CLICK_LISTENERS.get(pref);
+                        if (orig != null) {
+                            return m.invoke(orig, args);
+                        }
+                        return Boolean.FALSE;
+                    });
+            clickField.set(pref, proxy);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void restoreClickListener(Object pref, Field clickField) {
+        if (pref == null || clickField == null) return;
+        try {
+            if (ORIG_PREF_CLICK_LISTENERS.containsKey(pref)) {
+                clickField.set(pref, ORIG_PREF_CLICK_LISTENERS.get(pref));
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private static void collectPreferences(Object group, List<Object> out, int depth) {
         if (group == null || depth > 6) return;
         for (Class<?> c = group.getClass(); c != null; c = c.getSuperclass()) {
+            if (!"androidx.preference.PreferenceGroup".equals(c.getName())) continue;
             for (Field f : c.getDeclaredFields()) {
                 if (!List.class.isAssignableFrom(f.getType())) continue;
                 try {
