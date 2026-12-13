@@ -433,6 +433,7 @@ public final class BackgroundRoleAnalyzer {
                 }
                 out.add(r);
             }
+            if (arr.length() > 0 && out.isEmpty()) return null;
             return out;
         } catch (Throwable ignored) {
             return null;
