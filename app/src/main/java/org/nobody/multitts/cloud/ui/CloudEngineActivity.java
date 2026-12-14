@@ -1067,9 +1067,15 @@ public class CloudEngineActivity extends Activity {
         if (qIdx > 0) {
             raw = raw.substring(0, qIdx).trim();
         }
+        CloudTtsConfig guessCfg = CloudTtsConfig.fromEngine(engine);
         if (raw.contains("api.fish.audio")) {
             int fishIdx = raw.indexOf("api.fish.audio");
             String base = raw.substring(0, fishIdx + "api.fish.audio".length());
+            return base + "/model?self=true&page_size=50";
+        }
+        if (guessCfg.providerType == CloudTtsProviderType.FISHAUDIO && !TextUtils.isEmpty(raw)) {
+            String base = raw.replaceAll("/+$", "");
+            if (base.endsWith("/v1")) base = base.substring(0, base.length() - 3);
             return base + "/model?self=true&page_size=50";
         }
         int lastProto = raw.lastIndexOf("http://");
@@ -1115,8 +1121,10 @@ public class CloudEngineActivity extends Activity {
                 conn.setReadTimeout(15000);
                 if (CloudTtsProviderType.isCloudType(engine.type)) {
                     CloudTtsConfig cfg = CloudTtsConfig.fromEngine(engine);
-                    if (!TextUtils.isEmpty(cfg.apiKey)) {
-                        conn.setRequestProperty("Authorization", "Bearer " + cfg.apiKey);
+                    java.util.List<String> keys = cfg.getApiKeyList();
+                    String authKey = !keys.isEmpty() ? keys.get(0) : (cfg.apiKey != null ? cfg.apiKey.trim() : "");
+                    if (!TextUtils.isEmpty(authKey)) {
+                        conn.setRequestProperty("Authorization", "Bearer " + authKey);
                     }
                 } else {
                     if (!TextUtils.isEmpty(engine.header)) {
@@ -1490,7 +1498,7 @@ public class CloudEngineActivity extends Activity {
         row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         CloudTtsProviderType pt = CloudTtsProviderType.fromEngineType(engine.type);
-        if (isHttpEngine(engine) || pt == CloudTtsProviderType.OPENAI_COMPAT) {
+        if (isHttpEngine(engine) || pt == CloudTtsProviderType.OPENAI_COMPAT || pt == CloudTtsProviderType.FISHAUDIO) {
             TextView fetchBtn = makeChip("拉取音色", cCardHigh(), cTextPrimary());
             fetchBtn.setOnClickListener(v -> showFetchVoicesDialog(engine));
             LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
