@@ -61,6 +61,11 @@ public final class BookAssignUiHelper {
     private static final int TAG_TITLE_VIEW = 0x71000101;
     private static final int TAG_COUNT_VIEW = 0x71000102;
     private static final int TAG_CLEAR_VIEW = 0x71000103;
+    private static final int TAG_MOVE_VIEW = 0x71000104;
+
+    private static java.lang.ref.WeakReference<ArrayList<?>> sLastFullListRef = new java.lang.ref.WeakReference<>(null);
+    private static java.lang.ref.WeakReference<ArrayList<Object>> sLastDisplayListRef = new java.lang.ref.WeakReference<>(null);
+    private static java.lang.ref.WeakReference<Object> sLastAdapterRef = new java.lang.ref.WeakReference<>(null);
 
     private BookAssignUiHelper() {
     }
@@ -136,7 +141,7 @@ public final class BookAssignUiHelper {
         return DialogueContextTracker.formatAbstractRoleLabel(gender, age, false);
     }
 
-    public static void bindItemPrefixView(TextView tv, Object o6g) {
+    public static void bindItemPrefixView(TextView tv, final Object o6g) {
         if (tv == null) return;
         String prefix = extractPrefix(o6g).trim();
         if (prefix.startsWith("《") && prefix.endsWith("》") && prefix.length() >= 3) {
@@ -152,6 +157,45 @@ public final class BookAssignUiHelper {
             tv.setText(extractPrefix(o6g));
             tv.setVisibility(View.VISIBLE);
         }
+        tv.setOnClickListener(v -> showMoveSingleItemDialog(v, o6g));
+        View row = findRowParent(tv);
+        if (row != null) {
+            row.setOnLongClickListener(v -> {
+                showMoveSingleItemDialog(v, o6g);
+                return true;
+            });
+        }
+    }
+
+    private static View findRowParent(View v) {
+        android.view.ViewParent cur = v.getParent();
+        View last = v;
+        while (cur instanceof View) {
+            View pv = (View) cur;
+            if (pv.getClass().getName().contains("RecyclerView") || pv instanceof android.widget.ListView) {
+                return last;
+            }
+            last = pv;
+            cur = pv.getParent();
+        }
+        return null;
+    }
+
+    private static Object resolveAdapter(View anyView) {
+        Object adapter = sLastAdapterRef.get();
+        if (adapter != null) return adapter;
+        android.view.ViewParent cur = anyView != null ? anyView.getParent() : null;
+        while (cur != null) {
+            if (cur.getClass().getName().contains("RecyclerView")) {
+                try {
+                    Method gm = cur.getClass().getMethod("getAdapter");
+                    return gm.invoke(cur);
+                } catch (Throwable ignored) {}
+                break;
+            }
+            cur = cur.getParent();
+        }
+        return null;
     }
 
     public static synchronized void onActiveBookChanged(String bookName) {
@@ -163,11 +207,15 @@ public final class BookAssignUiHelper {
     }
 
     public static synchronized void initGroups(ArrayList<?> fullList, ArrayList<Object> displayList) {
+        sLastFullListRef = new java.lang.ref.WeakReference<>(fullList);
+        sLastDisplayListRef = new java.lang.ref.WeakReference<>(displayList);
         sLastQuery = "";
         rebuildDisplayList(fullList, displayList, "", null);
     }
 
     public static synchronized void filterGroups(ArrayList<?> fullList, ArrayList<Object> displayList, String query) {
+        sLastFullListRef = new java.lang.ref.WeakReference<>(fullList);
+        sLastDisplayListRef = new java.lang.ref.WeakReference<>(displayList);
         sLastQuery = query == null ? "" : query.trim();
         rebuildDisplayList(fullList, displayList, sLastQuery, null);
     }
@@ -216,6 +264,23 @@ public final class BookAssignUiHelper {
         cntLp.rightMargin = CloudThemeHelper.dp(ctx, 8);
         row.addView(tvCount, cntLp);
 
+        TextView tvMove = new TextView(ctx);
+        tvMove.setId(TAG_MOVE_VIEW);
+        tvMove.setText("移动");
+        tvMove.setTextSize(11.5f);
+        tvMove.setTypeface(Typeface.DEFAULT_BOLD);
+        tvMove.setTextColor(CloudThemeHelper.primary(ctx));
+        GradientDrawable mvBg = new GradientDrawable();
+        mvBg.setCornerRadius(CloudThemeHelper.dp(ctx, 10));
+        mvBg.setColor(CloudThemeHelper.primaryContainer(ctx));
+        tvMove.setBackground(mvBg);
+        tvMove.setPadding(CloudThemeHelper.dp(ctx, 9), CloudThemeHelper.dp(ctx, 3),
+                CloudThemeHelper.dp(ctx, 9), CloudThemeHelper.dp(ctx, 3));
+        LinearLayout.LayoutParams mvLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mvLp.rightMargin = CloudThemeHelper.dp(ctx, 6);
+        row.addView(tvMove, mvLp);
+
         TextView tvClear = new TextView(ctx);
         tvClear.setId(TAG_CLEAR_VIEW);
         tvClear.setText("清理");
@@ -239,6 +304,9 @@ public final class BookAssignUiHelper {
                                       final ArrayList<Object> displayList,
                                       int position,
                                       final Object adapter) {
+        if (fullList != null) sLastFullListRef = new java.lang.ref.WeakReference<>(fullList);
+        if (displayList != null) sLastDisplayListRef = new java.lang.ref.WeakReference<>(displayList);
+        if (adapter != null) sLastAdapterRef = new java.lang.ref.WeakReference<>(adapter);
         if (itemView == null || displayList == null || position < 0 || position >= displayList.size()) return;
         Object obj = displayList.get(position);
         if (!(obj instanceof BookHeader)) return;
@@ -246,12 +314,17 @@ public final class BookAssignUiHelper {
 
         TextView tvTitle = itemView.findViewById(TAG_TITLE_VIEW);
         TextView tvCount = itemView.findViewById(TAG_COUNT_VIEW);
+        TextView tvMove = itemView.findViewById(TAG_MOVE_VIEW);
         TextView tvClear = itemView.findViewById(TAG_CLEAR_VIEW);
         if (tvTitle != null) {
             tvTitle.setText((header.expanded ? "▼  " : "▶  ") + header.bookLabel);
         }
         if (tvCount != null) {
             tvCount.setText(header.count + " 个角色");
+        }
+        if (tvMove != null) {
+            tvMove.setOnClickListener(v -> showBatchMoveGroupDialog(
+                    v, header, fullList, displayList, adapter));
         }
         if (tvClear != null) {
             tvClear.setOnClickListener(v -> showConfirmClearGroupDialog(
@@ -364,6 +437,306 @@ public final class BookAssignUiHelper {
                 CloudThemeHelper.safeRunOnUi((Activity) ctx, () ->
                         Toast.makeText(ctx, "已清理「" + targetGroupLabel + "」共 " + removed + " 个角色", Toast.LENGTH_SHORT).show());
             }
+        });
+    }
+
+
+    private static List<String> collectBookGroupOptions(ArrayList<?> fullList, Context ctx) {
+        java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<>();
+        String active = ctx != null ? AudioPostProcessCallback.getActiveBookName(ctx) : "";
+        if (!TextUtils.isEmpty(active)) {
+            set.add("《" + active + "》");
+        }
+        if (fullList != null) {
+            for (Object item : fullList) {
+                if (item == null) continue;
+                String lbl = resolveGroupLabel(item);
+                if (!DEFAULT_GROUP_LABEL.equals(lbl)) {
+                    set.add(lbl);
+                }
+            }
+        }
+        set.add(DEFAULT_GROUP_LABEL);
+        return new ArrayList<>(set);
+    }
+
+    private static void showMoveSingleItemDialog(View anchor, final Object o6g) {
+        if (anchor == null || o6g == null) return;
+        Context ctx = anchor.getContext();
+        if (!(ctx instanceof Activity)) return;
+        final Activity act = (Activity) ctx;
+        if (act.isFinishing()) return;
+
+        final ArrayList<?> fullList = sLastFullListRef.get();
+        final ArrayList<Object> displayList = sLastDisplayListRef.get();
+        final Object adapter = resolveAdapter(anchor);
+
+        final String pureName = extractPureName(o6g).trim();
+        final String curGroup = resolveGroupLabel(o6g);
+        List<String> options = collectBookGroupOptions(fullList, act);
+
+        LinearLayout outer = CloudThemeHelper.createDialogShell(
+                act,
+                "调整分组：" + (pureName.isEmpty() ? "角色" : pureName),
+                "当前所在分组：" + curGroup + "（也可长按任意角色行调整）");
+
+        LinearLayout card = CloudThemeHelper.createCard(act);
+        final android.widget.RadioGroup rg = new android.widget.RadioGroup(act);
+        rg.setOrientation(LinearLayout.VERTICAL);
+        final String[] selected = new String[]{ curGroup };
+        for (int i = 0; i < options.size(); i++) {
+            final String opt = options.get(i);
+            android.widget.RadioButton rb = new android.widget.RadioButton(act);
+            rb.setText(opt);
+            rb.setTextSize(14f);
+            rb.setTextColor(CloudThemeHelper.textPrimary(act));
+            rb.setPadding(CloudThemeHelper.dp(act, 4), CloudThemeHelper.dp(act, 6),
+                    CloudThemeHelper.dp(act, 4), CloudThemeHelper.dp(act, 6));
+            rb.setChecked(opt.equals(curGroup));
+            rb.setOnCheckedChangeListener((b, isChecked) -> {
+                if (isChecked) selected[0] = opt;
+            });
+            rg.addView(rb);
+        }
+        card.addView(rg);
+
+        final android.widget.EditText etNew = new android.widget.EditText(act);
+        etNew.setHint("或输入新小说名（如：楚臣）");
+        etNew.setSingleLine(true);
+        etNew.setTextSize(13.5f);
+        etNew.setTextColor(CloudThemeHelper.textPrimary(act));
+        etNew.setHintTextColor(CloudThemeHelper.textSecondary(act));
+        LinearLayout.LayoutParams etLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        etLp.topMargin = CloudThemeHelper.dp(act, 8);
+        card.addView(etNew, etLp);
+        outer.addView(card);
+
+        LinearLayout btnRow = new LinearLayout(act);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brLp.topMargin = CloudThemeHelper.dp(act, 6);
+        btnRow.setLayoutParams(brLp);
+
+        Button btnCancel = CloudThemeHelper.createPillButton(act, "取消", false);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cLp.rightMargin = CloudThemeHelper.dp(act, 8);
+        btnRow.addView(btnCancel, cLp);
+
+        Button btnSave = CloudThemeHelper.createPillButton(act, "移入分组", true);
+        btnRow.addView(btnSave, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
+        outer.addView(btnRow);
+
+        final Dialog dialog = CloudThemeHelper.createMd3Dialog(act, outer);
+        btnCancel.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dialog));
+        btnSave.setOnClickListener(v -> {
+            String typed = etNew.getText() != null ? AudioPostProcessCallback.cleanBookName(etNew.getText().toString()) : "";
+            String targetGroup = !TextUtils.isEmpty(typed) ? ("《" + typed + "》") : selected[0];
+            CloudThemeHelper.safeDismissDialog(dialog);
+            if (targetGroup.equals(curGroup)) return;
+            List<Object> one = new ArrayList<>();
+            one.add(o6g);
+            moveItemsToGroup(act, one, targetGroup, fullList, displayList, adapter);
+        });
+        CloudThemeHelper.safeShowDialog(act, dialog);
+    }
+
+    private static void showBatchMoveGroupDialog(View anchor,
+                                                 final BookHeader header,
+                                                 final ArrayList<?> fullList,
+                                                 final ArrayList<Object> displayList,
+                                                 final Object adapter) {
+        if (anchor == null || header == null || fullList == null) return;
+        Context ctx = anchor.getContext();
+        if (!(ctx instanceof Activity)) return;
+        final Activity act = (Activity) ctx;
+        if (act.isFinishing()) return;
+
+        final List<Object> groupItems = new ArrayList<>();
+        for (Object item : fullList) {
+            if (item != null && header.bookLabel.equals(resolveGroupLabel(item))) {
+                groupItems.add(item);
+            }
+        }
+        if (groupItems.isEmpty()) return;
+
+        List<String> options = collectBookGroupOptions(fullList, act);
+        options.remove(header.bookLabel);
+
+        LinearLayout outer = CloudThemeHelper.createDialogShell(
+                act,
+                "批量移动「" + header.bookLabel + "」",
+                "勾选要移动的角色（共 " + groupItems.size() + " 个），移入目标小说分组");
+
+        LinearLayout cardTarget = CloudThemeHelper.createCard(act);
+        TextView tvT = CloudThemeHelper.createSectionTitle(act, "目标分组");
+        cardTarget.addView(tvT);
+
+        final android.widget.RadioGroup rg = new android.widget.RadioGroup(act);
+        rg.setOrientation(LinearLayout.VERTICAL);
+        final String[] selected = new String[]{ options.isEmpty() ? DEFAULT_GROUP_LABEL : options.get(0) };
+        for (int i = 0; i < options.size(); i++) {
+            final String opt = options.get(i);
+            android.widget.RadioButton rb = new android.widget.RadioButton(act);
+            rb.setText(opt);
+            rb.setTextSize(14f);
+            rb.setTextColor(CloudThemeHelper.textPrimary(act));
+            rb.setChecked(i == 0);
+            rb.setOnCheckedChangeListener((b, isChecked) -> {
+                if (isChecked) selected[0] = opt;
+            });
+            rg.addView(rb);
+        }
+        cardTarget.addView(rg);
+
+        final android.widget.EditText etNew = new android.widget.EditText(act);
+        etNew.setHint("或输入新小说名（如：楚臣）");
+        etNew.setSingleLine(true);
+        etNew.setTextSize(13.5f);
+        etNew.setTextColor(CloudThemeHelper.textPrimary(act));
+        etNew.setHintTextColor(CloudThemeHelper.textSecondary(act));
+        cardTarget.addView(etNew);
+        outer.addView(cardTarget);
+
+        LinearLayout cardItems = CloudThemeHelper.createCard(act);
+        TextView tvI = CloudThemeHelper.createSectionTitle(act, "选择角色（默认全选）");
+        cardItems.addView(tvI);
+
+        android.widget.ScrollView sv = new android.widget.ScrollView(act);
+        LinearLayout listBox = new LinearLayout(act);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        final boolean[] checkedArr = new boolean[groupItems.size()];
+        for (int i = 0; i < groupItems.size(); i++) {
+            checkedArr[i] = true;
+            Object item = groupItems.get(i);
+            final int idx = i;
+            android.widget.CheckBox cb = new android.widget.CheckBox(act);
+            cb.setText(extractPureName(item) + "  ·  " + extractVoiceName(item));
+            cb.setTextSize(13f);
+            cb.setTextColor(CloudThemeHelper.textPrimary(act));
+            cb.setChecked(true);
+            cb.setOnCheckedChangeListener((b, isChecked) -> checkedArr[idx] = isChecked);
+            listBox.addView(cb);
+        }
+        sv.addView(listBox);
+        int maxH = CloudThemeHelper.dp(act, 200);
+        cardItems.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+        outer.addView(cardItems);
+
+        LinearLayout btnRow = new LinearLayout(act);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brLp.topMargin = CloudThemeHelper.dp(act, 6);
+        btnRow.setLayoutParams(brLp);
+
+        Button btnCancel = CloudThemeHelper.createPillButton(act, "取消", false);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cLp.rightMargin = CloudThemeHelper.dp(act, 8);
+        btnRow.addView(btnCancel, cLp);
+
+        Button btnMove = CloudThemeHelper.createPillButton(act, "确认移动", true);
+        btnRow.addView(btnMove, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
+        outer.addView(btnRow);
+
+        final Dialog dialog = CloudThemeHelper.createMd3Dialog(act, outer);
+        btnCancel.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dialog));
+        btnMove.setOnClickListener(v -> {
+            String typed = etNew.getText() != null ? AudioPostProcessCallback.cleanBookName(etNew.getText().toString()) : "";
+            String targetGroup = !TextUtils.isEmpty(typed) ? ("《" + typed + "》") : selected[0];
+            List<Object> chosen = new ArrayList<>();
+            for (int i = 0; i < groupItems.size(); i++) {
+                if (checkedArr[i]) chosen.add(groupItems.get(i));
+            }
+            CloudThemeHelper.safeDismissDialog(dialog);
+            if (chosen.isEmpty() || targetGroup.equals(header.bookLabel)) return;
+            moveItemsToGroup(act, chosen, targetGroup, fullList, displayList, adapter);
+        });
+        CloudThemeHelper.safeShowDialog(act, dialog);
+    }
+
+    private static void moveItemsToGroup(final Activity act,
+                                         final List<Object> items,
+                                         final String targetGroupLabel,
+                                         final ArrayList<?> fullList,
+                                         final ArrayList<Object> displayList,
+                                         final Object adapter) {
+        if (act == null || items == null || items.isEmpty() || TextUtils.isEmpty(targetGroupLabel)) return;
+        final boolean toDefault = DEFAULT_GROUP_LABEL.equals(targetGroupLabel);
+        final List<String[]> ops = new ArrayList<>();
+
+        synchronized (BookAssignUiHelper.class) {
+            for (Object o6g : items) {
+                if (o6g == null) continue;
+                String oldPrefix = extractPrefix(o6g).trim();
+                String pureName = extractPureName(o6g).trim();
+                String voiceName = extractVoiceName(o6g);
+                if (TextUtils.isEmpty(pureName) || TextUtils.isEmpty(voiceName)) continue;
+
+                String oldKey = buildPersonKey(o6g);
+                String abstractLabel = DialogueContextTracker.getRoleAbstractLabel(act, oldKey);
+                if (TextUtils.isEmpty(abstractLabel) && !oldPrefix.startsWith("《") && !TextUtils.isEmpty(oldPrefix)) {
+                    abstractLabel = oldPrefix;
+                }
+                if (TextUtils.isEmpty(abstractLabel)) {
+                    abstractLabel = inferAbstractLabelFromVoice(voiceName);
+                }
+
+                String newPrefix;
+                if (toDefault) {
+                    newPrefix = abstractLabel;
+                } else {
+                    newPrefix = targetGroupLabel;
+                }
+                String newKey = newPrefix + "+" + pureName;
+                if (newKey.equals(oldKey)) continue;
+
+                try {
+                    Field bf = o6g.getClass().getField("b");
+                    bf.set(o6g, newPrefix);
+                } catch (Throwable ignored) {}
+
+                if (!toDefault && !TextUtils.isEmpty(abstractLabel)) {
+                    DialogueContextTracker.recordRoleAbstractLabel(act, newKey, abstractLabel);
+                }
+                ops.add(new String[]{ oldKey, newKey, voiceName });
+            }
+            EXPANDED_GROUPS.add(targetGroupLabel);
+            sInitializedDefaults = true;
+            if (fullList != null && displayList != null) {
+                rebuildDisplayList(fullList, displayList, sLastQuery, act);
+            }
+        }
+
+        if (adapter != null) {
+            try {
+                Method notifyMethod = adapter.getClass().getMethod("i");
+                notifyMethod.invoke(adapter);
+            } catch (Throwable ignored) {}
+        }
+
+        final int movedCount = ops.size();
+        if (movedCount == 0) return;
+
+        SynthesisLimiter.runCriticalBackground(() -> {
+            try {
+                Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+                java.lang.reflect.Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
+                Method addMethod = vpCls.getMethod("add", vpCls);
+                for (String[] op : ops) {
+                    String oldKey = op[0];
+                    String newKey = op[1];
+                    String voice = op[2];
+                    HostBridge.deleteVoicePairNoVerify(oldKey, voice);
+                    HostBridge.invalidateRoleMemoryCacheKey(oldKey);
+                    addMethod.invoke(null, ctor.newInstance(newKey, voice));
+                    HostBridge.putRoleMemoryCache(newKey, voice);
+                }
+                DialogueContextTracker.invalidateVoicePairCache();
+            } catch (Throwable ignored) {}
+            CloudThemeHelper.safeRunOnUi(act, () ->
+                    Toast.makeText(act, "已将 " + movedCount + " 个角色移入「" + targetGroupLabel + "」", Toast.LENGTH_SHORT).show());
         });
     }
 
