@@ -46,6 +46,7 @@ public final class BackgroundRoleAnalyzer {
     private static int sCharsSinceLast = 0;
     private static long sLastRunMs = 0L;
     private static long sLastUtteranceMs = 0L;
+    private static volatile long sBookEpoch = 0L;
 
     public static void clearPendingBuffer() {
         synchronized (BUFFER) {
@@ -53,6 +54,22 @@ public final class BackgroundRoleAnalyzer {
             sCharsSinceLast = 0;
             sLastRunMs = 0L;
             sLastUtteranceMs = 0L;
+        }
+    }
+
+    /** Must be called while holding BackgroundRoleAnalyzer.class when the active book changes. */
+    public static void onActiveBookChanged() {
+        synchronized (BackgroundRoleAnalyzer.class) {
+            sBookEpoch++;
+            clearPendingBuffer();
+        }
+    }
+
+    private static boolean isBookContextCurrent(Context ctx, String expectedBook, long expectedEpoch) {
+        synchronized (BackgroundRoleAnalyzer.class) {
+            return sBookEpoch == expectedEpoch
+                    && AudioPostProcessCallback.cleanBookName(AudioPostProcessCallback.getActiveBookName(ctx))
+                    .equals(AudioPostProcessCallback.cleanBookName(expectedBook));
         }
     }
 
@@ -202,8 +219,16 @@ public final class BackgroundRoleAnalyzer {
         if (clean.length() < 8) return;
 
         final String snapshot;
+        final String capturedBook;
+        final long capturedEpoch;
+        synchronized (BackgroundRoleAnalyzer.class) {
+            capturedBook = AudioPostProcessCallback.cleanBookName(AudioPostProcessCallback.getActiveBookName(ctx));
+            capturedEpoch = sBookEpoch;
+        }
         long nowUtter = System.currentTimeMillis();
         synchronized (BUFFER) {
+            // A book switch may have happened after context capture but before the buffer lock.
+            if (capturedEpoch != sBookEpoch) return;
             if ((sLastUtteranceMs > 0L && (nowUtter - sLastUtteranceMs) > 180_000L)
                     || DialogueContextTracker.isChapterBreak(clean)) {
                 BUFFER.setLength(0);
@@ -232,7 +257,7 @@ public final class BackgroundRoleAnalyzer {
         final Context appCtx = ctx.getApplicationContext();
         EXECUTOR.execute(() -> {
             try {
-                analyzeAndAssign(appCtx, snapshot);
+                analyzeAndAssign(appCtx, snapshot, capturedBook, capturedEpoch);
             } catch (Throwable ignored) {
             } finally {
                 RUNNING.set(false);
@@ -260,80 +285,32 @@ public final class BackgroundRoleAnalyzer {
         } catch (Throwable ignored) {}
     }
 
-    private static String reconcileActiveBookFromSample(Context ctx, String sample) {
-        String activeBook = AudioPostProcessCallback.getActiveBookName(ctx);
-        if (ctx == null || isEmptyStr(sample)) return activeBook;
-        Map<String, Set<String>> bookToNames = new LinkedHashMap<>();
-        try {
-            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-            Object res = vpCls.getMethod("load").invoke(null);
-            if (res instanceof List) {
-                for (Object item : (List<?>) res) {
-                    if (item == null) continue;
-                    String p = (String) vpCls.getField("person").get(item);
-                    if (isEmptyStr(p)) continue;
-                    String b = AudioPostProcessCallback.extractBookNameFromPersonKey(p);
-                    if (isEmptyStr(b)) continue;
-                    int plus = p.indexOf('+');
-                    String pure = (plus >= 0 && plus + 1 < p.length()) ? p.substring(plus + 1).trim() : p.trim();
-                    if (pure.length() < 2) continue;
-                    Set<String> set = bookToNames.get(b);
-                    if (set == null) {
-                        set = new LinkedHashSet<>();
-                        bookToNames.put(b, set);
-                    }
-                    set.add(pure);
-                }
-            }
-        } catch (Throwable ignored) {}
-        if (bookToNames.isEmpty()) return activeBook;
-
-        int activeHits = 0;
-        String bestOtherBook = "";
-        int bestOtherHits = 0;
-        for (Map.Entry<String, Set<String>> e : bookToNames.entrySet()) {
-            int hits = 0;
-            for (String name : e.getValue()) {
-                if (sample.contains(name)) hits++;
-            }
-            if (e.getKey().equals(activeBook)) {
-                activeHits = hits;
-            } else if (hits > bestOtherHits) {
-                bestOtherHits = hits;
-                bestOtherBook = e.getKey();
-            }
-        }
-        if (!isEmptyStr(bestOtherBook)
-                && ((bestOtherHits >= 2 && bestOtherHits > activeHits) || (bestOtherHits >= 1 && activeHits == 0))) {
-            AudioPostProcessCallback.setActiveBookName(ctx, bestOtherBook);
-            return bestOtherBook;
-        }
-        if (!isEmptyStr(activeBook)) {
-            Set<String> activeNames = bookToNames.get(activeBook);
-            if (activeNames != null && activeNames.size() >= 3 && activeHits == 0) {
-                // 当前样本文本完全未命中当前小说已有角色，疑似在听另一本未导入的新书，避免污染当前书目
-                return "";
-            }
-        }
-        return activeBook;
-    }
-
-    private static void analyzeAndAssign(Context ctx, String sample) {
-        if (!AudioPostProcessCallback.shouldUseAiAutoAssign(ctx) || sample.length() < MIN_TRIGGER_LEN) {
+    private static void analyzeAndAssign(Context ctx, String sample, String capturedBook, long capturedEpoch) {
+        if (!isBookContextCurrent(ctx, capturedBook, capturedEpoch)
+                || !AudioPostProcessCallback.shouldUseAiAutoAssign(ctx) || sample.length() < MIN_TRIGGER_LEN) {
             return;
         }
         HostBridge.ensureRoleCacheCapacity(ctx, 500);
         ensureAssetStopwordsLoaded(ctx);
         List<PoolVoice> pool = loadPoolVoices(ctx);
         if (pool.isEmpty()) return;
-        String effectiveBook = reconcileActiveBookFromSample(ctx, sample);
+        // Never infer or switch the active book from character-name hits in sample text.
+        // The book identity is captured when the utterance enters the buffer.
+        String effectiveBook = capturedBook;
         Map<String, String> existing = loadExistingRoles(ctx, effectiveBook);
         Set<String> knownPureNames = extractPureNames(existing);
-        List<FoundRole> candidates;
+        List<FoundRole> candidates = null;
         try {
             candidates = analyzeWithAi(ctx, sample, knownPureNames, 12, true);
         } catch (Throwable ignored) {
-            return;
+            // AI 失败或超时时回退到本地保守规则提取
+        }
+        if (candidates == null || candidates.isEmpty()) {
+            try {
+                candidates = analyzeLocally(sample, knownPureNames, 12);
+            } catch (Throwable ignored) {
+                return;
+            }
         }
         if (candidates == null || candidates.isEmpty()) return;
 
@@ -351,6 +328,7 @@ public final class BackgroundRoleAnalyzer {
         }
 
         List<FoundRole> toSave = new ArrayList<>();
+        List<FoundRole> aliasOnly = new ArrayList<>();
         Map<String, String> assignedMap = new LinkedHashMap<>();
         Map<String, String> prefixMap = new LinkedHashMap<>();
 
@@ -365,8 +343,8 @@ public final class BackgroundRoleAnalyzer {
                 lockedPrefix = "female".equals(r.gender) ? "女性主角" : "男性主角";
             }
 
-            if (isAlreadyAssigned(ctx, existing, lockedPrefix, r.name, r.aliases)) {
-                DialogueContextTracker.recordRoleAliases(ctx, r.name, r.aliases);
+            if (isAlreadyAssigned(ctx, effectiveBook, existing, lockedPrefix, r.name, r.aliases)) {
+                aliasOnly.add(r);
                 continue;
             }
             PoolVoice picked = canBeProt
@@ -382,32 +360,41 @@ public final class BackgroundRoleAnalyzer {
             assignedMap.put(r.name, picked.id);
             prefixMap.put(r.name, lockedPrefix);
         }
-        if (toSave.isEmpty()) return;
+        if (toSave.isEmpty() && aliasOnly.isEmpty()) return;
 
         try {
             Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
             Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
             Method addMethod = vpCls.getMethod("add", vpCls);
 
-            for (FoundRole r : toSave) {
-                String voiceId = assignedMap.get(r.name);
-                if (isEmptyStr(voiceId)) continue;
-                String rolePrefix = prefixMap.getOrDefault(r.name, resolveLockedRolePrefix(r.gender));
-                if (isAlreadyAssigned(ctx, existing, rolePrefix, r.name, r.aliases)) {
-                    DialogueContextTracker.recordRoleAliases(ctx, r.name, r.aliases);
-                    continue;
+            // Serialize the final validation and writes with active-book changes.
+            synchronized (BackgroundRoleAnalyzer.class) {
+                if (!isBookContextCurrent(ctx, capturedBook, capturedEpoch)) return;
+                for (FoundRole r : aliasOnly) {
+                    if (!isBookContextCurrent(ctx, capturedBook, capturedEpoch)) return;
+                    DialogueContextTracker.recordRoleAliases(ctx, effectiveBook, r.name, r.aliases);
                 }
-                String key = r.name.contains("+") ? r.name : (rolePrefix + "+" + r.name);
-                addMethod.invoke(null, ctor.newInstance(key, voiceId));
-                HostBridge.putRoleMemoryCache(key, voiceId);
-                existing.put(key, voiceId);
-                existing.put(r.name, voiceId);
-                boolean isProt = "protagonist".equalsIgnoreCase(r.importance);
-                DialogueContextTracker.recordRoleAbstractLabel(ctx, key,
-                        DialogueContextTracker.formatAbstractRoleLabel(r.gender, r.age, isProt));
-                DialogueContextTracker.recordRoleAliases(ctx, r.name, r.aliases);
+                for (FoundRole r : toSave) {
+                    if (!isBookContextCurrent(ctx, capturedBook, capturedEpoch)) return;
+                    String voiceId = assignedMap.get(r.name);
+                    if (isEmptyStr(voiceId)) continue;
+                    String rolePrefix = prefixMap.getOrDefault(r.name, resolveLockedRolePrefix(r.gender));
+                    if (isAlreadyAssigned(ctx, effectiveBook, existing, rolePrefix, r.name, r.aliases)) {
+                        DialogueContextTracker.recordRoleAliases(ctx, effectiveBook, r.name, r.aliases);
+                        continue;
+                    }
+                    String key = r.name.contains("+") ? r.name : (rolePrefix + "+" + r.name);
+                    addMethod.invoke(null, ctor.newInstance(key, voiceId));
+                    HostBridge.putRoleMemoryCache(key, voiceId);
+                    existing.put(key, voiceId);
+                    existing.put(r.name, voiceId);
+                    boolean isProt = "protagonist".equalsIgnoreCase(r.importance);
+                    DialogueContextTracker.recordRoleAbstractLabel(ctx, key,
+                            DialogueContextTracker.formatAbstractRoleLabel(r.gender, r.age, isProt));
+                    DialogueContextTracker.recordRoleAliases(ctx, effectiveBook, r.name, r.aliases);
+                }
+                DialogueContextTracker.invalidateVoicePairCache();
             }
-            DialogueContextTracker.invalidateVoicePairCache();
         } catch (Throwable ignored) {}
     }
 
@@ -427,11 +414,12 @@ public final class BackgroundRoleAnalyzer {
         return null;
     }
 
-    private static boolean isAlreadyAssigned(Context ctx, Map<String, String> existing, String prefix, String name, List<String> aliases) {
+    private static boolean isAlreadyAssigned(Context ctx, String bookName, Map<String, String> existing,
+                                             String prefix, String name, List<String> aliases) {
         if (ctx != null) {
-            String mappedMain = DialogueContextTracker.resolveAliasToMainRole(ctx, name);
+            String mappedMain = DialogueContextTracker.resolveAliasToMainRole(ctx, bookName, name);
             if (!isEmptyStr(mappedMain) && !mappedMain.equals(name)
-                    && isAlreadyAssigned(null, existing, prefix, mappedMain, null)) {
+                    && isAlreadyAssigned(existing, prefix, mappedMain, null)) {
                 return true;
             }
         }
@@ -807,10 +795,14 @@ public final class BackgroundRoleAnalyzer {
         return "young";
     }
 
-    /** 严格同性别硬约束：优先同性别，其次未知/中性，绝不跨性别兜底。 */
+    /**
+     * 已知人物性别时优先匹配同类音色；人物性别未知时不对音色性别作虚构约束，
+     * 在全部可用的非旁白音色中按年龄、网络偏好和使用次数选择。
+     */
     private static List<PoolVoice> filterStrictSameGender(List<PoolVoice> candidates, String requiredGender) {
         if (candidates == null || candidates.isEmpty()) return Collections.emptyList();
-        if (requiredGender == null || requiredGender.isEmpty() || "unknown".equalsIgnoreCase(requiredGender)) {
+        if (requiredGender == null || requiredGender.isEmpty()
+                || "unknown".equalsIgnoreCase(requiredGender)) {
             return candidates;
         }
         List<PoolVoice> match = new ArrayList<>();
@@ -844,7 +836,7 @@ public final class BackgroundRoleAnalyzer {
     static PoolVoice pickBalancedVoice(List<PoolVoice> pool, String requiredGender, String requiredAge,
                                        Map<String, Integer> usageCount, int strategy, boolean preferProtagonist) {
         if (pool == null || pool.isEmpty()) return null;
-        // 1. 永远先排除旁白，再做同性别硬过滤（绝不跨性别）
+        // 1. 永远先排除旁白；已知人物性别才优先匹配同性别，未知人物不限制音色性别
         List<PoolVoice> nonNar = new ArrayList<>();
         for (PoolVoice pv : pool) {
             if (pv != null && !pv.isNarration) nonNar.add(pv);
@@ -890,6 +882,15 @@ public final class BackgroundRoleAnalyzer {
         }
 
         List<PoolVoice> finalMatch = ageMatched.isEmpty() ? searchPool : ageMatched;
+        // Online/offline strategy is a real preference, not merely a tie-breaker.
+        if (strategy == 1 || strategy == 2) {
+            boolean wantOnline = strategy == 2;
+            List<PoolVoice> preferredNetwork = new ArrayList<>();
+            for (PoolVoice pv : finalMatch) {
+                if (pv.isOnline == wantOnline) preferredNetwork.add(pv);
+            }
+            if (!preferredNetwork.isEmpty()) finalMatch = preferredNetwork;
+        }
         PoolVoice best = finalMatch.get(0);
         int bestCnt = usageCount.getOrDefault(best.id, 0);
         for (PoolVoice pv : finalMatch) {
@@ -992,7 +993,7 @@ public final class BackgroundRoleAnalyzer {
                     String v = (String) vpCls.getField("voice").get(item);
                     if (!isEmptyStr(p) && !isEmptyStr(v)) {
                         String itemBook = AudioPostProcessCallback.extractBookNameFromPersonKey(p);
-                        if (!itemBook.isEmpty() && !activeBook.isEmpty() && !itemBook.equals(activeBook)) {
+                        if (!itemBook.isEmpty() && !itemBook.equals(activeBook)) {
                             continue;
                         }
                         map.put(p, v);
@@ -1239,25 +1240,26 @@ public final class BackgroundRoleAnalyzer {
         // 1. 优先读取宿主内存中的官版声音池（O6.j.g / O6.j.f）
         try {
             Class<?> ojCls = Class.forName("O6.j");
-            Object mapObj = null;
-            try {
-                mapObj = ojCls.getField("g").get(null);
-            } catch (Throwable ignored) {}
-            if (!(mapObj instanceof Map) || ((Map<?, ?>) mapObj).isEmpty()) {
+            List<Map<?, ?>> mapsToRead = new ArrayList<>();
+            for (String fn : new String[]{"g", "f"}) {
                 try {
-                    mapObj = ojCls.getField("f").get(null);
+                    Object mObj = ojCls.getField(fn).get(null);
+                    if (mObj instanceof Map && !((Map<?, ?>) mObj).isEmpty()) {
+                        mapsToRead.add((Map<?, ?>) mObj);
+                    }
                 } catch (Throwable ignored) {}
             }
-            if (mapObj instanceof Map) {
-                for (Map.Entry<?, ?> entry : ((Map<?, ?>) mapObj).entrySet()) {
+            for (Map<?, ?> mapObj : mapsToRead) {
+                for (Map.Entry<?, ?> entry : mapObj.entrySet()) {
                     Object listObj = entry.getValue();
                     if (!(listObj instanceof List)) continue;
                     String mapGroup = entry.getKey() != null ? String.valueOf(entry.getKey()) : "";
                     for (Object vi : (List<?>) listObj) {
                         if (vi == null) continue;
                         Class<?> viCls = vi.getClass();
-                        boolean act = true;
-                        try { act = viCls.getField("activate").getBoolean(vi); } catch (Throwable ignored) {}
+                        boolean act;
+                        try { act = viCls.getField("activate").getBoolean(vi); }
+                        catch (Throwable ignored) { continue; }
                         if (!act) continue;
                         String val = null;
                         try { val = (String) viCls.getField("value").get(vi); } catch (Throwable ignored) {}
@@ -1367,19 +1369,6 @@ public final class BackgroundRoleAnalyzer {
             }
         }
 
-        if (list.isEmpty() && !spkGender.isEmpty()) {
-            for (Map.Entry<String, String> e : spkGender.entrySet()) {
-                String sid = e.getKey();
-                if (!seenIds.add(sid)) continue;
-                PoolVoice pv = new PoolVoice();
-                pv.id = sid;
-                pv.name = spkNameMap.getOrDefault(sid, "");
-                pv.gender = e.getValue();
-                Boolean on = spkOnline.get(sid);
-                pv.isOnline = on != null && on;
-                list.add(pv);
-            }
-        }
         return list;
     }
     private static boolean isNarrationVoice(String name, String group) {

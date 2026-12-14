@@ -71,11 +71,17 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     public static void setActiveBookName(Context ctx, String bookName) {
         if (ctx == null) return;
-        String prev = getActiveBookName(ctx);
+        String prev;
         String clean = cleanBookName(bookName);
-        ctx.getApplicationContext()
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit().putString(KEY_ACTIVE_BOOK, clean).apply();
+        synchronized (BackgroundRoleAnalyzer.class) {
+            prev = getActiveBookName(ctx);
+            ctx.getApplicationContext()
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit().putString(KEY_ACTIVE_BOOK, clean).apply();
+            if (!clean.equals(prev)) {
+                BackgroundRoleAnalyzer.onActiveBookChanged();
+            }
+        }
         org.nobody.multitts.cloud.ui.BookAssignUiHelper.onActiveBookChanged(clean);
         if (!clean.equals(prev)) {
             DialogueContextTracker.onBookChanged();

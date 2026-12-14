@@ -403,41 +403,76 @@ public final class BookAssignUiHelper {
                                          final ArrayList<Object> displayList,
                                          final Object adapter) {
         if (fullList == null || targetGroupLabel == null) return;
+        final List<Object> targetItems = new ArrayList<>();
         final List<String[]> toDelete = new ArrayList<>();
         synchronized (BookAssignUiHelper.class) {
-            Iterator<?> it = fullList.iterator();
-            while (it.hasNext()) {
-                Object item = it.next();
-                if (item == null) continue;
-                if (!targetGroupLabel.equals(resolveGroupLabel(item))) continue;
+            for (Object item : fullList) {
+                if (item == null || !targetGroupLabel.equals(resolveGroupLabel(item))) continue;
                 String personKey = buildPersonKey(item);
                 String voiceName = extractVoiceName(item);
                 if (!TextUtils.isEmpty(personKey)) {
+                    targetItems.add(item);
                     toDelete.add(new String[]{personKey, voiceName});
                 }
-                it.remove();
             }
-            EXPANDED_GROUPS.remove(targetGroupLabel);
-            rebuildDisplayList(fullList, displayList, sLastQuery, ctx);
         }
-        if (adapter != null) {
-            try {
-                Method notifyMethod = adapter.getClass().getMethod("i");
-                notifyMethod.invoke(adapter);
-            } catch (Throwable ignored) {}
-        }
-        final int removed = toDelete.size();
-        if (removed == 0) return;
+        if (toDelete.isEmpty()) return;
         SynthesisLimiter.runCriticalBackground(() -> {
-            for (String[] pair : toDelete) {
-                HostBridge.deleteVoicePairNoVerify(pair[0], pair[1]);
+            final List<Object> deletedItems = new ArrayList<>();
+            int failed = 0;
+            for (int i = 0; i < toDelete.size(); i++) {
+                String[] pair = toDelete.get(i);
+                try {
+                    String existingVoice = findVoicePairVoice(pair[0]);
+                    if (existingVoice == null) {
+                        deletedItems.add(targetItems.get(i)); // already absent in the database
+                        continue;
+                    }
+                    if (!existingVoice.equals(pair[1])) {
+                        failed++;
+                        continue;
+                    }
+                    HostBridge.deleteVoicePairNoVerify(pair[0], pair[1]);
+                    if (findVoicePairVoice(pair[0]) == null) deletedItems.add(targetItems.get(i));
+                    else failed++;
+                } catch (Throwable ignored) {
+                    failed++;
+                }
             }
             DialogueContextTracker.invalidateVoicePairCache();
-            if (ctx instanceof Activity) {
-                CloudThemeHelper.safeRunOnUi((Activity) ctx, () ->
-                        Toast.makeText(ctx, "已清理「" + targetGroupLabel + "」共 " + removed + " 个角色", Toast.LENGTH_SHORT).show());
-            }
+            final int removed = deletedItems.size();
+            final int failedCount = failed;
+            Runnable applyUi = () -> {
+                synchronized (BookAssignUiHelper.class) {
+                    for (Object item : deletedItems) fullList.remove(item);
+                    if (removed == targetItems.size()) EXPANDED_GROUPS.remove(targetGroupLabel);
+                    rebuildDisplayList(fullList, displayList, sLastQuery, ctx);
+                }
+                if (adapter != null) {
+                    try { adapter.getClass().getMethod("i").invoke(adapter); } catch (Throwable ignored) {}
+                }
+                if (ctx instanceof Activity) {
+                    String msg = "已清理「" + targetGroupLabel + "」" + removed + " 个角色";
+                    if (failedCount > 0) msg += "；" + failedCount + " 个未能确认删除，已保留在列表中";
+                    Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show();
+                }
+            };
+            if (ctx instanceof Activity) CloudThemeHelper.safeRunOnUi((Activity) ctx, applyUi);
+            else applyUi.run();
         });
+    }
+
+    /** Returns the current voice for a person key, or null when the key is absent. */
+    private static String findVoicePairVoice(String personKey) throws Exception {
+        Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+        Object result = vpCls.getMethod("load").invoke(null);
+        if (!(result instanceof List)) throw new IllegalStateException("VoicePair.load() did not return a list");
+        for (Object item : (List<?>) result) {
+            if (item == null) continue;
+            String person = (String) vpCls.getField("person").get(item);
+            if (personKey.equals(person)) return (String) vpCls.getField("voice").get(item);
+        }
+        return null;
     }
 
 
@@ -676,7 +711,8 @@ public final class BookAssignUiHelper {
                                          final Object adapter) {
         if (act == null || items == null || items.isEmpty() || TextUtils.isEmpty(targetGroupLabel)) return;
         final boolean toDefault = DEFAULT_GROUP_LABEL.equals(targetGroupLabel);
-        final List<String[]> ops = new ArrayList<>();
+        final List<String[]> ops = new ArrayList<>(); // { oldKey, newKey, voiceName, newPrefix, abstractLabel }
+        final List<Object> opObjs = new ArrayList<>();
 
         synchronized (BookAssignUiHelper.class) {
             for (Object o6g : items) {
@@ -695,60 +731,113 @@ public final class BookAssignUiHelper {
                     abstractLabel = inferAbstractLabelFromVoice(voiceName);
                 }
 
-                String newPrefix;
-                if (toDefault) {
-                    newPrefix = abstractLabel;
-                } else {
-                    newPrefix = targetGroupLabel;
-                }
+                String newPrefix = toDefault ? abstractLabel : targetGroupLabel;
                 String newKey = newPrefix + "+" + pureName;
                 if (newKey.equals(oldKey)) continue;
 
-                try {
-                    Field bf = o6g.getClass().getField("b");
-                    bf.set(o6g, newPrefix);
-                } catch (Throwable ignored) {}
-
-                if (!toDefault && !TextUtils.isEmpty(abstractLabel)) {
-                    DialogueContextTracker.recordRoleAbstractLabel(act, newKey, abstractLabel);
-                }
-                ops.add(new String[]{ oldKey, newKey, voiceName });
+                ops.add(new String[]{ oldKey, newKey, voiceName, newPrefix, abstractLabel != null ? abstractLabel : "" });
+                opObjs.add(o6g);
             }
-            EXPANDED_GROUPS.add(targetGroupLabel);
-            sInitializedDefaults = true;
-            if (fullList != null && displayList != null) {
-                rebuildDisplayList(fullList, displayList, sLastQuery, act);
-            }
-        }
-
-        if (adapter != null) {
-            try {
-                Method notifyMethod = adapter.getClass().getMethod("i");
-                notifyMethod.invoke(adapter);
-            } catch (Throwable ignored) {}
         }
 
         final int movedCount = ops.size();
         if (movedCount == 0) return;
 
         SynthesisLimiter.runCriticalBackground(() -> {
+            final List<Integer> succeededIdx = new ArrayList<>();
+            String errMsg = null;
             try {
                 Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
                 java.lang.reflect.Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
                 Method addMethod = vpCls.getMethod("add", vpCls);
-                for (String[] op : ops) {
+                for (int i = 0; i < ops.size(); i++) {
+                    String[] op = ops.get(i);
                     String oldKey = op[0];
                     String newKey = op[1];
                     String voice = op[2];
-                    HostBridge.deleteVoicePairNoVerify(oldKey, voice);
-                    HostBridge.invalidateRoleMemoryCacheKey(oldKey);
-                    addMethod.invoke(null, ctor.newInstance(newKey, voice));
-                    HostBridge.putRoleMemoryCache(newKey, voice);
+                    String abstractLabel = op[4];
+                    boolean createdNew = false;
+                    boolean safeToKeepNew = false;
+                    try {
+                        String newVoice = findVoicePairVoice(newKey);
+                        if (newVoice != null && !voice.equals(newVoice)) {
+                            throw new IllegalStateException("目标分组已存在不同音色映射：" + newKey);
+                        }
+                        if (newVoice == null) {
+                            addMethod.invoke(null, ctor.newInstance(newKey, voice));
+                            createdNew = true;
+                            if (!voice.equals(findVoicePairVoice(newKey))) {
+                                throw new IllegalStateException("新分组映射写入后未能验证：" + newKey);
+                            }
+                        }
+
+                        String oldVoice = findVoicePairVoice(oldKey);
+                        if (oldVoice != null) {
+                            if (!voice.equals(oldVoice)) {
+                                throw new IllegalStateException("旧分组映射音色已变化：" + oldKey);
+                            }
+                            HostBridge.deleteVoicePairNoVerify(oldKey, voice);
+                            if (findVoicePairVoice(oldKey) != null) {
+                                throw new IllegalStateException("旧分组映射删除失败或仍然存在：" + oldKey);
+                            }
+                        }
+
+                        safeToKeepNew = true;
+                        succeededIdx.add(i);
+                        try {
+                            HostBridge.invalidateRoleMemoryCacheKey(oldKey);
+                            HostBridge.putRoleMemoryCache(newKey, voice);
+                            if (!toDefault && !TextUtils.isEmpty(abstractLabel)) {
+                                DialogueContextTracker.recordRoleAbstractLabel(act, newKey, abstractLabel);
+                            }
+                        } catch (Throwable ignored) {}
+                    } catch (Throwable itemError) {
+                        // Roll back only when the old mapping was not safely removed/confirmed.
+                        if (createdNew && !safeToKeepNew) {
+                            try {
+                                if (voice.equals(findVoicePairVoice(newKey))) {
+                                    HostBridge.deleteVoicePairNoVerify(newKey, voice);
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                        if (errMsg == null) errMsg = itemError.getMessage();
+                    }
                 }
                 DialogueContextTracker.invalidateVoicePairCache();
-            } catch (Throwable ignored) {}
-            CloudThemeHelper.safeRunOnUi(act, () ->
-                    Toast.makeText(act, "已将 " + movedCount + " 个角色移入「" + targetGroupLabel + "」", Toast.LENGTH_SHORT).show());
+            } catch (Throwable t) {
+                errMsg = t.getMessage();
+            }
+            final String finalErr = errMsg;
+            CloudThemeHelper.safeRunOnUi(act, () -> {
+                if (!succeededIdx.isEmpty()) {
+                    synchronized (BookAssignUiHelper.class) {
+                        for (int idx : succeededIdx) {
+                            Object o6g = opObjs.get(idx);
+                            String newPrefix = ops.get(idx)[3];
+                            try {
+                                Field bf = o6g.getClass().getField("b");
+                                bf.set(o6g, newPrefix);
+                            } catch (Throwable ignored) {}
+                        }
+                        EXPANDED_GROUPS.add(targetGroupLabel);
+                        sInitializedDefaults = true;
+                        if (fullList != null && displayList != null) {
+                            rebuildDisplayList(fullList, displayList, sLastQuery, act);
+                        }
+                    }
+                    if (adapter != null) {
+                        try {
+                            Method notifyMethod = adapter.getClass().getMethod("i");
+                            notifyMethod.invoke(adapter);
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                if (finalErr != null && succeededIdx.isEmpty()) {
+                    Toast.makeText(act, "移动失败，原分组已保留：" + finalErr, Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(act, "已将 " + succeededIdx.size() + " 个角色移入「" + targetGroupLabel + "」", Toast.LENGTH_SHORT).show();
+                }
+            });
         });
     }
 

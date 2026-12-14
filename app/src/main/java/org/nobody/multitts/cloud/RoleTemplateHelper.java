@@ -10,6 +10,7 @@ import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -240,6 +241,35 @@ public final class RoleTemplateHelper {
         }
 
         final int maxPerBucket = 3;
+        Map<String, Integer> existingBucketCounts = new LinkedHashMap<>();
+        if (!existingText.isEmpty()) {
+            String currentGroup = "";
+            boolean inItem = false;
+            boolean itemDisabled = false;
+            for (String line : existingText.split("\\r?\\n")) {
+                String t = line.trim();
+                if (t.isEmpty() || t.startsWith("#")) continue;
+                if (t.endsWith(":") && !t.startsWith("-") && !line.startsWith(" ")) {
+                    if (inItem && !itemDisabled && !currentGroup.isEmpty()) {
+                        existingBucketCounts.put(currentGroup, existingBucketCounts.getOrDefault(currentGroup, 0) + 1);
+                    }
+                    inItem = false;
+                    itemDisabled = false;
+                    currentGroup = t.substring(0, t.length() - 1).trim();
+                } else if (t.startsWith("- ")) {
+                    if (inItem && !itemDisabled && !currentGroup.isEmpty()) {
+                        existingBucketCounts.put(currentGroup, existingBucketCounts.getOrDefault(currentGroup, 0) + 1);
+                    }
+                    inItem = true;
+                    itemDisabled = t.matches("^-\\s*activate:\\s*false\\b.*");
+                } else if (inItem && t.matches("^activate:\\s*false\\b.*")) {
+                    itemDisabled = true;
+                }
+            }
+            if (inItem && !itemDisabled && !currentGroup.isEmpty()) {
+                existingBucketCounts.put(currentGroup, existingBucketCounts.getOrDefault(currentGroup, 0) + 1);
+            }
+        }
         Map<String, List<SpeakerInfo>> grouped = new LinkedHashMap<>();
         String[] groupOrder = {
                 "女性主角", "男性主角", "女童", "男童",
@@ -267,7 +297,8 @@ public final class RoleTemplateHelper {
             List<SpeakerInfo> bucket = grouped.get(targetGroup);
             if (bucket != null) {
                 int cap = ("女性主角".equals(targetGroup) || "男性主角".equals(targetGroup)) ? 1 : maxPerBucket;
-                if (bucket.size() < cap) {
+                int alreadyPresent = existingBucketCounts.getOrDefault(targetGroup, 0);
+                if (alreadyPresent + bucket.size() < cap) {
                     bucket.add(sp);
                     added++;
                 }
@@ -301,9 +332,9 @@ public final class RoleTemplateHelper {
         boolean male = "male".equals(sp.gender);
         if ("女童".equals(age)) return "女童";
         if ("男童".equals(age)) return "男童";
-        if (age.contains("老年")) return fem ? "女性老年" : "男性老年";
-        if (age.contains("中年")) return fem ? "女性中年" : "男性中年";
-        if (age.contains("少年")) return fem ? "女性少年" : "男性少年";
+        if (age.contains("老年")) return fem ? "女性老年" : (male ? "男性老年" : "通用");
+        if (age.contains("中年")) return fem ? "女性中年" : (male ? "男性中年" : "通用");
+        if (age.contains("少年")) return fem ? "女性少年" : (male ? "男性少年" : "通用");
         if (fem) return "女性青年";
         if (male) return "男性青年";
         return "通用";
@@ -311,36 +342,98 @@ public final class RoleTemplateHelper {
 
     private static List<SpeakerInfo> loadAllSpeakers(Context ctx) {
         List<SpeakerInfo> list = new ArrayList<>();
+        if (ctx == null) return list;
+
+        // Read Speaker table ONLY as optional metadata enrichment (name/group/gender/type),
+        // never as a candidate source, so disabled voices are never re-activated.
+        Map<String, String> dbNamesMap = new HashMap<>();
+        Map<String, String> dbGroupMap = new HashMap<>();
+        Map<String, Integer> dbGenderMap = new HashMap<>();
+        Map<String, Boolean> dbOnlineMap = new HashMap<>();
         String[] dbNames = ctx.databaseList();
-        if (dbNames == null) return list;
-        for (String dbName : dbNames) {
-            if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
-            File dbFile = ctx.getDatabasePath(dbName);
-            if (dbFile == null || !dbFile.exists()) continue;
-            try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
-                String spkTbl = findSpeakerTable(db);
-                if (spkTbl != null) {
-                    try (Cursor cs = db.rawQuery("SELECT `id`, `name`, `group`, `gender`, `type` FROM `" + spkTbl + "`", null)) {
-                        while (cs.moveToNext()) {
-                            String sid = cs.getString(0);
-                            if (sid == null || sid.isEmpty()) continue;
-                            SpeakerInfo sp = new SpeakerInfo();
-                            sp.id = sid;
-                            sp.name = cs.getString(1) != null ? cs.getString(1) : "";
-                            sp.group = cs.getString(2) != null ? cs.getString(2) : "";
-                            int dbg = cs.getInt(3);
-                            sp.isOnline = cs.getInt(4) != 0;
-                            sp.gender = BackgroundRoleAnalyzer.inferVoiceGender(sp.name, sp.group, dbg);
-                            sp.ageGroup = BackgroundRoleAnalyzer.inferAgeGroupLabel(sp.name, sp.group, sp.gender);
-                            String narSrc = sp.name + " " + sp.group;
-                            sp.isNarration = narSrc.contains("旁白") || narSrc.contains("解说") || narSrc.contains("叙述");
-                            list.add(sp);
-                        }
-                    } catch (Throwable ignored) {}
-                    if (!list.isEmpty()) break;
-                }
-            } catch (Throwable ignored) {}
+        if (dbNames != null) {
+            for (String dbName : dbNames) {
+                if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
+                File dbFile = ctx.getDatabasePath(dbName);
+                if (dbFile == null || !dbFile.exists()) continue;
+                try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
+                    String spkTbl = findSpeakerTable(db);
+                    if (spkTbl != null) {
+                        try (Cursor cs = db.rawQuery("SELECT `id`, `name`, `group`, `gender`, `type` FROM `" + spkTbl + "`", null)) {
+                            while (cs.moveToNext()) {
+                                String sid = cs.getString(0);
+                                if (sid == null || sid.isEmpty()) continue;
+                                String sname = cs.getString(1) != null ? cs.getString(1) : "";
+                                String sgrp = cs.getString(2) != null ? cs.getString(2) : "";
+                                dbNamesMap.put(sid, sname);
+                                dbGroupMap.put(sid, sgrp);
+                                dbGenderMap.put(sid, cs.getInt(3));
+                                dbOnlineMap.put(sid, cs.getInt(4) != 0);
+                            }
+                        } catch (Throwable ignored) {}
+                        if (!dbNamesMap.isEmpty()) break;
+                    }
+                } catch (Throwable ignored) {}
+            }
         }
+
+        Set<String> seen = new LinkedHashSet<>();
+        try {
+            Class<?> poolClass = Class.forName("O6.j");
+            List<Map<?, ?>> maps = new ArrayList<>();
+            for (String fieldName : new String[]{"g", "f"}) {
+                try {
+                    Object value = poolClass.getField(fieldName).get(null);
+                    if (value instanceof Map && !((Map<?, ?>) value).isEmpty()) {
+                        maps.add((Map<?, ?>) value);
+                    }
+                } catch (Throwable ignored) {}
+            }
+            for (Map<?, ?> map : maps) {
+                for (Map.Entry<?, ?> entry : map.entrySet()) {
+                    Object values = entry.getValue();
+                    if (!(values instanceof List)) continue;
+                    String mapGroup = entry.getKey() == null ? "" : String.valueOf(entry.getKey());
+                    for (Object item : (List<?>) values) {
+                        if (item == null) continue;
+                        Class<?> itemClass = item.getClass();
+                        final boolean active;
+                        try { active = itemClass.getField("activate").getBoolean(item); }
+                        catch (Throwable ignored) { continue; }
+                        if (!active) continue;
+                        String id;
+                        try { id = (String) itemClass.getField("value").get(item); }
+                        catch (Throwable ignored) { continue; }
+                        if (id == null || id.isEmpty() || !seen.add(id)) continue;
+                        String name = "";
+                        try {
+                            String v = (String) itemClass.getField("name").get(item);
+                            if (v != null) name = v;
+                        } catch (Throwable ignored) {}
+                        if (name.isEmpty() && dbNamesMap.containsKey(id)) name = dbNamesMap.get(id);
+                        String group = mapGroup;
+                        try {
+                            String v = (String) itemClass.getField("group").get(item);
+                            if (v != null && !v.isEmpty()) group = v;
+                        } catch (Throwable ignored) {}
+                        if (group.isEmpty() && dbGroupMap.containsKey(id)) group = dbGroupMap.get(id);
+                        int dbg = dbGenderMap.containsKey(id) ? dbGenderMap.get(id) : 0;
+                        Boolean on = dbOnlineMap.get(id);
+                        SpeakerInfo sp = new SpeakerInfo();
+                        sp.id = id;
+                        sp.name = name;
+                        sp.group = group;
+                        sp.gender = BackgroundRoleAnalyzer.inferVoiceGender(name.isEmpty() ? id : name, group, dbg);
+                        sp.ageGroup = BackgroundRoleAnalyzer.inferAgeGroupLabel(name.isEmpty() ? id : name, group, sp.gender);
+                        sp.isOnline = on != null ? on : (id.startsWith("cloud_") || id.startsWith("edgetts_")
+                                || id.startsWith("xfpeiyin_") || id.startsWith("bytedance_"));
+                        String narSrc = name + " " + group + " " + id;
+                        sp.isNarration = narSrc.contains("旁白") || narSrc.contains("解说") || narSrc.contains("叙述");
+                        list.add(sp);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
         return list;
     }
 
