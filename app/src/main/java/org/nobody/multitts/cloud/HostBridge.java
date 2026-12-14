@@ -243,6 +243,44 @@ public final class HostBridge {
                     } catch (ReflectiveOperationException | RuntimeException ignored) {}
                 }
             }
+            boolean stillExists = false;
+            if (invoked) {
+                try {
+                    Object res = vpCls.getMethod("load").invoke(null);
+                    if (res instanceof List) {
+                        for (Object item : (List<?>) res) {
+                            if (item == null) continue;
+                            Object p = vpCls.getField("person").get(item);
+                            if (personKey.equals(p)) {
+                                stillExists = true;
+                                break;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+            if (!invoked || stillExists) {
+                try {
+                    Object res = vpCls.getMethod("load").invoke(null);
+                    if (res instanceof List) {
+                        java.util.ArrayList<Object> kept = new java.util.ArrayList<>();
+                        boolean removedAny = false;
+                        for (Object item : (List<?>) res) {
+                            if (item == null) continue;
+                            Object p = vpCls.getField("person").get(item);
+                            if (personKey.equals(p)) {
+                                removedAny = true;
+                                continue;
+                            }
+                            kept.add(item);
+                        }
+                        if (removedAny) {
+                            vpCls.getMethod("save", List.class).invoke(null, kept);
+                            invoked = true;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
             if (invoked) {
                 invalidateRoleMemoryCacheKey(personKey);
             }

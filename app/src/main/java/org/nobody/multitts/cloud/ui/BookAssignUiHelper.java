@@ -103,6 +103,18 @@ public final class BookAssignUiHelper {
         }
     }
 
+    private static String extractVoiceIdOrName(Object o6g) {
+        if (o6g == null) return "";
+        try {
+            Field fd = o6g.getClass().getField("d");
+            Object vd = fd.get(o6g);
+            if (vd instanceof String && !((String) vd).trim().isEmpty()) {
+                return (String) vd;
+            }
+        } catch (Throwable ignored) {}
+        return extractVoiceName(o6g);
+    }
+
     private static String buildPersonKey(Object o6g) {
         String prefix = extractPrefix(o6g).trim();
         String pure = extractPureName(o6g).trim();
@@ -428,11 +440,7 @@ public final class BookAssignUiHelper {
                         deletedItems.add(targetItems.get(i)); // already absent in the database
                         continue;
                     }
-                    if (!existingVoice.equals(pair[1])) {
-                        failed++;
-                        continue;
-                    }
-                    HostBridge.deleteVoicePairNoVerify(pair[0], pair[1]);
+                    HostBridge.deleteVoicePairNoVerify(pair[0], existingVoice);
                     if (findVoicePairVoice(pair[0]) == null) deletedItems.add(targetItems.get(i));
                     else failed++;
                 } catch (Throwable ignored) {
@@ -719,7 +727,7 @@ public final class BookAssignUiHelper {
                 if (o6g == null) continue;
                 String oldPrefix = extractPrefix(o6g).trim();
                 String pureName = extractPureName(o6g).trim();
-                String voiceName = extractVoiceName(o6g);
+                String voiceName = extractVoiceIdOrName(o6g);
                 if (TextUtils.isEmpty(pureName) || TextUtils.isEmpty(voiceName)) continue;
 
                 String oldKey = buildPersonKey(o6g);
@@ -745,6 +753,7 @@ public final class BookAssignUiHelper {
 
         SynthesisLimiter.runCriticalBackground(() -> {
             final List<Integer> succeededIdx = new ArrayList<>();
+            int failed = 0;
             String errMsg = null;
             try {
                 Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
@@ -754,11 +763,16 @@ public final class BookAssignUiHelper {
                     String[] op = ops.get(i);
                     String oldKey = op[0];
                     String newKey = op[1];
-                    String voice = op[2];
+                    String fallbackVoice = op[2];
                     String abstractLabel = op[4];
+                    String voice = fallbackVoice;
                     boolean createdNew = false;
                     boolean safeToKeepNew = false;
                     try {
+                        String oldVoice = findVoicePairVoice(oldKey);
+                        if (!TextUtils.isEmpty(oldVoice)) {
+                            voice = oldVoice;
+                        }
                         String newVoice = findVoicePairVoice(newKey);
                         if (newVoice != null && !voice.equals(newVoice)) {
                             throw new IllegalStateException("目标分组已存在不同音色映射：" + newKey);
@@ -771,12 +785,8 @@ public final class BookAssignUiHelper {
                             }
                         }
 
-                        String oldVoice = findVoicePairVoice(oldKey);
                         if (oldVoice != null) {
-                            if (!voice.equals(oldVoice)) {
-                                throw new IllegalStateException("旧分组映射音色已变化：" + oldKey);
-                            }
-                            HostBridge.deleteVoicePairNoVerify(oldKey, voice);
+                            HostBridge.deleteVoicePairNoVerify(oldKey, oldVoice);
                             if (findVoicePairVoice(oldKey) != null) {
                                 throw new IllegalStateException("旧分组映射删除失败或仍然存在：" + oldKey);
                             }
@@ -792,6 +802,7 @@ public final class BookAssignUiHelper {
                             }
                         } catch (Throwable ignored) {}
                     } catch (Throwable itemError) {
+                        failed++;
                         // Roll back only when the old mapping was not safely removed/confirmed.
                         if (createdNew && !safeToKeepNew) {
                             try {
@@ -808,6 +819,7 @@ public final class BookAssignUiHelper {
                 errMsg = t.getMessage();
             }
             final String finalErr = errMsg;
+            final int failedCount = failed;
             CloudThemeHelper.safeRunOnUi(act, () -> {
                 if (!succeededIdx.isEmpty()) {
                     synchronized (BookAssignUiHelper.class) {
@@ -834,6 +846,8 @@ public final class BookAssignUiHelper {
                 }
                 if (finalErr != null && succeededIdx.isEmpty()) {
                     Toast.makeText(act, "移动失败，原分组已保留：" + finalErr, Toast.LENGTH_LONG).show();
+                } else if (finalErr != null && failedCount > 0) {
+                    Toast.makeText(act, "已将 " + succeededIdx.size() + " 个角色移入「" + targetGroupLabel + "」；" + failedCount + " 个保留原分组（" + finalErr + "）", Toast.LENGTH_LONG).show();
                 } else {
                     Toast.makeText(act, "已将 " + succeededIdx.size() + " 个角色移入「" + targetGroupLabel + "」", Toast.LENGTH_SHORT).show();
                 }
