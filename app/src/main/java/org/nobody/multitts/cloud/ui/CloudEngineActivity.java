@@ -825,6 +825,7 @@ public class CloudEngineActivity extends Activity {
                         }
                         qc.getMethod("a0", String.class, List.class).invoke(null, engine.code, updated);
                         qc.getMethod("Z").invoke(null);
+                        HostBridge.reloadHostCaches();
                         CloudTtsConfig.invalidateRuntimeEngineCache();
                     } catch (Throwable ignored) {}
                 }
@@ -1285,7 +1286,11 @@ public class CloudEngineActivity extends Activity {
                             sp.note = "";
                             sp.extendUI = "";
                             sp.avatar = "";
-                            sp.sampleRate = 24000;
+                            CloudTtsConfig importCfg = CloudTtsConfig.fromEngine(engine);
+                            boolean isFish = importCfg.providerType == CloudTtsProviderType.FISHAUDIO
+                                    || (engine.url != null && engine.url.toLowerCase(java.util.Locale.US).contains("fish.audio"));
+                            sp.sampleRate = (importCfg.providerType == CloudTtsProviderType.POLLY) ? 16000
+                                    : (isFish ? 44100 : 24000);
                             sp.type = 1;
                             sp.gender = genders.get(i).shortValue();
                             sp.speed = 1.0f;
