@@ -181,9 +181,11 @@ public final class BookAssignUiHelper {
                         ArrayList<Object> mutableFl = (ArrayList<Object>) fl;
                         mutableFl.clear();
                         mutableFl.addAll(snapshot);
+                        syncMissingFromVoicePair(mutableFl);
                         rebuildDisplayList(mutableFl, dl, sLastQuery, anchor.getContext());
                     } else {
                         ArrayList<Object> tempFull = new ArrayList<>(snapshot);
+                        syncMissingFromVoicePair(tempFull);
                         rebuildDisplayList(tempFull, dl, sLastQuery, anchor.getContext());
                     }
                 }
@@ -264,6 +266,7 @@ public final class BookAssignUiHelper {
 
     public static synchronized void initGroups(ArrayList<?> fullList, ArrayList<Object> displayList) {
         HostBridge.ensureRoleCacheCapacity(null, 500);
+        syncMissingFromVoicePair(fullList);
         sLastFullListRef = new java.lang.ref.WeakReference<>(fullList);
         sLastDisplayListRef = new java.lang.ref.WeakReference<>(displayList);
         sLastQuery = "";
@@ -275,6 +278,109 @@ public final class BookAssignUiHelper {
         sLastDisplayListRef = new java.lang.ref.WeakReference<>(displayList);
         sLastQuery = query == null ? "" : query.trim();
         rebuildDisplayList(fullList, displayList, sLastQuery, null);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void syncMissingFromVoicePair(ArrayList<?> fullList) {
+        if (fullList == null) return;
+        try {
+            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+            Object res = vpCls.getMethod("load").invoke(null);
+            if (!(res instanceof List)) return;
+            List<?> vpList = (List<?>) res;
+            if (vpList.isEmpty()) return;
+
+            Set<String> existingKeys = new HashSet<>();
+            Map<String, String> voiceToDisplay = new LinkedHashMap<>();
+            Class<?> o6gCls = null;
+            for (Object item : fullList) {
+                if (item == null) continue;
+                if (o6gCls == null) o6gCls = item.getClass();
+                String key = buildPersonKey(item);
+                if (!TextUtils.isEmpty(key)) existingKeys.add(key);
+                String disp = extractVoiceName(item);
+                String vid = extractVoiceIdOrName(item);
+                if (!TextUtils.isEmpty(vid) && !TextUtils.isEmpty(disp)) {
+                    voiceToDisplay.putIfAbsent(vid, disp);
+                }
+            }
+            if (o6gCls == null) {
+                o6gCls = Class.forName("O6.g");
+            }
+
+            // Also collect display names from O6.j.g / O6.j.f VoiceItem pools
+            try {
+                Class<?> ojCls = Class.forName("O6.j");
+                for (String fn : new String[]{"g", "f"}) {
+                    try {
+                        Object mObj = ojCls.getField(fn).get(null);
+                        if (!(mObj instanceof Map)) continue;
+                        for (Object listObj : ((Map<?, ?>) mObj).values()) {
+                            if (!(listObj instanceof List)) continue;
+                            for (Object vi : (List<?>) listObj) {
+                                if (vi == null) continue;
+                                Object val = null;
+                                Object name = null;
+                                try { val = vi.getClass().getField("value").get(vi); } catch (Throwable ignored) {}
+                                try { name = vi.getClass().getField("name").get(vi); } catch (Throwable ignored) {}
+                                if (val instanceof String && name instanceof String
+                                        && !((String) val).isEmpty() && !((String) name).isEmpty()) {
+                                    voiceToDisplay.putIfAbsent((String) val, (String) name);
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            } catch (Throwable ignored) {}
+
+            java.lang.reflect.Constructor<?> ctor0 = null;
+            java.lang.reflect.Constructor<?> ctor4 = null;
+            for (java.lang.reflect.Constructor<?> c : o6gCls.getDeclaredConstructors()) {
+                Class<?>[] pt = c.getParameterTypes();
+                if (pt.length == 0) {
+                    c.setAccessible(true);
+                    ctor0 = c;
+                } else if (pt.length == 4
+                        && pt[0] == String.class && pt[1] == String.class
+                        && pt[2] == String.class && pt[3] == String.class) {
+                    c.setAccessible(true);
+                    ctor4 = c;
+                }
+            }
+            if (ctor0 == null && ctor4 == null) return;
+
+            Field fa = o6gCls.getField("a");
+            Field fb = o6gCls.getField("b");
+            Field fc = o6gCls.getField("c");
+            Field fd = null;
+            try { fd = o6gCls.getField("d"); } catch (Throwable ignored) {}
+
+            ArrayList<Object> mutableFull = (ArrayList<Object>) fullList;
+            for (Object vp : vpList) {
+                if (vp == null) continue;
+                String person = (String) vpCls.getField("person").get(vp);
+                String voice = (String) vpCls.getField("voice").get(vp);
+                if (TextUtils.isEmpty(person) || TextUtils.isEmpty(voice)) continue;
+                if (existingKeys.contains(person)) continue;
+
+                int plus = person.indexOf('+');
+                String prefix = (plus > 0) ? person.substring(0, plus).trim() : "";
+                String pure = (plus >= 0 && plus + 1 < person.length()) ? person.substring(plus + 1).trim() : person.trim();
+                String displayVoice = voiceToDisplay.get(voice);
+                if (TextUtils.isEmpty(displayVoice)) displayVoice = voice;
+
+                Object obj = (ctor0 != null)
+                        ? ctor0.newInstance()
+                        : ctor4.newInstance(pure, prefix, displayVoice, voice);
+                fa.set(obj, pure);
+                fb.set(obj, prefix);
+                fc.set(obj, displayVoice);
+                if (fd != null) fd.set(obj, voice);
+
+                mutableFull.add(obj);
+                existingKeys.add(person);
+            }
+        } catch (Throwable ignored) {}
     }
 
     public static int getItemViewType(ArrayList<?> displayList, int position) {
