@@ -269,7 +269,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                     cOuter.addView(cBtnRow);
 
                     final Dialog confirmDlg = CloudThemeHelper.createMd3Dialog(activity, cOuter);
-                    cCancel.setOnClickListener(cv -> confirmDlg.dismiss());
+                    cCancel.setOnClickListener(cv -> CloudThemeHelper.safeDismissDialog(confirmDlg));
                     cOk.setOnClickListener(cv -> {
                         CloudThemeHelper.safeDismissDialog(confirmDlg);
                         SynthesisLimiter.runCriticalBackground(() -> {

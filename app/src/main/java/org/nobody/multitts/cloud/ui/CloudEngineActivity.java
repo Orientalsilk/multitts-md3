@@ -1924,7 +1924,7 @@ public class CloudEngineActivity extends Activity {
             CloudThemeHelper.safeDismissDialog(dlg);
             Toast.makeText(this, "已重置所有引擎熔断状态", Toast.LENGTH_SHORT).show();
         });
-        btnClose.setOnClickListener(v -> dlg.dismiss());
+        btnClose.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dlg));
         CloudThemeHelper.safeShowDialog(this, dlg);
     }
 

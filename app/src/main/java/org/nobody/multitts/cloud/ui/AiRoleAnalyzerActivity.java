@@ -1194,7 +1194,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         Button btnGen = CloudThemeHelper.createPillButton(this, "清空书名（写入「通用」）", false);
         btnGen.setOnClickListener(v -> {
             if (etBookName != null) etBookName.setText("");
-            d.dismiss();
+            CloudThemeHelper.safeDismissDialog(d);
         });
         card.addView(btnGen);
 
@@ -1207,7 +1207,7 @@ public class AiRoleAnalyzerActivity extends Activity {
             lp.topMargin = dp(6);
             btnB.setOnClickListener(v -> {
                 if (etBookName != null) etBookName.setText(b);
-                d.dismiss();
+                CloudThemeHelper.safeDismissDialog(d);
             });
             card.addView(btnB, lp);
         }
@@ -1318,16 +1318,16 @@ public class AiRoleAnalyzerActivity extends Activity {
 
             final Dialog d = CloudThemeHelper.createMd3Dialog(this, outer);
             bBook.setOnClickListener(v -> {
-                d.dismiss();
+                CloudThemeHelper.safeDismissDialog(d);
                 if (etBookName != null) etBookName.setText(curActiveBook);
                 applyToDatabaseWithPrefix(curActiveBook);
             });
             bGen.setOnClickListener(v -> {
-                d.dismiss();
+                CloudThemeHelper.safeDismissDialog(d);
                 applyToDatabaseWithPrefix("通用");
             });
             bCancel.setOnClickListener(v -> {
-                d.dismiss();
+                CloudThemeHelper.safeDismissDialog(d);
                 if (etBookName != null) etBookName.requestFocus();
             });
             CloudThemeHelper.safeShowDialog(this, d);

@@ -1344,9 +1344,7 @@ public class CloudAiTtsEngine implements h {
             return resp;
         } finally {
             activeConns.remove(conn);
-            if (!completedCleanly) {
-                try { conn.disconnect(); } catch (Throwable ignored) {}
-            }
+            try { conn.disconnect(); } catch (Throwable ignored) {}
         }
     }
 
