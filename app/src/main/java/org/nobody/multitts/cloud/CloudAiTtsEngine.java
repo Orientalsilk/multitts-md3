@@ -214,7 +214,7 @@ public class CloudAiTtsEngine implements h {
                                       boolean isCancelled, long currentEpoch, long requestEpoch) {
         if (conn == null) return false;
         connections.add(conn);
-        if (!isCancelled && currentEpoch == requestEpoch) return true;
+        if (!isCancelled && (requestEpoch < 0 || currentEpoch == requestEpoch)) return true;
         connections.remove(conn);
         try { conn.disconnect(); } catch (Throwable ignored) {}
         return false;

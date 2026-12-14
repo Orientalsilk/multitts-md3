@@ -499,6 +499,15 @@ public class CloudTtsCoreTest {
         assertTrue(active.isEmpty());
     }
 
+    @Test
+    public void testConnectionRegisteredWithWildcardEpochSucceedsWhenNotCancelled() throws Exception {
+        Set<HttpURLConnection> active = ConcurrentHashMap.newKeySet();
+        TestHttpConnection conn = new TestHttpConnection();
+        assertTrue(CloudAiTtsEngine.registerConnection(active, conn, false, 0L, -1L));
+        assertFalse(conn.disconnected.get());
+        assertEquals(1, active.size());
+    }
+
 
     @Test
     public void testEdgeSocketRegisteredBeforeCancelIsClosed() throws Exception {

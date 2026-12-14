@@ -737,7 +737,9 @@ public class CloudEngineActivity extends Activity {
                 if (dText.startsWith("design:")) dText = dText.substring("design:".length()).trim();
                 voiceInfo = "音色设计" + (!TextUtils.isEmpty(dText) ? " · " + dText : "");
             } else {
-                String rawCode = !TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code) ? sp.code : sp.param;
+                String rawCode = !TextUtils.isEmpty(sp.param)
+                        ? sp.param
+                        : (!TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code) ? sp.code : "");
                 voiceInfo = !TextUtils.isEmpty(rawCode) ? rawCode : effModel;
             }
             subTv.setText(effModel + " · " + voiceInfo);
