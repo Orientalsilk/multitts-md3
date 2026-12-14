@@ -565,7 +565,186 @@ public final class AppUpdateChecker {
         }
     }
 
+    private static final String PREF_TITLE_AI_AUTO_ROLE = "AI 边读边静默分析新人物";
+    private static final String SUMMARY_AI_AUTO_ROLE_ON = "已接管人物分析（关闭此项或开启上方「自动分配声音」可切回宿主）";
+    private static final String SUMMARY_AI_AUTO_ROLE_OFF = "开启后由 AI 后台接管人物分析，并自动锁定下方宿主子开关";
+    private static long sLastLockedToastAt = 0L;
+    private static final java.util.Map<android.app.Activity, Boolean> WATCHED_SETTINGS_ACTS =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    private static void initHostRoleSettingsLockFromPref(Object pref) {
+        if (pref == null) return;
+        try {
+            Field ctxField = pref.getClass().getField("a");
+            Object raw = ctxField.get(pref);
+            if (!(raw instanceof Context)) return;
+            Context rawCtx = (Context) raw;
+            AudioPostProcessCallback.ensureHostRolePrefSyncRegistered(rawCtx);
+            AudioPostProcessCallback.syncAiSwitchPrefToHost(rawCtx);
+            Activity act = unwrapActivity(rawCtx);
+            if (!CloudThemeHelper.isActivityAlive(act)) return;
+            final java.lang.ref.WeakReference<Activity> actRef = new java.lang.ref.WeakReference<>(act);
+            AudioPostProcessCallback.setHostUiRefreshHook(() -> {
+                Activity hostAct = actRef.get();
+                if (CloudThemeHelper.isActivityAlive(hostAct)) {
+                    applyHostRoleUiLockToActivity(hostAct);
+                }
+            });
+            attachHostSettingsScrollLock(act);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void attachHostSettingsScrollLock(final Activity act) {
+        if (!CloudThemeHelper.isActivityAlive(act)) return;
+        final android.view.View decor = act.getWindow() != null ? act.getWindow().getDecorView() : null;
+        if (decor == null) return;
+        decor.post(() -> applyHostRoleUiLockToActivity(act));
+        if (Boolean.TRUE.equals(WATCHED_SETTINGS_ACTS.get(act))) return;
+        WATCHED_SETTINGS_ACTS.put(act, Boolean.TRUE);
+        final java.lang.ref.WeakReference<Activity> actRef = new java.lang.ref.WeakReference<>(act);
+        final android.view.ViewTreeObserver vto = decor.getViewTreeObserver();
+        if (vto != null && vto.isAlive()) {
+            vto.addOnScrollChangedListener(() -> {
+                Activity a = actRef.get();
+                if (CloudThemeHelper.isActivityAlive(a)) {
+                    applyHostRoleUiLockToActivity(a);
+                }
+            });
+        }
+    }
+
+    private static void applyHostRoleUiLockToActivity(Activity act) {
+        if (!CloudThemeHelper.isActivityAlive(act) || act.getWindow() == null) return;
+        android.view.View decor = act.getWindow().getDecorView();
+        if (decor == null) return;
+        boolean aiActive = AudioPostProcessCallback.shouldUseAiAutoAssign(act);
+        SharedPreferences hostSp = AudioPostProcessCallback.getHostDefaultPrefs(act);
+        scanAndLockPreferenceRows(decor, act.getApplicationContext(), aiActive, hostSp);
+    }
+
+    private static boolean isListContainer(android.view.ViewParent parent) {
+        if (parent instanceof android.widget.ListView) return true;
+        if (parent == null) return false;
+        return parent.getClass().getName().contains("RecyclerView");
+    }
+
+    private static void setRowAlphaIfChanged(android.view.View v, float alpha) {
+        if (Math.abs(v.getAlpha() - alpha) > 0.01f) {
+            v.setAlpha(alpha);
+        }
+    }
+
+    private static void setSwitchStateIfChanged(android.widget.CompoundButton sw, boolean enabled, boolean checked) {
+        if (sw == null) return;
+        if (sw.isEnabled() != enabled) sw.setEnabled(enabled);
+        if (sw.isClickable() != enabled) sw.setClickable(enabled);
+        if (sw.isChecked() != checked) {
+            sw.setChecked(checked);
+            sw.jumpDrawablesToCurrentState();
+        }
+    }
+
+    private static android.widget.CompoundButton findSwitchInViewGroup(android.view.ViewGroup vg) {
+        android.view.View swView = vg.findViewById(android.R.id.switch_widget);
+        if (swView instanceof android.widget.CompoundButton) {
+            return (android.widget.CompoundButton) swView;
+        }
+        int count = vg.getChildCount();
+        for (int i = 0; i < count; i++) {
+            android.view.View ch = vg.getChildAt(i);
+            if (ch instanceof android.widget.CompoundButton) {
+                return (android.widget.CompoundButton) ch;
+            }
+            if (ch instanceof android.view.ViewGroup) {
+                android.widget.CompoundButton nested = findSwitchInViewGroup((android.view.ViewGroup) ch);
+                if (nested != null) return nested;
+            }
+        }
+        return null;
+    }
+
+    private static void scanAndLockPreferenceRows(android.view.View view, final Context appCtx,
+                                                  boolean aiActive, SharedPreferences hostSp) {
+        if (!(view instanceof android.view.ViewGroup)) return;
+        android.view.ViewGroup vg = (android.view.ViewGroup) view;
+        if (isListContainer(vg.getParent())) {
+            android.view.View titleView = vg.findViewById(android.R.id.title);
+            if (titleView instanceof android.widget.TextView) {
+                CharSequence cs = ((android.widget.TextView) titleView).getText();
+                String title = cs != null ? cs.toString().trim() : "";
+                android.widget.CompoundButton sw = findSwitchInViewGroup(vg);
+                if ("自动分配声音".equals(title)) {
+                    setRowAlphaIfChanged(vg, 1.0f);
+                    vg.setOnTouchListener(null);
+                    boolean want = hostSp.getBoolean(AudioPostProcessCallback.HOST_PREF_AUTO_ASSIGN_ROLE, !aiActive);
+                    setSwitchStateIfChanged(sw, true, want);
+                    return;
+                } else if (PREF_TITLE_AI_AUTO_ROLE.equals(title)) {
+                    setRowAlphaIfChanged(vg, 1.0f);
+                    vg.setOnTouchListener(null);
+                    setSwitchStateIfChanged(sw, true, aiActive);
+                    android.view.View sumView = vg.findViewById(android.R.id.summary);
+                    if (sumView instanceof android.widget.TextView) {
+                        android.widget.TextView tv = (android.widget.TextView) sumView;
+                        String wantSum = aiActive ? SUMMARY_AI_AUTO_ROLE_ON : SUMMARY_AI_AUTO_ROLE_OFF;
+                        CharSequence curSum = tv.getText();
+                        if (curSum == null || !wantSum.contentEquals(curSum)) {
+                            tv.setText(wantSum);
+                        }
+                    }
+                    return;
+                }
+                String prefKey = null;
+                if ("记录最近声音".equals(title)) {
+                    prefKey = AudioPostProcessCallback.HOST_PREF_RECORD_VOICE;
+                } else if ("记录上文段落".equals(title)) {
+                    prefKey = AudioPostProcessCallback.HOST_PREF_RECORD_TEXT;
+                } else if ("继续未完对话".equals(title)) {
+                    prefKey = AudioPostProcessCallback.HOST_PREF_CONTINUE_DIALOGUE;
+                }
+                if (prefKey != null) {
+                    if (aiActive) {
+                        setRowAlphaIfChanged(vg, 0.45f);
+                        vg.setOnTouchListener((v, ev) -> {
+                            if (AudioPostProcessCallback.shouldUseAiAutoAssign(appCtx)) {
+                                if (ev.getAction() == android.view.MotionEvent.ACTION_DOWN) {
+                                    long now = android.os.SystemClock.uptimeMillis();
+                                    if (now - sLastLockedToastAt > 1500L) {
+                                        sLastLockedToastAt = now;
+                                        Toast.makeText(appCtx, "当前由 AI 后台人物分析接管，请先关闭「AI 边读边静默分析新人物」或开启「自动分配声音」切回宿主模式", Toast.LENGTH_SHORT).show();
+                                    }
+                                }
+                                return true;
+                            }
+                            return false;
+                        });
+                        setSwitchStateIfChanged(sw, false, false);
+                    } else {
+                        setRowAlphaIfChanged(vg, 1.0f);
+                        vg.setOnTouchListener(null);
+                        boolean want = hostSp.getBoolean(prefKey, false);
+                        setSwitchStateIfChanged(sw, true, want);
+                    }
+                    return;
+                } else {
+                    setRowAlphaIfChanged(vg, 1.0f);
+                    vg.setOnTouchListener(null);
+                    if (sw != null && (!sw.isEnabled() || !sw.isClickable())) {
+                        sw.setEnabled(true);
+                        sw.setClickable(true);
+                    }
+                    return;
+                }
+            }
+        }
+        int count = vg.getChildCount();
+        for (int i = 0; i < count; i++) {
+            scanAndLockPreferenceRows(vg.getChildAt(i), appCtx, aiActive, hostSp);
+        }
+    }
+
     public static void bindDisclaimerPreference(Object disclaimerPref) {
+        initHostRoleSettingsLockFromPref(disclaimerPref);
         bindClick(disclaimerPref, new ActivityAction() {
             @Override
             public void run(Activity act) {
@@ -593,6 +772,8 @@ public final class AppUpdateChecker {
      * 直接绑定 root_preferences.xml 中声明的三个云端增强入口，彻底规避 R8 反射创建 Preference 失败问题。
      */
     public static void bindSettingPreferences(Object webdavPref, Object dictPref, Object updatePref, Object audioPref, Object aiCfgPref, Object analyzeRolePref) {
+        Object anyPref = aiCfgPref != null ? aiCfgPref : (webdavPref != null ? webdavPref : (updatePref != null ? updatePref : audioPref));
+        initHostRoleSettingsLockFromPref(anyPref);
         bindClick(aiCfgPref, new ActivityAction() {
             @Override
             public void run(Activity act) {

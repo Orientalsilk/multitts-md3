@@ -48,6 +48,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     public static final String HOST_PREF_RECORD_VOICE = "config_record_voice";
     public static final String HOST_PREF_RECORD_TEXT = "config_record_text";
     public static final String HOST_PREF_CONTINUE_DIALOGUE = "config_continue_dialogue";
+    public static final String HOST_PREF_AI_AUTO_ROLE = "cloud_ai_auto_role_bg";
 
     public static SharedPreferences getHostDefaultPrefs(Context ctx) {
         return ctx.getSharedPreferences(ctx.getPackageName() + "_preferences", Context.MODE_PRIVATE);
@@ -314,20 +315,177 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         return isAutoRoleAnalyzeEnabled(ctx) && AiConfigHelper.isConfigured(ctx);
     }
 
+    private static final String KEY_HOST_SUB_BACKED_UP = "host_sub_prefs_backed_up";
+    private static final String KEY_BACKUP_RECORD_VOICE = "backup_config_record_voice";
+    private static final String KEY_BACKUP_RECORD_TEXT = "backup_config_record_text";
+    private static final String KEY_BACKUP_CONTINUE_DIALOGUE = "backup_config_continue_dialogue";
+
+    private static final java.util.concurrent.atomic.AtomicBoolean sHostPrefListenerRegistered =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static volatile boolean sSyncingHostPrefs = false;
+    private static SharedPreferences.OnSharedPreferenceChangeListener sHostPrefListener;
+    private static volatile Runnable sHostUiRefreshHook;
+
+    public static void setHostUiRefreshHook(Runnable hook) {
+        sHostUiRefreshHook = hook;
+    }
+
+    private static void restoreHostSubPrefsIfBackedUp(Context appCtx, SharedPreferences hostSp) {
+        SharedPreferences sp = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (!sp.getBoolean(KEY_HOST_SUB_BACKED_UP, false)) return;
+        boolean recVoice = sp.getBoolean(KEY_BACKUP_RECORD_VOICE, false);
+        boolean recText = sp.getBoolean(KEY_BACKUP_RECORD_TEXT, false);
+        boolean contDlg = sp.getBoolean(KEY_BACKUP_CONTINUE_DIALOGUE, false);
+        sSyncingHostPrefs = true;
+        try {
+            hostSp.edit()
+                    .putBoolean(HOST_PREF_RECORD_VOICE, recVoice)
+                    .putBoolean(HOST_PREF_RECORD_TEXT, recText)
+                    .putBoolean(HOST_PREF_CONTINUE_DIALOGUE, contDlg)
+                    .apply();
+        } finally {
+            sSyncingHostPrefs = false;
+        }
+        sp.edit().putBoolean(KEY_HOST_SUB_BACKED_UP, false).apply();
+    }
+
+    public static void ensureHostRolePrefSyncRegistered(Context ctx) {
+        if (ctx == null) return;
+        final Context appCtx = ctx.getApplicationContext();
+        if (!sHostPrefListenerRegistered.compareAndSet(false, true)) return;
+        try {
+            SharedPreferences hostSp = getHostDefaultPrefs(appCtx);
+            sHostPrefListener = (sp, key) -> {
+                if (sSyncingHostPrefs || key == null) return;
+                if (HOST_PREF_AUTO_ASSIGN_ROLE.equals(key)) {
+                    boolean hostAutoOn = sp.getBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, false);
+                    if (hostAutoOn && isAutoRoleAnalyzeEnabled(appCtx)) {
+                        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                                .putString(KEY_ROLE_ASSIGN_MODE, ROLE_ASSIGN_MODE_LEGACY)
+                                .putBoolean(KEY_AUTO_ROLE_ANALYZE, false)
+                                .apply();
+                        restoreHostSubPrefsIfBackedUp(appCtx, sp);
+                        sSyncingHostPrefs = true;
+                        try {
+                            sp.edit().putBoolean(HOST_PREF_AI_AUTO_ROLE, false).apply();
+                        } finally {
+                            sSyncingHostPrefs = false;
+                        }
+                        BackgroundRoleAnalyzer.clearPendingBuffer();
+                        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                            try {
+                                Runnable hook = sHostUiRefreshHook;
+                                if (hook != null) hook.run();
+                                Toast.makeText(appCtx, "已开启宿主自动分配，AI 后台人物分析已自动关闭", Toast.LENGTH_SHORT).show();
+                            } catch (Throwable ignored) {}
+                        });
+                    }
+                } else if (HOST_PREF_AI_AUTO_ROLE.equals(key)) {
+                    boolean wantAi = sp.getBoolean(HOST_PREF_AI_AUTO_ROLE, false);
+                    if (wantAi && !AiConfigHelper.isConfigured(appCtx)) {
+                        sSyncingHostPrefs = true;
+                        try {
+                            sp.edit().putBoolean(HOST_PREF_AI_AUTO_ROLE, false).apply();
+                        } finally {
+                            sSyncingHostPrefs = false;
+                        }
+                        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                            try {
+                                Runnable hook = sHostUiRefreshHook;
+                                if (hook != null) hook.run();
+                                Toast.makeText(appCtx, "请先在「AI 模型与服务配置」中配置可用 AI Key，再开启 AI 后台分析", Toast.LENGTH_SHORT).show();
+                            } catch (Throwable ignored) {}
+                        });
+                    } else {
+                        applyRoleAssignMode(appCtx, wantAi ? ROLE_ASSIGN_MODE_AI : ROLE_ASSIGN_MODE_LEGACY);
+                        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                            try {
+                                Runnable hook = sHostUiRefreshHook;
+                                if (hook != null) hook.run();
+                                Toast.makeText(
+                                        appCtx,
+                                        wantAi ? "已开启 AI 静默分析，已接管并锁定下方宿主子开关"
+                                               : "已关闭 AI 静默分析，已切回宿主自动分配",
+                                        Toast.LENGTH_SHORT).show();
+                            } catch (Throwable ignored) {}
+                        });
+                    }
+                } else if (HOST_PREF_RECORD_VOICE.equals(key)
+                        || HOST_PREF_RECORD_TEXT.equals(key)
+                        || HOST_PREF_CONTINUE_DIALOGUE.equals(key)) {
+                    if (sp.getBoolean(key, false) && shouldUseAiAutoAssign(appCtx)) {
+                        sSyncingHostPrefs = true;
+                        try {
+                            sp.edit().putBoolean(key, false).apply();
+                        } finally {
+                            sSyncingHostPrefs = false;
+                        }
+                        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                            try {
+                                Runnable hook = sHostUiRefreshHook;
+                                if (hook != null) hook.run();
+                                Toast.makeText(appCtx, "当前由 AI 后台人物分析接管，请先关闭「AI 边读边静默分析新人物」或开启「自动分配声音」切回宿主模式", Toast.LENGTH_SHORT).show();
+                            } catch (Throwable ignored) {}
+                        });
+                    }
+                }
+            };
+            hostSp.registerOnSharedPreferenceChangeListener(sHostPrefListener);
+        } catch (Throwable ignored) {
+            sHostPrefListenerRegistered.set(false);
+        }
+    }
+
+    public static void syncAiSwitchPrefToHost(Context ctx) {
+        if (ctx == null) return;
+        Context appCtx = ctx.getApplicationContext();
+        SharedPreferences hostSp = getHostDefaultPrefs(appCtx);
+        boolean aiActive = shouldUseAiAutoAssign(appCtx);
+        if (hostSp.getBoolean(HOST_PREF_AI_AUTO_ROLE, false) != aiActive) {
+            sSyncingHostPrefs = true;
+            try {
+                hostSp.edit().putBoolean(HOST_PREF_AI_AUTO_ROLE, aiActive).apply();
+            } finally {
+                sSyncingHostPrefs = false;
+            }
+        }
+    }
+
     public static void syncHostAutoAssignPrefs(Context ctx) {
         if (ctx == null) return;
-        boolean useAi = shouldUseAiAutoAssign(ctx);
-        SharedPreferences hostSp = getHostDefaultPrefs(ctx);
-        SharedPreferences.Editor hostEd = hostSp.edit();
-        if (useAi) {
-            hostEd.putBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, false)
-                  .putBoolean(HOST_PREF_RECORD_VOICE, false)
-                  .putBoolean(HOST_PREF_RECORD_TEXT, false)
-                  .putBoolean(HOST_PREF_CONTINUE_DIALOGUE, false);
-        } else {
-            hostEd.putBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, true);
+        Context appCtx = ctx.getApplicationContext();
+        ensureHostRolePrefSyncRegistered(appCtx);
+        boolean useAi = shouldUseAiAutoAssign(appCtx);
+        SharedPreferences hostSp = getHostDefaultPrefs(appCtx);
+        SharedPreferences sp = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        sSyncingHostPrefs = true;
+        try {
+            SharedPreferences.Editor hostEd = hostSp.edit();
+            if (useAi) {
+                if (!sp.getBoolean(KEY_HOST_SUB_BACKED_UP, false)) {
+                    sp.edit()
+                            .putBoolean(KEY_BACKUP_RECORD_VOICE, hostSp.getBoolean(HOST_PREF_RECORD_VOICE, false))
+                            .putBoolean(KEY_BACKUP_RECORD_TEXT, hostSp.getBoolean(HOST_PREF_RECORD_TEXT, false))
+                            .putBoolean(KEY_BACKUP_CONTINUE_DIALOGUE, hostSp.getBoolean(HOST_PREF_CONTINUE_DIALOGUE, false))
+                            .putBoolean(KEY_HOST_SUB_BACKED_UP, true)
+                            .apply();
+                }
+                hostEd.putBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, false)
+                      .putBoolean(HOST_PREF_AI_AUTO_ROLE, true)
+                      .putBoolean(HOST_PREF_RECORD_VOICE, false)
+                      .putBoolean(HOST_PREF_RECORD_TEXT, false)
+                      .putBoolean(HOST_PREF_CONTINUE_DIALOGUE, false);
+                hostEd.apply();
+            } else {
+                hostEd.putBoolean(HOST_PREF_AUTO_ASSIGN_ROLE, true)
+                      .putBoolean(HOST_PREF_AI_AUTO_ROLE, false);
+                hostEd.apply();
+                restoreHostSubPrefsIfBackedUp(appCtx, hostSp);
+                BackgroundRoleAnalyzer.clearPendingBuffer();
+            }
+        } finally {
+            sSyncingHostPrefs = false;
         }
-        hostEd.apply();
     }
 
     public static String getRoleAssignMode(Context ctx) {
@@ -842,14 +1000,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         final CheckBox cbEmotion = makeStyledCheck(activity, "上下文情绪与语速自适应（紧张加快/悲伤放缓）", sp.getBoolean(KEY_CONTEXT_EMOTION, true));
         final CheckBox cbTracker = makeStyledCheck(activity, "跨句对话记忆（双人/多人交替 + 章节重置）", sp.getBoolean(KEY_DIALOGUE_TRACKER, true));
         final CheckBox cbEmp = makeStyledCheck(activity, "表强调双引号按旁白朗读（不乱切配角）", sp.getBoolean(KEY_FILTER_EMPHASIS_QUOTES, true));
-        final CheckBox cbAutoRole = makeStyledCheck(activity, "边读边静默分析新人物（勾选且已配 AI Key 时启用 AI 辅助，否则走原宿主）", sp.getBoolean(KEY_AUTO_ROLE_ANALYZE, false));
         final CheckBox cbFallback = makeStyledCheck(activity, "弱网/熔断自动降级本地兜底音色（不断流）", sp.getBoolean(KEY_AUTO_FALLBACK, true));
         final CheckBox cbPrefetch = makeStyledCheck(activity, "云端分段并发预取 + 本地 PCM 缓存（大幅降低换角色延迟）", sp.getBoolean(KEY_CLOUD_PREFETCH_CACHE, true));
         cardRole.addView(cbAutoLoudness);
         cardRole.addView(cbEmotion);
         cardRole.addView(cbTracker);
         cardRole.addView(cbEmp);
-        cardRole.addView(cbAutoRole);
         cardRole.addView(cbFallback);
         cardRole.addView(cbPrefetch);
         body.addView(cardRole);
@@ -907,7 +1063,6 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
         btnCancel.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dialog));
         btnSave.setOnClickListener(v -> {
-            boolean prevAutoRole = sp.getBoolean(KEY_AUTO_ROLE_ANALYZE, false);
             sp.edit()
                     .putBoolean(KEY_POST_PROCESS_V2, false)
                     .putBoolean(KEY_AUTO_LOUDNESS, cbAutoLoudness.isChecked())
@@ -916,15 +1071,9 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                     .putBoolean(KEY_CONTEXT_EMOTION, cbEmotion.isChecked())
                     .putBoolean(KEY_DIALOGUE_TRACKER, cbTracker.isChecked())
                     .putBoolean(KEY_FILTER_EMPHASIS_QUOTES, cbEmp.isChecked())
-                    .putBoolean(KEY_AUTO_ROLE_ANALYZE, cbAutoRole.isChecked())
                     .putBoolean(KEY_AUTO_FALLBACK, cbFallback.isChecked())
                     .putBoolean(KEY_CLOUD_PREFETCH_CACHE, cbPrefetch.isChecked())
                     .apply();
-            if (prevAutoRole != cbAutoRole.isChecked()) {
-                applyRoleAssignMode(activity, cbAutoRole.isChecked() ? ROLE_ASSIGN_MODE_AI : ROLE_ASSIGN_MODE_LEGACY);
-            } else {
-                syncHostAutoAssignPrefs(activity);
-            }
             SPEAKER_GAINS.clear();
             CloudThemeHelper.safeDismissDialog(dialog);
             Toast.makeText(activity, "听书增强设置已保存并立即生效", Toast.LENGTH_SHORT).show();

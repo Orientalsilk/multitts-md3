@@ -47,6 +47,15 @@ public final class BackgroundRoleAnalyzer {
     private static long sLastRunMs = 0L;
     private static long sLastUtteranceMs = 0L;
 
+    public static void clearPendingBuffer() {
+        synchronized (BUFFER) {
+            BUFFER.setLength(0);
+            sCharsSinceLast = 0;
+            sLastRunMs = 0L;
+            sLastUtteranceMs = 0L;
+        }
+    }
+
     private static final String LEADING_MODIFIERS =
             "(?:轻声|低声|大声|冷声|沉声|笑着|冷笑|苦笑|微笑|怒|叹|急忙|连忙|赶忙|突然|忽然|当即|立刻|马上|顿时|随即|当下|登时|立时|旋即|厉色|正色|冷色|沉色|变色|附耳|咬牙|切齿|拱手|抱拳|回身|转身|起身|低头|抬头|摇头|点头|满脸|满心|惊奇地|愤怒地|无奈地|淡淡地|缓缓地|冷冷地|轻轻地|默默地)?";
     private static final String RAN_ADVERBS =

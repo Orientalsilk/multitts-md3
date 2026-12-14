@@ -94,6 +94,8 @@ public class AiRoleAnalyzerActivity extends Activity {
     private LinearLayout listContainer;
     private TextView tvSourceInfo;
     private TextView tvStatus;
+    private CheckBox cbBgAuto;
+    private boolean syncingBgAuto = false;
     private EditText etPreviewText;
     private EditText etBookName;
     private Spinner spStrategy;
@@ -244,21 +246,30 @@ public class AiRoleAnalyzerActivity extends Activity {
         runRow.addView(localRunBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f));
         actionCard.addView(runRow);
 
-        CheckBox cbBgAuto = new CheckBox(this);
+        cbBgAuto = new CheckBox(this);
         cbBgAuto.setText("朗读时后台边读边静默分析新人物并自动入表");
         cbBgAuto.setTextSize(12.5f);
         cbBgAuto.setTextColor(CloudThemeHelper.textPrimary(this));
-        cbBgAuto.setChecked(org.nobody.multitts.cloud.AudioPostProcessCallback.isAutoRoleAnalyzeEnabled(this));
+        cbBgAuto.setChecked(org.nobody.multitts.cloud.AudioPostProcessCallback.shouldUseAiAutoAssign(this));
         cbBgAuto.setOnCheckedChangeListener((btn, checked) -> {
+            if (syncingBgAuto) return;
+            if (checked && !org.nobody.multitts.cloud.AiConfigHelper.isConfigured(this)) {
+                syncingBgAuto = true;
+                try {
+                    btn.setChecked(false);
+                } finally {
+                    syncingBgAuto = false;
+                }
+                Toast.makeText(this, "请先在「AI 模型与服务配置」中配置可用 AI Key，再开启 AI 后台分析", Toast.LENGTH_SHORT).show();
+                return;
+            }
             org.nobody.multitts.cloud.AudioPostProcessCallback.applyRoleAssignMode(
                     this,
                     checked ? org.nobody.multitts.cloud.AudioPostProcessCallback.ROLE_ASSIGN_MODE_AI
                             : org.nobody.multitts.cloud.AudioPostProcessCallback.ROLE_ASSIGN_MODE_LEGACY);
             String tip = checked
-                    ? (org.nobody.multitts.cloud.AiConfigHelper.isConfigured(this)
-                        ? "已开启后台静默分析（AI 辅助 + 原宿主底座）"
-                        : "已勾选静默分析，未配置 AI Key 时暂由原宿主处理")
-                    : "已关闭静默分析（由原宿主负责自动分配）";
+                    ? "已开启 AI 静默分析（已接管并锁定宿主子开关）"
+                    : "已关闭 AI 静默分析（已切回宿主自动分配）";
             Toast.makeText(this, tip, Toast.LENGTH_SHORT).show();
         });
         actionCard.addView(cbBgAuto);
@@ -295,6 +306,14 @@ public class AiRoleAnalyzerActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (cbBgAuto != null) {
+            syncingBgAuto = true;
+            try {
+                cbBgAuto.setChecked(org.nobody.multitts.cloud.AudioPostProcessCallback.shouldUseAiAutoAssign(this));
+            } finally {
+                syncingBgAuto = false;
+            }
+        }
         reloadPoolAndRoles();
     }
 
