@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.List;
 
 /**
@@ -48,6 +49,115 @@ public final class HostBridge {
             m.invoke(null);
         } catch (ReflectiveOperationException | RuntimeException ignored) {
         }
+    }
+
+    private static boolean resizeGuavaCache(Object memCache, int target) {
+        if (memCache == null) return false;
+        boolean resized = false;
+        try {
+            Object localCache = null;
+            Field fLocal = findDeclaredField(memCache.getClass(), "localCache");
+            if (fLocal != null) {
+                localCache = fLocal.get(memCache);
+            }
+            if (localCache == null) {
+                localCache = findObfuscatedLocalCache(memCache);
+            }
+            if (localCache == null) return false;
+
+            Field fMaxWeight = findDeclaredField(localCache.getClass(), "maxWeight");
+            if (fMaxWeight != null) {
+                if (fMaxWeight.getLong(localCache) < target) {
+                    fMaxWeight.setLong(localCache, (long) target);
+                    resized = true;
+                }
+            } else {
+                for (Class<?> c = localCache.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                    for (Field f : c.getDeclaredFields()) {
+                        if (f.getType() == long.class && Modifier.isFinal(f.getModifiers()) && !Modifier.isStatic(f.getModifiers())) {
+                            f.setAccessible(true);
+                            long cur = f.getLong(localCache);
+                            if (cur > 0L && cur < target) {
+                                f.setLong(localCache, (long) target);
+                                resized = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Object[] segs = null;
+            Field fSegs = findDeclaredField(localCache.getClass(), "segments");
+            if (fSegs != null) {
+                Object segsObj = fSegs.get(localCache);
+                if (segsObj instanceof Object[]) segs = (Object[]) segsObj;
+            }
+            if (segs == null) {
+                segs = findObfuscatedSegments(localCache);
+            }
+            if (segs != null && segs.length > 0) {
+                int segTarget = Math.max(64, (target + segs.length - 1) / segs.length * 2);
+                for (Object seg : segs) {
+                    if (seg == null) continue;
+                    Field fSegMax = findDeclaredField(seg.getClass(), "maxSegmentWeight");
+                    if (fSegMax != null) {
+                        if (fSegMax.getInt(seg) < segTarget) {
+                            fSegMax.setInt(seg, segTarget);
+                            resized = true;
+                        }
+                    } else {
+                        for (Class<?> c = seg.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                            for (Field f : c.getDeclaredFields()) {
+                                if (f.getType() == int.class && Modifier.isFinal(f.getModifiers()) && !Modifier.isStatic(f.getModifiers())) {
+                                    f.setAccessible(true);
+                                    int cur = f.getInt(seg);
+                                    if (cur > 0 && cur < segTarget) {
+                                        f.setInt(seg, segTarget);
+                                        resized = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return resized;
+    }
+
+    private static Object findObfuscatedLocalCache(Object memCache) {
+        for (Class<?> c = memCache.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Field f : c.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive()) continue;
+                try {
+                    f.setAccessible(true);
+                    Object val = f.get(memCache);
+                    if (val != null && findObfuscatedSegments(val) != null) {
+                        return val;
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private static Object[] findObfuscatedSegments(Object localCache) {
+        for (Class<?> c = localCache.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Field f : c.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers()) || !f.getType().isArray() || f.getType().getComponentType().isPrimitive()) continue;
+                try {
+                    f.setAccessible(true);
+                    Object val = f.get(localCache);
+                    if (val instanceof Object[]) {
+                        Object[] arr = (Object[]) val;
+                        if (arr.length >= 2 && arr.length <= 64 && arr[0] != null) {
+                            return arr;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        return null;
     }
 
     private static Field findDeclaredField(Class<?> cls, String name) {
@@ -140,33 +250,7 @@ public final class HostBridge {
                 }
             } catch (Throwable ignored) {}
 
-            boolean resizedNow = false;
-            try {
-                // LocalLoadingCache extends LocalManualCache where `localCache` is declared.
-                Field fLocal = findDeclaredField(memCache.getClass(), "localCache");
-                Object localCache = fLocal != null ? fLocal.get(memCache) : null;
-                if (localCache != null) {
-                    Field fMaxWeight = findDeclaredField(localCache.getClass(), "maxWeight");
-                    if (fMaxWeight != null && fMaxWeight.getLong(localCache) < target) {
-                        fMaxWeight.setLong(localCache, (long) target);
-                        resizedNow = true;
-                    }
-                    Field fSegs = findDeclaredField(localCache.getClass(), "segments");
-                    Object segsObj = fSegs != null ? fSegs.get(localCache) : null;
-                    if (segsObj instanceof Object[]) {
-                        Object[] segs = (Object[]) segsObj;
-                        int segTarget = Math.max(64, (target + Math.max(1, segs.length) - 1) / Math.max(1, segs.length) * 2);
-                        for (Object seg : segs) {
-                            if (seg == null) continue;
-                            Field fSegMax = findDeclaredField(seg.getClass(), "maxSegmentWeight");
-                            if (fSegMax != null && fSegMax.getInt(seg) < segTarget) {
-                                fSegMax.setInt(seg, segTarget);
-                                resizedNow = true;
-                            }
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {}
+            boolean resizedNow = resizeGuavaCache(memCache, target);
 
             if ((!roleCacheBackfilled || resizedNow) && vpList != null && vpCls != null) {
                 roleCacheBackfilled = true;
