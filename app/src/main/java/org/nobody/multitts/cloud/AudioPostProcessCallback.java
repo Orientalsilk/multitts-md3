@@ -247,8 +247,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                     LinearLayout cOuter = CloudThemeHelper.createDialogShell(activity, "删除书目「《" + b + "》」", null);
                     LinearLayout cCard = CloudThemeHelper.createCard(activity);
                     TextView cMsg = new TextView(activity);
-                    cMsg.setText("确定要删除《" + b + "》下的 " + cnt + " 个角色分配吗？
-不会影响其他小说或通用角色。");
+                    cMsg.setText("确定要删除《" + b + "》下的 " + cnt + " 个角色分配吗？\n不会影响其他小说或通用角色。");
                     cMsg.setTextSize(13.5f);
                     cMsg.setTextColor(CloudThemeHelper.textPrimary(activity));
                     cCard.addView(cMsg);
