@@ -1,6 +1,6 @@
 # MultiTTS MD3 增强版 (v1.8.4 / build 85 · v73)
 
-基于 MultiTTS 宿主（`1.8.4` / `versionCode 85`）打造的开源扩展模块，重构全局 **Material Design 3** 高对比护眼界面（日/夜间双色同步），接入 **10 大云端 AI 语音引擎与兼容协议**，并为 **EdgeV2 / 讯飞配音 / 火山翻译** 提供绕过宿主全局互斥锁的纯 Java 并发直连通道，集成 **AI 文本人物分析、跨句防串音状态机、流式重采样与防爆音后处理、多音字纠错词库及弱网熔断兜底** 完整闭环。
+基于 MultiTTS 宿主（`1.8.4` / `versionCode 85`）打造的开源扩展模块，重构全局 **Material Design 3** 高对比护眼界面（日/夜间双色同步），接入 **10 大云端 AI 语音引擎与兼容协议**，并为 **EdgeV2 / 讯飞配音 / 火山翻译/bdotts** 提供绕过宿主全局互斥锁的纯 Java 并发直连通道，集成 **AI 文本人物分析、跨句防串音状态机、流式重采样与防爆音后处理、多音字纠错词库及弱网熔断兜底** 完整闭环。
 
 **Telegram 群组：** [multitts-md](https://t.me/+8dfq3TzJLSMzM2Q1)
 
@@ -31,6 +31,7 @@
 - **EdgeV2（`EdgeFreeTtsClient`）**：直连微软 Edge 在线接口，自动换算语速、音高与音量（`<prosody volume>`），按参数区分缓存键，支持预取取消即关 socket。
 - **讯飞配音（`XfPeiyinTtsClient`）**：纯 Java 实现 AES/ECB/PKCS5Padding 签名与 `/synth` 合成，自动按句切分（单段上限 `200` 字，保留闭合引号与可发音字符校验）并流式解码。
 - **火山翻译（`VolcTranslateTtsClient`）**：纯 Java 并发直连 `crx/tts/v1` 与 `web/tts/v1` 通道，与离线字节跳动 `.so` 音色完全隔离。
+- **百度在线（`bdotts`）**：纯 Java 并发直连 `crx/tts/v1` 与 `web/tts/v1` 通道。
 
 ### 4. 流式重采样、音频后处理与缓存一致性
 - **流式分帧与重采样（`Pcm16Framer` + `CloudAudioDecoder` + `SonicPcmProcessor`）**：

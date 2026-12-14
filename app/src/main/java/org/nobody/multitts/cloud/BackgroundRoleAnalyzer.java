@@ -1371,7 +1371,7 @@ public final class BackgroundRoleAnalyzer {
 
         return list;
     }
-    private static boolean isNarrationVoice(String name, String group) {
+    public static boolean isNarrationVoice(String name, String group) {
         String s = ((name != null ? name : "") + " " + (group != null ? group : ""));
         return s.contains("旁白") || s.contains("解说") || s.contains("叙述");
     }
