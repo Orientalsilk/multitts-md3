@@ -1,10 +1,8 @@
 package org.nobody.multitts.cloud;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.util.List;
 
 /**
@@ -51,226 +49,61 @@ public final class HostBridge {
         }
     }
 
-    private static boolean resizeGuavaCache(Object memCache, int target) {
-        if (memCache == null) return false;
-        boolean resized = false;
-        try {
-            Object localCache = null;
-            Field fLocal = findDeclaredField(memCache.getClass(), "localCache");
-            if (fLocal != null) {
-                localCache = fLocal.get(memCache);
-            }
-            if (localCache == null) {
-                localCache = findObfuscatedLocalCache(memCache);
-            }
-            if (localCache == null) return false;
+    private static volatile boolean roleCacheBackfillInProgress = false;
 
-            Field fMaxWeight = findDeclaredField(localCache.getClass(), "maxWeight");
-            if (fMaxWeight != null) {
-                if (fMaxWeight.getLong(localCache) < target) {
-                    fMaxWeight.setLong(localCache, (long) target);
-                    resized = true;
-                }
-            } else {
-                for (Class<?> c = localCache.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
-                    for (Field f : c.getDeclaredFields()) {
-                        if (f.getType() == long.class && Modifier.isFinal(f.getModifiers()) && !Modifier.isStatic(f.getModifiers())) {
-                            f.setAccessible(true);
-                            long cur = f.getLong(localCache);
-                            if (cur > 0L && cur < target) {
-                                f.setLong(localCache, (long) target);
-                                resized = true;
-                            }
-                        }
-                    }
-                }
-            }
-
-            Object[] segs = null;
-            Field fSegs = findDeclaredField(localCache.getClass(), "segments");
-            if (fSegs != null) {
-                Object segsObj = fSegs.get(localCache);
-                if (segsObj instanceof Object[]) segs = (Object[]) segsObj;
-            }
-            if (segs == null) {
-                segs = findObfuscatedSegments(localCache);
-            }
-            if (segs != null && segs.length > 0) {
-                int segTarget = Math.max(64, (target + segs.length - 1) / segs.length * 2);
-                for (Object seg : segs) {
-                    if (seg == null) continue;
-                    Field fSegMax = findDeclaredField(seg.getClass(), "maxSegmentWeight");
-                    if (fSegMax != null) {
-                        if (fSegMax.getInt(seg) < segTarget) {
-                            fSegMax.setInt(seg, segTarget);
-                            resized = true;
-                        }
-                    } else {
-                        for (Class<?> c = seg.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
-                            for (Field f : c.getDeclaredFields()) {
-                                if (f.getType() == int.class && Modifier.isFinal(f.getModifiers()) && !Modifier.isStatic(f.getModifiers())) {
-                                    f.setAccessible(true);
-                                    int cur = f.getInt(seg);
-                                    if (cur > 0 && cur < segTarget) {
-                                        f.setInt(seg, segTarget);
-                                        resized = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        return resized;
-    }
-
-    private static Object findObfuscatedLocalCache(Object memCache) {
-        for (Class<?> c = memCache.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
-            for (Field f : c.getDeclaredFields()) {
-                if (Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive()) continue;
-                try {
-                    f.setAccessible(true);
-                    Object val = f.get(memCache);
-                    if (val != null && findObfuscatedSegments(val) != null) {
-                        return val;
-                    }
-                } catch (Throwable ignored) {}
-            }
-        }
-        return null;
-    }
-
-    private static Object[] findObfuscatedSegments(Object localCache) {
-        for (Class<?> c = localCache.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
-            for (Field f : c.getDeclaredFields()) {
-                if (Modifier.isStatic(f.getModifiers()) || !f.getType().isArray() || f.getType().getComponentType().isPrimitive()) continue;
-                try {
-                    f.setAccessible(true);
-                    Object val = f.get(localCache);
-                    if (val instanceof Object[]) {
-                        Object[] arr = (Object[]) val;
-                        if (arr.length >= 2 && arr.length <= 64 && arr[0] != null) {
-                            return arr;
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
-        }
-        return null;
-    }
-
-    private static Field findDeclaredField(Class<?> cls, String name) {
-        Class<?> cur = cls;
-        while (cur != null && cur != Object.class) {
-            try {
-                Field f = cur.getDeclaredField(name);
-                f.setAccessible(true);
-                return f;
-            } catch (NoSuchFieldException ignored) {
-                cur = cur.getSuperclass();
-            }
-        }
-        return null;
-    }
-
-    private static Object getRoleMemoryCache() {
-        try {
-            java.lang.reflect.Field f = cachedO6jCacheField;
-            if (f == null) {
-                f = Class.forName("O6.j").getField("d");
-                cachedO6jCacheField = f;
-            }
-            return f.get(null);
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
-            return null;
-        }
+    public static boolean isRoleCacheBackfilled() {
+        return roleCacheBackfilled;
     }
 
     /**
-     * 同步写入宿主角色记忆缓存（O6.j.d）并刷新本地缓存：
-     * 官版「声音池 → 分配表」界面直接读取 O6.j.d（并在保存时回写 VoicePair.save），
-     * 若不写入 O6.j.d，界面上看不到新写入的条目；配合 O6.h.smali 移除淘汰删库即可安全同步。
-     */
-    public static String getRoleMemoryCacheIfPresent(Object key) {
-        if (key == null) return null;
-        Object memCache = getRoleMemoryCache();
-        if (memCache == null) return null;
-        try {
-            Method get = cachedGuavaGetIfPresent;
-            if (get == null) {
-                get = Class.forName("com.google.common.cache.Cache").getMethod("getIfPresent", Object.class);
-                cachedGuavaGetIfPresent = get;
-            }
-            Object val = get.invoke(memCache, key);
-            return val instanceof String ? (String) val : null;
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
-            return null;
-        }
-    }
-
-    /**
-     * 扩容宿主角色记忆缓存（O6.j.d）上限，避免超过 30 条后早先条目被 Guava LRU 挤出缓存导致「分配表」不可见，
-     * 并在首次扩容时把 VoicePair 表中被挤出的条目补回 O6.j.d（纯 Java 反射，无需修改宿主 smali）。
+     * 从 VoicePair 表把尚未进入 O6.j.d 的角色映射补回宿主内存缓存（O6.j.d 最大容量由 O6/j.smali 初始化保证 >= 1000）。
+     * 采用可重试状态机：仅当全部有效条目成功写入并核对存在后才标记完成；任何异常均保持未完成以便后续重试。
      */
     public static void ensureRoleCacheCapacity(Context ctx, int minCapacity) {
-        int target = Math.max(500, minCapacity);
-        if (ctx != null) {
-            try {
-                SharedPreferences hostSp = ctx.getSharedPreferences(ctx.getPackageName() + "_preferences", Context.MODE_PRIVATE);
-                int cur = hostSp.getInt("config_max_auto_checked_person", 30);
-                if (cur < target) {
-                    hostSp.edit().putInt("config_max_auto_checked_person", target).apply();
-                }
-            } catch (Throwable ignored) {}
-        }
-        try {
-            Class<?> zaCls = Class.forName("z6.a");
-            Object za = zaCls.getField("a0").get(null);
-            if (za != null) {
-                Field fCap = zaCls.getField("f");
-                if (fCap.getInt(za) < target) {
-                    fCap.setInt(za, target);
-                }
-            }
-        } catch (Throwable ignored) {}
-
+        if (roleCacheBackfilled) return;
         Object memCache = getRoleMemoryCache();
-        if (memCache != null) {
-            List<?> vpList = null;
-            Class<?> vpCls = null;
+        if (memCache == null) return;
+        synchronized (HostBridge.class) {
+            if (roleCacheBackfilled || roleCacheBackfillInProgress) return;
+            roleCacheBackfillInProgress = true;
             try {
-                vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+                Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
                 Object res = vpCls.getMethod("load").invoke(null);
-                if (res instanceof List) {
-                    vpList = (List<?>) res;
-                    if (vpList.size() + 200 > target) {
-                        target = vpList.size() + 200;
-                    }
+                if (!(res instanceof List)) {
+                    return;
                 }
-            } catch (Throwable ignored) {}
-
-            boolean resizedNow = resizeGuavaCache(memCache, target);
-
-            if ((!roleCacheBackfilled || resizedNow) && vpList != null && vpCls != null) {
-                roleCacheBackfilled = true;
-                try {
-                    Method put = cachedGuavaPut;
-                    if (put == null) {
-                        put = Class.forName("com.google.common.cache.Cache").getMethod("put", Object.class, Object.class);
-                        cachedGuavaPut = put;
-                    }
-                    for (Object item : vpList) {
-                        if (item == null) continue;
-                        String p = (String) vpCls.getField("person").get(item);
-                        String v = (String) vpCls.getField("voice").get(item);
-                        if (p != null && !p.isEmpty() && v != null && !v.isEmpty()) {
-                            if (getRoleMemoryCacheIfPresent(p) == null) {
-                                put.invoke(memCache, p, v);
-                            }
+                List<?> vpList = (List<?>) res;
+                Method put = cachedGuavaPut;
+                if (put == null) {
+                    put = Class.forName("com.google.common.cache.Cache").getMethod("put", Object.class, Object.class);
+                    cachedGuavaPut = put;
+                }
+                java.util.List<String> expectedKeys = new java.util.ArrayList<>();
+                for (Object item : vpList) {
+                    if (item == null) continue;
+                    String p = (String) vpCls.getField("person").get(item);
+                    String v = (String) vpCls.getField("voice").get(item);
+                    if (p != null && !p.isEmpty() && v != null && !v.isEmpty()) {
+                        expectedKeys.add(p);
+                        if (getRoleMemoryCacheIfPresent(p) == null) {
+                            put.invoke(memCache, p, v);
                         }
                     }
-                } catch (Throwable ignored) {}
+                }
+                boolean allPresent = true;
+                for (String key : expectedKeys) {
+                    if (getRoleMemoryCacheIfPresent(key) == null) {
+                        allPresent = false;
+                        break;
+                    }
+                }
+                if (allPresent) {
+                    roleCacheBackfilled = true;
+                }
+            } catch (Throwable ignored) {
+                roleCacheBackfilled = false;
+            } finally {
+                roleCacheBackfillInProgress = false;
             }
         }
     }

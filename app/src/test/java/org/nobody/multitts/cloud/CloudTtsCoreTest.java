@@ -3026,5 +3026,66 @@ public class CloudTtsCoreTest {
         assertFalse(names.contains("声音"));
         assertFalse(names.contains("附耳"));
     }
-}
 
+    public static final class FakeAssignItem {
+        public String a;
+        public String b;
+        public String c;
+        public String d;
+
+        public FakeAssignItem(String a, String b, String c, String d) {
+            this.a = a;
+            this.b = b;
+            this.c = c;
+            this.d = d;
+        }
+    }
+
+    @Test
+    public void testBookAssignUiHelperGroupsLargeListsAndRestoresAfterSearch() {
+        for (int count : new int[]{30, 159, 500}) {
+            java.util.ArrayList<Object> fullList = new java.util.ArrayList<>();
+            java.util.ArrayList<Object> displayList = new java.util.ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                String prefix = (i % 5 == 0) ? "男性青年" : "《楚臣》";
+                fullList.add(new FakeAssignItem("角色" + i, prefix, "音色" + i, "id_" + i));
+            }
+
+            org.nobody.multitts.cloud.ui.BookAssignUiHelper.initGroups(fullList, displayList);
+
+            int headerCount = 0;
+            int totalFromHeaders = 0;
+            for (Object row : displayList) {
+                if (row instanceof org.nobody.multitts.cloud.ui.BookAssignUiHelper.BookHeader) {
+                    headerCount++;
+                    totalFromHeaders += ((org.nobody.multitts.cloud.ui.BookAssignUiHelper.BookHeader) row).count;
+                }
+            }
+            assertEquals(2, headerCount);
+            assertEquals(count, totalFromHeaders);
+
+            // Search for one role, then clear search and verify all items are restored
+            org.nobody.multitts.cloud.ui.BookAssignUiHelper.filterGroups(fullList, displayList, "角色12");
+            int filteredItems = 0;
+            for (Object row : displayList) {
+                if (row instanceof FakeAssignItem) filteredItems++;
+            }
+            assertTrue(filteredItems > 0 && filteredItems < count);
+
+            org.nobody.multitts.cloud.ui.BookAssignUiHelper.filterGroups(fullList, displayList, "");
+            int restoredTotal = 0;
+            for (Object row : displayList) {
+                if (row instanceof org.nobody.multitts.cloud.ui.BookAssignUiHelper.BookHeader) {
+                    restoredTotal += ((org.nobody.multitts.cloud.ui.BookAssignUiHelper.BookHeader) row).count;
+                }
+            }
+            assertEquals(count, restoredTotal);
+        }
+    }
+
+    @Test
+    public void testHostBridgeBackfillRemainsRetryableWhenHostCacheUnavailable() {
+        HostBridge.ensureRoleCacheCapacity(null, 1000);
+        assertFalse(HostBridge.isRoleCacheBackfilled());
+    }
+}

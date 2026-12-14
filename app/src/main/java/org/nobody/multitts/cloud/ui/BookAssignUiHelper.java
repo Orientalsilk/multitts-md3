@@ -127,13 +127,13 @@ public final class BookAssignUiHelper {
         String prefix = extractPrefix(o6g).trim();
         if (prefix.startsWith("《") && prefix.endsWith("》") && prefix.length() >= 3) {
             String book = AudioPostProcessCallback.cleanBookName(prefix);
-            if (!TextUtils.isEmpty(book)) {
+            if (book != null && !book.isEmpty()) {
                 return "《" + book + "》";
             }
         }
         String pureName = extractPureName(o6g);
         String bookFromA = AudioPostProcessCallback.extractBookNameFromPersonKey(pureName);
-        if (!TextUtils.isEmpty(bookFromA)) {
+        if (bookFromA != null && !bookFromA.isEmpty()) {
             return "《" + bookFromA + "》";
         }
         return DEFAULT_GROUP_LABEL;
@@ -274,8 +274,6 @@ public final class BookAssignUiHelper {
     }
 
     public static synchronized void filterGroups(ArrayList<?> fullList, ArrayList<Object> displayList, String query) {
-        HostBridge.ensureRoleCacheCapacity(null, 500);
-        syncMissingFromVoicePair(fullList);
         sLastFullListRef = new java.lang.ref.WeakReference<>(fullList);
         sLastDisplayListRef = new java.lang.ref.WeakReference<>(displayList);
         sLastQuery = query == null ? "" : query.trim();
@@ -303,13 +301,6 @@ public final class BookAssignUiHelper {
                 return bestCtor.newInstance(args);
             } catch (Throwable ignored) {}
         }
-        try {
-            Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
-            Field f = unsafeCls.getDeclaredField("theUnsafe");
-            f.setAccessible(true);
-            Object unsafe = f.get(null);
-            return unsafeCls.getMethod("allocateInstance", Class.class).invoke(unsafe, o6gCls);
-        } catch (Throwable ignored) {}
         return null;
     }
 
