@@ -49,6 +49,39 @@ public final class HostBridge {
         }
     }
 
+    private static Object getRoleMemoryCache() {
+        try {
+            java.lang.reflect.Field f = cachedO6jCacheField;
+            if (f == null) {
+                f = Class.forName("O6.j").getField("d");
+                cachedO6jCacheField = f;
+            }
+            return f.get(null);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * 同步读取宿主角色记忆缓存（O6.j.d）当前命中值。
+     */
+    public static String getRoleMemoryCacheIfPresent(Object key) {
+        if (key == null) return null;
+        Object memCache = getRoleMemoryCache();
+        if (memCache == null) return null;
+        try {
+            Method get = cachedGuavaGetIfPresent;
+            if (get == null) {
+                get = Class.forName("com.google.common.cache.Cache").getMethod("getIfPresent", Object.class);
+                cachedGuavaGetIfPresent = get;
+            }
+            Object val = get.invoke(memCache, key);
+            return val instanceof String ? (String) val : null;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
     private static volatile boolean roleCacheBackfillInProgress = false;
 
     public static boolean isRoleCacheBackfilled() {
