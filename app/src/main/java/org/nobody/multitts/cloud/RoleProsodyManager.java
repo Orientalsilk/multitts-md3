@@ -144,14 +144,16 @@ public final class RoleProsodyManager {
 
     public static void putOverride(Context ctx, String targetName, Override ov) {
         if (ctx == null || TextUtils.isEmpty(targetName)) return;
-        Map<String, Override> map = loadAll(ctx);
-        String key = targetName.trim();
-        if (ov == null || ov.isNeutral()) {
-            map.remove(key);
-        } else {
-            map.put(key, ov);
+        synchronized (CACHE_LOCK) {
+            Map<String, Override> map = loadAll(ctx);
+            String key = targetName.trim();
+            if (ov == null || ov.isNeutral()) {
+                map.remove(key);
+            } else {
+                map.put(key, ov);
+            }
+            saveAll(ctx, map);
         }
-        saveAll(ctx, map);
     }
 
     private static Override findOverride(Map<String, Override> map, String roleName, String speakerName) {
@@ -256,7 +258,7 @@ public final class RoleProsodyManager {
                 itemCard.addView(subTv);
 
                 itemCard.setOnClickListener(v -> {
-                    dialog.dismiss();
+                    CloudThemeHelper.safeDismissDialog(dialog);
                     showEditDialog(activity, k, ov);
                 });
                 body.addView(itemCard);
@@ -270,7 +272,7 @@ public final class RoleProsodyManager {
         outer.addView(btnClose, cLp);
 
         btnAdd.setOnClickListener(v -> {
-            dialog.dismiss();
+            CloudThemeHelper.safeDismissDialog(dialog);
             showEditDialog(activity, "", new Override());
         });
         btnClose.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dialog));
@@ -343,14 +345,14 @@ public final class RoleProsodyManager {
 
         final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
         btnCancel.setOnClickListener(v -> {
-            dialog.dismiss();
+            CloudThemeHelper.safeDismissDialog(dialog);
             showManageDialog(activity);
         });
         if (btnDel != null) {
             btnDel.setOnClickListener(v -> {
                 putOverride(activity, initialName, null);
                 Toast.makeText(activity, "已移除【" + initialName + "】微调", Toast.LENGTH_SHORT).show();
-                dialog.dismiss();
+                CloudThemeHelper.safeDismissDialog(dialog);
                 showManageDialog(activity);
             });
         }
@@ -368,7 +370,7 @@ public final class RoleProsodyManager {
             }
             putOverride(activity, name, new Override(spd, pit, pause));
             Toast.makeText(activity, "已保存【" + name + "】微调配置", Toast.LENGTH_SHORT).show();
-            dialog.dismiss();
+            CloudThemeHelper.safeDismissDialog(dialog);
             showManageDialog(activity);
         });
         CloudThemeHelper.safeShowDialog(activity, dialog);

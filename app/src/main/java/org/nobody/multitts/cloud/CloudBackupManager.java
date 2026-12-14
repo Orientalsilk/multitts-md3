@@ -511,6 +511,8 @@ public final class CloudBackupManager {
                     DialogueContextTracker.invalidateVoicePairCache();
                 } catch (Throwable ignored) {}
             }
+            HostBridge.ensureRoleCacheCapacity(ctx, 500);
+            DialogueContextTracker.invalidateVoicePairCache();
             CloudTtsConfig.invalidateRuntimeEngineCache();
             HostBridge.reloadHostCaches();
             return true;

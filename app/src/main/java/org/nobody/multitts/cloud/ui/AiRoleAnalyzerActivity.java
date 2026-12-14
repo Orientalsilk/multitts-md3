@@ -95,6 +95,7 @@ public class AiRoleAnalyzerActivity extends Activity {
     private TextView tvSourceInfo;
     private TextView tvStatus;
     private EditText etPreviewText;
+    private EditText etBookName;
     private Spinner spStrategy;
     private final List<AnalyzedRole> analyzedRoles = new ArrayList<>();
     private final List<PoolVoice> poolVoices = new ArrayList<>();
@@ -181,6 +182,23 @@ public class AiRoleAnalyzerActivity extends Activity {
         tvSourceInfo.setTextColor(CloudThemeHelper.textSecondary(this));
         tvSourceInfo.setPadding(0, dp(2), 0, dp(6));
         inputCard.addView(tvSourceInfo);
+
+        LinearLayout bookRow = new LinearLayout(this);
+        bookRow.setOrientation(LinearLayout.HORIZONTAL);
+        bookRow.setGravity(Gravity.CENTER_VERTICAL);
+        etBookName = new EditText(this);
+        etBookName.setHint("归属书名（如：楚臣；留空则为通用，避免串到别的书）");
+        etBookName.setSingleLine(true);
+        etBookName.setTextSize(13f);
+        etBookName.setTextColor(CloudThemeHelper.textPrimary(this));
+        etBookName.setHintTextColor(CloudThemeHelper.textSecondary(this));
+        bookRow.addView(etBookName, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView pickBookBtn = makePillBtn("选书", v -> showQuickBookPicker());
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pbLp.leftMargin = dp(6);
+        bookRow.addView(pickBookBtn, pbLp);
+        inputCard.addView(bookRow);
 
         etPreviewText = new EditText(this);
         etPreviewText.setHint("在此粘贴小说片段，或点击上方导入 TXT / EPUB 文件...");
@@ -356,6 +374,7 @@ public class AiRoleAnalyzerActivity extends Activity {
                 final String finalText = extracted;
                 CloudThemeHelper.safeRunOnUi(this, () -> {
                     currentBookName = extractBookTitleFromName(finalName);
+                    if (etBookName != null) etBookName.setText(currentBookName);
                     etPreviewText.setText(finalText);
                     tvSourceInfo.setText("已导入: " + finalName + "（采样 " + finalText.length() + " 字）");
                     refreshStatus();
@@ -499,6 +518,8 @@ public class AiRoleAnalyzerActivity extends Activity {
             String txt = cd.getItemAt(0).getText().toString();
             if (txt.length() > 60000) txt = txt.substring(0, 60000);
             currentBookName = "";
+            String detectedClipBook = extractBookTitleFromTextHeader(txt);
+            if (etBookName != null) etBookName.setText(detectedClipBook);
             etPreviewText.setText(txt);
             tvSourceInfo.setText("已从剪贴板读取 " + txt.length() + " 字");
         }
@@ -747,7 +768,18 @@ public class AiRoleAnalyzerActivity extends Activity {
         groupKeys.addAll(byGroup.keySet());
 
         String defaultGroup = mapGroup(r.gender, r.age);
-        final String[] selectedGroup = new String[]{byGroup.containsKey(defaultGroup) ? defaultGroup : "全部"};
+        String matchedGroup = "全部";
+        if (byGroup.containsKey(defaultGroup)) {
+            matchedGroup = defaultGroup;
+        } else {
+            for (String gk : byGroup.keySet()) {
+                if (gk != null && gk.contains(defaultGroup)) {
+                    matchedGroup = gk;
+                    break;
+                }
+            }
+        }
+        final String[] selectedGroup = new String[]{matchedGroup};
 
         LinearLayout outer = CloudThemeHelper.createDialogShell(
                 this, "为「" + r.name + "」选择音色（共 " + poolVoices.size() + " 个）", null);
@@ -762,17 +794,14 @@ public class AiRoleAnalyzerActivity extends Activity {
                 CloudThemeHelper.dp(this, 10), CloudThemeHelper.dp(this, 8));
         outer.addView(etSearch);
 
-        HorizontalScrollView hsv = new HorizontalScrollView(this);
-        hsv.setHorizontalScrollBarEnabled(false);
-        LinearLayout.LayoutParams hsvLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hsvLp.topMargin = CloudThemeHelper.dp(this, 6);
-        hsvLp.bottomMargin = CloudThemeHelper.dp(this, 6);
-        hsv.setLayoutParams(hsvLp);
         final LinearLayout groupBar = new LinearLayout(this);
-        groupBar.setOrientation(LinearLayout.HORIZONTAL);
-        hsv.addView(groupBar);
-        outer.addView(hsv);
+        groupBar.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams gbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gbLp.topMargin = CloudThemeHelper.dp(this, 6);
+        gbLp.bottomMargin = CloudThemeHelper.dp(this, 6);
+        groupBar.setLayoutParams(gbLp);
+        outer.addView(groupBar);
 
         final List<PoolVoice> filtered = new ArrayList<>();
         final List<String> displayItems = new ArrayList<>();
@@ -818,14 +847,31 @@ public class AiRoleAnalyzerActivity extends Activity {
                 adapter.notifyDataSetChanged();
 
                 groupBar.removeAllViews();
-                for (final String gk : groupKeys) {
+                LinearLayout currentRow = null;
+                int cols = 3;
+                for (int idx = 0; idx < groupKeys.size(); idx++) {
+                    final String gk = groupKeys.get(idx);
+                    if (idx % cols == 0) {
+                        currentRow = new LinearLayout(AiRoleAnalyzerActivity.this);
+                        currentRow.setOrientation(LinearLayout.HORIZONTAL);
+                        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        if (idx > 0) rLp.topMargin = CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 4);
+                        groupBar.addView(currentRow, rLp);
+                    }
                     int cnt = "全部".equals(gk) ? poolVoices.size() : byGroup.get(gk).size();
                     boolean active = gk.equals(selectedGroup[0]) && q.isEmpty();
                     Button chip = CloudThemeHelper.createPillButton(AiRoleAnalyzerActivity.this, gk + " (" + cnt + ")", active);
-                    chip.setTextSize(12f);
+                    chip.setTextSize(11.5f);
+                    chip.setSingleLine(true);
+                    chip.setEllipsize(TextUtils.TruncateAt.END);
+                    chip.setPadding(CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 6),
+                            CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 5),
+                            CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 6),
+                            CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 5));
                     LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    cLp.rightMargin = CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 6);
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    if (idx % cols < cols - 1) cLp.rightMargin = CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 4);
                     chip.setOnClickListener(cv -> {
                         selectedGroup[0] = gk;
                         if (!TextUtils.isEmpty(etSearch.getText())) {
@@ -834,7 +880,17 @@ public class AiRoleAnalyzerActivity extends Activity {
                             this.run();
                         }
                     });
-                    groupBar.addView(chip, cLp);
+                    currentRow.addView(chip, cLp);
+                }
+                if (currentRow != null && groupKeys.size() % cols != 0) {
+                    int rem = cols - (groupKeys.size() % cols);
+                    for (int s = 0; s < rem; s++) {
+                        View spacer = new View(AiRoleAnalyzerActivity.this);
+                        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
+                                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                        if (s < rem - 1) spLp.rightMargin = CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 4);
+                        currentRow.addView(spacer, spLp);
+                    }
                 }
             }
         };
@@ -850,10 +906,10 @@ public class AiRoleAnalyzerActivity extends Activity {
                 r.assignedVoice = filtered.get(position).id;
                 r.selected = true;
                 renderRoles();
-                dialog.dismiss();
+                CloudThemeHelper.safeDismissDialog(dialog);
             }
         });
-        btnClose.setOnClickListener(cv -> dialog.dismiss());
+        btnClose.setOnClickListener(cv -> CloudThemeHelper.safeDismissDialog(dialog));
         refreshList.run();
         CloudThemeHelper.safeShowDialog(this, dialog);
     }
@@ -937,16 +993,16 @@ public class AiRoleAnalyzerActivity extends Activity {
         java.util.Set<String> seenIds = new java.util.HashSet<>();
         try {
             Class<?> ojCls = Class.forName("O6.j");
-            Object mapObj = null;
+            java.util.List<Map<?, ?>> mapsToRead = new ArrayList<>();
             try {
-                mapObj = ojCls.getField("g").get(null);
+                Object fObj = ojCls.getField("f").get(null);
+                if (fObj instanceof Map && !((Map<?, ?>) fObj).isEmpty()) mapsToRead.add((Map<?, ?>) fObj);
             } catch (Throwable ignored) {}
-            if (!(mapObj instanceof Map) || ((Map<?, ?>) mapObj).isEmpty()) {
-                try {
-                    mapObj = ojCls.getField("f").get(null);
-                } catch (Throwable ignored) {}
-            }
-            if (mapObj instanceof Map) {
+            try {
+                Object gObj = ojCls.getField("g").get(null);
+                if (gObj instanceof Map && !((Map<?, ?>) gObj).isEmpty()) mapsToRead.add((Map<?, ?>) gObj);
+            } catch (Throwable ignored) {}
+            for (Map<?, ?> mapObj : mapsToRead) {
                 for (Map.Entry<?, ?> entry : ((Map<?, ?>) mapObj).entrySet()) {
                     Object listObj = entry.getValue();
                     if (!(listObj instanceof List)) continue;
@@ -1092,25 +1148,66 @@ public class AiRoleAnalyzerActivity extends Activity {
         return s.replace("+", "").trim();
     }
 
-    private String resolveBookPrefix() {
-        String text = etPreviewText != null ? etPreviewText.getText().toString() : "";
-        if (!TextUtils.isEmpty(text)) {
-            int limit = Math.min(text.length(), 1500);
-            Matcher m = Pattern.compile("(?m)^\\s*书名[:：]\\s*(.+)$").matcher(text.substring(0, limit));
-            if (m.find()) {
-                String t = m.group(1);
-                if (!TextUtils.isEmpty(t)) {
-                    String clean = t.replace("《", "").replace("》", "").replace("+", "").trim();
-                    if (!TextUtils.isEmpty(clean)) return clean;
-                }
-            }
+    private static String extractBookTitleFromTextHeader(String text) {
+        if (TextUtils.isEmpty(text)) return "";
+        int limit = Math.min(text.length(), 1500);
+        String sub = text.substring(0, limit);
+        Matcher m = Pattern.compile("(?m)^\\s*书名[:：]\\s*(.+)$").matcher(sub);
+        if (m.find()) {
+            String clean = AudioPostProcessCallback.cleanBookName(m.group(1));
+            if (!TextUtils.isEmpty(clean)) return clean;
         }
+        int headLimit = Math.min(sub.length(), 200);
+        Matcher m2 = Pattern.compile("^\\s*《([^》]{1,30})》").matcher(sub.substring(0, headLimit));
+        if (m2.find()) {
+            String clean = AudioPostProcessCallback.cleanBookName(m2.group(1));
+            if (!TextUtils.isEmpty(clean)) return clean;
+        }
+        return "";
+    }
+
+    private void showQuickBookPicker() {
+        java.util.Map<String, Integer> bookCounts = AudioPostProcessCallback.listKnownBookCounts(this);
+        LinearLayout outer = CloudThemeHelper.createDialogShell(this, "选择归属书名", null);
+        LinearLayout card = CloudThemeHelper.createCard(this);
+        final Dialog d = CloudThemeHelper.createMd3Dialog(this, outer);
+
+        Button btnGen = CloudThemeHelper.createPillButton(this, "清空书名（写入「通用」）", false);
+        btnGen.setOnClickListener(v -> {
+            if (etBookName != null) etBookName.setText("");
+            d.dismiss();
+        });
+        card.addView(btnGen);
+
+        for (Map.Entry<String, Integer> e : bookCounts.entrySet()) {
+            final String b = e.getKey();
+            int cnt = e.getValue() != null ? e.getValue() : 0;
+            Button btnB = CloudThemeHelper.createPillButton(this, "《" + b + "》 (" + cnt + " 个角色)", false);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(6);
+            btnB.setOnClickListener(v -> {
+                if (etBookName != null) etBookName.setText(b);
+                d.dismiss();
+            });
+            card.addView(btnB, lp);
+        }
+        outer.addView(card);
+        CloudThemeHelper.safeShowDialog(this, d);
+    }
+
+    private String resolveBookPrefix() {
+        if (etBookName != null && etBookName.getText() != null) {
+            String typed = AudioPostProcessCallback.cleanBookName(etBookName.getText().toString());
+            if (!TextUtils.isEmpty(typed)) return typed;
+        }
+        String text = etPreviewText != null ? etPreviewText.getText().toString() : "";
+        String fromText = extractBookTitleFromTextHeader(text);
+        if (!TextUtils.isEmpty(fromText)) return fromText;
         if (!TextUtils.isEmpty(currentBookName)) {
             String clean = AudioPostProcessCallback.cleanBookName(currentBookName);
             if (!TextUtils.isEmpty(clean)) return clean;
         }
-        String activeBook = AudioPostProcessCallback.getActiveBookName(this);
-        if (!TextUtils.isEmpty(activeBook)) return activeBook;
         return "通用";
     }
 
@@ -1145,7 +1242,8 @@ public class AiRoleAnalyzerActivity extends Activity {
     }
 
     private String findExistingMatch(AnalyzedRole r) {
-        String bookPrefix = resolveBookPrefix();
+        String rawBook = resolveBookPrefix();
+        String bookPrefix = "通用".equals(rawBook) ? "通用" : AudioPostProcessCallback.formatBookGroupPrefix(rawBook);
         String prefixed = bookPrefix + "+" + r.name;
         if (existingRoles.containsKey(prefixed)) return existingRoles.get(prefixed);
         if (existingRoles.containsKey(r.name)) return existingRoles.get(r.name);
@@ -1174,7 +1272,52 @@ public class AiRoleAnalyzerActivity extends Activity {
             Toast.makeText(this, "请先运行分析", Toast.LENGTH_SHORT).show();
             return;
         }
-        final String bookPrefix = resolveBookPrefix();
+        final String resolvedPrefix = resolveBookPrefix();
+        final String curActiveBook = AudioPostProcessCallback.getActiveBookName(this);
+        if ("通用".equals(resolvedPrefix) && !TextUtils.isEmpty(curActiveBook)) {
+            LinearLayout outer = CloudThemeHelper.createDialogShell(this, "请确认归属书名", null);
+            LinearLayout card = CloudThemeHelper.createCard(this);
+            TextView tvMsg = new TextView(this);
+            tvMsg.setText("当前未填写归属书名，但正在听《" + curActiveBook + "》。\n为防止写错书目，请选择本次导入角色的归属：");
+            tvMsg.setTextSize(13.5f);
+            tvMsg.setTextColor(CloudThemeHelper.textPrimary(this));
+            card.addView(tvMsg);
+            outer.addView(card);
+
+            Button bBook = CloudThemeHelper.createPillButton(this, "写入《" + curActiveBook + "》", true);
+            Button bGen = CloudThemeHelper.createPillButton(this, "写入「未分组 / 通用」", false);
+            Button bCancel = CloudThemeHelper.createPillButton(this, "返回填写书名", false);
+            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp1.topMargin = dp(6);
+            outer.addView(bBook, lp1);
+            LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp2.topMargin = dp(6);
+            outer.addView(bGen, lp2);
+            LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp3.topMargin = dp(6);
+            outer.addView(bCancel, lp3);
+
+            final Dialog d = CloudThemeHelper.createMd3Dialog(this, outer);
+            bBook.setOnClickListener(v -> {
+                d.dismiss();
+                if (etBookName != null) etBookName.setText(curActiveBook);
+                applyToDatabaseWithPrefix(curActiveBook);
+            });
+            bGen.setOnClickListener(v -> {
+                d.dismiss();
+                applyToDatabaseWithPrefix("通用");
+            });
+            bCancel.setOnClickListener(v -> {
+                d.dismiss();
+                if (etBookName != null) etBookName.requestFocus();
+            });
+            CloudThemeHelper.safeShowDialog(this, d);
+            return;
+        }
+        applyToDatabaseWithPrefix(resolvedPrefix);
+    }
+
+    private void applyToDatabaseWithPrefix(final String bookPrefix) {
         tvStatus.setText("正在写入原生声音池分配表（" + bookPrefix + "）...");
         final List<AnalyzedRole> snapshot = new ArrayList<>(analyzedRoles);
         SynthesisLimiter.runBackground(() -> {

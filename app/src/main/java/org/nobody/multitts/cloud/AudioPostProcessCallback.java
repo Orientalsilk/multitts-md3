@@ -70,11 +70,17 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     public static void setActiveBookName(Context ctx, String bookName) {
         if (ctx == null) return;
+        String prev = getActiveBookName(ctx);
         String clean = cleanBookName(bookName);
         ctx.getApplicationContext()
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit().putString(KEY_ACTIVE_BOOK, clean).apply();
-        DialogueContextTracker.invalidateVoicePairCache();
+        org.nobody.multitts.cloud.ui.BookAssignUiHelper.onActiveBookChanged(clean);
+        if (!clean.equals(prev)) {
+            DialogueContextTracker.onBookChanged();
+        } else {
+            DialogueContextTracker.invalidateVoicePairCache();
+        }
     }
 
     public static boolean isGroupByBookEnabled(Context ctx) {
@@ -104,10 +110,10 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         return !extractBookNameFromPersonKey(personKey).isEmpty();
     }
 
-    public static java.util.List<String> listKnownBookNames(Context ctx) {
-        java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<>();
+    public static java.util.Map<String, Integer> listKnownBookCounts(Context ctx) {
+        java.util.LinkedHashMap<String, Integer> map = new java.util.LinkedHashMap<>();
         String cur = getActiveBookName(ctx);
-        if (!cur.isEmpty()) set.add(cur);
+        if (!cur.isEmpty()) map.put(cur, 0);
         try {
             Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
             Object res = vpCls.getMethod("load").invoke(null);
@@ -116,23 +122,27 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                     if (item == null) continue;
                     String p = (String) vpCls.getField("person").get(item);
                     String b = extractBookNameFromPersonKey(p);
-                    if (!b.isEmpty()) set.add(b);
+                    if (!b.isEmpty()) {
+                        map.put(b, map.getOrDefault(b, 0) + 1);
+                    }
                 }
             }
         } catch (Throwable ignored) {}
-        return new java.util.ArrayList<>(set);
+        return map;
+    }
+
+    public static java.util.List<String> listKnownBookNames(Context ctx) {
+        return new java.util.ArrayList<>(listKnownBookCounts(ctx).keySet());
     }
 
     public static void showActiveBookSelectorDialog(final Activity activity, final Runnable onChanged) {
         if (activity == null || activity.isFinishing()) return;
-        final java.util.List<String> books = listKnownBookNames(activity);
-        final String cur = getActiveBookName(activity);
 
         LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "当前在听小说（分配表分组）", null);
         LinearLayout card = CloudThemeHelper.createCard(activity);
 
         TextView tvHint = new TextView(activity);
-        tvHint.setText("选择当前在听的小说后，同名角色只优先命中本书分组，后台静默分析也会自动归入该书名下：");
+        tvHint.setText("选择当前在听的小说后，同名角色只优先命中本书分组，后台静默分析也会自动归入该书名下；点右侧「删除」可单独清理该书目：");
         tvHint.setTextSize(12.5f);
         tvHint.setTextColor(CloudThemeHelper.textSecondary(activity));
         card.addView(tvHint);
@@ -145,27 +155,16 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         etNew.setHintTextColor(CloudThemeHelper.textSecondary(activity));
         card.addView(etNew);
 
-        final RadioGroup rg = new RadioGroup(activity);
-        rg.setOrientation(RadioGroup.VERTICAL);
-        final RadioButton rbNone = new RadioButton(activity);
-        rbNone.setText("通用（不限定当前小说）");
-        rbNone.setTextSize(13.5f);
-        rbNone.setTextColor(CloudThemeHelper.textPrimary(activity));
-        rbNone.setChecked(cur.isEmpty());
-        rg.addView(rbNone);
+        ScrollView listScroll = new ScrollView(activity);
+        LinearLayout.LayoutParams lsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lsLp.topMargin = CloudThemeHelper.dp(activity, 4);
+        listScroll.setLayoutParams(lsLp);
 
-        final java.util.List<RadioButton> bookBtns = new java.util.ArrayList<>();
-        for (String b : books) {
-            RadioButton rb = new RadioButton(activity);
-            rb.setText("《" + b + "》");
-            rb.setTag(b);
-            rb.setTextSize(13.5f);
-            rb.setTextColor(CloudThemeHelper.textPrimary(activity));
-            rb.setChecked(b.equals(cur));
-            rg.addView(rb);
-            bookBtns.add(rb);
-        }
-        card.addView(rg);
+        final LinearLayout listContainer = new LinearLayout(activity);
+        listContainer.setOrientation(LinearLayout.VERTICAL);
+        listScroll.addView(listContainer);
+        card.addView(listScroll);
         outer.addView(card);
 
         LinearLayout btnRow = new LinearLayout(activity);
@@ -183,20 +182,126 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         outer.addView(btnRow);
 
         final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
-        btnCancel.setOnClickListener(v -> dialog.dismiss());
+        final String[] selectedBook = new String[]{getActiveBookName(activity)};
+        final java.util.List<RadioButton> allRadios = new java.util.ArrayList<>();
+
+        final Runnable[] rebuildList = new Runnable[1];
+        rebuildList[0] = () -> {
+            listContainer.removeAllViews();
+            allRadios.clear();
+            java.util.Map<String, Integer> bookCounts = listKnownBookCounts(activity);
+            String curSel = selectedBook[0];
+            if (!curSel.isEmpty() && !bookCounts.containsKey(curSel)) {
+                curSel = "";
+                selectedBook[0] = "";
+            }
+
+            final RadioButton rbNone = new RadioButton(activity);
+            rbNone.setText("通用（不限定当前小说）");
+            rbNone.setTextSize(13.5f);
+            rbNone.setTextColor(CloudThemeHelper.textPrimary(activity));
+            rbNone.setChecked(curSel.isEmpty());
+            allRadios.add(rbNone);
+            rbNone.setOnClickListener(v -> {
+                selectedBook[0] = "";
+                for (RadioButton r : allRadios) r.setChecked(r == rbNone);
+            });
+            listContainer.addView(rbNone);
+
+            for (java.util.Map.Entry<String, Integer> entry : bookCounts.entrySet()) {
+                final String b = entry.getKey();
+                final int cnt = entry.getValue() != null ? entry.getValue() : 0;
+
+                LinearLayout row = new LinearLayout(activity);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rLp.topMargin = CloudThemeHelper.dp(activity, 2);
+                row.setLayoutParams(rLp);
+
+                final RadioButton rb = new RadioButton(activity);
+                rb.setText("《" + b + "》 (" + cnt + " 个角色)");
+                rb.setTextSize(13.5f);
+                rb.setTextColor(CloudThemeHelper.textPrimary(activity));
+                rb.setChecked(b.equals(curSel));
+                allRadios.add(rb);
+                rb.setOnClickListener(v -> {
+                    selectedBook[0] = b;
+                    for (RadioButton r : allRadios) r.setChecked(r == rb);
+                });
+                row.addView(rb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView tvDel = new TextView(activity);
+                tvDel.setText("删除");
+                tvDel.setTextSize(11.5f);
+                tvDel.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                tvDel.setTextColor(android.graphics.Color.parseColor("#B3261E"));
+                android.graphics.drawable.GradientDrawable delBg = new android.graphics.drawable.GradientDrawable();
+                delBg.setCornerRadius(CloudThemeHelper.dp(activity, 10));
+                delBg.setColor(android.graphics.Color.parseColor("#1FB3261E"));
+                tvDel.setBackground(delBg);
+                tvDel.setPadding(CloudThemeHelper.dp(activity, 10), CloudThemeHelper.dp(activity, 4),
+                        CloudThemeHelper.dp(activity, 10), CloudThemeHelper.dp(activity, 4));
+                tvDel.setOnClickListener(v -> {
+                    LinearLayout cOuter = CloudThemeHelper.createDialogShell(activity, "删除书目「《" + b + "》」", null);
+                    LinearLayout cCard = CloudThemeHelper.createCard(activity);
+                    TextView cMsg = new TextView(activity);
+                    cMsg.setText("确定要删除《" + b + "》下的 " + cnt + " 个角色分配吗？
+不会影响其他小说或通用角色。");
+                    cMsg.setTextSize(13.5f);
+                    cMsg.setTextColor(CloudThemeHelper.textPrimary(activity));
+                    cCard.addView(cMsg);
+                    cOuter.addView(cCard);
+
+                    LinearLayout cBtnRow = new LinearLayout(activity);
+                    cBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+                    LinearLayout.LayoutParams cbrLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    cbrLp.topMargin = CloudThemeHelper.dp(activity, 6);
+                    cBtnRow.setLayoutParams(cbrLp);
+                    Button cCancel = CloudThemeHelper.createPillButton(activity, "取消", false);
+                    LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    ccLp.rightMargin = CloudThemeHelper.dp(activity, 8);
+                    cBtnRow.addView(cCancel, ccLp);
+                    Button cOk = CloudThemeHelper.createPillButton(activity, "确认删除", true);
+                    cBtnRow.addView(cOk, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f));
+                    cOuter.addView(cBtnRow);
+
+                    final Dialog confirmDlg = CloudThemeHelper.createMd3Dialog(activity, cOuter);
+                    cCancel.setOnClickListener(cv -> confirmDlg.dismiss());
+                    cOk.setOnClickListener(cv -> {
+                        CloudThemeHelper.safeDismissDialog(confirmDlg);
+                        SynthesisLimiter.runCriticalBackground(() -> {
+                            int removed = HostBridge.deleteBookVoicePairs(activity.getApplicationContext(), b);
+                            if (b.equals(getActiveBookName(activity))) {
+                                setActiveBookName(activity, "");
+                            }
+                            if (b.equals(selectedBook[0])) {
+                                selectedBook[0] = "";
+                            }
+                            CloudThemeHelper.safeRunOnUi(activity, () -> {
+                                rebuildList[0].run();
+                                if (onChanged != null) onChanged.run();
+                                Toast.makeText(activity, "已删除《" + b + "》共 " + removed + " 个角色", Toast.LENGTH_SHORT).show();
+                            });
+                        });
+                    });
+                    CloudThemeHelper.safeShowDialog(activity, confirmDlg);
+                });
+                row.addView(tvDel, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                listContainer.addView(row);
+            }
+        };
+
+        rebuildList[0].run();
+        btnCancel.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dialog));
         btnSave.setOnClickListener(v -> {
             String typed = etNew.getText() != null ? cleanBookName(etNew.getText().toString()) : "";
-            String chosen = typed;
-            if (chosen.isEmpty() && !rbNone.isChecked()) {
-                for (RadioButton rb : bookBtns) {
-                    if (rb.isChecked() && rb.getTag() instanceof String) {
-                        chosen = (String) rb.getTag();
-                        break;
-                    }
-                }
-            }
+            String chosen = !typed.isEmpty() ? typed : selectedBook[0];
             setActiveBookName(activity, chosen);
-            dialog.dismiss();
+            CloudThemeHelper.safeDismissDialog(dialog);
             if (onChanged != null) onChanged.run();
             Toast.makeText(activity,
                     chosen.isEmpty() ? "已切为：通用（不限定小说）" : ("当前小说已切换为：《" + chosen + "》"),
@@ -667,13 +772,13 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     @Override
     public synchronized void error() {
-        hasPendingByte = false;
+        resetStreamState();
         delegate.error();
     }
 
     @Override
     public synchronized void error(int errorCode) {
-        hasPendingByte = false;
+        resetStreamState();
         delegate.error(errorCode);
     }
 
@@ -801,7 +906,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             }
         });
 
-        btnCancel.setOnClickListener(v -> dialog.dismiss());
+        btnCancel.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dialog));
         btnSave.setOnClickListener(v -> {
             boolean prevAutoRole = sp.getBoolean(KEY_AUTO_ROLE_ANALYZE, false);
             sp.edit()
@@ -822,7 +927,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                 syncHostAutoAssignPrefs(activity);
             }
             SPEAKER_GAINS.clear();
-            dialog.dismiss();
+            CloudThemeHelper.safeDismissDialog(dialog);
             Toast.makeText(activity, "听书增强设置已保存并立即生效", Toast.LENGTH_SHORT).show();
         });
         CloudThemeHelper.safeShowDialog(activity, dialog);

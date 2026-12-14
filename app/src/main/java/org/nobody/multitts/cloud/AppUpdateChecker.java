@@ -425,8 +425,14 @@ public final class AppUpdateChecker {
         SynthesisLimiter.runBackground(new Runnable() {
             @Override
             public void run() {
+                HttpURLConnection conn = null;
+                InputStream is = null;
+                java.io.OutputStream outStream = null;
+                Uri mediaUri = null;
+                File outFile = null;
+                boolean success = false;
                 try {
-                    HttpURLConnection conn = (HttpURLConnection) new URL(apkUrl).openConnection();
+                    conn = (HttpURLConnection) new URL(apkUrl).openConnection();
                     conn.setConnectTimeout(15000);
                     conn.setReadTimeout(30000);
                     conn.setInstanceFollowRedirects(true);
@@ -435,11 +441,8 @@ public final class AppUpdateChecker {
                         throw new IllegalStateException("HTTP " + conn.getResponseCode());
                     }
                     final int total = conn.getContentLength();
-                    InputStream is = conn.getInputStream();
+                    is = conn.getInputStream();
 
-                    Uri mediaUri = null;
-                    File outFile = null;
-                    java.io.OutputStream outStream;
                     if (Build.VERSION.SDK_INT >= 29) {
                         android.content.ContentValues cv = new android.content.ContentValues();
                         cv.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName);
@@ -474,7 +477,9 @@ public final class AppUpdateChecker {
                     }
                     outStream.flush();
                     outStream.close();
+                    outStream = null;
                     is.close();
+                    is = null;
 
                     if (headerLen < 2 || header[0] != 'P' || header[1] != 'K') {
                         throw new IllegalStateException("下载内容非有效 APK 安装包");
@@ -483,6 +488,7 @@ public final class AppUpdateChecker {
                         throw new IllegalStateException("安装包下载不完整 (" + downloaded + "/" + total + ")");
                     }
 
+                    success = true;
                     final Uri finalMediaUri = mediaUri;
                     final File finalApk = outFile;
                     CloudThemeHelper.safeRunOnUi(activity, () -> {
@@ -498,6 +504,24 @@ public final class AppUpdateChecker {
                                 .setPositiveButton("浏览器下载", (d, w) -> openUrl(activity, apkUrl))
                                 .setNegativeButton("取消", null));
                     });
+                } finally {
+                    if (outStream != null) {
+                        try { outStream.close(); } catch (Throwable ignored) {}
+                    }
+                    if (is != null) {
+                        try { is.close(); } catch (Throwable ignored) {}
+                    }
+                    if (conn != null) {
+                        try { conn.disconnect(); } catch (Throwable ignored) {}
+                    }
+                    if (!success) {
+                        if (mediaUri != null) {
+                            try { activity.getContentResolver().delete(mediaUri, null, null); } catch (Throwable ignored) {}
+                        }
+                        if (outFile != null && outFile.exists()) {
+                            try { outFile.delete(); } catch (Throwable ignored) {}
+                        }
+                    }
                 }
             }
         });

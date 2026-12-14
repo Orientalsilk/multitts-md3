@@ -216,6 +216,7 @@ public final class AiConfigHelper {
                 .putString(KEY_BASE_URL, item.baseUrl)
                 .putString(KEY_MODEL, item.model)
                 .apply();
+        AudioPostProcessCallback.syncHostAutoAssignPrefs(ctx);
     }
 
     public static void save(Context ctx, String baseUrl, String apiKey, String model) {
@@ -237,14 +238,14 @@ public final class AiConfigHelper {
             ed.remove(KEY_REF_ENGINE_CODE);
         }
 
-        String bucket = hostBucket(u);
-        if (!TextUtils.isEmpty(bucket) && !TextUtils.isEmpty(k)) {
-            ed.putString(KEY_BUCKET_PREFIX + bucket, k);
-        }
         ed.putString(KEY_BASE_URL, u)
-                .putString(KEY_API_KEY, k)
                 .putString(KEY_MODEL, m)
                 .apply();
+        CloudPrefs.putSecret(sp, KEY_API_KEY, k);
+        String bucket = hostBucket(u);
+        if (!TextUtils.isEmpty(bucket) && !TextUtils.isEmpty(k)) {
+            CloudPrefs.putSecret(sp, KEY_BUCKET_PREFIX + bucket, k);
+        }
 
         String chatUrl = u.endsWith("/chat/completions") ? u : (u + "/chat/completions");
         List<String> keys = splitKeys(k);
@@ -363,8 +364,8 @@ public final class AiConfigHelper {
     private static String resolveKeyForPresetUrl(Context ctx, String targetUrl, List<DetectedCloudLlm> cloudLlms) {
         String bucket = hostBucket(targetUrl);
         if (!TextUtils.isEmpty(bucket) && ctx != null) {
-            String saved = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .getString(KEY_BUCKET_PREFIX + bucket, "");
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String saved = CloudPrefs.getSecret(sp, KEY_BUCKET_PREFIX + bucket, "");
             if (!TextUtils.isEmpty(saved)) return saved.trim();
         }
         if (cloudLlms != null && !TextUtils.isEmpty(bucket)) {
@@ -408,7 +409,7 @@ public final class AiConfigHelper {
         };
         for (String[] p : presets) {
             String bucket = hostBucket(p[1]);
-            String savedKey = sp.getString(KEY_BUCKET_PREFIX + bucket, "");
+            String savedKey = CloudPrefs.getSecret(sp, KEY_BUCKET_PREFIX + bucket, "");
             if (!TextUtils.isEmpty(savedKey)) {
                 out.add(new SwitchProfile(p[0] + " · 已存独立 Key", p[1], p[2], savedKey, ""));
                 seenKeys.add(bucket);
@@ -596,7 +597,7 @@ public final class AiConfigHelper {
         btnSave.setOnClickListener(v -> {
             save(activity, etUrl.getText().toString(), etKey.getText().toString(), etModel.getText().toString());
             Toast.makeText(activity, "AI 配置已保存（三方共用 · 支持多 Key 轮换）", Toast.LENGTH_SHORT).show();
-            dialog.dismiss();
+            CloudThemeHelper.safeDismissDialog(dialog);
             if (onSaved != null) onSaved.run();
         });
         CloudThemeHelper.safeShowDialog(activity, dialog);

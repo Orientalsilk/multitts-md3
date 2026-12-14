@@ -196,9 +196,87 @@ public final class HostBridge {
         DialogueContextTracker.invalidateVoicePairCache();
     }
 
+    public static void invalidateRoleMemoryCacheKey(Object key) {
+        if (key == null) return;
+        Object memCache = getRoleMemoryCache();
+        if (memCache != null) {
+            try {
+                Method inv = Class.forName("com.google.common.cache.Cache").getMethod("invalidate", Object.class);
+                inv.invoke(memCache, key);
+            } catch (Throwable ignored) {}
+        }
+        DialogueContextTracker.invalidateVoicePairCache();
+    }
+
     /**
      * 尝试从宿主 VoicePair 表删除指定角色映射，并通过重载确认是否已实际移除。
      */
+    public static boolean deleteVoicePairNoVerify(String personKey, String voiceId) {
+        if (personKey == null || personKey.isEmpty()) return false;
+        try {
+            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+            Object targetObj = null;
+            if (voiceId != null) {
+                try {
+                    targetObj = vpCls.getConstructor(String.class, String.class).newInstance(personKey, voiceId);
+                } catch (ReflectiveOperationException | RuntimeException ignored) {}
+            }
+            boolean invoked = false;
+            String[] objMethods = {"delete", "remove", "del"};
+            if (targetObj != null) {
+                for (String mn : objMethods) {
+                    try {
+                        Method m = vpCls.getMethod(mn, vpCls);
+                        m.invoke(null, targetObj);
+                        invoked = true;
+                        break;
+                    } catch (ReflectiveOperationException | RuntimeException ignored) {}
+                }
+            }
+            if (!invoked) {
+                for (String mn : objMethods) {
+                    try {
+                        Method m = vpCls.getMethod(mn, String.class);
+                        m.invoke(null, personKey);
+                        invoked = true;
+                        break;
+                    } catch (ReflectiveOperationException | RuntimeException ignored) {}
+                }
+            }
+            if (invoked) {
+                invalidateRoleMemoryCacheKey(personKey);
+            }
+            return invoked;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static int deleteBookVoicePairs(Context ctx, String bookName) {
+        String cleanBook = AudioPostProcessCallback.cleanBookName(bookName);
+        if (cleanBook.isEmpty()) return 0;
+        int removed = 0;
+        try {
+            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+            Object res = vpCls.getMethod("load").invoke(null);
+            if (res instanceof List) {
+                for (Object item : (List<?>) res) {
+                    if (item == null) continue;
+                    String p = (String) vpCls.getField("person").get(item);
+                    String v = (String) vpCls.getField("voice").get(item);
+                    if (p == null) continue;
+                    if (cleanBook.equals(AudioPostProcessCallback.extractBookNameFromPersonKey(p))) {
+                        if (deleteVoicePairNoVerify(p, v)) {
+                            removed++;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        DialogueContextTracker.invalidateVoicePairCache();
+        return removed;
+    }
+
     public static boolean deleteVoicePair(String personKey, String voiceId) {
         if (personKey == null || personKey.isEmpty()) return false;
         try {

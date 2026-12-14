@@ -207,6 +207,14 @@ public final class DialogueContextTracker {
         sVoicePairLoadMs = 0L;
     }
 
+    public static synchronized void onBookChanged() {
+        sVoicePairLoadMs = 0L;
+        TRANSIENT_ROLE_VOICES.clear();
+        TRANSIENT_ROLE_COUNTS.clear();
+        sLastNarrationText = null;
+        resetSceneAlternation();
+    }
+
     /** 只清跨句交替，不动本批 hint，也不拆掉已经猜定的临时音色。 */
     private static void resetSceneAlternation() {
         sSpeakerA = null;

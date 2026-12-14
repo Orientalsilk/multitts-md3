@@ -152,23 +152,20 @@ public final class PolyphonicDictHelper {
         statusCard.addView(tvDictStat);
         body.addView(statusCard);
 
-        final Runnable refreshMeta = () -> {
+        final Runnable[] refreshMetaRef = new Runnable[1];
+        refreshMetaRef[0] = () -> {
             String label = AiConfigHelper.getActiveSourceLabel(activity);
             if (TextUtils.isEmpty(label)) {
                 tvAiSource.setText("当前未配置 AI（点此前往配置，或在「软件设置」中统一配置）");
-                tvAiSource.setOnClickListener(v -> AiConfigHelper.showConfigDialog(activity, null));
+                tvAiSource.setOnClickListener(v -> AiConfigHelper.showConfigDialog(activity, refreshMetaRef[0]));
             } else {
                 tvAiSource.setText("当前 AI：" + label + "（点击切换）");
-                tvAiSource.setOnClickListener(v -> showQuickAiSwitcher(activity, () -> {
-                    String nextLabel = AiConfigHelper.getActiveSourceLabel(activity);
-                    tvAiSource.setText(TextUtils.isEmpty(nextLabel)
-                            ? "当前未配置 AI（点此前往配置，或在「软件设置」中统一配置）"
-                            : "当前 AI：" + nextLabel + "（点击切换）");
-                }));
+                tvAiSource.setOnClickListener(v -> showQuickAiSwitcher(activity, refreshMetaRef[0]));
             }
             int rules = countReplacesYamlRules(activity);
             tvDictStat.setText("当前 replaces.yaml 已生效规则：" + rules + " 条 · 朗读时零延迟本地替换");
         };
+        final Runnable refreshMeta = refreshMetaRef[0];
         refreshMeta.run();
         btnSwitchAi.setOnClickListener(v -> showQuickAiSwitcher(activity, refreshMeta));
 
@@ -311,9 +308,21 @@ public final class PolyphonicDictHelper {
                             .setTitle("提取到 " + finalCount + " 条纠错词")
                             .setMessage(previewText)
                             .setPositiveButton("写入 MultiTTS 词库", (d, w) -> {
-                                appendToReplacesYaml(act, yamlAppend.toString());
-                                if (onSaved != null) onSaved.run();
-                                Toast.makeText(act, "已写入 replaces.yaml 并重载", Toast.LENGTH_SHORT).show();
+                                final String entriesToAppend = yamlAppend.toString();
+                                boolean accepted = SynthesisLimiter.runCriticalBackground(() -> {
+                                    boolean ok = appendToReplacesYaml(act.getApplicationContext(), entriesToAppend);
+                                    CloudThemeHelper.safeRunOnUi(act, () -> {
+                                        if (ok) {
+                                            if (onSaved != null) onSaved.run();
+                                            Toast.makeText(act, "已写入 replaces.yaml 并重载", Toast.LENGTH_SHORT).show();
+                                        } else {
+                                            Toast.makeText(act, "写入 replaces.yaml 失败", Toast.LENGTH_SHORT).show();
+                                        }
+                                    });
+                                });
+                                if (!accepted) {
+                                    Toast.makeText(act, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT).show();
+                                }
                             })
                             .setNeutralButton("复制给 Legado", (d, w) -> {
                                 ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
@@ -364,21 +373,29 @@ public final class PolyphonicDictHelper {
         return kt.matches("\\A[\\u4e00-\\u9fa5]{2,8}\\z") && vt.matches("\\A[\\u4e00-\\u9fa5]{2,8}\\z");
     }
 
-    private static void appendToReplacesYaml(Context ctx, String entries) {
+    private static synchronized boolean appendToReplacesYaml(Context ctx, String entries) {
+        if (ctx == null || entries == null) return false;
         try {
             File f = new File(ctx.getFilesDir(), "replaces.yaml");
             String existing = "";
             if (f.isFile()) {
-                byte[] buf = new byte[(int) f.length()];
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream((int) Math.min(f.length(), 1024 * 1024));
+                byte[] buf = new byte[8192];
                 try (FileInputStream fis = new FileInputStream(f)) {
-                    int n = fis.read(buf);
-                    if (n > 0) existing = new String(buf, 0, n, StandardCharsets.UTF_8);
+                    int n;
+                    while ((n = fis.read(buf)) != -1) {
+                        bos.write(buf, 0, n);
+                    }
                 }
+                existing = new String(bos.toByteArray(), StandardCharsets.UTF_8);
             }
             try (FileOutputStream fos = new FileOutputStream(f)) {
                 fos.write((existing + entries).getBytes(StandardCharsets.UTF_8));
             }
             HostBridge.reloadHostCaches();
-        } catch (Throwable ignored) {}
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 }

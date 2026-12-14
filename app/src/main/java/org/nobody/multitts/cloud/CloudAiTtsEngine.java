@@ -1288,10 +1288,10 @@ public class CloudAiTtsEngine implements h {
         String encodedText = URLEncoder.encode(text, StandardCharsets.UTF_8.name()).replace("+", "%20");
         String voiceCode = "";
         if (speaker != null) {
-            if (!TextUtils.isEmpty(speaker.code) && !speaker.code.equals(engine.code) && !speaker.code.endsWith("_default")) {
-                voiceCode = speaker.code;
-            } else if (!TextUtils.isEmpty(speaker.param)) {
-                voiceCode = speaker.param;
+            if (!TextUtils.isEmpty(speaker.param)) {
+                voiceCode = speaker.param.trim();
+            } else if (!TextUtils.isEmpty(speaker.code) && !speaker.code.equals(engine.code) && !speaker.code.endsWith("_default")) {
+                voiceCode = speaker.code.trim();
             }
         }
         String encodedVoice = URLEncoder.encode(voiceCode, StandardCharsets.UTF_8.name());
@@ -1299,6 +1299,7 @@ public class CloudAiTtsEngine implements h {
         float normPitch = normalizePitchRatio(pitch);
         String speedStr = String.format(Locale.US, "%.2f", normSpeed);
         String pitchStr = String.format(Locale.US, "%.2f", normPitch);
+        boolean tplHasVoice = rawTpl.contains("{{voiceCode}}") || rawTpl.contains("{{voice}}");
         String finalUrl = rawTpl
                 .replace("{{java.encodeURI(speakText)}}", encodedText)
                 .replace("{{speakText}}", encodedText)
@@ -1309,7 +1310,7 @@ public class CloudAiTtsEngine implements h {
                 .replace("{{pitch}}", pitchStr)
                 .replace("{{voiceCode}}", encodedVoice)
                 .replace("{{voice}}", encodedVoice);
-        if (!finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
+        if (!tplHasVoice && !finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
             finalUrl += (finalUrl.contains("?") ? "&" : "?") + "voice=" + encodedVoice;
         }
         boolean isLocal = isLocalLoopbackUrl(finalUrl);
@@ -1376,10 +1377,10 @@ public class CloudAiTtsEngine implements h {
         String encodedText = URLEncoder.encode(text, "UTF-8").replace("+", "%20");
         String voiceCode = "";
         if (speaker != null) {
-            if (!TextUtils.isEmpty(speaker.code) && !speaker.code.equals(engine.code) && !speaker.code.endsWith("_default")) {
-                voiceCode = speaker.code;
-            } else if (!TextUtils.isEmpty(speaker.param)) {
-                voiceCode = speaker.param;
+            if (!TextUtils.isEmpty(speaker.param)) {
+                voiceCode = speaker.param.trim();
+            } else if (!TextUtils.isEmpty(speaker.code) && !speaker.code.equals(engine.code) && !speaker.code.endsWith("_default")) {
+                voiceCode = speaker.code.trim();
             }
         }
         String encodedVoice = URLEncoder.encode(voiceCode, "UTF-8");
@@ -1387,6 +1388,7 @@ public class CloudAiTtsEngine implements h {
         float normPitch = normalizePitchRatio(pitch);
         String speedStr = String.format(Locale.US, "%.2f", normSpeed);
         String pitchStr = String.format(Locale.US, "%.2f", normPitch);
+        boolean tplHasVoice = rawTpl.contains("{{voiceCode}}") || rawTpl.contains("{{voice}}");
         String finalUrl = rawTpl
                 .replace("{{java.encodeURI(speakText)}}", encodedText)
                 .replace("{{speakText}}", encodedText)
@@ -1397,7 +1399,7 @@ public class CloudAiTtsEngine implements h {
                 .replace("{{pitch}}", pitchStr)
                 .replace("{{voiceCode}}", encodedVoice)
                 .replace("{{voice}}", encodedVoice);
-        if (!finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
+        if (!tplHasVoice && !finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
             finalUrl += (finalUrl.contains("?") ? "&" : "?") + "voice=" + encodedVoice;
         }
         return new PlainHttpSpec(finalUrl, readTimeoutMs, isLocalLoopbackUrl(finalUrl));

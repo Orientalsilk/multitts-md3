@@ -1343,7 +1343,9 @@ public class AddCloudEngineBottomSheet {
             initVoice = rawDesign != null ? rawDesign : "";
         } else if (isHttp) {
             initVoice = existingSp != null
-                    ? (!TextUtils.isEmpty(existingSp.code) && !existingSp.code.equals(engine.code) ? existingSp.code : existingSp.param)
+                    ? (!TextUtils.isEmpty(existingSp.param)
+                        ? existingSp.param
+                        : (!TextUtils.isEmpty(existingSp.code) && !existingSp.code.equals(engine.code) && !existingSp.code.endsWith("_default") ? existingSp.code : ""))
                     : "";
         } else if (!initIsClone) {
             initVoice = existingSp != null && !TextUtils.isEmpty(existingSp.param) ? existingSp.param : cfg.voice;
@@ -1609,12 +1611,10 @@ public class AddCloudEngineBottomSheet {
                     }
                 }
 
-                if (isHttp && !TextUtils.isEmpty(engine.url) && !engine.url.contains("<js>")) {
-                    if (engine.url.contains("{{voice}}")) {
-                        engine.url = engine.url.replace("{{voice}}", "{{voiceCode}}");
-                        CloudTtsConfig.restoreEngines(java.util.Collections.singletonList(engine));
-                    } else if (!engine.url.contains("{{voiceCode}}") && !engine.url.contains("voice=")) {
-                        engine.url = engine.url.trim() + (engine.url.contains("?") ? "&" : "?") + "voice={{voiceCode}}";
+                if (isHttp && !TextUtils.isEmpty(engine.url) && !engine.url.contains("<js>") && !engine.url.contains("@js:")) {
+                    String fixedUrl = ensureHttpVoicePlaceholder(engine.url);
+                    if (!fixedUrl.equals(engine.url)) {
+                        engine.url = fixedUrl;
                         CloudTtsConfig.restoreEngines(java.util.Collections.singletonList(engine));
                     }
                 }
@@ -1645,6 +1645,25 @@ public class AddCloudEngineBottomSheet {
             win.setBackgroundDrawable(sheetBg(activity));
         }
         CloudThemeHelper.safeShowDialog(activity, dialog);
+    }
+
+    public static String ensureHttpVoicePlaceholder(String rawUrl) {
+        if (TextUtils.isEmpty(rawUrl)) return rawUrl;
+        String u = rawUrl.trim();
+        if (u.contains("<js>") || u.contains("@js:")) return u;
+        if (u.contains("{{voice}}")) {
+            u = u.replace("{{voice}}", "{{voiceCode}}");
+        }
+        if (u.contains("{{voiceCode}}") || u.contains("voice=")) {
+            return u;
+        }
+        int optIdx = u.indexOf(",{");
+        if (optIdx > 0) {
+            String base = u.substring(0, optIdx).trim();
+            String suffix = u.substring(optIdx);
+            return base + (base.contains("?") ? "&" : "?") + "voice={{voiceCode}}" + suffix;
+        }
+        return u + (u.contains("?") ? "&" : "?") + "voice={{voiceCode}}";
     }
 
     private static EditText addInput(Activity activity, LinearLayout parent, String label, String val, boolean password) {

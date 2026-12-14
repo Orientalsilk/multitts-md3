@@ -251,6 +251,64 @@ public final class BackgroundRoleAnalyzer {
         } catch (Throwable ignored) {}
     }
 
+    private static String reconcileActiveBookFromSample(Context ctx, String sample) {
+        String activeBook = AudioPostProcessCallback.getActiveBookName(ctx);
+        if (ctx == null || isEmptyStr(sample)) return activeBook;
+        Map<String, Set<String>> bookToNames = new LinkedHashMap<>();
+        try {
+            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+            Object res = vpCls.getMethod("load").invoke(null);
+            if (res instanceof List) {
+                for (Object item : (List<?>) res) {
+                    if (item == null) continue;
+                    String p = (String) vpCls.getField("person").get(item);
+                    if (isEmptyStr(p)) continue;
+                    String b = AudioPostProcessCallback.extractBookNameFromPersonKey(p);
+                    if (isEmptyStr(b)) continue;
+                    int plus = p.indexOf('+');
+                    String pure = (plus >= 0 && plus + 1 < p.length()) ? p.substring(plus + 1).trim() : p.trim();
+                    if (pure.length() < 2) continue;
+                    Set<String> set = bookToNames.get(b);
+                    if (set == null) {
+                        set = new LinkedHashSet<>();
+                        bookToNames.put(b, set);
+                    }
+                    set.add(pure);
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (bookToNames.isEmpty()) return activeBook;
+
+        int activeHits = 0;
+        String bestOtherBook = "";
+        int bestOtherHits = 0;
+        for (Map.Entry<String, Set<String>> e : bookToNames.entrySet()) {
+            int hits = 0;
+            for (String name : e.getValue()) {
+                if (sample.contains(name)) hits++;
+            }
+            if (e.getKey().equals(activeBook)) {
+                activeHits = hits;
+            } else if (hits > bestOtherHits) {
+                bestOtherHits = hits;
+                bestOtherBook = e.getKey();
+            }
+        }
+        if (!isEmptyStr(bestOtherBook)
+                && ((bestOtherHits >= 2 && bestOtherHits > activeHits) || (bestOtherHits >= 1 && activeHits == 0))) {
+            AudioPostProcessCallback.setActiveBookName(ctx, bestOtherBook);
+            return bestOtherBook;
+        }
+        if (!isEmptyStr(activeBook)) {
+            Set<String> activeNames = bookToNames.get(activeBook);
+            if (activeNames != null && activeNames.size() >= 3 && activeHits == 0) {
+                // 当前样本文本完全未命中当前小说已有角色，疑似在听另一本未导入的新书，避免污染当前书目
+                return "";
+            }
+        }
+        return activeBook;
+    }
+
     private static void analyzeAndAssign(Context ctx, String sample) {
         if (!AudioPostProcessCallback.shouldUseAiAutoAssign(ctx) || sample.length() < MIN_TRIGGER_LEN) {
             return;
@@ -259,7 +317,8 @@ public final class BackgroundRoleAnalyzer {
         ensureAssetStopwordsLoaded(ctx);
         List<PoolVoice> pool = loadPoolVoices(ctx);
         if (pool.isEmpty()) return;
-        Map<String, String> existing = loadExistingRoles(ctx);
+        String effectiveBook = reconcileActiveBookFromSample(ctx, sample);
+        Map<String, String> existing = loadExistingRoles(ctx, effectiveBook);
         Set<String> knownPureNames = extractPureNames(existing);
         List<FoundRole> candidates;
         try {
@@ -286,9 +345,8 @@ public final class BackgroundRoleAnalyzer {
         Map<String, String> assignedMap = new LinkedHashMap<>();
         Map<String, String> prefixMap = new LinkedHashMap<>();
 
-        String activeBook = AudioPostProcessCallback.getActiveBookName(ctx);
-        boolean groupByBook = AudioPostProcessCallback.isGroupByBookEnabled(ctx) && !isEmptyStr(activeBook);
-        String bookGroupPrefix = groupByBook ? AudioPostProcessCallback.formatBookGroupPrefix(activeBook) : "";
+        boolean groupByBook = AudioPostProcessCallback.isGroupByBookEnabled(ctx) && !isEmptyStr(effectiveBook);
+        String bookGroupPrefix = groupByBook ? AudioPostProcessCallback.formatBookGroupPrefix(effectiveBook) : "";
         for (FoundRole r : candidates) {
             if (r == null || isEmptyStr(r.name)) continue;
             String lockedPrefix = groupByBook ? bookGroupPrefix : resolveLockedRolePrefix(r.gender);
@@ -907,6 +965,11 @@ public final class BackgroundRoleAnalyzer {
 
     private static Map<String, String> loadExistingRoles(Context ctx) {
         String activeBook = ctx != null ? AudioPostProcessCallback.getActiveBookName(ctx) : "";
+        return loadExistingRoles(ctx, activeBook);
+    }
+
+    private static Map<String, String> loadExistingRoles(Context ctx, String targetBook) {
+        String activeBook = AudioPostProcessCallback.cleanBookName(targetBook);
         Map<String, String> map = new LinkedHashMap<>();
         Map<String, Boolean> isManual = new HashMap<>();
         List<String[]> autoEntries = new ArrayList<>();

@@ -713,7 +713,9 @@ public class CloudEngineActivity extends Activity {
         TextView subTv = new TextView(this);
         if (isHttpEngine(engine)) {
             String httpLabel = (!TextUtils.isEmpty(engine.url) && engine.url.contains("<js>")) ? "HTTP JS" : "HTTP";
-            String rawCode = !TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code) ? sp.code : sp.param;
+            String rawCode = !TextUtils.isEmpty(sp.param)
+                    ? sp.param
+                    : (!TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code) && !sp.code.endsWith("_default") ? sp.code : "");
             subTv.setText(httpLabel + " · " + (!TextUtils.isEmpty(rawCode) ? rawCode : sp.id));
         } else {
             CloudTtsConfig cfg = CloudTtsConfig.fromEngine(engine);
@@ -912,12 +914,21 @@ public class CloudEngineActivity extends Activity {
     }
 
 
+    private static String escapeJsonContent(String s) {
+        if (s == null) return "";
+        String quoted = org.json.JSONObject.quote(s);
+        return quoted.length() >= 2 ? quoted.substring(1, quoted.length() - 1) : quoted;
+    }
+
     private byte[] auditionHttpUrl(Engine engine, Speaker sp, String text) throws Exception {
         String tpl = engine.url != null ? engine.url.trim() : "";
-        if (TextUtils.isEmpty(tpl) || tpl.contains("<js>")) {
+        if (TextUtils.isEmpty(tpl) || tpl.contains("<js>") || tpl.contains("@js:")) {
             throw new IllegalStateException("JS 脚本规则请在主界面点击试听");
         }
         int readTimeoutMs = 25000;
+        String method = "GET";
+        String bodyTpl = null;
+        org.json.JSONObject optHeaders = null;
         int optIdx = tpl.indexOf(",{");
         if (optIdx > 0) {
             String optJson = tpl.substring(optIdx + 1).trim();
@@ -926,17 +937,31 @@ public class CloudEngineActivity extends Activity {
                 org.json.JSONObject obj = new org.json.JSONObject(optJson);
                 long t = obj.optLong("timeout", 25000L);
                 if (t > 0) readTimeoutMs = (int) Math.max(10000L, Math.min(120000L, t));
+                String m = obj.optString("method", "GET").trim().toUpperCase(java.util.Locale.US);
+                if (!m.isEmpty()) method = m;
+                if (obj.has("body") && !obj.isNull("body")) {
+                    Object bObj = obj.opt("body");
+                    bodyTpl = bObj != null ? String.valueOf(bObj) : null;
+                }
+                optHeaders = obj.optJSONObject("headers");
             } catch (Throwable ignored) {}
         }
         String encoded = java.net.URLEncoder.encode(text, "UTF-8").replace("+", "%20");
-        String voiceCode = (!TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code) && !sp.code.endsWith("_default"))
-                ? sp.code
-                : (!TextUtils.isEmpty(sp.param) ? sp.param : "");
+        String voiceCode = "";
+        if (sp != null) {
+            if (!TextUtils.isEmpty(sp.param)) {
+                voiceCode = sp.param.trim();
+            } else if (!TextUtils.isEmpty(sp.code) && !sp.code.equals(engine.code) && !sp.code.endsWith("_default")) {
+                voiceCode = sp.code.trim();
+            }
+        }
         String encodedVoice = java.net.URLEncoder.encode(voiceCode, "UTF-8");
-        float normSpeed = CloudAiTtsEngine.normalizeHttpSpeed(sp.speed > 0 ? sp.speed : 50.0f);
-        float normPitch = CloudAiTtsEngine.normalizePitchRatio(sp.pitch > 0 ? sp.pitch : 50.0f);
+        float normSpeed = CloudAiTtsEngine.normalizeHttpSpeed(sp != null && sp.speed > 0 ? sp.speed : 50.0f);
+        float normPitch = CloudAiTtsEngine.normalizePitchRatio(sp != null && sp.pitch > 0 ? sp.pitch : 50.0f);
         String speedStr = String.format(java.util.Locale.US, "%.2f", normSpeed);
         String pitchStr = String.format(java.util.Locale.US, "%.2f", normPitch);
+        boolean hasVoicePlaceholder = tpl.contains("{{voiceCode}}") || tpl.contains("{{voice}}")
+                || (bodyTpl != null && (bodyTpl.contains("{{voiceCode}}") || bodyTpl.contains("{{voice}}")));
         String finalUrl = tpl
                 .replace("{{java.encodeURI(speakText)}}", encoded)
                 .replace("{{speakText}}", encoded)
@@ -947,23 +972,61 @@ public class CloudEngineActivity extends Activity {
                 .replace("{{pitch}}", pitchStr)
                 .replace("{{voiceCode}}", encodedVoice)
                 .replace("{{voice}}", encodedVoice);
-        if (!finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
+        if (!hasVoicePlaceholder && !finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
             finalUrl += (finalUrl.contains("?") ? "&" : "?") + "voice=" + encodedVoice;
         }
         java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(finalUrl).openConnection();
+        conn.setRequestMethod(method);
         conn.setConnectTimeout(10000);
         conn.setReadTimeout(readTimeoutMs);
+        boolean hasContentType = false;
         if (!TextUtils.isEmpty(engine.header)) {
             try {
                 org.json.JSONObject hObj = new org.json.JSONObject(engine.header);
                 java.util.Iterator<String> keys = hObj.keys();
                 while (keys.hasNext()) {
                     String k = keys.next();
+                    if ("content-type".equalsIgnoreCase(k)) hasContentType = true;
                     conn.setRequestProperty(k, hObj.optString(k));
                 }
             } catch (Throwable ignored) {}
         }
+        if (optHeaders != null) {
+            java.util.Iterator<String> keys = optHeaders.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                if ("content-type".equalsIgnoreCase(k)) hasContentType = true;
+                conn.setRequestProperty(k, optHeaders.optString(k));
+            }
+        }
         try {
+            if (bodyTpl != null && ("POST".equals(method) || "PUT".equals(method))) {
+                String trimmedBody = bodyTpl.trim();
+                boolean isJsonBody = trimmedBody.startsWith("{") || trimmedBody.startsWith("[");
+                String txtVal = isJsonBody ? escapeJsonContent(text) : encoded;
+                String voiceVal = isJsonBody ? escapeJsonContent(voiceCode) : encodedVoice;
+                String finalBody = bodyTpl
+                        .replace("{{java.encodeURI(speakText)}}", encoded)
+                        .replace("{{speakText}}", txtVal)
+                        .replace("{{(speakSpeed/50).toFixed(2)}}", speedStr)
+                        .replace("{{speakSpeed}}", speedStr)
+                        .replace("{{(speakPitch/50).toFixed(2)}}", pitchStr)
+                        .replace("{{speakPitch}}", pitchStr)
+                        .replace("{{pitch}}", pitchStr)
+                        .replace("{{voiceCode}}", voiceVal)
+                        .replace("{{voice}}", voiceVal);
+                if (!hasContentType) {
+                    conn.setRequestProperty("Content-Type", isJsonBody
+                            ? "application/json; charset=UTF-8"
+                            : "application/x-www-form-urlencoded; charset=UTF-8");
+                }
+                byte[] bodyBytes = finalBody.getBytes("UTF-8");
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(bodyBytes.length);
+                try (java.io.OutputStream os = conn.getOutputStream()) {
+                    os.write(bodyBytes);
+                }
+            }
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
                 throw new IllegalStateException("HTTP " + code);
@@ -971,8 +1034,15 @@ public class CloudEngineActivity extends Activity {
             try (java.io.InputStream is = conn.getInputStream();
                  java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
                 byte[] buf = new byte[8192];
+                int total = 0;
                 int n;
-                while ((n = is.read(buf)) != -1) bos.write(buf, 0, n);
+                while ((n = is.read(buf)) != -1) {
+                    total += n;
+                    if (total > 16 * 1024 * 1024) {
+                        throw new IllegalStateException("试听音频响应超过 16 MiB 上限");
+                    }
+                    bos.write(buf, 0, n);
+                }
                 return bos.toByteArray();
             }
         } finally {
@@ -1186,12 +1256,8 @@ public class CloudEngineActivity extends Activity {
                             list.add(sp);
                             added++;
                         }
-                        if (isHttpEngine(engine) && !TextUtils.isEmpty(engine.url) && !engine.url.contains("<js>")) {
-                            if (engine.url.contains("{{voice}}")) {
-                                engine.url = engine.url.replace("{{voice}}", "{{voiceCode}}");
-                            } else if (!engine.url.contains("{{voiceCode}}") && !engine.url.contains("voice=")) {
-                                engine.url = engine.url.trim() + (engine.url.contains("?") ? "&" : "?") + "voice={{voiceCode}}";
-                            }
+                        if (isHttpEngine(engine) && !TextUtils.isEmpty(engine.url) && !engine.url.contains("<js>") && !engine.url.contains("@js:")) {
+                            engine.url = AddCloudEngineBottomSheet.ensureHttpVoicePlaceholder(engine.url);
                         }
                         CloudTtsConfig.restoreEngines(java.util.Collections.singletonList(engine));
                         qc.getMethod("a0", String.class, List.class).invoke(null, engine.code, list);
