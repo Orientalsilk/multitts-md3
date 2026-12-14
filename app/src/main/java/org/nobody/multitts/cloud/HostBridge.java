@@ -538,7 +538,23 @@ public final class HostBridge {
             }
         }
         if (missing.length() == 0) {
-            return "宿主契约正常 (" + ok + "/" + targets.length + ")";
+            String extra = "";
+            try {
+                int vpCount = -1;
+                Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+                Object res = vpCls.getMethod("load").invoke(null);
+                if (res instanceof List) vpCount = ((List<?>) res).size();
+                int cacheCount = -1;
+                Object memCache = getRoleMemoryCache();
+                if (memCache != null) {
+                    Object mapObj = memCache.getClass().getMethod("asMap").invoke(memCache);
+                    if (mapObj instanceof java.util.Map) cacheCount = ((java.util.Map<?, ?>) mapObj).size();
+                }
+                if (vpCount >= 0 || cacheCount >= 0) {
+                    extra = " · 角色库=" + vpCount + " / 缓存=" + cacheCount;
+                }
+            } catch (Throwable ignored) {}
+            return "宿主契约正常 (" + ok + "/" + targets.length + ")" + extra;
         }
         return "宿主契约缺失 (" + ok + "/" + targets.length + "): " + missing;
     }

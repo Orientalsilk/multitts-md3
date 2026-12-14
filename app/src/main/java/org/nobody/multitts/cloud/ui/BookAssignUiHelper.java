@@ -274,6 +274,8 @@ public final class BookAssignUiHelper {
     }
 
     public static synchronized void filterGroups(ArrayList<?> fullList, ArrayList<Object> displayList, String query) {
+        HostBridge.ensureRoleCacheCapacity(null, 500);
+        syncMissingFromVoicePair(fullList);
         sLastFullListRef = new java.lang.ref.WeakReference<>(fullList);
         sLastDisplayListRef = new java.lang.ref.WeakReference<>(displayList);
         sLastQuery = query == null ? "" : query.trim();
