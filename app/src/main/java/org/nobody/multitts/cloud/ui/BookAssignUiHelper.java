@@ -280,6 +280,37 @@ public final class BookAssignUiHelper {
         rebuildDisplayList(fullList, displayList, sLastQuery, null);
     }
 
+    private static Object instantiateO6g(Class<?> o6gCls, java.lang.reflect.Constructor<?> bestCtor) {
+        if (bestCtor != null) {
+            try {
+                Class<?>[] pt = bestCtor.getParameterTypes();
+                Object[] args = new Object[pt.length];
+                for (int i = 0; i < pt.length; i++) {
+                    Class<?> t = pt[i];
+                    if (t == String.class) args[i] = "";
+                    else if (t == int.class) args[i] = 0;
+                    else if (t == long.class) args[i] = 0L;
+                    else if (t == boolean.class) args[i] = false;
+                    else if (t == float.class) args[i] = 0f;
+                    else if (t == double.class) args[i] = 0d;
+                    else if (t == byte.class) args[i] = (byte) 0;
+                    else if (t == short.class) args[i] = (short) 0;
+                    else if (t == char.class) args[i] = ' ';
+                    else args[i] = null;
+                }
+                return bestCtor.newInstance(args);
+            } catch (Throwable ignored) {}
+        }
+        try {
+            Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+            Field f = unsafeCls.getDeclaredField("theUnsafe");
+            f.setAccessible(true);
+            Object unsafe = f.get(null);
+            return unsafeCls.getMethod("allocateInstance", Class.class).invoke(unsafe, o6gCls);
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     @SuppressWarnings("unchecked")
     private static void syncMissingFromVoicePair(ArrayList<?> fullList) {
         if (fullList == null) return;
@@ -333,27 +364,27 @@ public final class BookAssignUiHelper {
                 }
             } catch (Throwable ignored) {}
 
-            java.lang.reflect.Constructor<?> ctor0 = null;
-            java.lang.reflect.Constructor<?> ctor4 = null;
+            java.lang.reflect.Constructor<?> bestCtor = null;
             for (java.lang.reflect.Constructor<?> c : o6gCls.getDeclaredConstructors()) {
-                Class<?>[] pt = c.getParameterTypes();
-                if (pt.length == 0) {
-                    c.setAccessible(true);
-                    ctor0 = c;
-                } else if (pt.length == 4
-                        && pt[0] == String.class && pt[1] == String.class
-                        && pt[2] == String.class && pt[3] == String.class) {
-                    c.setAccessible(true);
-                    ctor4 = c;
+                if (bestCtor == null || c.getParameterTypes().length < bestCtor.getParameterTypes().length) {
+                    bestCtor = c;
                 }
             }
-            if (ctor0 == null && ctor4 == null) return;
+            if (bestCtor != null) {
+                bestCtor.setAccessible(true);
+            }
 
-            Field fa = o6gCls.getField("a");
-            Field fb = o6gCls.getField("b");
-            Field fc = o6gCls.getField("c");
+            Field fa = o6gCls.getDeclaredField("a");
+            fa.setAccessible(true);
+            Field fb = o6gCls.getDeclaredField("b");
+            fb.setAccessible(true);
+            Field fc = o6gCls.getDeclaredField("c");
+            fc.setAccessible(true);
             Field fd = null;
-            try { fd = o6gCls.getField("d"); } catch (Throwable ignored) {}
+            try {
+                fd = o6gCls.getDeclaredField("d");
+                fd.setAccessible(true);
+            } catch (Throwable ignored) {}
 
             ArrayList<Object> mutableFull = (ArrayList<Object>) fullList;
             for (Object vp : vpList) {
@@ -369,9 +400,8 @@ public final class BookAssignUiHelper {
                 String displayVoice = voiceToDisplay.get(voice);
                 if (TextUtils.isEmpty(displayVoice)) displayVoice = voice;
 
-                Object obj = (ctor0 != null)
-                        ? ctor0.newInstance()
-                        : ctor4.newInstance(pure, prefix, displayVoice, voice);
+                Object obj = instantiateO6g(o6gCls, bestCtor);
+                if (obj == null) break;
                 fa.set(obj, pure);
                 fb.set(obj, prefix);
                 fc.set(obj, displayVoice);
