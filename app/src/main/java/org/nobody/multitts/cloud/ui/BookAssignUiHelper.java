@@ -478,9 +478,15 @@ public final class BookAssignUiHelper {
         LinearLayout outer = CloudThemeHelper.createDialogShell(
                 act,
                 "调整分组：" + (pureName.isEmpty() ? "角色" : pureName),
-                "当前所在分组：" + curGroup + "（也可长按任意角色行调整）");
+                null);
 
         LinearLayout card = CloudThemeHelper.createCard(act);
+        TextView tvSub = new TextView(act);
+        tvSub.setText("当前所在分组：" + curGroup + "（也可长按任意角色行调整）");
+        tvSub.setTextSize(12.5f);
+        tvSub.setTextColor(CloudThemeHelper.textSecondary(act));
+        tvSub.setPadding(0, 0, 0, CloudThemeHelper.dp(act, 6));
+        card.addView(tvSub);
         final android.widget.RadioGroup rg = new android.widget.RadioGroup(act);
         rg.setOrientation(LinearLayout.VERTICAL);
         final String[] selected = new String[]{ curGroup };
@@ -567,9 +573,15 @@ public final class BookAssignUiHelper {
         LinearLayout outer = CloudThemeHelper.createDialogShell(
                 act,
                 "批量移动「" + header.bookLabel + "」",
-                "勾选要移动的角色（共 " + groupItems.size() + " 个），移入目标小说分组");
+                null);
 
         LinearLayout cardTarget = CloudThemeHelper.createCard(act);
+        TextView tvSub = new TextView(act);
+        tvSub.setText("勾选要移动的角色（共 " + groupItems.size() + " 个），移入目标小说分组");
+        tvSub.setTextSize(12.5f);
+        tvSub.setTextColor(CloudThemeHelper.textSecondary(act));
+        tvSub.setPadding(0, 0, 0, CloudThemeHelper.dp(act, 6));
+        cardTarget.addView(tvSub);
         TextView tvT = CloudThemeHelper.createSectionTitle(act, "目标分组");
         cardTarget.addView(tvT);
 
