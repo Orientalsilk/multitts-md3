@@ -1058,11 +1058,26 @@ public class CloudEngineActivity extends Activity {
             CloudTtsConfig cfg = CloudTtsConfig.fromEngine(engine);
             raw = cfg.effectiveBaseUrl();
         }
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("(https?://[^/\\s\"'`,]+)")
-                .matcher(raw);
-        if (m.find()) {
-            String origin = m.group(1);
+        int optIdx = raw.indexOf(",{");
+        if (optIdx > 0) {
+            raw = raw.substring(0, optIdx).trim();
+        }
+        int qIdx = raw.indexOf('?');
+        if (qIdx > 0) {
+            raw = raw.substring(0, qIdx).trim();
+        }
+        if (raw.contains("api.fish.audio")) {
+            int fishIdx = raw.indexOf("api.fish.audio");
+            String base = raw.substring(0, fishIdx + "api.fish.audio".length());
+            return base + "/model?self=true&page_size=50";
+        }
+        int lastProto = raw.lastIndexOf("http://");
+        int lastHttps = raw.lastIndexOf("https://");
+        int protoStart = Math.max(lastProto, lastHttps);
+        if (protoStart >= 0) {
+            int schemeEnd = raw.indexOf("://", protoStart) + 3;
+            int slash = raw.indexOf('/', schemeEnd);
+            String origin = slash > 0 ? raw.substring(0, slash) : raw;
             if (raw.contains("/v1/")) {
                 return origin + "/v1/voices";
             }
@@ -1079,7 +1094,7 @@ public class CloudEngineActivity extends Activity {
         urlEt.setPadding(dp(16), dp(12), dp(16), dp(12));
         new AlertDialog.Builder(this)
                 .setTitle("从服务端批量拉取音色")
-                .setMessage("输入音色列表 JSON 接口地址（兼容 /api/voices 或 /v1/voices）：")
+                .setMessage("输入音色列表 JSON 接口地址（兼容 /api/voices、/v1/voices 或 Fish Audio /model）：")
                 .setView(urlEt)
                 .setNegativeButton("取消", null)
                 .setPositiveButton("拉取", (d, w) -> {
@@ -1101,6 +1116,32 @@ public class CloudEngineActivity extends Activity {
                     CloudTtsConfig cfg = CloudTtsConfig.fromEngine(engine);
                     if (!TextUtils.isEmpty(cfg.apiKey)) {
                         conn.setRequestProperty("Authorization", "Bearer " + cfg.apiKey);
+                    }
+                } else {
+                    if (!TextUtils.isEmpty(engine.header)) {
+                        try {
+                            org.json.JSONObject hObj = new org.json.JSONObject(engine.header);
+                            java.util.Iterator<String> keys = hObj.keys();
+                            while (keys.hasNext()) {
+                                String k = keys.next();
+                                conn.setRequestProperty(k, hObj.optString(k));
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                    String rawUrl = engine.url != null ? engine.url.trim() : "";
+                    int optIdx = rawUrl.indexOf(",{");
+                    if (optIdx > 0) {
+                        try {
+                            org.json.JSONObject obj = new org.json.JSONObject(rawUrl.substring(optIdx + 1).trim());
+                            org.json.JSONObject optHeaders = obj.optJSONObject("headers");
+                            if (optHeaders != null) {
+                                java.util.Iterator<String> keys = optHeaders.keys();
+                                while (keys.hasNext()) {
+                                    String k = keys.next();
+                                    conn.setRequestProperty(k, optHeaders.optString(k));
+                                }
+                            }
+                        } catch (Throwable ignored) {}
                     }
                 }
                 String jsonStr;
@@ -1160,7 +1201,7 @@ public class CloudEngineActivity extends Activity {
                             }
                         } else if (item instanceof org.json.JSONObject) {
                             org.json.JSONObject obj = (org.json.JSONObject) item;
-                            String c = firstNonEmpty(obj, "alias", "voice", "id", "code", "voice_id", "speaker", "name");
+                            String c = firstNonEmpty(obj, "alias", "voice", "_id", "id", "code", "voice_id", "speaker", "name");
                             String n = firstNonEmpty(obj, "name", "display_name", "title", "label", "alias", "id");
                             if (!TextUtils.isEmpty(c)) {
                                 codes.add(c);
