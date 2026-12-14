@@ -50,6 +50,20 @@ public final class HostBridge {
         }
     }
 
+    private static Field findDeclaredField(Class<?> cls, String name) {
+        Class<?> cur = cls;
+        while (cur != null && cur != Object.class) {
+            try {
+                Field f = cur.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException ignored) {
+                cur = cur.getSuperclass();
+            }
+        }
+        return null;
+    }
+
     private static Object getRoleMemoryCache() {
         try {
             java.lang.reflect.Field f = cachedO6jCacheField;
@@ -113,53 +127,62 @@ public final class HostBridge {
 
         Object memCache = getRoleMemoryCache();
         if (memCache != null) {
+            List<?> vpList = null;
+            Class<?> vpCls = null;
             try {
-                Field fLocal = memCache.getClass().getDeclaredField("localCache");
-                fLocal.setAccessible(true);
-                Object localCache = fLocal.get(memCache);
-                if (localCache != null) {
-                    Field fMaxWeight = localCache.getClass().getDeclaredField("maxWeight");
-                    fMaxWeight.setAccessible(true);
-                    if (fMaxWeight.getLong(localCache) < target) {
-                        fMaxWeight.setLong(localCache, (long) target);
+                vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+                Object res = vpCls.getMethod("load").invoke(null);
+                if (res instanceof List) {
+                    vpList = (List<?>) res;
+                    if (vpList.size() + 200 > target) {
+                        target = vpList.size() + 200;
                     }
-                    Field fSegs = localCache.getClass().getDeclaredField("segments");
-                    fSegs.setAccessible(true);
-                    Object segsObj = fSegs.get(localCache);
+                }
+            } catch (Throwable ignored) {}
+
+            boolean resizedNow = false;
+            try {
+                // LocalLoadingCache extends LocalManualCache where `localCache` is declared.
+                Field fLocal = findDeclaredField(memCache.getClass(), "localCache");
+                Object localCache = fLocal != null ? fLocal.get(memCache) : null;
+                if (localCache != null) {
+                    Field fMaxWeight = findDeclaredField(localCache.getClass(), "maxWeight");
+                    if (fMaxWeight != null && fMaxWeight.getLong(localCache) < target) {
+                        fMaxWeight.setLong(localCache, (long) target);
+                        resizedNow = true;
+                    }
+                    Field fSegs = findDeclaredField(localCache.getClass(), "segments");
+                    Object segsObj = fSegs != null ? fSegs.get(localCache) : null;
                     if (segsObj instanceof Object[]) {
                         Object[] segs = (Object[]) segsObj;
                         int segTarget = Math.max(64, (target + Math.max(1, segs.length) - 1) / Math.max(1, segs.length) * 2);
                         for (Object seg : segs) {
                             if (seg == null) continue;
-                            Field fSegMax = seg.getClass().getDeclaredField("maxSegmentWeight");
-                            fSegMax.setAccessible(true);
-                            if (fSegMax.getInt(seg) < segTarget) {
+                            Field fSegMax = findDeclaredField(seg.getClass(), "maxSegmentWeight");
+                            if (fSegMax != null && fSegMax.getInt(seg) < segTarget) {
                                 fSegMax.setInt(seg, segTarget);
+                                resizedNow = true;
                             }
                         }
                     }
                 }
             } catch (Throwable ignored) {}
 
-            if (!roleCacheBackfilled) {
+            if ((!roleCacheBackfilled || resizedNow) && vpList != null && vpCls != null) {
                 roleCacheBackfilled = true;
                 try {
-                    Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-                    Object res = vpCls.getMethod("load").invoke(null);
-                    if (res instanceof List) {
-                        Method put = cachedGuavaPut;
-                        if (put == null) {
-                            put = Class.forName("com.google.common.cache.Cache").getMethod("put", Object.class, Object.class);
-                            cachedGuavaPut = put;
-                        }
-                        for (Object item : (List<?>) res) {
-                            if (item == null) continue;
-                            String p = (String) vpCls.getField("person").get(item);
-                            String v = (String) vpCls.getField("voice").get(item);
-                            if (p != null && !p.isEmpty() && v != null && !v.isEmpty()) {
-                                if (getRoleMemoryCacheIfPresent(p) == null) {
-                                    put.invoke(memCache, p, v);
-                                }
+                    Method put = cachedGuavaPut;
+                    if (put == null) {
+                        put = Class.forName("com.google.common.cache.Cache").getMethod("put", Object.class, Object.class);
+                        cachedGuavaPut = put;
+                    }
+                    for (Object item : vpList) {
+                        if (item == null) continue;
+                        String p = (String) vpCls.getField("person").get(item);
+                        String v = (String) vpCls.getField("voice").get(item);
+                        if (p != null && !p.isEmpty() && v != null && !v.isEmpty()) {
+                            if (getRoleMemoryCacheIfPresent(p) == null) {
+                                put.invoke(memCache, p, v);
                             }
                         }
                     }

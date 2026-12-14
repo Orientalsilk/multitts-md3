@@ -153,8 +153,52 @@ public final class BookAssignUiHelper {
         return DialogueContextTracker.formatAbstractRoleLabel(gender, age, false);
     }
 
+    private static volatile boolean sRegroupPending = false;
+
+    private static void ensureGroupedAfterHostRefresh(final View anchor) {
+        if (anchor == null || sRegroupPending) return;
+        final ArrayList<Object> displayList = sLastDisplayListRef.get();
+        if (displayList == null || displayList.isEmpty()) return;
+        if (displayList.get(0) instanceof BookHeader) return;
+        sRegroupPending = true;
+        anchor.post(() -> {
+            sRegroupPending = false;
+            try {
+                ArrayList<Object> dl = sLastDisplayListRef.get();
+                if (dl == null || dl.isEmpty() || (dl.get(0) instanceof BookHeader)) return;
+                HostBridge.ensureRoleCacheCapacity(null, 500);
+                ArrayList<?> fl = sLastFullListRef.get();
+                List<Object> snapshot = new ArrayList<>();
+                synchronized (BookAssignUiHelper.class) {
+                    for (Object item : dl) {
+                        if (item != null && !(item instanceof BookHeader)) {
+                            snapshot.add(item);
+                        }
+                    }
+                    if (snapshot.isEmpty()) return;
+                    if (fl != null && fl != dl) {
+                        @SuppressWarnings("unchecked")
+                        ArrayList<Object> mutableFl = (ArrayList<Object>) fl;
+                        mutableFl.clear();
+                        mutableFl.addAll(snapshot);
+                        rebuildDisplayList(mutableFl, dl, sLastQuery, anchor.getContext());
+                    } else {
+                        ArrayList<Object> tempFull = new ArrayList<>(snapshot);
+                        rebuildDisplayList(tempFull, dl, sLastQuery, anchor.getContext());
+                    }
+                }
+                Object adapter = resolveAdapter(anchor);
+                if (adapter != null) {
+                    Method notifyMethod = adapter.getClass().getMethod("i");
+                    notifyMethod.invoke(adapter);
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
     public static void bindItemPrefixView(TextView tv, final Object o6g) {
         if (tv == null) return;
+        ensureGroupedAfterHostRefresh(tv);
         String prefix = extractPrefix(o6g).trim();
         if (prefix.startsWith("《") && prefix.endsWith("》") && prefix.length() >= 3) {
             String pureName = extractPureName(o6g).trim();
@@ -219,6 +263,7 @@ public final class BookAssignUiHelper {
     }
 
     public static synchronized void initGroups(ArrayList<?> fullList, ArrayList<Object> displayList) {
+        HostBridge.ensureRoleCacheCapacity(null, 500);
         sLastFullListRef = new java.lang.ref.WeakReference<>(fullList);
         sLastDisplayListRef = new java.lang.ref.WeakReference<>(displayList);
         sLastQuery = "";
