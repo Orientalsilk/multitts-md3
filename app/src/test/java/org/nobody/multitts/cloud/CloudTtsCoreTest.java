@@ -3088,4 +3088,18 @@ public class CloudTtsCoreTest {
         HostBridge.ensureRoleCacheCapacity(null, 1000);
         assertFalse(HostBridge.isRoleCacheBackfilled());
     }
+
+    @Test
+    public void testHostBookGroupingEligibilityGuardsSpecialAndBookKeys() {
+        assertTrue(HostBridge.isEligibleForHostBookGrouping("男性主角", "韩谦"));
+        assertTrue(HostBridge.isEligibleForHostBookGrouping("女性青年", "小姐"));
+        assertFalse(HostBridge.isEligibleForHostBookGrouping("旁白", "旁白"));
+        assertFalse(HostBridge.isEligibleForHostBookGrouping("男性主角", "旁白"));
+        assertFalse(HostBridge.isEligibleForHostBookGrouping("男性主角", "默认"));
+        assertFalse(HostBridge.isEligibleForHostBookGrouping("男性主角", "对话"));
+        assertFalse(HostBridge.isEligibleForHostBookGrouping("《楚臣》", "韩谦"));
+        assertFalse(HostBridge.isEligibleForHostBookGrouping("", "韩谦"));
+        assertFalse(HostBridge.isEligibleForHostBookGrouping("男性主角", ""));
+        assertNull(HostBridge.resolveHostRoleVoice("男性主角", "旁白", null));
+    }
 }

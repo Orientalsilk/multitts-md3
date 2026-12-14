@@ -384,6 +384,110 @@ public final class HostBridge {
         }
     }
 
+
+    public static boolean isEligibleForHostBookGrouping(String roleGroup, String personName) {
+        if (roleGroup == null || personName == null) return false;
+        String rg = roleGroup.trim();
+        String pn = personName.trim();
+        if (rg.isEmpty() || pn.isEmpty()) return false;
+        if (rg.startsWith("《")) return false;
+        if ("旁白".equals(pn) || "旁白音".equals(pn) || "对话".equals(pn) || "默认".equals(pn)) {
+            return false;
+        }
+        return true;
+    }
+
+    private static Context resolveHostAppContext() {
+        try {
+            Class<?> appCtxCls = Class.forName("org.nobody.multitts.AppContext");
+            Object app = appCtxCls.getMethod("a").invoke(null);
+            if (app instanceof Context) return (Context) app;
+        } catch (Throwable ignored) {}
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object app = at.getMethod("currentApplication").invoke(null);
+            if (app instanceof Context) return (Context) app;
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /**
+     * 宿主原生 O6.j.h(roleGroup, personName, fallback) 的书目分组路由：
+     * 若当前启用了按书分组且选定了当前在听小说：
+     * 1. 优先命中 `《书名》+人名`，存在则直接返回，不新建通用分组条目；
+     * 2. 若当前书目无此角色，借用宿主 `roleGroup+personName` 走原生性别/年龄音色池选音，
+     *    然后以 `《书名》+人名` 写入缓存与 VoicePair，并清理临时占位的通用内存键。
+     * 返回 null 表示交回宿主 O6.j.h 原生逻辑处理（例如未选书、旁白、或异常回退）。
+     */
+    public static String resolveHostRoleVoice(String roleGroup, String personName, String fallback) {
+        try {
+            if (!isEligibleForHostBookGrouping(roleGroup, personName)) {
+                return null;
+            }
+            Context ctx = resolveHostAppContext();
+            if (ctx == null || !AudioPostProcessCallback.isGroupByBookEnabled(ctx)) {
+                return null;
+            }
+            String activeBook = AudioPostProcessCallback.getActiveBookName(ctx);
+            if (activeBook == null || activeBook.isEmpty()) {
+                return null;
+            }
+            String cleanName = personName.trim();
+            String bookPrefix = AudioPostProcessCallback.formatBookGroupPrefix(activeBook);
+            if (bookPrefix.isEmpty()) {
+                return null;
+            }
+            String bookKey = bookPrefix + "+" + cleanName;
+
+            ensureRoleCacheCapacity(ctx, 500);
+
+            String cachedBookVoice = getRoleMemoryCacheIfPresent(bookKey);
+            if (cachedBookVoice != null && !cachedBookVoice.isEmpty()) {
+                return cachedBookVoice;
+            }
+
+            Object memCache = getRoleMemoryCache();
+            if (memCache == null) {
+                return null;
+            }
+
+            String rawKey = roleGroup.trim() + "+" + cleanName;
+            boolean rawWasPresent = getRoleMemoryCacheIfPresent(rawKey) != null;
+
+            Method getUnchecked = Class.forName("com.google.common.cache.LoadingCache")
+                    .getMethod("getUnchecked", Object.class);
+            Object pickedObj = getUnchecked.invoke(memCache, rawKey);
+            String pickedVoice = pickedObj instanceof String ? (String) pickedObj : null;
+            if (pickedVoice == null || pickedVoice.isEmpty()) {
+                return null;
+            }
+
+            putRoleMemoryCache(bookKey, pickedVoice);
+            if (!rawWasPresent) {
+                invalidateRoleMemoryCacheKey(rawKey);
+            }
+
+            try {
+                Class<?> o6jCls = Class.forName("O6.j");
+                Object flagsObj = o6jCls.getField("c").get(null);
+                if (flagsObj instanceof boolean[]) {
+                    java.util.Arrays.fill((boolean[]) flagsObj, true);
+                }
+            } catch (Throwable ignored) {}
+
+            try {
+                Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+                Object vp = vpCls.getConstructor(String.class, String.class)
+                        .newInstance(bookKey, pickedVoice);
+                vpCls.getMethod("add", vpCls).invoke(null, vp);
+            } catch (Throwable ignored) {}
+
+            return pickedVoice;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     /**
      * 运行期宿主契约自检，供诊断页快速确认核心宿主类是否完整匹配。
      */
