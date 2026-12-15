@@ -373,51 +373,55 @@ public final class CloudThemeHelper {
             Object delegateObj = null;
             sLastNightDiag = "init";
             for (Class<?> sup = actCls; sup != null && sup != Activity.class; sup = sup.getSuperclass()) {
-                for (java.lang.reflect.Field f : sup.getDeclaredFields()) {
-                    Class<?> ft = f.getType();
-                    if (ft.isPrimitive() || ft.getName().startsWith("android.") || ft.getName().startsWith("java.")) {
-                        continue;
-                    }
-                    java.lang.reflect.Method target = findSetDefaultNightModeMethod(ft);
-                    if (target != null) {
-                        target.setAccessible(true);
-                        target.invoke(null, appCompatMode);
-                        if (act != null) act.recreate();
-                        return true;
-                    }
-                    if (act != null && delegateObj == null) {
+                try {
+                    for (java.lang.reflect.Field f : sup.getDeclaredFields()) {
                         try {
-                            f.setAccessible(true);
-                            Object val = f.get(act);
-                            if (val != null && val.getClass().getSuperclass() != Object.class && ft.isAssignableFrom(val.getClass())) {
-                                delegateObj = val;
+                            Class<?> ft = f.getType();
+                            if (ft.isPrimitive() || ft.getName().startsWith("android.") || ft.getName().startsWith("java.")) {
+                                continue;
                             }
-                        } catch (Throwable ignored) {}
-                    }
-                }
-                for (java.lang.reflect.Method gm : sup.getDeclaredMethods()) {
-                    if (gm.getParameterTypes().length == 0) {
-                        Class<?> rt = gm.getReturnType();
-                        if (!rt.isPrimitive() && !rt.getName().startsWith("android.") && !rt.getName().startsWith("java.")) {
-                            java.lang.reflect.Method target = findSetDefaultNightModeMethod(rt);
+                            java.lang.reflect.Method target = findSetDefaultNightModeMethod(ft);
                             if (target != null) {
                                 target.setAccessible(true);
                                 target.invoke(null, appCompatMode);
-                                if (act != null) act.recreate();
+                                restartForNightMode(act);
                                 return true;
                             }
                             if (act != null && delegateObj == null) {
-                                try {
-                                    gm.setAccessible(true);
-                                    Object val = gm.invoke(act);
-                                    if (val != null && val.getClass().getSuperclass() != Object.class && rt.isAssignableFrom(val.getClass())) {
-                                        delegateObj = val;
-                                    }
-                                } catch (Throwable ignored) {}
+                                f.setAccessible(true);
+                                Object val = f.get(act);
+                                if (val != null && val.getClass().getSuperclass() != Object.class && ft.isAssignableFrom(val.getClass())) {
+                                    delegateObj = val;
+                                }
                             }
-                        }
+                        } catch (Throwable ignored) {}
                     }
-                }
+                } catch (Throwable ignored) {}
+                try {
+                    for (java.lang.reflect.Method gm : sup.getDeclaredMethods()) {
+                        try {
+                            if (gm.getParameterTypes().length == 0) {
+                                Class<?> rt = gm.getReturnType();
+                                if (!rt.isPrimitive() && !rt.getName().startsWith("android.") && !rt.getName().startsWith("java.")) {
+                                    java.lang.reflect.Method target = findSetDefaultNightModeMethod(rt);
+                                    if (target != null) {
+                                        target.setAccessible(true);
+                                        target.invoke(null, appCompatMode);
+                                        restartForNightMode(act);
+                                        return true;
+                                    }
+                                    if (act != null && delegateObj == null) {
+                                        gm.setAccessible(true);
+                                        Object val = gm.invoke(act);
+                                        if (val != null && val.getClass().getSuperclass() != Object.class && rt.isAssignableFrom(val.getClass())) {
+                                            delegateObj = val;
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                } catch (Throwable ignored) {}
             }
 
             sLastNightDiag = "del=" + (delegateObj == null ? "null" : delegateObj.getClass().getName());
@@ -457,23 +461,7 @@ public final class CloudThemeHelper {
                     }
                 }
                 if (patched) {
-                    Activity mainAct = sMainActivityRef != null ? sMainActivityRef.get() : null;
-                    if (isActivityAlive(mainAct) && mainAct != act) {
-                        mainAct.recreate();
-                    }
-                    if (act != null) {
-                        android.content.Intent restart = act.getIntent();
-                        if (restart != null) {
-                            android.content.Intent i = new android.content.Intent(restart);
-                            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION);
-                            act.finish();
-                            act.overridePendingTransition(0, 0);
-                            act.startActivity(i);
-                            act.overridePendingTransition(0, 0);
-                        } else {
-                            act.recreate();
-                        }
-                    }
+                    restartForNightMode(act);
                     return true;
                 }
             }
@@ -481,6 +469,28 @@ public final class CloudThemeHelper {
             sLastNightDiag = "err=" + t.getClass().getSimpleName() + ":" + t.getMessage();
         }
         return false;
+    }
+
+    private static void restartForNightMode(Activity act) {
+        Activity mainAct = sMainActivityRef != null ? sMainActivityRef.get() : null;
+        if (isActivityAlive(mainAct) && mainAct != act) {
+            try { mainAct.recreate(); } catch (Throwable ignored) {}
+        }
+        if (act != null) {
+            try {
+                android.content.Intent restart = act.getIntent();
+                if (restart != null) {
+                    android.content.Intent i = new android.content.Intent(restart);
+                    i.addFlags(android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION);
+                    act.finish();
+                    act.overridePendingTransition(0, 0);
+                    act.startActivity(i);
+                    act.overridePendingTransition(0, 0);
+                } else {
+                    act.recreate();
+                }
+            } catch (Throwable ignored) {}
+        }
     }
 
     private static java.lang.reflect.Method findSetDefaultNightModeMethod(Class<?> cls) {
