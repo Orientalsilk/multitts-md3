@@ -1078,13 +1078,13 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         Button btnDiag = CloudThemeHelper.createPillButton(activity, "实时合成诊断", false);
         btnDiag.setTextSize(12.5f);
         btnDiag.setSingleLine(true);
-        Button btnHealth = CloudThemeHelper.createPillButton(activity, "引擎健康与熔断", false);
-        btnHealth.setTextSize(12.5f);
-        btnHealth.setSingleLine(true);
+        final Button btnTemplate = CloudThemeHelper.createPillButton(activity, "补全角色模板", false);
+        btnTemplate.setTextSize(12.5f);
+        btnTemplate.setSingleLine(true);
         LinearLayout.LayoutParams colLeftLp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         colLeftLp1.rightMargin = gap;
         row1.addView(btnDiag, colLeftLp1);
-        row1.addView(btnHealth, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row1.addView(btnTemplate, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         cardQuick.addView(row1);
 
         LinearLayout row2 = new LinearLayout(activity);
@@ -1096,21 +1096,14 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         Button btnStats = CloudThemeHelper.createPillButton(activity, "运行统计与缓存", false);
         btnStats.setTextSize(12.5f);
         btnStats.setSingleLine(true);
-        final Button btnTemplate = CloudThemeHelper.createPillButton(activity, "补全角色模板", false);
-        btnTemplate.setTextSize(12.5f);
-        btnTemplate.setSingleLine(true);
+        Button btnBackup = CloudThemeHelper.createPillButton(activity, "配置导入 / 导出", false);
+        btnBackup.setTextSize(12.5f);
+        btnBackup.setSingleLine(true);
         LinearLayout.LayoutParams colLeftLp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         colLeftLp2.rightMargin = gap;
         row2.addView(btnStats, colLeftLp2);
-        row2.addView(btnTemplate, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row2.addView(btnBackup, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         cardQuick.addView(row2);
-
-        Button btnBackup = CloudThemeHelper.createPillButton(activity, "云端配置导入 / 导出", false);
-        btnBackup.setTextSize(12.5f);
-        LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bkLp.topMargin = gap;
-        cardQuick.addView(btnBackup, bkLp);
 
         body.addView(cardQuick);
 
@@ -1151,7 +1144,6 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
         btnDiag.setOnClickListener(v -> TtsDiagnostics.showDialog(activity));
         btnStats.setOnClickListener(v -> org.nobody.multitts.cloud.ui.CloudEngineActivity.showStatsAndCacheDialog(activity));
-        btnHealth.setOnClickListener(v -> org.nobody.multitts.cloud.ui.CloudEngineActivity.showEngineHealthDialog(activity, null));
         btnBackup.setOnClickListener(v -> org.nobody.multitts.cloud.ui.CloudEngineActivity.showCloudBackupDialog(activity, null));
         btnActiveBook.setOnClickListener(v -> showActiveBookSelectorDialog(activity, () -> {
             String nb = getActiveBookName(activity);

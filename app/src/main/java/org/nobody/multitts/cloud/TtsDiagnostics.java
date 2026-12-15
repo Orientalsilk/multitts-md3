@@ -401,24 +401,50 @@ public final class TtsDiagnostics {
 
         LinearLayout btnRow = new LinearLayout(activity);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        int gap = CloudThemeHelper.dp(activity, 5);
+        int padH = CloudThemeHelper.dp(activity, 6);
+        int padV = CloudThemeHelper.dp(activity, 9);
+
+        Button btnResetFuse = CloudThemeHelper.createPillButton(activity, "重置熔断", false);
+        btnResetFuse.setTextSize(12f);
+        btnResetFuse.setSingleLine(true);
+        btnResetFuse.setPadding(padH, padV, padH, padV);
+        LinearLayout.LayoutParams rfLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rfLp.rightMargin = gap;
+        btnRow.addView(btnResetFuse, rfLp);
+
         Button btnReset = CloudThemeHelper.createPillButton(activity, "重置日志", false);
+        btnReset.setTextSize(12f);
+        btnReset.setSingleLine(true);
+        btnReset.setPadding(padH, padV, padH, padV);
         LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        rLp.rightMargin = CloudThemeHelper.dp(activity, 6);
+        rLp.rightMargin = gap;
         btnRow.addView(btnReset, rLp);
 
         Button btnClose = CloudThemeHelper.createPillButton(activity, "关闭", false);
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        cLp.rightMargin = CloudThemeHelper.dp(activity, 6);
+        btnClose.setTextSize(12f);
+        btnClose.setSingleLine(true);
+        btnClose.setPadding(padH, padV, padH, padV);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f);
+        cLp.rightMargin = gap;
         btnRow.addView(btnClose, cLp);
 
         Button btnCopy = CloudThemeHelper.createPillButton(activity, "复制报告", true);
-        btnRow.addView(btnCopy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
+        btnCopy.setTextSize(12f);
+        btnCopy.setSingleLine(true);
+        btnCopy.setPadding(padH, padV, padH, padV);
+        btnRow.addView(btnCopy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f));
         outer.addView(btnRow);
 
         final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
         btnRefresh.setOnClickListener(v -> {
             refreshUi.run();
             Toast.makeText(activity, "已刷新最新状态", Toast.LENGTH_SHORT).show();
+        });
+        btnResetFuse.setOnClickListener(v -> {
+            EngineHealthMonitor.resetAll();
+            refreshUi.run();
+            Toast.makeText(activity, "已重置所有引擎熔断状态", Toast.LENGTH_SHORT).show();
         });
         btnReset.setOnClickListener(v -> {
             DialogueContextTracker.reset();
