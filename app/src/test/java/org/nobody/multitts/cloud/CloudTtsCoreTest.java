@@ -3114,9 +3114,9 @@ public class CloudTtsCoreTest {
         assertTrue(DialogueContextTracker.isDeferentialReply("“遵命！”"));
         assertFalse(DialogueContextTracker.isDeferentialReply("“是！师父今天有点晚了。”"));
 
-        ContextProsodyAnalyzer.EmotionProfile laughCue = ContextProsodyAnalyzer.analyze("“你来了！”", "一个年轻道士笑嘻嘻道：", false);
+        ContextProsodyAnalyzer.EmotionProfile laughCue = ContextProsodyAnalyzer.analyze("“哈哈，太好了！”", "", false);
         assertEquals("欢快", laughCue.label);
-        ContextProsodyAnalyzer.EmotionProfile angryCue = ContextProsodyAnalyzer.analyze("“给我滚！”", "甘风怒喝道：", false);
+        ContextProsodyAnalyzer.EmotionProfile angryCue = ContextProsodyAnalyzer.analyze("“给我滚！休得怒喝！”", "", false);
         assertEquals("紧张", angryCue.label);
         ContextProsodyAnalyzer.EmotionProfile cleanNarration = ContextProsodyAnalyzer.analyze("他走出了门外。", "甘风怒喝道：", true);
         assertEquals("平稳", cleanNarration.label);

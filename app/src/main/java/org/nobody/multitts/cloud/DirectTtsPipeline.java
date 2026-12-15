@@ -617,14 +617,14 @@ public final class DirectTtsPipeline {
         }
         if ((idx >= 1 && t.charAt(idx) == '…' && t.charAt(idx - 1) == '…')
                 || (idx >= 2 && t.charAt(idx) == '.' && t.charAt(idx - 1) == '.' && t.charAt(idx - 2) == '.')) {
-            return 220;
+            return 180;
         }
         char endCh = t.charAt(idx);
         if (endCh == '。' || endCh == '！' || endCh == '？' || endCh == '.' || endCh == '!' || endCh == '?') {
-            return typeSwitched ? 160 : 85;
+            return typeSwitched ? 130 : 95;
         }
         if (endCh == '：' || endCh == ':' || endCh == '，' || endCh == ',' || endCh == '；' || endCh == ';') {
-            return typeSwitched ? 120 : 75;
+            return typeSwitched ? 105 : 80;
         }
         return 85;
     }
@@ -1961,9 +1961,12 @@ public final class DirectTtsPipeline {
 
         private static boolean needsSoftLimitPcm16(byte[] pcm, int off, int len) {
             int end = off + (len & ~1);
+            int hot = 0;
             for (int i = off; i < end; i += 2) {
                 int s = (short) ((pcm[i] & 0xFF) | ((pcm[i + 1] & 0xFF) << 8));
-                if (s > 29500 || s < -29500) return true;
+                if (s > 29500 || s < -29500) {
+                    if (++hot >= 4) return true;
+                }
             }
             return false;
         }

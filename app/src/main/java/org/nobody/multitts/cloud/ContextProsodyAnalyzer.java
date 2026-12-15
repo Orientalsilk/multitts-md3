@@ -33,7 +33,7 @@ public final class ContextProsodyAnalyzer {
     private static final Pattern SAD_PATTERN = Pattern.compile("(?:悲伤|伤心|流泪|哭泣|呜咽|哽咽|叹息|叹了口气|绝望|惨然|凄凉|别了|永别)");
     private static final Pattern FEAR_PATTERN = Pattern.compile("(?:惊恐|恐惧|害怕|畏惧|颤声|颤抖|发抖|毛骨悚然|不寒而栗)");
     private static final Pattern SURPRISE_PATTERN = Pattern.compile("(?:惊讶|震惊|惊呼|失声道|难以置信|怎么可能)");
-    private static final Pattern TENSE_PATTERN = Pattern.compile("(?:杀意|必杀|追杀|格杀|杀无赦|快逃|逃命|快跑|不好了|不妙|找死|滚开|住手|怒道|怒吼|咆哮|大喝|厉声|爆喝|气急|轰然|骤然|猛然|危急|来不及)");
+    private static final Pattern TENSE_PATTERN = Pattern.compile("(?:杀意|必杀|追杀|格杀|杀无赦|快逃|逃命|快跑|不好了|不妙|找死|滚开|住手|怒道|怒吼|怒喝|咆哮|大喝|厉声|爆喝|气急|轰然|骤然|猛然|危急|来不及)");
 
     private ContextProsodyAnalyzer() {}
 
@@ -41,15 +41,8 @@ public final class ContextProsodyAnalyzer {
         if (isNarration || text == null) return NEUTRAL;
         String t = text.trim();
         if (t.isEmpty()) return NEUTRAL;
-        // 仅分析当前句 + 紧邻的说话引导尾（如“笑嘻嘻道：”“怒喝道：”），避免上句其他剧情情绪串染
-        String cueTail = "";
-        if (prevText != null) {
-            String pt = prevText.trim();
-            if (pt.matches(".*(?:道|说|问|喊|叫|喝|叹|笑)[：:，,]?$")) {
-                cueTail = pt.length() > 18 ? pt.substring(pt.length() - 18) : pt;
-            }
-        }
-        String ctx = cueTail.isEmpty() ? t : (cueTail + " " + t);
+        // 仅分析当前句，避免上句情绪词串染下一句
+        String ctx = t;
 
         // 1. 轻声 / 耳语 / 内心独白（温和降速，不拖沓，不动大音调防电音）
         if (WHISPER_PATTERN.matcher(ctx).find()) {
