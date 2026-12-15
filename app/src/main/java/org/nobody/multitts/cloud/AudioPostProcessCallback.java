@@ -193,12 +193,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         tvPermBtn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         tvPermBtn.setTextColor(listenerGranted
                 ? android.graphics.Color.parseColor("#146C2E")
-                : CloudThemeHelper.accent(activity));
+                : CloudThemeHelper.onPrimaryContainer(activity));
         android.graphics.drawable.GradientDrawable permBg = new android.graphics.drawable.GradientDrawable();
         permBg.setCornerRadius(CloudThemeHelper.dp(activity, 10));
         permBg.setColor(listenerGranted
                 ? android.graphics.Color.parseColor("#1F146C2E")
-                : android.graphics.Color.parseColor("#1F0B57D0"));
+                : CloudThemeHelper.primaryContainer(activity));
         tvPermBtn.setBackground(permBg);
         tvPermBtn.setPadding(CloudThemeHelper.dp(activity, 10), CloudThemeHelper.dp(activity, 4),
                 CloudThemeHelper.dp(activity, 10), CloudThemeHelper.dp(activity, 4));
