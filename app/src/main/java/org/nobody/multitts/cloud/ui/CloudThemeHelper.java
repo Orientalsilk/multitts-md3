@@ -458,7 +458,17 @@ public final class CloudThemeHelper {
                         mainAct.recreate();
                     }
                     if (act != null) {
-                        act.recreate();
+                        android.content.Intent restart = act.getIntent();
+                        if (restart != null) {
+                            android.content.Intent i = new android.content.Intent(restart);
+                            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION);
+                            act.finish();
+                            act.overridePendingTransition(0, 0);
+                            act.startActivity(i);
+                            act.overridePendingTransition(0, 0);
+                        } else {
+                            act.recreate();
+                        }
                     }
                     return true;
                 }
