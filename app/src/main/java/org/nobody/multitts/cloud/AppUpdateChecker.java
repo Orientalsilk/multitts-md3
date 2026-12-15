@@ -745,6 +745,7 @@ public final class AppUpdateChecker {
 
     public static void bindDisclaimerPreference(Object disclaimerPref) {
         initHostRoleSettingsLockFromPref(disclaimerPref);
+        CloudThemeHelper.attachSettingsNightModeButton(disclaimerPref);
         bindClick(disclaimerPref, new ActivityAction() {
             @Override
             public void run(Activity act) {

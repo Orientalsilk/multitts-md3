@@ -3,7 +3,11 @@ package org.nobody.multitts.cloud.ui;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
+import android.app.UiModeManager;
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.SharedPreferences;
+import android.os.Build;
 import android.widget.PopupMenu;
 import android.widget.Toast;
 import android.content.res.Configuration;
@@ -29,8 +33,25 @@ public final class CloudThemeHelper {
 
     private CloudThemeHelper() {}
 
+    private static final String PREFS_THEME = "cloud_theme_prefs";
+    private static final String KEY_NIGHT_MODE = "night_mode"; // 0=跟随系统, 1=浅色, 2=深色
+
+    public static int getSavedNightMode(Context ctx) {
+        if (ctx == null) return 0;
+        try {
+            return ctx.getApplicationContext()
+                    .getSharedPreferences(PREFS_THEME, Context.MODE_PRIVATE)
+                    .getInt(KEY_NIGHT_MODE, 0);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
     public static boolean isNight(Context ctx) {
         if (ctx == null) return false;
+        int saved = getSavedNightMode(ctx);
+        if (saved == 1) return false;
+        if (saved == 2) return true;
         return (ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
     }
@@ -273,5 +294,133 @@ public final class CloudThemeHelper {
         try {
             Toast.makeText(ctx, msg, duration).show();
         } catch (Throwable ignored) {}
+    }
+
+    public static String getNightModeChipLabel(Context ctx) {
+        int m = getSavedNightMode(ctx);
+        if (m == 1) return "☀ 浅色";
+        if (m == 2) return "🌙 深色";
+        return "🌓 自动";
+    }
+
+    public static void applyNightMode(Context ctx, int mode) {
+        if (ctx == null) return;
+        try {
+            ctx.getApplicationContext()
+                    .getSharedPreferences(PREFS_THEME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putInt(KEY_NIGHT_MODE, mode)
+                    .apply();
+        } catch (Throwable ignored) {}
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                UiModeManager um = (UiModeManager) ctx.getSystemService(Context.UI_MODE_SERVICE);
+                if (um != null) {
+                    int sysMode = UiModeManager.MODE_NIGHT_AUTO;
+                    if (mode == 1) sysMode = UiModeManager.MODE_NIGHT_NO;
+                    else if (mode == 2) sysMode = UiModeManager.MODE_NIGHT_YES;
+                    um.setApplicationNightMode(sysMode);
+                }
+            } catch (Throwable ignored) {}
+        } else {
+            safeToast(ctx, "当前系统低于 Android 12，已对增强弹窗生效", Toast.LENGTH_SHORT);
+        }
+    }
+
+    public static void showNightModeDialog(final Activity activity, final Runnable onChanged) {
+        if (!isActivityAlive(activity)) return;
+        final String[] items = {"跟随系统", "浅色模式", "深色模式"};
+        final int[] modes = {0, 1, 2};
+        int cur = getSavedNightMode(activity);
+        int checked = 0;
+        for (int i = 0; i < modes.length; i++) {
+            if (modes[i] == cur) {
+                checked = i;
+                break;
+            }
+        }
+        safeShowAlert(activity, new AlertDialog.Builder(activity)
+                .setTitle("外观主题（日 / 夜间模式）")
+                .setSingleChoiceItems(items, checked, (dialog, which) -> {
+                    int chosen = modes[which];
+                    dialog.dismiss();
+                    applyNightMode(activity, chosen);
+                    if (onChanged != null) onChanged.run();
+                })
+                .setNegativeButton("取消", null));
+    }
+
+    public static void attachSettingsNightModeButton(Object anyPref) {
+        if (anyPref == null) return;
+        try {
+            java.lang.reflect.Field f = anyPref.getClass().getField("a");
+            Context ctx = (Context) f.get(anyPref);
+            while (ctx instanceof ContextWrapper && !(ctx instanceof Activity)) {
+                ctx = ((ContextWrapper) ctx).getBaseContext();
+            }
+            if (!(ctx instanceof Activity)) return;
+            final Activity act = (Activity) ctx;
+            if (!isActivityAlive(act)) return;
+            final View decor = act.getWindow() != null ? act.getWindow().getDecorView() : null;
+            if (decor == null) return;
+            decor.post(() -> {
+                if (!isActivityAlive(act)) return;
+                ViewGroup toolbar = findToolbar(decor);
+                if (toolbar == null) return;
+                View existing = toolbar.findViewWithTag("cloud_night_mode_btn");
+                if (existing instanceof TextView) {
+                    ((TextView) existing).setText(getNightModeChipLabel(act));
+                    return;
+                }
+                final TextView btn = new TextView(act);
+                btn.setTag("cloud_night_mode_btn");
+                btn.setText(getNightModeChipLabel(act));
+                btn.setTextSize(12.5f);
+                btn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                btn.setTextColor(textPrimary(act));
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(topBarActionBg(act));
+                bg.setCornerRadius(dp(act, 999));
+                bg.setStroke(dp(act, 1), divider(act));
+                btn.setBackground(bg);
+                int hPad = dp(act, 12);
+                int vPad = dp(act, 6);
+                btn.setPadding(hPad, vPad, hPad, vPad);
+                btn.setOnClickListener(v -> showNightModeDialog(act, () -> btn.setText(getNightModeChipLabel(act))));
+                ViewGroup.LayoutParams lp;
+                if (toolbar instanceof androidx.appcompat.widget.Toolbar) {
+                    androidx.appcompat.widget.Toolbar.LayoutParams tlp =
+                            new androidx.appcompat.widget.Toolbar.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    Gravity.END | Gravity.CENTER_VERTICAL);
+                    tlp.rightMargin = dp(act, 12);
+                    lp = tlp;
+                } else {
+                    android.widget.Toolbar.LayoutParams tlp =
+                            new android.widget.Toolbar.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    Gravity.END | Gravity.CENTER_VERTICAL);
+                    tlp.rightMargin = dp(act, 12);
+                    lp = tlp;
+                }
+                toolbar.addView(btn, lp);
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    private static ViewGroup findToolbar(View root) {
+        if (root instanceof androidx.appcompat.widget.Toolbar || root instanceof android.widget.Toolbar) {
+            return (ViewGroup) root;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                ViewGroup found = findToolbar(vg.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
 }
