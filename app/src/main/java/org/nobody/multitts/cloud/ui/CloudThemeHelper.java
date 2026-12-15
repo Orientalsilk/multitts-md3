@@ -334,7 +334,7 @@ public final class CloudThemeHelper {
         if (mode == 1) appCompatMode = 1;
         else if (mode == 2) appCompatMode = 2;
 
-        boolean applied = invokeAppCompatSetDefaultNightMode(ctx, appCompatMode);
+        boolean applied = invokeAppCompatSetDefaultNightMode(ctx, appCompatMode, interactive);
         if (Build.VERSION.SDK_INT >= 31) {
             try {
                 UiModeManager um = (UiModeManager) ctx.getSystemService(Context.UI_MODE_SERVICE);
@@ -352,7 +352,7 @@ public final class CloudThemeHelper {
         }
     }
 
-    private static boolean invokeAppCompatSetDefaultNightMode(Context ctx, int appCompatMode) {
+    private static boolean invokeAppCompatSetDefaultNightMode(Context ctx, int appCompatMode, boolean allowRestart) {
         try {
             // 1. 先尝试未混淆的 AppCompatDelegate
             try {
@@ -384,7 +384,7 @@ public final class CloudThemeHelper {
                             if (target != null) {
                                 target.setAccessible(true);
                                 target.invoke(null, appCompatMode);
-                                restartForNightMode(act);
+                                if (allowRestart) restartForNightMode(act);
                                 return true;
                             }
                             if (act != null && delegateObj == null) {
@@ -439,7 +439,7 @@ public final class CloudThemeHelper {
                                         && sf.getType() == int.class) {
                                     sf.setAccessible(true);
                                     int cur = sf.getInt(null);
-                                    if (cur == -100 || cur == -1 || cur == 1 || cur == 2) {
+                                    if ((cur == -100 || cur == -1 || cur == 1 || cur == 2) && cur != appCompatMode) {
                                         sf.setInt(null, appCompatMode);
                                         patched = true;
                                     }
@@ -456,7 +456,7 @@ public final class CloudThemeHelper {
                                     && df.getType() == int.class) {
                                 df.setAccessible(true);
                                 int cur = df.getInt(delegateObj);
-                                if (cur == -100 || cur == -1 || cur == 1 || cur == 2) {
+                                if ((cur == -100 || cur == -1 || cur == 1 || cur == 2) && cur != appCompatMode) {
                                     df.setInt(delegateObj, appCompatMode);
                                     patched = true;
                                 }
@@ -465,7 +465,7 @@ public final class CloudThemeHelper {
                     }
                 } catch (Throwable ignored) {}
                 if (patched) {
-                    restartForNightMode(act);
+                    if (allowRestart) restartForNightMode(act);
                     return true;
                 }
             }
