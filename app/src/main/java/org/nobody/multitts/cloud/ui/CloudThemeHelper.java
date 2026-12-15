@@ -304,6 +304,7 @@ public final class CloudThemeHelper {
     }
 
     private static java.lang.ref.WeakReference<Activity> sMainActivityRef;
+    private static volatile String sLastNightDiag = "";
 
     public static void applySavedNightMode(Context ctx) {
         if (ctx == null) return;
@@ -347,7 +348,7 @@ public final class CloudThemeHelper {
             } catch (Throwable ignored) {}
         }
         if (interactive && !applied) {
-            safeToast(ctx, "已保存主题偏好，增强弹窗已生效", Toast.LENGTH_SHORT);
+            safeToast(ctx, "已保存主题偏好（" + sLastNightDiag + "）", Toast.LENGTH_LONG);
         }
     }
 
@@ -370,6 +371,7 @@ public final class CloudThemeHelper {
             if (c instanceof Activity) act = (Activity) c;
             Class<?> actCls = act != null ? act.getClass() : Class.forName("org.nobody.multitts.ui.main.MainActivity");
             Object delegateObj = null;
+            sLastNightDiag = "init";
             for (Class<?> sup = actCls; sup != null && sup != Activity.class; sup = sup.getSuperclass()) {
                 for (java.lang.reflect.Field f : sup.getDeclaredFields()) {
                     Class<?> ft = f.getType();
@@ -387,7 +389,7 @@ public final class CloudThemeHelper {
                         try {
                             f.setAccessible(true);
                             Object val = f.get(act);
-                            if (val != null && val.getClass().getSuperclass() == ft) {
+                            if (val != null && ft.isAssignableFrom(val.getClass())) {
                                 delegateObj = val;
                             }
                         } catch (Throwable ignored) {}
@@ -418,11 +420,13 @@ public final class CloudThemeHelper {
                 }
             }
 
+            sLastNightDiag = "del=" + (delegateObj == null ? "null" : delegateObj.getClass().getName());
             // 3. 若 R8 把 setDefaultNightMode 抹掉了，尝试直接修改 AppCompatDelegate 的非 final 字段 sDefaultNightMode / mLocalNightMode
             if (delegateObj != null) {
                 boolean patched = false;
-                Class<?> baseCls = delegateObj.getClass().getSuperclass();
-                if (baseCls != null) {
+                Class<?>[] clsCandidates = { delegateObj.getClass(), delegateObj.getClass().getSuperclass() };
+                for (Class<?> baseCls : clsCandidates) {
+                    if (baseCls == null || baseCls == Object.class) continue;
                     for (java.lang.reflect.Field sf : baseCls.getDeclaredFields()) {
                         int mod = sf.getModifiers();
                         if (java.lang.reflect.Modifier.isStatic(mod)
@@ -473,13 +477,14 @@ public final class CloudThemeHelper {
                     return true;
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            sLastNightDiag = "err=" + t.getClass().getSimpleName() + ":" + t.getMessage();
+        }
         return false;
     }
 
     private static java.lang.reflect.Method findSetDefaultNightModeMethod(Class<?> cls) {
         try {
-            if (!java.lang.reflect.Modifier.isAbstract(cls.getModifiers())) return null;
             java.lang.reflect.Method candidate = null;
             int count = 0;
             for (java.lang.reflect.Method m : cls.getDeclaredMethods()) {
