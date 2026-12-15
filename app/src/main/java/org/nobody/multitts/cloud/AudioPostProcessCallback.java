@@ -1093,7 +1093,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         final Runnable refreshBookCard = () -> {
             String nb = getActiveBookName(activity);
             tvBookTitle.setText(nb.isEmpty() ? "当前模式：通用" : ("当前在听：《" + nb + "》"));
-            boolean autoOn = isAutoFollowBookEnabled(activity) && ReaderBookDetector.isNotificationListenerEnabled(activity);
+            boolean autoOn = isAutoFollowReaderBookEnabled(activity) && ReaderBookDetector.isNotificationListenerEnabled(activity);
             tvBookSub.setText(autoOn ? "自动跟随阅读器 · 已开启" : "点击可切书或开启自动跟随");
         };
         refreshBookCard.run();
