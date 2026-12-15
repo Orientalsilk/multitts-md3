@@ -303,6 +303,13 @@ public final class CloudThemeHelper {
         return "🌓 自动";
     }
 
+    public static void applySavedNightMode(Context ctx) {
+        if (ctx == null) return;
+        int saved = getSavedNightMode(ctx);
+        if (saved == 0) return;
+        applyNightModeInternal(ctx, saved, false);
+    }
+
     public static void applyNightMode(Context ctx, int mode) {
         if (ctx == null) return;
         try {
@@ -312,6 +319,16 @@ public final class CloudThemeHelper {
                     .putInt(KEY_NIGHT_MODE, mode)
                     .apply();
         } catch (Throwable ignored) {}
+        applyNightModeInternal(ctx, mode, true);
+    }
+
+    private static void applyNightModeInternal(Context ctx, int mode, boolean interactive) {
+        // mode: 0=跟随系统(-1), 1=浅色(1), 2=深色(2)
+        int appCompatMode = -1;
+        if (mode == 1) appCompatMode = 1;
+        else if (mode == 2) appCompatMode = 2;
+
+        boolean applied = invokeAppCompatSetDefaultNightMode(ctx, appCompatMode);
         if (Build.VERSION.SDK_INT >= 31) {
             try {
                 UiModeManager um = (UiModeManager) ctx.getSystemService(Context.UI_MODE_SERVICE);
@@ -320,10 +337,82 @@ public final class CloudThemeHelper {
                     if (mode == 1) sysMode = UiModeManager.MODE_NIGHT_NO;
                     else if (mode == 2) sysMode = UiModeManager.MODE_NIGHT_YES;
                     um.setApplicationNightMode(sysMode);
+                    applied = true;
                 }
             } catch (Throwable ignored) {}
-        } else {
-            safeToast(ctx, "当前系统低于 Android 12，已对增强弹窗生效", Toast.LENGTH_SHORT);
+        }
+        if (interactive && !applied) {
+            safeToast(ctx, "已保存主题偏好，增强弹窗已生效", Toast.LENGTH_SHORT);
+        }
+    }
+
+    private static boolean invokeAppCompatSetDefaultNightMode(Context ctx, int appCompatMode) {
+        try {
+            // 先尝试未混淆的 AppCompatDelegate
+            try {
+                Class<?> cls = Class.forName("androidx.appcompat.app.AppCompatDelegate");
+                java.lang.reflect.Method m = cls.getMethod("setDefaultNightMode", int.class);
+                m.invoke(null, appCompatMode);
+                return true;
+            } catch (Throwable ignored) {}
+
+            // 再从宿主 AppCompatActivity（如 MainActivity/SettingActivity 的父类 Lh/m）提取混淆后的 AppCompatDelegate
+            Activity act = null;
+            Context c = ctx;
+            while (c instanceof ContextWrapper && !(c instanceof Activity)) {
+                c = ((ContextWrapper) c).getBaseContext();
+            }
+            if (c instanceof Activity) act = (Activity) c;
+            Class<?> actCls = act != null ? act.getClass() : Class.forName("org.nobody.multitts.ui.main.MainActivity");
+            for (Class<?> sup = actCls; sup != null && sup != Activity.class; sup = sup.getSuperclass()) {
+                for (java.lang.reflect.Field f : sup.getDeclaredFields()) {
+                    Class<?> ft = f.getType();
+                    if (ft.isPrimitive() || ft.getName().startsWith("android.") || ft.getName().startsWith("java.")) {
+                        continue;
+                    }
+                    java.lang.reflect.Method target = findSetDefaultNightModeMethod(ft);
+                    if (target != null) {
+                        target.invoke(null, appCompatMode);
+                        return true;
+                    }
+                }
+                for (java.lang.reflect.Method gm : sup.getDeclaredMethods()) {
+                    if (gm.getParameterTypes().length == 0) {
+                        Class<?> rt = gm.getReturnType();
+                        if (!rt.isPrimitive() && !rt.getName().startsWith("android.") && !rt.getName().startsWith("java.")) {
+                            java.lang.reflect.Method target = findSetDefaultNightModeMethod(rt);
+                            if (target != null) {
+                                target.invoke(null, appCompatMode);
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static java.lang.reflect.Method findSetDefaultNightModeMethod(Class<?> cls) {
+        try {
+            if (!java.lang.reflect.Modifier.isAbstract(cls.getModifiers())) return null;
+            java.lang.reflect.Method candidate = null;
+            int count = 0;
+            for (java.lang.reflect.Method m : cls.getDeclaredMethods()) {
+                int mod = m.getModifiers();
+                if (java.lang.reflect.Modifier.isStatic(mod)
+                        && java.lang.reflect.Modifier.isPublic(mod)
+                        && m.getReturnType() == void.class) {
+                    Class<?>[] pts = m.getParameterTypes();
+                    if (pts.length == 1 && pts[0] == int.class) {
+                        candidate = m;
+                        count++;
+                    }
+                }
+            }
+            return count == 1 ? candidate : null;
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -364,54 +453,71 @@ public final class CloudThemeHelper {
             final View decor = act.getWindow() != null ? act.getWindow().getDecorView() : null;
             if (decor == null) return;
             decor.post(() -> {
-                if (!isActivityAlive(act)) return;
-                ViewGroup toolbar = findToolbar(decor);
-                if (toolbar == null) return;
-                View existing = toolbar.findViewWithTag("cloud_night_mode_btn");
-                if (existing instanceof TextView) {
-                    ((TextView) existing).setText(getNightModeChipLabel(act));
-                    return;
-                }
-                final TextView btn = new TextView(act);
-                btn.setTag("cloud_night_mode_btn");
-                btn.setText(getNightModeChipLabel(act));
-                btn.setTextSize(12.5f);
-                btn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                btn.setTextColor(textPrimary(act));
-                GradientDrawable bg = new GradientDrawable();
-                bg.setColor(topBarActionBg(act));
-                bg.setCornerRadius(dp(act, 999));
-                bg.setStroke(dp(act, 1), divider(act));
-                btn.setBackground(bg);
-                int hPad = dp(act, 12);
-                int vPad = dp(act, 6);
-                btn.setPadding(hPad, vPad, hPad, vPad);
-                btn.setOnClickListener(v -> showNightModeDialog(act, () -> btn.setText(getNightModeChipLabel(act))));
-                ViewGroup.LayoutParams lp;
-                if (toolbar instanceof androidx.appcompat.widget.Toolbar) {
-                    androidx.appcompat.widget.Toolbar.LayoutParams tlp =
-                            new androidx.appcompat.widget.Toolbar.LayoutParams(
-                                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                                    Gravity.END | Gravity.CENTER_VERTICAL);
-                    tlp.rightMargin = dp(act, 12);
-                    lp = tlp;
-                } else {
-                    android.widget.Toolbar.LayoutParams tlp =
-                            new android.widget.Toolbar.LayoutParams(
-                                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                                    Gravity.END | Gravity.CENTER_VERTICAL);
-                    tlp.rightMargin = dp(act, 12);
-                    lp = tlp;
-                }
-                toolbar.addView(btn, lp);
+                try {
+                    if (!isActivityAlive(act)) return;
+                    ViewGroup toolbar = findToolbar(decor);
+                    if (toolbar == null) return;
+                    View existing = toolbar.findViewWithTag("cloud_night_mode_btn");
+                    if (existing instanceof TextView) {
+                        ((TextView) existing).setText(getNightModeChipLabel(act));
+                        return;
+                    }
+                    final TextView btn = new TextView(act);
+                    btn.setTag("cloud_night_mode_btn");
+                    btn.setText(getNightModeChipLabel(act));
+                    btn.setTextSize(12.5f);
+                    btn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                    btn.setTextColor(textPrimary(act));
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setColor(topBarActionBg(act));
+                    bg.setCornerRadius(dp(act, 999));
+                    bg.setStroke(dp(act, 1), divider(act));
+                    btn.setBackground(bg);
+                    int hPad = dp(act, 12);
+                    int vPad = dp(act, 6);
+                    btn.setPadding(hPad, vPad, hPad, vPad);
+                    btn.setOnClickListener(v -> showNightModeDialog(act, () -> btn.setText(getNightModeChipLabel(act))));
+
+                    // 直接由 Toolbar 生成默认 LayoutParams，避免直接引用被 R8 混淆的 Toolbar$LayoutParams
+                    toolbar.addView(btn);
+                    ViewGroup.LayoutParams lp = btn.getLayoutParams();
+                    if (lp != null) {
+                        lp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                        lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                        if (lp instanceof ViewGroup.MarginLayoutParams) {
+                            ((ViewGroup.MarginLayoutParams) lp).rightMargin = dp(act, 12);
+                        }
+                        setToolbarLayoutGravityEnd(lp);
+                        btn.setLayoutParams(lp);
+                    }
+                } catch (Throwable ignored) {}
             });
         } catch (Throwable ignored) {}
     }
 
+    private static void setToolbarLayoutGravityEnd(ViewGroup.LayoutParams lp) {
+        if (lp == null) return;
+        int endCenter = Gravity.END | Gravity.CENTER_VERTICAL;
+        for (Class<?> c = lp.getClass(); c != null && c != ViewGroup.MarginLayoutParams.class; c = c.getSuperclass()) {
+            try {
+                java.lang.reflect.Field gf = c.getDeclaredField("gravity");
+                gf.setAccessible(true);
+                gf.setInt(lp, endCenter);
+                return;
+            } catch (Throwable ignored) {}
+            try {
+                java.lang.reflect.Field af = c.getDeclaredField("a");
+                if (af.getType() == int.class) {
+                    af.setAccessible(true);
+                    af.setInt(lp, endCenter);
+                    return;
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
     private static ViewGroup findToolbar(View root) {
-        if (root instanceof androidx.appcompat.widget.Toolbar || root instanceof android.widget.Toolbar) {
+        if (root instanceof ViewGroup && root.getClass().getName().endsWith("Toolbar")) {
             return (ViewGroup) root;
         }
         if (root instanceof ViewGroup) {
