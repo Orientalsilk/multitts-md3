@@ -348,7 +348,7 @@ public final class CloudThemeHelper {
 
     private static boolean invokeAppCompatSetDefaultNightMode(Context ctx, int appCompatMode) {
         try {
-            // 先尝试未混淆的 AppCompatDelegate
+            // 1. 先尝试未混淆的 AppCompatDelegate
             try {
                 Class<?> cls = Class.forName("androidx.appcompat.app.AppCompatDelegate");
                 java.lang.reflect.Method m = cls.getMethod("setDefaultNightMode", int.class);
@@ -356,7 +356,7 @@ public final class CloudThemeHelper {
                 return true;
             } catch (Throwable ignored) {}
 
-            // 再从宿主 AppCompatActivity（如 MainActivity/SettingActivity 的父类 Lh/m）提取混淆后的 AppCompatDelegate
+            // 2. 从宿主 AppCompatActivity（如 MainActivity/SettingActivity 的父类 Lh/m）提取混淆后的 AppCompatDelegate
             Activity act = null;
             Context c = ctx;
             while (c instanceof ContextWrapper && !(c instanceof Activity)) {
@@ -364,6 +364,7 @@ public final class CloudThemeHelper {
             }
             if (c instanceof Activity) act = (Activity) c;
             Class<?> actCls = act != null ? act.getClass() : Class.forName("org.nobody.multitts.ui.main.MainActivity");
+            Object delegateObj = null;
             for (Class<?> sup = actCls; sup != null && sup != Activity.class; sup = sup.getSuperclass()) {
                 for (java.lang.reflect.Field f : sup.getDeclaredFields()) {
                     Class<?> ft = f.getType();
@@ -372,8 +373,19 @@ public final class CloudThemeHelper {
                     }
                     java.lang.reflect.Method target = findSetDefaultNightModeMethod(ft);
                     if (target != null) {
+                        target.setAccessible(true);
                         target.invoke(null, appCompatMode);
+                        if (act != null) act.recreate();
                         return true;
+                    }
+                    if (act != null && delegateObj == null) {
+                        try {
+                            f.setAccessible(true);
+                            Object val = f.get(act);
+                            if (val != null && val.getClass().getSuperclass() == ft) {
+                                delegateObj = val;
+                            }
+                        } catch (Throwable ignored) {}
                     }
                 }
                 for (java.lang.reflect.Method gm : sup.getDeclaredMethods()) {
@@ -382,11 +394,56 @@ public final class CloudThemeHelper {
                         if (!rt.isPrimitive() && !rt.getName().startsWith("android.") && !rt.getName().startsWith("java.")) {
                             java.lang.reflect.Method target = findSetDefaultNightModeMethod(rt);
                             if (target != null) {
+                                target.setAccessible(true);
                                 target.invoke(null, appCompatMode);
+                                if (act != null) act.recreate();
                                 return true;
+                            }
+                            if (act != null && delegateObj == null) {
+                                try {
+                                    gm.setAccessible(true);
+                                    Object val = gm.invoke(act);
+                                    if (val != null && val.getClass().getSuperclass() == rt) {
+                                        delegateObj = val;
+                                    }
+                                } catch (Throwable ignored) {}
                             }
                         }
                     }
+                }
+            }
+
+            // 3. 若 R8 把 setDefaultNightMode 抹掉了，尝试直接修改 AppCompatDelegate 的 sDefaultNightMode 或 mLocalNightMode
+            if (delegateObj != null) {
+                boolean patched = false;
+                Class<?> baseCls = delegateObj.getClass().getSuperclass();
+                if (baseCls != null) {
+                    for (java.lang.reflect.Field sf : baseCls.getDeclaredFields()) {
+                        int mod = sf.getModifiers();
+                        if (java.lang.reflect.Modifier.isStatic(mod) && sf.getType() == int.class) {
+                            sf.setAccessible(true);
+                            int cur = sf.getInt(null);
+                            if (cur == -100 || cur == -1 || cur == 1 || cur == 2) {
+                                sf.setInt(null, appCompatMode);
+                                patched = true;
+                            }
+                        }
+                    }
+                }
+                for (java.lang.reflect.Field df : delegateObj.getClass().getDeclaredFields()) {
+                    int mod = df.getModifiers();
+                    if (!java.lang.reflect.Modifier.isStatic(mod) && df.getType() == int.class) {
+                        df.setAccessible(true);
+                        int cur = df.getInt(delegateObj);
+                        if (cur == -100) {
+                            df.setInt(delegateObj, appCompatMode);
+                            patched = true;
+                        }
+                    }
+                }
+                if (patched && act != null) {
+                    act.recreate();
+                    return true;
                 }
             }
         } catch (Throwable ignored) {}
@@ -401,7 +458,6 @@ public final class CloudThemeHelper {
             for (java.lang.reflect.Method m : cls.getDeclaredMethods()) {
                 int mod = m.getModifiers();
                 if (java.lang.reflect.Modifier.isStatic(mod)
-                        && java.lang.reflect.Modifier.isPublic(mod)
                         && m.getReturnType() == void.class) {
                     Class<?>[] pts = m.getParameterTypes();
                     if (pts.length == 1 && pts[0] == int.class) {
