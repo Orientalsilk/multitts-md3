@@ -1,5 +1,7 @@
 package org.nobody.multitts.cloud;
 
+import android.content.ComponentName;
+import android.os.Build;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 
@@ -21,7 +23,7 @@ public class ReaderBookNotificationService extends NotificationListenerService {
         super.onListenerConnected();
         sInstance = new WeakReference<>(this);
         try {
-            ReaderBookDetector.maybeSyncActiveBookFromReader(getApplicationContext());
+            ReaderBookDetector.forceSyncActiveBookFromReader(getApplicationContext());
         } catch (Throwable ignored) {}
     }
 
@@ -30,6 +32,11 @@ public class ReaderBookNotificationService extends NotificationListenerService {
         super.onListenerDisconnected();
         if (sInstance.get() == this) {
             sInstance = new WeakReference<>(null);
+        }
+        if (Build.VERSION.SDK_INT >= 24) {
+            try {
+                requestRebind(new ComponentName(this, ReaderBookNotificationService.class));
+            } catch (Throwable ignored) {}
         }
     }
 

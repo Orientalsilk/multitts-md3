@@ -159,6 +159,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     public static void showActiveBookSelectorDialog(final Activity activity, final Runnable onChanged) {
         if (activity == null || activity.isFinishing()) return;
+        ReaderBookDetector.forceSyncActiveBookFromReader(activity);
 
         LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "当前在听小说（分配表分组）", null);
         LinearLayout card = CloudThemeHelper.createCard(activity);

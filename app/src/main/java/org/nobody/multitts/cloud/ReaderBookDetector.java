@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -142,6 +143,11 @@ public final class ReaderBookDetector {
         }
     }
 
+    public static void forceSyncActiveBookFromReader(Context ctx) {
+        sLastSyncMs = 0L;
+        maybeSyncActiveBookFromReader(ctx);
+    }
+
     public static void maybeSyncActiveBookFromReader(Context ctx) {
         if (ctx == null) return;
         if (!AudioPostProcessCallback.isGroupByBookEnabled(ctx)
@@ -156,60 +162,25 @@ public final class ReaderBookDetector {
         String foundBook = "";
         String foundPkg = "";
 
-        try {
-            ReaderBookNotificationService svc = ReaderBookNotificationService.getInstance();
-            if (svc != null) {
-                StatusBarNotification[] active = svc.getActiveNotifications();
-                if (active != null) {
-                    for (StatusBarNotification sbn : active) {
-                        if (sbn == null || sbn.getNotification() == null) continue;
-                        String pkg = sbn.getPackageName();
-                        if (isExcludedPackage(pkg)) continue;
-                        Notification n = sbn.getNotification();
-                        Bundle ex = n.extras;
-                        if (ex == null) continue;
-                        CharSequence cTitle = ex.getCharSequence(Notification.EXTRA_TITLE);
-                        CharSequence cText = ex.getCharSequence(Notification.EXTRA_TEXT);
-                        CharSequence cSub = Build.VERSION.SDK_INT >= 16 ? ex.getCharSequence(Notification.EXTRA_SUB_TEXT) : null;
-                        String title = cTitle != null ? cTitle.toString() : "";
-                        String text = cText != null ? cText.toString() : "";
-                        String sub = cSub != null ? cSub.toString() : "";
-
-                        boolean knownReader = isKnownReaderPackage(pkg);
-                        boolean transportLike = Notification.CATEGORY_TRANSPORT.equals(n.category)
-                                || (n.flags & Notification.FLAG_ONGOING_EVENT) != 0;
-                        if (!knownReader) {
-                            if (!transportLike) continue;
-                            String combined = title + " " + text + " " + sub;
-                            if (!BRACKET_BOOK.matcher(combined).find() && !HAS_CHAPTER_HINT.matcher(combined).find()) {
-                                continue;
-                            }
-                        }
-                        String book = extractCleanBookTitle(pkg, title, text, sub, "");
-                        if (!book.isEmpty()) {
-                            foundBook = book;
-                            foundPkg = pkg;
-                            if (knownReader) break;
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-
-        if (foundBook.isEmpty() && Build.VERSION.SDK_INT >= 21) {
+        // 1. 优先主动查询 MediaSessionManager（MIUI 媒体卡片原地刷新书名时最准确，优先选正在播放的会话）
+        if (Build.VERSION.SDK_INT >= 21) {
             try {
                 MediaSessionManager msm = (MediaSessionManager) ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
                 if (msm != null) {
                     ComponentName cn = new ComponentName(ctx, ReaderBookNotificationService.class);
                     List<MediaController> controllers = msm.getActiveSessions(cn);
                     if (controllers != null) {
+                        String fallbackBook = "";
+                        String fallbackPkg = "";
                         for (MediaController mc : controllers) {
                             if (mc == null) continue;
                             String pkg = mc.getPackageName();
                             if (isExcludedPackage(pkg)) continue;
                             MediaMetadata meta = mc.getMetadata();
                             if (meta == null) continue;
+                            String dispTitle = safeStr(meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE));
                             String title = safeStr(meta.getString(MediaMetadata.METADATA_KEY_TITLE));
+                            if (title.isEmpty()) title = dispTitle;
                             String album = safeStr(meta.getString(MediaMetadata.METADATA_KEY_ALBUM));
                             String artist = safeStr(meta.getString(MediaMetadata.METADATA_KEY_ARTIST));
                             boolean knownReader = isKnownReaderPackage(pkg);
@@ -219,7 +190,63 @@ public final class ReaderBookDetector {
                                     continue;
                                 }
                             }
-                            String book = extractCleanBookTitle(pkg, title, artist, "", album);
+                            String book = extractCleanBookTitle(pkg, title, artist, dispTitle, album);
+                            if (book.isEmpty()) continue;
+
+                            PlaybackState ps = mc.getPlaybackState();
+                            boolean isPlaying = ps != null && (ps.getState() == PlaybackState.STATE_PLAYING
+                                    || ps.getState() == PlaybackState.STATE_BUFFERING);
+                            if (isPlaying) {
+                                foundBook = book;
+                                foundPkg = pkg;
+                                break;
+                            }
+                            if (fallbackBook.isEmpty() || knownReader) {
+                                fallbackBook = book;
+                                fallbackPkg = pkg;
+                            }
+                        }
+                        if (foundBook.isEmpty() && !fallbackBook.isEmpty()) {
+                            foundBook = fallbackBook;
+                            foundPkg = fallbackPkg;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        // 2. 兜底扫描 NotificationListenerService 活跃通知栏
+        if (foundBook.isEmpty()) {
+            try {
+                ReaderBookNotificationService svc = ReaderBookNotificationService.getInstance();
+                if (svc != null) {
+                    StatusBarNotification[] active = svc.getActiveNotifications();
+                    if (active != null) {
+                        for (StatusBarNotification sbn : active) {
+                            if (sbn == null || sbn.getNotification() == null) continue;
+                            String pkg = sbn.getPackageName();
+                            if (isExcludedPackage(pkg)) continue;
+                            Notification n = sbn.getNotification();
+                            Bundle ex = n.extras;
+                            if (ex == null) continue;
+                            CharSequence cTitle = ex.getCharSequence(Notification.EXTRA_TITLE);
+                            CharSequence cText = ex.getCharSequence(Notification.EXTRA_TEXT);
+                            CharSequence cSub = Build.VERSION.SDK_INT >= 16 ? ex.getCharSequence(Notification.EXTRA_SUB_TEXT) : null;
+                            String title = cTitle != null ? cTitle.toString() : "";
+                            String text = cText != null ? cText.toString() : "";
+                            String sub = cSub != null ? cSub.toString() : "";
+
+                            boolean knownReader = isKnownReaderPackage(pkg);
+                            boolean transportLike = Notification.CATEGORY_TRANSPORT.equals(n.category)
+                                    || (n.flags & Notification.FLAG_ONGOING_EVENT) != 0;
+                            if (!knownReader) {
+                                if (!transportLike) continue;
+                                String combined = title + " " + text + " " + sub;
+                                if (!BRACKET_BOOK.matcher(combined).find() && !HAS_CHAPTER_HINT.matcher(combined).find()) {
+                                    continue;
+                                }
+                            }
+                            String book = extractCleanBookTitle(pkg, title, text, sub, "");
                             if (!book.isEmpty()) {
                                 foundBook = book;
                                 foundPkg = pkg;
