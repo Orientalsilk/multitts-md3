@@ -32,6 +32,7 @@ public final class ReaderBookDetector {
     private static volatile long sLastSyncMs = 0L;
     private static volatile String sLastDetectedBook = "";
     private static volatile String sLastDetectedPackage = "";
+    private static volatile String sLastSyncDetail = "";
 
     private static final Set<String> KNOWN_READER_PACKAGES = new HashSet<>(Arrays.asList(
             "io.legado.app",
@@ -101,6 +102,10 @@ public final class ReaderBookDetector {
         return sLastDetectedPackage;
     }
 
+    public static String getLastSyncDetail() {
+        return sLastSyncDetail;
+    }
+
     public static boolean isExcludedPackage(String pkg) {
         if (pkg == null || pkg.trim().isEmpty()) return true;
         String p = pkg.trim();
@@ -115,7 +120,9 @@ public final class ReaderBookDetector {
         if (KNOWN_READER_PACKAGES.contains(p)) return true;
         String low = p.toLowerCase();
         return low.contains("legado") || low.contains("weread") || low.contains("moonreader")
-                || low.contains("qidian") || low.contains("ireader");
+                || low.contains("qidian") || low.contains("ireader")
+                || low.contains("reader") || low.contains("novel") || low.contains("book")
+                || low.contains("shuqi") || low.contains("duokan") || low.contains("fanqie");
     }
 
     public static boolean isNotificationListenerEnabled(Context ctx) {
@@ -234,7 +241,9 @@ public final class ReaderBookDetector {
                             CharSequence cSub = Build.VERSION.SDK_INT >= 16 ? ex.getCharSequence(Notification.EXTRA_SUB_TEXT) : null;
                             String title = cTitle != null ? cTitle.toString() : "";
                             String text = cText != null ? cText.toString() : "";
-                            String sub = cSub != null ? cSub.toString() : "";
+                            CharSequence cBig = ex.getCharSequence(Notification.EXTRA_BIG_TEXT);
+                        String sub = cSub != null ? cSub.toString() : "";
+                        if (sub.isEmpty() && cBig != null) sub = cBig.toString();
 
                             boolean knownReader = isKnownReaderPackage(pkg);
                             boolean transportLike = Notification.CATEGORY_TRANSPORT.equals(n.category)
@@ -259,7 +268,13 @@ public final class ReaderBookDetector {
         }
 
         if (!foundBook.isEmpty()) {
+            sLastSyncDetail = "已识别 " + foundPkg + " → 《" + foundBook + "》";
             applyDetectedBook(ctx, foundBook, foundPkg);
+        } else {
+            ReaderBookNotificationService svcCheck = ReaderBookNotificationService.getInstance();
+            sLastSyncDetail = svcCheck == null
+                    ? "监听服务暂未连接（请在系统通知使用权中重新开关一次 MultiTTS，并设省电为无限制）"
+                    : "已连接监听服务，暂未检测到阅读器正在朗读的媒体/通知";
         }
     }
 
@@ -279,7 +294,9 @@ public final class ReaderBookDetector {
         CharSequence cSub = Build.VERSION.SDK_INT >= 16 ? ex.getCharSequence(Notification.EXTRA_SUB_TEXT) : null;
         String title = cTitle != null ? cTitle.toString() : "";
         String text = cText != null ? cText.toString() : "";
-        String sub = cSub != null ? cSub.toString() : "";
+        CharSequence cBig = ex.getCharSequence(Notification.EXTRA_BIG_TEXT);
+                        String sub = cSub != null ? cSub.toString() : "";
+                        if (sub.isEmpty() && cBig != null) sub = cBig.toString();
         boolean knownReader = isKnownReaderPackage(pkg);
         if (!knownReader) {
             boolean transportLike = Notification.CATEGORY_TRANSPORT.equals(n.category)

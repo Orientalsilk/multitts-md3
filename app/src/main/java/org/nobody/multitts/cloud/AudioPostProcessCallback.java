@@ -215,9 +215,14 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         TextView tvAutoStatus = new TextView(activity);
         String lastDetected = ReaderBookDetector.getLastDetectedBook();
         if (listenerGranted) {
-            tvAutoStatus.setText(lastDetected != null && !lastDetected.isEmpty()
-                    ? ("已开启通知监听 · 最近识别: 《" + lastDetected + "》")
-                    : "已开启通知监听 · 播放小说时自动切换（已屏蔽音乐/视频/聊天软件）");
+            String detail = ReaderBookDetector.getLastSyncDetail();
+            if (lastDetected != null && !lastDetected.isEmpty()) {
+                tvAutoStatus.setText("已开启通知监听 · 最近识别: 《" + lastDetected + "》");
+            } else if (detail != null && !detail.isEmpty()) {
+                tvAutoStatus.setText(detail);
+            } else {
+                tvAutoStatus.setText("已开启通知监听 · 播放小说时自动切换（已屏蔽音乐/视频/聊天软件）");
+            }
         } else {
             tvAutoStatus.setText("未授权通知使用权：点右侧「去授权」开启后，可在切书时自动跟随阅读器");
         }
@@ -1057,6 +1062,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         btnDiag.setTextSize(13f);
         cardQuick.addView(btnDiag, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        ReaderBookDetector.forceSyncActiveBookFromReader(activity);
         String curBook = getActiveBookName(activity);
         final Button btnActiveBook = CloudThemeHelper.createPillButton(activity,
                 "当前在听小说：" + (curBook.isEmpty() ? "通用（未指定）" : ("《" + curBook + "》")), false);
