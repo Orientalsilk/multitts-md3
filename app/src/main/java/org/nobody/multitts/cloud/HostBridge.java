@@ -385,6 +385,82 @@ public final class HostBridge {
     }
 
 
+    /**
+     * 过滤宿主 K6.d.d() 返回的「引擎分组」列表：仅保留用户实际拥有至少 1 个音色的引擎，自动隐藏空引擎。
+     */
+    public static java.util.ArrayList<Object> filterAvailableEnginePairItems(java.util.ArrayList<Object> rawItems) {
+        if (rawItems == null || rawItems.isEmpty()) return rawItems;
+        try {
+            Class<?> k6dCls = Class.forName("K6.d");
+            Class<?> q6cCls = Class.forName("Q6.c");
+            Object enginesObj = k6dCls.getMethod("c").invoke(null);
+            if (!(enginesObj instanceof List)) return rawItems;
+            Method getSpeakers = q6cCls.getMethod("G", String.class);
+            java.util.Set<String> availableCodes = new java.util.HashSet<>();
+            java.util.Set<String> availableNames = new java.util.HashSet<>();
+            for (Object eng : (List<?>) enginesObj) {
+                if (eng == null) continue;
+                String code = null;
+                String name = null;
+                try {
+                    Object cObj = eng.getClass().getField("code").get(eng);
+                    if (cObj instanceof String) code = (String) cObj;
+                    Object nObj = eng.getClass().getField("name").get(eng);
+                    if (nObj instanceof String) name = (String) nObj;
+                } catch (Throwable ignored) {}
+                if (code == null || code.isEmpty()) continue;
+                Object spkList = getSpeakers.invoke(null, code);
+                if (spkList instanceof List && !((List<?>) spkList).isEmpty()) {
+                    availableCodes.add(code);
+                    if (name != null && !name.isEmpty()) {
+                        availableNames.add(name);
+                    }
+                }
+            }
+            if (availableCodes.isEmpty()) return rawItems;
+
+            java.util.ArrayList<Object> filtered = new java.util.ArrayList<>(rawItems.size());
+            for (Object item : rawItems) {
+                if (item == null) continue;
+                String itemCode = null;
+                String itemLabel = null;
+                try {
+                    Class<?> ic = item.getClass();
+                    for (String mName : new String[]{"getValue", "getSecond", "b"}) {
+                        try {
+                            Object v = ic.getMethod(mName).invoke(item);
+                            if (v instanceof String) { itemCode = (String) v; break; }
+                        } catch (NoSuchMethodException ignored) {}
+                    }
+                    if (itemCode == null) {
+                        java.util.List<String> strVals = new java.util.ArrayList<>(2);
+                        for (Field f : ic.getDeclaredFields()) {
+                            if (f.getType() == String.class) {
+                                f.setAccessible(true);
+                                Object fv = f.get(item);
+                                if (fv instanceof String) strVals.add((String) fv);
+                            }
+                        }
+                        if (strVals.size() >= 2) {
+                            itemLabel = strVals.get(0);
+                            itemCode = strVals.get(1);
+                        } else if (strVals.size() == 1) {
+                            itemLabel = strVals.get(0);
+                        }
+                    }
+                } catch (Throwable ignored) {}
+
+                if ((itemCode != null && availableCodes.contains(itemCode))
+                        || (itemLabel != null && availableNames.contains(itemLabel))) {
+                    filtered.add(item);
+                }
+            }
+            return filtered.isEmpty() ? rawItems : filtered;
+        } catch (Throwable ignored) {
+            return rawItems;
+        }
+    }
+
     public static boolean isEligibleForHostBookGrouping(String roleGroup, String personName) {
         if (roleGroup == null || personName == null) return false;
         String rg = roleGroup.trim();
