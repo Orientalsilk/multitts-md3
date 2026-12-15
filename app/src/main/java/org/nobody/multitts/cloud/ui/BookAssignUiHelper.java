@@ -949,7 +949,8 @@ public final class BookAssignUiHelper {
                         }
                         String newVoice = findVoicePairVoice(newKey);
                         if (newVoice != null && !voice.equals(newVoice)) {
-                            throw new IllegalStateException("目标分组已存在不同音色映射：" + newKey);
+                            HostBridge.deleteVoicePairNoVerify(newKey, newVoice);
+                            newVoice = findVoicePairVoice(newKey);
                         }
                         if (newVoice == null) {
                             addMethod.invoke(null, ctor.newInstance(newKey, voice));
@@ -999,7 +1000,17 @@ public final class BookAssignUiHelper {
                     synchronized (BookAssignUiHelper.class) {
                         for (int idx : succeededIdx) {
                             Object o6g = opObjs.get(idx);
+                            String newKey = ops.get(idx)[1];
                             String newPrefix = ops.get(idx)[3];
+                            if (fullList != null) {
+                                java.util.Iterator<?> it = fullList.iterator();
+                                while (it.hasNext()) {
+                                    Object existing = it.next();
+                                    if (existing != null && existing != o6g && newKey.equals(buildPersonKey(existing))) {
+                                        it.remove();
+                                    }
+                                }
+                            }
                             try {
                                 Field bf = o6g.getClass().getField("b");
                                 bf.set(o6g, newPrefix);
