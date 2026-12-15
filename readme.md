@@ -21,7 +21,7 @@
 - **Xiaomi MiMo**：支持标准合成、文字捏音色与参考音频克隆（`mimo-v2.5-tts` 系列）。
 - **Fish Audio**：默认 `s3-pro-free`（支持 `s3-pro`、`drama-3`、`s2.1-pro`、`s2-pro`），支持 32 位 `reference_id`。
 - **Microsoft Azure Speech**：完整支持 SSML、语速/音高/音量控制与情感 `style`。
-- **阿里云百炼 通义千问**：支持 `qwen3-tts-flash` 系列及一键上传音频复刻。
+- **阿里云通义千问 DashScope**：支持 `qwen3-tts-flash` 系列及一键上传音频复刻。
 - **Amazon Polly**：完整支持 AWS SigV4 签名与神经网络音色。
 - **Volcengine Speech（火山引擎）**：支持火山语音合成接口与流式音色。
 - **智谱 GLM-TTS**：接入 `open.bigmodel.cn/api/paas/v4`（`glm-tts`，内置 `tongtong` 等音色）。
