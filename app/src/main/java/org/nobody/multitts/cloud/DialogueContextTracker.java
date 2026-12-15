@@ -264,10 +264,41 @@ public final class DialogueContextTracker {
         return s;
     }
 
+    private static String sLastDialogueText = null;
+
+    private static final Pattern DEFERENTIAL_REPLY_PATTERN = Pattern.compile(
+            "^[\s“"「『]*(?:是|遵命|诺|明白|知道了|好的|多谢|谢过|参见|拜见|弟子遵命|谨遵|小的明白|属下明白)(?:[！!，,。\s]*)(?:师父|师傅|师兄|师姐|师叔|师伯|师祖|宗主|掌门|大人|殿下|陛下|王爷|将军|老爷|夫人|小姐|公子|前辈|长老)?[！!。.”"」』\s]*$"
+    );
+
+    public static boolean isDeferentialReply(String text) {
+        if (text == null) return false;
+        String t = text.trim();
+        return !t.isEmpty() && t.length() <= 16 && DEFERENTIAL_REPLY_PATTERN.matcher(t).matches();
+    }
+
+    private static boolean isValidHostRoleLabel(String hostRoleTag) {
+        if (isAbstractHostRole(hostRoleTag)) return false;
+        return BackgroundRoleAnalyzer.isValidRoleName(hostRoleTag.trim());
+    }
+
+    private static String resolveAddressedRoleFromText(String prevDialogueText, String excludeRole) {
+        if (isEmptyStr(prevDialogueText) || sSortedRoleNames == null || sSortedRoleNames.isEmpty()) return null;
+        for (String role : sSortedRoleNames) {
+            if (role == null || role.length() < 2) continue;
+            if (excludeRole != null && role.equals(excludeRole)) continue;
+            if (prevDialogueText.contains(role + "，") || prevDialogueText.contains(role + ",")
+                    || prevDialogueText.contains(role + "：") || prevDialogueText.contains(role + "！")) {
+                return role;
+            }
+        }
+        return null;
+    }
+
     public static synchronized void reset() {
         sSpeakerA = null;
         sSpeakerB = null;
         sLastDialogueSpeaker = null;
+        sLastDialogueText = null;
         sQuoteCarrySpeaker = null;
         sQuoteCarryRole = null;
         sLastNarrationText = null;
@@ -1151,6 +1182,7 @@ public final class DialogueContextTracker {
                     if (!hasAfterCue) {
                         prevText = sLastNarrationText;
                     }
+                    sLastNarrationText = null;
                 }
 
                 // 宿主 RoleRule 已写入 !c && e：先于内心戏/短引号保留，避免把指定音色抹成旁白
@@ -1163,7 +1195,24 @@ public final class DialogueContextTracker {
                         Object fObj = roleField != null ? roleField.get(seg) : null;
                         if (fObj instanceof String) hostRoleTag = (String) fObj;
                     } catch (Throwable ignored) {}
-                    if (trackDialogue && isAbstractHostRole(hostRoleTag)) {
+                    boolean treatAsAbstract = !isValidHostRoleLabel(hostRoleTag);
+                    if (trackDialogue && treatAsAbstract) {
+                        if (!isEmptyStr(hostRoleTag)) {
+                            String normTag = BackgroundRoleAnalyzer.cleanAndNormalizeRoleName(hostRoleTag, sSortedRoleNames);
+                            if (!isEmptyStr(normTag)) {
+                                String normVoice = resolveMappedVoiceForRole(ctx, normTag);
+                                if (!isEmptyStr(normVoice)) {
+                                    fB.setBoolean(seg, true);
+                                    fE.set(seg, normVoice);
+                                    fC.setBoolean(seg, false);
+                                    SEG_ROLE_HINTS.put(seg, normTag);
+                                    recordActiveSpeaker(normVoice);
+                                    updateQuoteCarryAfterDialogue(segText, normVoice, normTag);
+                                    sLastDialogueText = segText;
+                                    continue;
+                                }
+                            }
+                        }
                         String specificRole = resolveSingleSpeakerFromContext(prevText, nextText);
                         String specificVoice = (specificRole != null && !specificRole.isEmpty()) ? resolveMappedVoiceForRole(ctx, specificRole) : null;
                         if ((specificVoice == null || specificVoice.isEmpty()) && !TRANSIENT_ROLE_VOICES.isEmpty()) {
@@ -1199,20 +1248,31 @@ public final class DialogueContextTracker {
                         }
                     }
                     if (trackDialogue) {
-                        String finalVoice = explicitSpk;
-                        if (!isAbstractHostRole(hostRoleTag) && finalVoice != null && !finalVoice.isEmpty()) {
-                            String cleanHostRole = hostRoleTag.trim();
-                            HOST_MANUAL_ROLES.add(cleanHostRole);
-                            String mappedHost = resolveMappedVoiceForRole(ctx, cleanHostRole);
-                            if (mappedHost == null || mappedHost.isEmpty()) {
-                                TRANSIENT_ROLE_VOICES.putIfAbsent(cleanHostRole, finalVoice);
+                        if (treatAsAbstract && !isEmptyStr(hostRoleTag) && !isAbstractHostRole(hostRoleTag)) {
+                            // 宿主传了无效词（如“笑嘻嘻”“迫不及待”），不要保留它的错配音色，交由后续双人交替或通用对话池重新分配
+                            fC.setBoolean(seg, true);
+                            fE.set(seg, null);
+                            explicitSpk = null;
+                        } else {
+                            String finalVoice = explicitSpk;
+                            if (!treatAsAbstract && finalVoice != null && !finalVoice.isEmpty()) {
+                                String cleanHostRole = hostRoleTag.trim();
+                                HOST_MANUAL_ROLES.add(cleanHostRole);
+                                String mappedHost = resolveMappedVoiceForRole(ctx, cleanHostRole);
+                                if (mappedHost == null || mappedHost.isEmpty()) {
+                                    TRANSIENT_ROLE_VOICES.putIfAbsent(cleanHostRole, finalVoice);
+                                }
                             }
+                            recordActiveSpeaker(finalVoice);
+                            updateQuoteCarryAfterDialogue(segText, finalVoice, !treatAsAbstract ? hostRoleTag.trim() : explicitSpk);
+                            sLastDialogueText = segText;
+                            TtsDiagnostics.incExplicitEPreserved();
+                            continue;
                         }
-                        recordActiveSpeaker(finalVoice);
-                        updateQuoteCarryAfterDialogue(segText, finalVoice, !isAbstractHostRole(hostRoleTag) ? hostRoleTag.trim() : explicitSpk);
+                    } else {
+                        TtsDiagnostics.incExplicitEPreserved();
+                        continue;
                     }
-                    TtsDiagnostics.incExplicitEPreserved();
-                    continue;
                 }
 
                 // Legado MD3 规则：内心独白或 <6 字且无句末标点的引用词，退回旁白
@@ -1269,6 +1329,7 @@ public final class DialogueContextTracker {
                     SEG_ROLE_HINTS.put(seg, matchedRole);
                     recordActiveSpeaker(mappedVoice);
                     updateQuoteCarryAfterDialogue(segText, mappedVoice, matchedRole);
+                    sLastDialogueText = segText;
                     continue;
                 }
 
@@ -1299,14 +1360,18 @@ public final class DialogueContextTracker {
                             SEG_ROLE_HINTS.put(seg, transientRole);
                             recordActiveSpeaker(transientVoice);
                             updateQuoteCarryAfterDialogue(segText, transientVoice, transientRole);
+                            sLastDialogueText = segText;
                             continue;
                         }
                     }
                 }
 
-                // 2) 若无显式音色且无前文说话引导语：优先延续跨段未闭合长引语，否则按双人对话 [A↔B] 交替接续
+                // 2) 若无显式音色且无前文说话引导语：
+                //    - 若是应答句（如“是！师父。”），优先切给上句点名对象或交替对另一方；
+                //    - 若是跨段未闭合长引语，延续上段音色；
+                //    - 若本身是完整双引号对白，优先按双人交替 [A↔B] 接续或保留为对话，不误降成旁白。
                 if (isEmptyStr(explicitSpk) && !PREV_SPEECH_CUE.matcher(prevText).matches()) {
-                    if (sQuoteCarrySpeaker != null) {
+                    if (sQuoteCarrySpeaker != null && !startsWithOpenQuote(segText)) {
                         fB.setBoolean(seg, true);
                         fE.set(seg, sQuoteCarrySpeaker);
                         fC.setBoolean(seg, false);
@@ -1318,6 +1383,37 @@ public final class DialogueContextTracker {
                             sQuoteCarrySpeaker = null;
                             sQuoteCarryRole = null;
                         }
+                        sLastDialogueText = segText;
+                        continue;
+                    }
+                    if (isDeferentialReply(segText)) {
+                        String addressedRole = resolveAddressedRoleFromText(sLastDialogueText, null);
+                        String addressedVoice = !isEmptyStr(addressedRole) ? resolveMappedVoiceForRole(ctx, addressedRole) : null;
+                        if (!isEmptyStr(addressedVoice)) {
+                            fB.setBoolean(seg, true);
+                            fE.set(seg, addressedVoice);
+                            fC.setBoolean(seg, false);
+                            SEG_ROLE_HINTS.put(seg, addressedRole);
+                            recordActiveSpeaker(addressedVoice);
+                            sLastDialogueText = segText;
+                            continue;
+                        }
+                    }
+                    if (sSpeakerA != null && sSpeakerB != null && sLastDialogueSpeaker != null) {
+                        String altVoice = sLastDialogueSpeaker.equals(sSpeakerA) ? sSpeakerB : sSpeakerA;
+                        fB.setBoolean(seg, true);
+                        fE.set(seg, altVoice);
+                        fC.setBoolean(seg, false);
+                        recordActiveSpeaker(altVoice);
+                        updateQuoteCarryAfterDialogue(segText, altVoice, null);
+                        sLastDialogueText = segText;
+                        continue;
+                    }
+                    if (startsWithOpenQuote(segText) && segText != null && segText.trim().length() >= 4) {
+                        fB.setBoolean(seg, true);
+                        fC.setBoolean(seg, true);
+                        fE.set(seg, null);
+                        sLastDialogueText = segText;
                         continue;
                     }
                     TtsDiagnostics.recordRoleHitSource("未命中旁白");

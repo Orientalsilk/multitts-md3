@@ -41,43 +41,50 @@ public final class ContextProsodyAnalyzer {
         if (isNarration || text == null) return NEUTRAL;
         String t = text.trim();
         if (t.isEmpty()) return NEUTRAL;
-        // 仅分析当前句（以及明确紧邻的“低声道/轻声道”引导尾），避免上句情绪词串染下一句
-        String ctx = t;
+        // 仅分析当前句 + 紧邻的说话引导尾（如“笑嘻嘻道：”“怒喝道：”），避免上句其他剧情情绪串染
+        String cueTail = "";
+        if (prevText != null) {
+            String pt = prevText.trim();
+            if (pt.matches(".*(?:道|说|问|喊|叫|喝|叹|笑)[：:，,]?$")) {
+                cueTail = pt.length() > 18 ? pt.substring(pt.length() - 18) : pt;
+            }
+        }
+        String ctx = cueTail.isEmpty() ? t : (cueTail + " " + t);
 
-        // 1. 轻声 / 耳语 / 内心独白（温和降速，不拖沓）
+        // 1. 轻声 / 耳语 / 内心独白（温和降速，不拖沓，不动大音调防电音）
         if (WHISPER_PATTERN.matcher(ctx).find()) {
-            return new EmotionProfile("轻声", -1.5f, -0.5f, "whisper", "轻声细语、略带神秘与克制感");
+            return new EmotionProfile("轻声", -3.5f, -0.5f, "whisper", "轻声细语、略带神秘与克制感");
         }
 
         // 2. 欢快 / 笑意（排除冷笑/苦笑/嘲笑）
         if (!SNEER_EXCLUDE.matcher(ctx).find() && HAPPY_PATTERN.matcher(ctx).find()) {
-            return new EmotionProfile("欢快", 2.0f, 1.0f, "cheerful", "语气轻松明快、自然带有笑意");
+            return new EmotionProfile("欢快", 3.5f, 1.0f, "cheerful", "语气轻松明快、自然带有笑意");
         }
 
-        // 3. 悲伤 / 叹息（仅命中悲伤词时触发，不再因普通省略号……拖慢语速）
+        // 3. 悲伤 / 叹息（仅命中悲伤词时触发）
         if (SAD_PATTERN.matcher(ctx).find()) {
-            return new EmotionProfile("悲伤", -2.0f, -1.0f, "sad", "语气温柔低沉、带有伤感与叹息感");
+            return new EmotionProfile("悲伤", -3.5f, -1.0f, "sad", "语气温柔低沉、带有伤感与叹息感");
         }
 
         // 4. 惊恐 / 颤声
         if (FEAR_PATTERN.matcher(ctx).find()) {
-            return new EmotionProfile("惊恐", 2.5f, 1.5f, "fearful", "语气紧张颤抖、带有惊恐与慌乱感");
+            return new EmotionProfile("惊恐", 4.0f, 1.5f, "fearful", "语气紧张颤抖、带有惊恐与慌乱感");
         }
 
         // 5. 明确紧张 / 战斗 / 怒喝
         if (TENSE_PATTERN.matcher(ctx).find()) {
-            return new EmotionProfile("紧张", 3.5f, 1.5f, "angry", "语气紧张急促、干脆有力、充满戏剧张力");
+            return new EmotionProfile("紧张", 4.5f, 1.5f, "angry", "语气紧张急促、干脆有力、充满戏剧张力");
         }
 
         // 6. 惊讶 / 震惊
         if (SURPRISE_PATTERN.matcher(ctx).find()) {
-            return new EmotionProfile("惊讶", 2.0f, 1.5f, "surprised", "语气带有明显的惊讶与意外感");
+            return new EmotionProfile("惊讶", 3.0f, 1.5f, "surprised", "语气带有明显的惊讶与意外感");
         }
 
         // 7. 纯短感叹句兜底
         boolean hasExclaim = t.endsWith("！") || t.endsWith("!");
         if (hasExclaim && !isNarration && t.length() <= 24) {
-            return new EmotionProfile("激昂", 2.0f, 1.0f, "", "语气饱满有力、节奏略快");
+            return new EmotionProfile("激昂", 3.0f, 1.0f, "", "语气饱满有力、节奏略快");
         }
 
         // 8. 疑问 / 试探（只微扬句尾音调，不降语速）

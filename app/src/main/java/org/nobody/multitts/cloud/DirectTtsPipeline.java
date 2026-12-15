@@ -64,7 +64,7 @@ public final class DirectTtsPipeline {
     private static final int PREFETCH_AHEAD = 2;
     private static final int MAX_CACHEABLE_PCM_BYTES = 8 * 1024 * 1024;
     private static final java.util.regex.Pattern NON_SPEAKABLE_CHARS = java.util.regex.Pattern.compile("[\\s\\p{P}\\p{S}]");
-    private static final long HOST_JS_FIRST_AUDIO_TIMEOUT_MS = 13_000L;
+    private static final long HOST_JS_FIRST_AUDIO_TIMEOUT_MS = 10_000L;
     private static final long CUSTOM_REMOTE_JS_FIRST_AUDIO_TIMEOUT_MS = 20_000L;
     private static final long OFFLINE_HOST_FIRST_AUDIO_TIMEOUT_MS = 15_000L;
     private static final long OFFLINE_HOST_STALL_TIMEOUT_MS = 10_000L;
@@ -617,14 +617,14 @@ public final class DirectTtsPipeline {
         }
         if ((idx >= 1 && t.charAt(idx) == '…' && t.charAt(idx - 1) == '…')
                 || (idx >= 2 && t.charAt(idx) == '.' && t.charAt(idx - 1) == '.' && t.charAt(idx - 2) == '.')) {
-            return 180;
+            return 220;
         }
         char endCh = t.charAt(idx);
         if (endCh == '。' || endCh == '！' || endCh == '？' || endCh == '.' || endCh == '!' || endCh == '?') {
-            return typeSwitched ? 130 : 95;
+            return typeSwitched ? 160 : 85;
         }
         if (endCh == '：' || endCh == ':' || endCh == '，' || endCh == ',' || endCh == '；' || endCh == ';') {
-            return typeSwitched ? 105 : 80;
+            return typeSwitched ? 120 : 75;
         }
         return 85;
     }
@@ -1400,7 +1400,7 @@ public final class DirectTtsPipeline {
                         }
                         if ((offCached == null || offCached.length == 0) && prefetches[idx] != null) {
                             try {
-                                PrefetchResult pr = prefetches[idx].future.get(20_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+                                PrefetchResult pr = prefetches[idx].future.get(10_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
                                 if (pr != null && pr.pcm != null && pr.pcm.length > 0) {
                                     offCached = pr.pcm;
                                     offRate = (pr.sampleRate >= 8000 && pr.sampleRate <= 96000) ? pr.sampleRate : fallbackRate;
@@ -1542,7 +1542,7 @@ public final class DirectTtsPipeline {
                     if (readyPcm == null && prefetches[idx] != null) {
                         long pfWaitStart = System.currentTimeMillis();
                         try {
-                            PrefetchResult pr = prefetches[idx].future.get(20_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+                            PrefetchResult pr = prefetches[idx].future.get(10_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
                             prefetchWaitMs = System.currentTimeMillis() - pfWaitStart;
                             if (pr != null && pr.pcm != null && pr.pcm.length > 0) {
                                 readyPcm = pr.pcm;
@@ -1959,6 +1959,33 @@ public final class DirectTtsPipeline {
             return true;
         }
 
+        private static boolean needsSoftLimitPcm16(byte[] pcm, int off, int len) {
+            int end = off + (len & ~1);
+            for (int i = off; i < end; i += 2) {
+                int s = (short) ((pcm[i] & 0xFF) | ((pcm[i + 1] & 0xFF) << 8));
+                if (s > 29500 || s < -29500) return true;
+            }
+            return false;
+        }
+
+        private static void applySoftLimitPcm16(byte[] pcm, int off, int len) {
+            int end = off + (len & ~1);
+            final int knee = 29500;
+            final int head = 2300; // maps [29500..32768] smoothly into [29500..31800]
+            for (int i = off; i < end; i += 2) {
+                int s = (short) ((pcm[i] & 0xFF) | ((pcm[i + 1] & 0xFF) << 8));
+                int abs = s == Short.MIN_VALUE ? 32768 : Math.abs(s);
+                if (abs > knee) {
+                    int excess = abs - knee;
+                    int limited = knee + (excess * head) / (32768 - knee);
+                    if (limited > 31800) limited = 31800;
+                    int out = s < 0 ? -limited : limited;
+                    pcm[i] = (byte) (out & 0xFF);
+                    pcm[i + 1] = (byte) ((out >> 8) & 0xFF);
+                }
+            }
+        }
+
         private void inspectPcm16(byte[] pcm, int off, int len) {
             int end = off + (len & ~1);
             for (int i = off; i < end; i += 2) {
@@ -2016,6 +2043,13 @@ public final class DirectTtsPipeline {
                 monoLen = monoPcm.length;
             }
             if (monoLen <= 0) return;
+            if (needsSoftLimitPcm16(monoPcm, monoOff, monoLen)) {
+                byte[] safeBuf = new byte[monoLen];
+                System.arraycopy(monoPcm, monoOff, safeBuf, 0, monoLen);
+                applySoftLimitPcm16(safeBuf, 0, monoLen);
+                monoPcm = safeBuf;
+                monoOff = 0;
+            }
             inspectPcm16(monoPcm, monoOff, monoLen);
 
             if (framer != null) {

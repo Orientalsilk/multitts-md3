@@ -37,8 +37,8 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
     private static final String DEFAULT_PER = "4100";
     private static final String DEFAULT_KEY = "6082724";
     private static final String SDK_VER = "6.1.4.1add0da";
-    private static final int CONNECT_TIMEOUT_MS = 8_000;
-    private static final int READ_TIMEOUT_MS = 15_000;
+    private static final int CONNECT_TIMEOUT_MS = 4_000;
+    private static final int READ_TIMEOUT_MS = 8_000;
     private static final int MAX_AUDIO_BYTES = 16 * 1024 * 1024;
     private static final SecureRandom RNG = new SecureRandom();
     private static boolean isEmptyStr(String s) { return s == null || s.isEmpty(); }

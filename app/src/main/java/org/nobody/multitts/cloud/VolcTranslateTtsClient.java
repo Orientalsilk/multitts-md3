@@ -34,8 +34,8 @@ public final class VolcTranslateTtsClient implements DirectBuiltInTtsClient {
     private static final String CRX_ORIGIN = "chrome-extension://klgfhbiooeogdfodpopgppeadghjjemk";
     private static final String DEFAULT_COOKIE =
             "vtm%253D%257B%2522vtm_aid%2522%253A%2522www.volcengine.com%2522%252C%2522vtm_bid%2522%253A%2522%252Fdocs%252F6561%252F1257544%2522%252C%2522vtm_render_id%2522%253A%2522d47d4dc3-f680-4a0a-8401-fb023a274da4%2522%257D";
-    private static final int CONNECT_TIMEOUT_MS = 8_000;
-    private static final int READ_TIMEOUT_MS = 15_000;
+    private static final int CONNECT_TIMEOUT_MS = 4_000;
+    private static final int READ_TIMEOUT_MS = 8_000;
     private static final int MAX_RESP_BYTES = 16 * 1024 * 1024;
 
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -229,7 +229,12 @@ public final class VolcTranslateTtsClient implements DirectBuiltInTtsClient {
                 return synthesizeChunkOnce(endpoint, spkCode, language, chunk);
             } catch (Exception e) {
                 lastErr = e;
-                if (cancelled.get()) throw e;
+                if (cancelled.get()
+                        || e instanceof java.net.SocketTimeoutException
+                        || e instanceof java.net.UnknownHostException
+                        || e instanceof java.net.ConnectException) {
+                    throw e;
+                }
             }
         }
         throw lastErr != null ? lastErr : new IOException("火山翻译请求失败");

@@ -37,8 +37,8 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
     private static final String AES_TRANSFORMATION = "AES/ECB/PKCS5Padding";
     private static final String CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
-    private static final int CONNECT_TIMEOUT_MS = 8_000;
-    private static final int READ_TIMEOUT_MS = 15_000;
+    private static final int CONNECT_TIMEOUT_MS = 4_000;
+    private static final int READ_TIMEOUT_MS = 8_000;
     private static final int MAX_AUDIO_BYTES = 16 * 1024 * 1024;
     private static final int MAX_CHUNK_CHARS = 200;
     private static final SecureRandom RNG = new SecureRandom();
