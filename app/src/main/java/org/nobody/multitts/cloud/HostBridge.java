@@ -394,7 +394,7 @@ public final class HostBridge {
         if ("旁白".equals(pn) || "旁白音".equals(pn) || "对话".equals(pn) || "默认".equals(pn)) {
             return false;
         }
-        return true;
+        return BackgroundRoleAnalyzer.isValidRoleName(pn);
     }
 
     private static Context resolveHostAppContext() {

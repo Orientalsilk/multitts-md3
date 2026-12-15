@@ -3108,6 +3108,11 @@ public class CloudTtsCoreTest {
         assertFalse(BackgroundRoleAnalyzer.isValidRoleName("颇为"));
         assertFalse(BackgroundRoleAnalyzer.isValidRoleName("迫不及待"));
         assertFalse(BackgroundRoleAnalyzer.isValidRoleName("笑嘻嘻"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("只是"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("还是"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("妹"));
+        assertFalse(HostBridge.isEligibleForHostBookGrouping("青年女", "只是"));
+        assertFalse(HostBridge.isEligibleForHostBookGrouping("青年女", "妹"));
         assertEquals("王琳", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("王琳听到这", java.util.Collections.singletonList("王琳")));
 
         assertTrue(DialogueContextTracker.isDeferentialReply("“是！师父。”"));
