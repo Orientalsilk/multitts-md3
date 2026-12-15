@@ -1920,7 +1920,7 @@ public class CloudEngineActivity extends Activity {
                 dlgBtnRow.addView(btnSaveOrder, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 outer.addView(dlgBtnRow);
 
-                final Dialog orderDlg = CloudThemeHelper.createMd3Dialog(this, outer);
+                final android.app.Dialog orderDlg = CloudThemeHelper.createMd3Dialog(this, outer);
                 btnResetOrder.setOnClickListener(v2 -> {
                     CloudTtsConfig.saveTopBarOrder(this, null);
                     HostBridge.reloadHostCaches();
