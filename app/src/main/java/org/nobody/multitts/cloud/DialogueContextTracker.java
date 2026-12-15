@@ -267,12 +267,13 @@ public final class DialogueContextTracker {
     private static String sLastDialogueText = null;
 
     private static final Pattern DEFERENTIAL_REPLY_PATTERN = Pattern.compile(
-            "^[\\s“\u0022「『]*(?:是|遵命|诺|明白|知道了|好的|多谢|谢过|参见|拜见|弟子遵命|谨遵|小的明白|属下明白)(?:[！!，,。\\s]*)(?:师父|师傅|师兄|师姐|师叔|师伯|师祖|宗主|掌门|大人|殿下|陛下|王爷|将军|老爷|夫人|小姐|公子|前辈|长老)?[！!。.”\u0022」』\\s]*$"
+            "^(?:是|遵命|诺|明白|知道了|好的|多谢|谢过|参见|拜见|弟子遵命|谨遵|小的明白|属下明白)(?:[！!，,。\\s]*)(?:师父|师傅|师兄|师姐|师叔|师伯|师祖|宗主|掌门|大人|殿下|陛下|王爷|将军|老爷|夫人|小姐|公子|前辈|长老)?[！!。.]*$"
     );
 
     public static boolean isDeferentialReply(String text) {
         if (text == null) return false;
-        String t = text.trim();
+        String t = text.replace('“', ' ').replace('”', ' ').replace('"', ' ')
+                .replace('「', ' ').replace('」', ' ').replace('『', ' ').replace('』', ' ').trim();
         return !t.isEmpty() && t.length() <= 16 && DEFERENTIAL_REPLY_PATTERN.matcher(t).matches();
     }
 
