@@ -190,26 +190,22 @@ public class AiRoleAnalyzerActivity extends Activity {
         LinearLayout bookRow = new LinearLayout(this);
         bookRow.setOrientation(LinearLayout.HORIZONTAL);
         bookRow.setGravity(Gravity.CENTER_VERTICAL);
-        etBookName = new EditText(this);
-        etBookName.setHint("归属书名（如：楚臣；留空则为通用，避免串到别的书）");
+        etBookName = CloudThemeHelper.createInput(this, "归属书名（如：楚臣；留空则为通用，避免串到别的书）", "", 1);
         etBookName.setSingleLine(true);
         etBookName.setTextSize(13f);
-        etBookName.setTextColor(CloudThemeHelper.textPrimary(this));
-        etBookName.setHintTextColor(CloudThemeHelper.textSecondary(this));
         bookRow.addView(etBookName, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView pickBookBtn = makePillBtn("选书", v -> showQuickBookPicker());
         LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         pbLp.leftMargin = dp(6);
         bookRow.addView(pickBookBtn, pbLp);
-        inputCard.addView(bookRow);
+        LinearLayout.LayoutParams brLp2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brLp2.bottomMargin = dp(8);
+        inputCard.addView(bookRow, brLp2);
 
-        etPreviewText = new EditText(this);
-        etPreviewText.setHint("在此粘贴小说片段，或点击上方导入 TXT / EPUB 文件...");
+        etPreviewText = CloudThemeHelper.createInput(this, "在此粘贴小说片段，或点击上方导入 TXT / EPUB 文件...", "", 4);
         etPreviewText.setTextSize(13f);
-        etPreviewText.setTextColor(CloudThemeHelper.textPrimary(this));
-        etPreviewText.setHintTextColor(CloudThemeHelper.textSecondary(this));
-        etPreviewText.setMinLines(4);
         etPreviewText.setMaxLines(7);
         etPreviewText.setGravity(Gravity.TOP | Gravity.START);
         inputCard.addView(etPreviewText);
@@ -232,8 +228,37 @@ public class AiRoleAnalyzerActivity extends Activity {
                 "优先本地离线音色（省流/低延迟）",
                 "优先在线/云端音色（高拟真）"
         };
-        spStrategy.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, strategies));
-        actionCard.addView(spStrategy);
+        ArrayAdapter<String> spAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, strategies) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getView(position, convertView, parent);
+                tv.setTextColor(CloudThemeHelper.textPrimary(AiRoleAnalyzerActivity.this));
+                tv.setTextSize(13.5f);
+                tv.setPadding(dp(10), dp(10), dp(10), dp(10));
+                return tv;
+            }
+
+            @Override
+            public View getDropDownView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
+                tv.setTextColor(CloudThemeHelper.textPrimary(AiRoleAnalyzerActivity.this));
+                tv.setBackgroundColor(CloudThemeHelper.card(AiRoleAnalyzerActivity.this));
+                tv.setTextSize(13.5f);
+                tv.setPadding(dp(14), dp(12), dp(14), dp(12));
+                return tv;
+            }
+        };
+        spStrategy.setAdapter(spAdapter);
+        GradientDrawable spBg = new GradientDrawable();
+        spBg.setColor(CloudThemeHelper.cardHigh(this));
+        spBg.setCornerRadius(dp(10));
+        spBg.setStroke(dp(1), CloudThemeHelper.divider(this));
+        spStrategy.setBackground(spBg);
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        spLp.topMargin = dp(4);
+        spLp.bottomMargin = dp(8);
+        actionCard.addView(spStrategy, spLp);
 
         LinearLayout runRow = new LinearLayout(this);
         runRow.setOrientation(LinearLayout.HORIZONTAL);

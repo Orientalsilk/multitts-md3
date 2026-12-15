@@ -1889,25 +1889,56 @@ public class CloudEngineActivity extends Activity {
                 };
                 renderRef[0].run();
 
-                new AlertDialog.Builder(this)
-                        .setTitle("顶栏引擎排序")
-                        .setView(sv)
-                        .setNeutralButton("恢复默认", (d, w) -> {
-                            CloudTtsConfig.saveTopBarOrder(this, null);
-                            HostBridge.reloadHostCaches();
-                            Toast.makeText(this, "已恢复默认排序", Toast.LENGTH_SHORT).show();
-                        })
-                        .setNegativeButton("取消", null)
-                        .setPositiveButton("保存", (d, w) -> {
-                            List<String> codes = new ArrayList<>();
-                            for (Engine e : sortable) {
-                                if (e != null && !TextUtils.isEmpty(e.code)) codes.add(e.code);
-                            }
-                            CloudTtsConfig.saveTopBarOrder(this, codes);
-                            HostBridge.reloadHostCaches();
-                            Toast.makeText(this, "已更新顶栏引擎顺序", Toast.LENGTH_SHORT).show();
-                        })
-                        .show();
+                LinearLayout outer = CloudThemeHelper.createDialogShell(this, "顶栏引擎排序", null);
+                outer.addView(sv, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                LinearLayout dlgBtnRow = new LinearLayout(this);
+                dlgBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams dbrLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                dbrLp.topMargin = dp(8);
+                dlgBtnRow.setLayoutParams(dbrLp);
+
+                Button btnResetOrder = CloudThemeHelper.createPillButton(this, "恢复默认", false);
+                btnResetOrder.setTextSize(12.5f);
+                btnResetOrder.setSingleLine(true);
+                LinearLayout.LayoutParams roLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                roLp.rightMargin = dp(6);
+                dlgBtnRow.addView(btnResetOrder, roLp);
+
+                Button btnCancelOrder = CloudThemeHelper.createPillButton(this, "取消", false);
+                btnCancelOrder.setTextSize(12.5f);
+                btnCancelOrder.setSingleLine(true);
+                LinearLayout.LayoutParams coLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f);
+                coLp.rightMargin = dp(6);
+                dlgBtnRow.addView(btnCancelOrder, coLp);
+
+                Button btnSaveOrder = CloudThemeHelper.createPillButton(this, "保存", true);
+                btnSaveOrder.setTextSize(12.5f);
+                btnSaveOrder.setSingleLine(true);
+                dlgBtnRow.addView(btnSaveOrder, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                outer.addView(dlgBtnRow);
+
+                final Dialog orderDlg = CloudThemeHelper.createMd3Dialog(this, outer);
+                btnResetOrder.setOnClickListener(v2 -> {
+                    CloudTtsConfig.saveTopBarOrder(this, null);
+                    HostBridge.reloadHostCaches();
+                    CloudThemeHelper.safeDismissDialog(orderDlg);
+                    Toast.makeText(this, "已恢复默认排序", Toast.LENGTH_SHORT).show();
+                });
+                btnCancelOrder.setOnClickListener(v2 -> CloudThemeHelper.safeDismissDialog(orderDlg));
+                btnSaveOrder.setOnClickListener(v2 -> {
+                    List<String> codes = new ArrayList<>();
+                    for (Engine e : sortable) {
+                        if (e != null && !TextUtils.isEmpty(e.code)) codes.add(e.code);
+                    }
+                    CloudTtsConfig.saveTopBarOrder(this, codes);
+                    HostBridge.reloadHostCaches();
+                    CloudThemeHelper.safeDismissDialog(orderDlg);
+                    Toast.makeText(this, "已更新顶栏引擎顺序", Toast.LENGTH_SHORT).show();
+                });
+                CloudThemeHelper.safeShowDialog(this, orderDlg);
             });
         });
     }

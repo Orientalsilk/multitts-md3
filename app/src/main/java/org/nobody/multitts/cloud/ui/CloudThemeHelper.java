@@ -303,8 +303,13 @@ public final class CloudThemeHelper {
         return "🌓 自动";
     }
 
+    private static java.lang.ref.WeakReference<Activity> sMainActivityRef;
+
     public static void applySavedNightMode(Context ctx) {
         if (ctx == null) return;
+        if (ctx instanceof Activity) {
+            sMainActivityRef = new java.lang.ref.WeakReference<>((Activity) ctx);
+        }
         int saved = getSavedNightMode(ctx);
         if (saved == 0) return;
         applyNightModeInternal(ctx, saved, false);
@@ -413,36 +418,50 @@ public final class CloudThemeHelper {
                 }
             }
 
-            // 3. 若 R8 把 setDefaultNightMode 抹掉了，尝试直接修改 AppCompatDelegate 的 sDefaultNightMode 或 mLocalNightMode
+            // 3. 若 R8 把 setDefaultNightMode 抹掉了，尝试直接修改 AppCompatDelegate 的非 final 字段 sDefaultNightMode / mLocalNightMode
             if (delegateObj != null) {
                 boolean patched = false;
                 Class<?> baseCls = delegateObj.getClass().getSuperclass();
                 if (baseCls != null) {
                     for (java.lang.reflect.Field sf : baseCls.getDeclaredFields()) {
                         int mod = sf.getModifiers();
-                        if (java.lang.reflect.Modifier.isStatic(mod) && sf.getType() == int.class) {
-                            sf.setAccessible(true);
-                            int cur = sf.getInt(null);
-                            if (cur == -100 || cur == -1 || cur == 1 || cur == 2) {
-                                sf.setInt(null, appCompatMode);
-                                patched = true;
-                            }
+                        if (java.lang.reflect.Modifier.isStatic(mod)
+                                && !java.lang.reflect.Modifier.isFinal(mod)
+                                && sf.getType() == int.class) {
+                            try {
+                                sf.setAccessible(true);
+                                int cur = sf.getInt(null);
+                                if (cur == -100 || cur == -1 || cur == 1 || cur == 2) {
+                                    sf.setInt(null, appCompatMode);
+                                    patched = true;
+                                }
+                            } catch (Throwable ignored) {}
                         }
                     }
                 }
                 for (java.lang.reflect.Field df : delegateObj.getClass().getDeclaredFields()) {
                     int mod = df.getModifiers();
-                    if (!java.lang.reflect.Modifier.isStatic(mod) && df.getType() == int.class) {
-                        df.setAccessible(true);
-                        int cur = df.getInt(delegateObj);
-                        if (cur == -100) {
-                            df.setInt(delegateObj, appCompatMode);
-                            patched = true;
-                        }
+                    if (!java.lang.reflect.Modifier.isStatic(mod)
+                            && !java.lang.reflect.Modifier.isFinal(mod)
+                            && df.getType() == int.class) {
+                        try {
+                            df.setAccessible(true);
+                            int cur = df.getInt(delegateObj);
+                            if (cur == -100 || cur == -1 || cur == 1 || cur == 2) {
+                                df.setInt(delegateObj, appCompatMode);
+                                patched = true;
+                            }
+                        } catch (Throwable ignored) {}
                     }
                 }
-                if (patched && act != null) {
-                    act.recreate();
+                if (patched) {
+                    Activity mainAct = sMainActivityRef != null ? sMainActivityRef.get() : null;
+                    if (isActivityAlive(mainAct) && mainAct != act) {
+                        mainAct.recreate();
+                    }
+                    if (act != null) {
+                        act.recreate();
+                    }
                     return true;
                 }
             }
