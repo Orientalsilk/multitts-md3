@@ -388,6 +388,98 @@ public final class HostBridge {
     /**
      * 过滤宿主 K6.d.d() 返回的「引擎分组」列表：仅保留用户实际拥有至少 1 个音色的引擎，自动隐藏空引擎。
      */
+    /**
+     * 读取宿主实时 Speaker 库（K6.d.c + Q6.c.G），返回 speakerId -> "引擎名 · 音色名" 映射，
+     * 供声音池与分配表在用户重命名音色后自动同步最新显示名称。
+     */
+    public static java.util.Map<String, String> buildLiveSpeakerDisplayMap() {
+        java.util.LinkedHashMap<String, String> map = new java.util.LinkedHashMap<>();
+        try {
+            Class<?> k6dCls = Class.forName("K6.d");
+            Class<?> q6cCls = Class.forName("Q6.c");
+            Object enginesObj = k6dCls.getMethod("c").invoke(null);
+            if (!(enginesObj instanceof List)) return map;
+            Method getSpeakers = q6cCls.getMethod("G", String.class);
+            for (Object eng : (List<?>) enginesObj) {
+                if (eng == null) continue;
+                String code = null;
+                try {
+                    Object cObj = eng.getClass().getField("code").get(eng);
+                    if (cObj instanceof String) code = (String) cObj;
+                } catch (Throwable ignored) {}
+                if (code == null || code.isEmpty()) continue;
+                Object spkList = getSpeakers.invoke(null, code);
+                if (!(spkList instanceof List)) continue;
+                for (Object item : (List<?>) spkList) {
+                    if (item == null) continue;
+                    String label = null;
+                    String value = null;
+                    try {
+                        Class<?> ic = item.getClass();
+                        try {
+                            Object lObj = ic.getField("name").get(item);
+                            if (lObj instanceof String) label = (String) lObj;
+                        } catch (Throwable ignored) {}
+                        try {
+                            Object vObj = ic.getField("value").get(item);
+                            if (vObj instanceof String) value = (String) vObj;
+                        } catch (Throwable ignored) {}
+                        if (label == null || value == null) {
+                            java.util.List<String> strVals = new java.util.ArrayList<>(2);
+                            for (Field f : ic.getDeclaredFields()) {
+                                if (f.getType() == String.class) {
+                                    f.setAccessible(true);
+                                    Object fv = f.get(item);
+                                    if (fv instanceof String) strVals.add((String) fv);
+                                }
+                            }
+                            if (strVals.size() >= 2) {
+                                if (label == null) label = strVals.get(0);
+                                if (value == null) value = strVals.get(1);
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                    if (value != null && !value.isEmpty() && label != null && !label.isEmpty()) {
+                        map.put(value, label);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return map;
+    }
+
+    public static void syncVoiceItemDisplayNames() {
+        try {
+            java.util.Map<String, String> liveMap = buildLiveSpeakerDisplayMap();
+            if (liveMap.isEmpty()) return;
+            Class<?> ojCls = Class.forName("O6.j");
+            for (String fn : new String[]{"g", "f"}) {
+                try {
+                    Object mObj = ojCls.getField(fn).get(null);
+                    if (!(mObj instanceof java.util.Map)) continue;
+                    for (Object listObj : ((java.util.Map<?, ?>) mObj).values()) {
+                        if (!(listObj instanceof List)) continue;
+                        for (Object vi : (List<?>) listObj) {
+                            if (vi == null) continue;
+                            try {
+                                Field valF = vi.getClass().getField("value");
+                                Field nameF = vi.getClass().getField("name");
+                                Object valObj = valF.get(vi);
+                                Object nameObj = nameF.get(vi);
+                                if (valObj instanceof String) {
+                                    String liveName = liveMap.get(valObj);
+                                    if (liveName != null && !liveName.isEmpty() && !liveName.equals(nameObj)) {
+                                        nameF.set(vi, liveName);
+                                    }
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+    }
+
     public static java.util.ArrayList<Object> filterAvailableEnginePairItems(java.util.ArrayList<Object> rawItems) {
         if (rawItems == null || rawItems.isEmpty()) return rawItems;
         try {

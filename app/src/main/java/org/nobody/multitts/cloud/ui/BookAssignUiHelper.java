@@ -314,8 +314,10 @@ public final class BookAssignUiHelper {
             List<?> vpList = (List<?>) res;
             if (vpList.isEmpty()) return;
 
+            HostBridge.syncVoiceItemDisplayNames();
+            Map<String, String> liveDisplayMap = HostBridge.buildLiveSpeakerDisplayMap();
             Set<String> existingKeys = new HashSet<>();
-            Map<String, String> voiceToDisplay = new LinkedHashMap<>();
+            Map<String, String> voiceToDisplay = new LinkedHashMap<>(liveDisplayMap);
             Class<?> o6gCls = null;
             for (Object item : fullList) {
                 if (item == null) continue;
@@ -324,8 +326,19 @@ public final class BookAssignUiHelper {
                 if (!TextUtils.isEmpty(key)) existingKeys.add(key);
                 String disp = extractVoiceName(item);
                 String vid = extractVoiceIdOrName(item);
-                if (!TextUtils.isEmpty(vid) && !TextUtils.isEmpty(disp)) {
-                    voiceToDisplay.putIfAbsent(vid, disp);
+                if (!TextUtils.isEmpty(vid)) {
+                    String liveDisp = liveDisplayMap.get(vid);
+                    if (!TextUtils.isEmpty(liveDisp) && !liveDisp.equals(disp)) {
+                        try {
+                            Field fcLive = item.getClass().getDeclaredField("c");
+                            fcLive.setAccessible(true);
+                            fcLive.set(item, liveDisp);
+                            disp = liveDisp;
+                        } catch (Throwable ignored) {}
+                    }
+                    if (!TextUtils.isEmpty(disp)) {
+                        voiceToDisplay.putIfAbsent(vid, disp);
+                    }
                 }
             }
             if (o6gCls == null) {
