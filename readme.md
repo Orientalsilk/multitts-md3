@@ -1,6 +1,6 @@
 # MultiTTS MD3 增强版 (v1.8.4 / build 85 · v73)
 
-基于 MultiTTS 宿主（`1.8.4` / `versionCode 85`）打造的开源扩展模块，重构全局 **Material Design 3** 高对比护眼界面（日/夜间双色同步），接入 **10 大云端 AI 语音引擎与兼容协议**，并为 **EdgeV2 / 讯飞配音 / 火山翻译 / 百度在线（bdotts）** 提供绕过宿主全局互斥锁的纯 Java 并发直连通道，集成 **AI 文本人物分析、跨句防串音状态机、流式重采样与防爆音后处理、多音字纠错词库及弱网熔断兜底** 完整闭环。
+基于官版 MultiTTS 宿主（`1.8.3` / `versionCode 84`）打造的开源扩展模块，重构全局 **Material Design 3** 高对比护眼界面（日/夜间双色同步），接入 **10 大云端 AI 语音引擎与兼容协议**，并为 **EdgeV2 / 讯飞配音 / 火山翻译 / 百度在线（bdotts）** 提供绕过宿主全局互斥锁的纯 Java 并发直连通道，集成 **AI 文本人物分析、跨句防串音状态机、流式重采样与防爆音后处理、多音字纠错词库及弱网熔断兜底** 完整闭环。
 
 **Telegram 群组：** [multitts-md](https://t.me/+8dfq3TzJLSMzM2Q1)
 
@@ -21,7 +21,7 @@
 - **Xiaomi MiMo**：支持标准合成、文字捏音色与参考音频克隆（`mimo-v2.5-tts` 系列）。
 - **Fish Audio**：默认 `s3-pro-free`（支持 `s3-pro`、`drama-3`、`s2.1-pro`、`s2-pro`），支持 32 位 `reference_id`。
 - **Microsoft Azure Speech**：完整支持 SSML、语速/音高/音量控制与情感 `style`。
-- **阿里云百炼 DashScope**：支持 `qwen3-tts-flash` 系列及一键上传音频复刻。
+- **阿里云百炼 通义千问**：支持 `qwen3-tts-flash` 系列及一键上传音频复刻。
 - **Amazon Polly**：完整支持 AWS SigV4 签名与神经网络音色。
 - **Volcengine Speech（火山引擎）**：支持火山语音合成接口与流式音色。
 - **智谱 GLM-TTS**：接入 `open.bigmodel.cn/api/paas/v4`（`glm-tts`，内置 `tongtong` 等音色）。
