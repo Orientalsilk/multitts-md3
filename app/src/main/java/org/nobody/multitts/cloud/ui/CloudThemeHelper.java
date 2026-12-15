@@ -426,7 +426,6 @@ public final class CloudThemeHelper {
                     for (java.lang.reflect.Field sf : baseCls.getDeclaredFields()) {
                         int mod = sf.getModifiers();
                         if (java.lang.reflect.Modifier.isStatic(mod)
-                                && !java.lang.reflect.Modifier.isFinal(mod)
                                 && sf.getType() == int.class) {
                             try {
                                 sf.setAccessible(true);
@@ -442,7 +441,6 @@ public final class CloudThemeHelper {
                 for (java.lang.reflect.Field df : delegateObj.getClass().getDeclaredFields()) {
                     int mod = df.getModifiers();
                     if (!java.lang.reflect.Modifier.isStatic(mod)
-                            && !java.lang.reflect.Modifier.isFinal(mod)
                             && df.getType() == int.class) {
                         try {
                             df.setAccessible(true);
