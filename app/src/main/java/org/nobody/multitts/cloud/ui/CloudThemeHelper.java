@@ -428,38 +428,42 @@ public final class CloudThemeHelper {
             // 3. 若 R8 把 setDefaultNightMode 抹掉了，尝试直接修改 AppCompatDelegate 的非 final 字段 sDefaultNightMode / mLocalNightMode
             if (delegateObj != null) {
                 boolean patched = false;
-                Class<?>[] clsCandidates = { delegateObj.getClass(), delegateObj.getClass().getSuperclass() };
+                Class<?>[] clsCandidates = { delegateObj.getClass().getSuperclass(), delegateObj.getClass() };
                 for (Class<?> baseCls : clsCandidates) {
                     if (baseCls == null || baseCls == Object.class) continue;
-                    for (java.lang.reflect.Field sf : baseCls.getDeclaredFields()) {
-                        int mod = sf.getModifiers();
-                        if (java.lang.reflect.Modifier.isStatic(mod)
-                                && sf.getType() == int.class) {
+                    try {
+                        for (java.lang.reflect.Field sf : baseCls.getDeclaredFields()) {
                             try {
-                                sf.setAccessible(true);
-                                int cur = sf.getInt(null);
-                                if (cur == -100 || cur == -1 || cur == 1 || cur == 2) {
-                                    sf.setInt(null, appCompatMode);
-                                    patched = true;
+                                int mod = sf.getModifiers();
+                                if (java.lang.reflect.Modifier.isStatic(mod)
+                                        && sf.getType() == int.class) {
+                                    sf.setAccessible(true);
+                                    int cur = sf.getInt(null);
+                                    if (cur == -100 || cur == -1 || cur == 1 || cur == 2) {
+                                        sf.setInt(null, appCompatMode);
+                                        patched = true;
+                                    }
                                 }
                             } catch (Throwable ignored) {}
                         }
-                    }
+                    } catch (Throwable ignored) {}
                 }
-                for (java.lang.reflect.Field df : delegateObj.getClass().getDeclaredFields()) {
-                    int mod = df.getModifiers();
-                    if (!java.lang.reflect.Modifier.isStatic(mod)
-                            && df.getType() == int.class) {
+                try {
+                    for (java.lang.reflect.Field df : delegateObj.getClass().getDeclaredFields()) {
                         try {
-                            df.setAccessible(true);
-                            int cur = df.getInt(delegateObj);
-                            if (cur == -100 || cur == -1 || cur == 1 || cur == 2) {
-                                df.setInt(delegateObj, appCompatMode);
-                                patched = true;
+                            int mod = df.getModifiers();
+                            if (!java.lang.reflect.Modifier.isStatic(mod)
+                                    && df.getType() == int.class) {
+                                df.setAccessible(true);
+                                int cur = df.getInt(delegateObj);
+                                if (cur == -100 || cur == -1 || cur == 1 || cur == 2) {
+                                    df.setInt(delegateObj, appCompatMode);
+                                    patched = true;
+                                }
                             }
                         } catch (Throwable ignored) {}
                     }
-                }
+                } catch (Throwable ignored) {}
                 if (patched) {
                     restartForNightMode(act);
                     return true;
