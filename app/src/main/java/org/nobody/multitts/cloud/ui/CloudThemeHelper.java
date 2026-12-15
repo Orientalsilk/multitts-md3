@@ -389,7 +389,7 @@ public final class CloudThemeHelper {
                         try {
                             f.setAccessible(true);
                             Object val = f.get(act);
-                            if (val != null && ft.isAssignableFrom(val.getClass())) {
+                            if (val != null && val.getClass().getSuperclass() != Object.class && ft.isAssignableFrom(val.getClass())) {
                                 delegateObj = val;
                             }
                         } catch (Throwable ignored) {}
@@ -410,7 +410,7 @@ public final class CloudThemeHelper {
                                 try {
                                     gm.setAccessible(true);
                                     Object val = gm.invoke(act);
-                                    if (val != null && val.getClass().getSuperclass() == rt) {
+                                    if (val != null && val.getClass().getSuperclass() != Object.class && rt.isAssignableFrom(val.getClass())) {
                                         delegateObj = val;
                                     }
                                 } catch (Throwable ignored) {}
