@@ -3121,4 +3121,33 @@ public class CloudTtsCoreTest {
         ContextProsodyAnalyzer.EmotionProfile cleanNarration = ContextProsodyAnalyzer.analyze("他走出了门外。", "甘风怒喝道：", true);
         assertEquals("平稳", cleanNarration.label);
     }
+
+    @Test
+    public void testReaderBookDetectorFilteringAndExtraction() {
+        assertTrue(ReaderBookDetector.isExcludedPackage("com.tencent.qqmusic"));
+        assertTrue(ReaderBookDetector.isExcludedPackage("com.netease.cloudmusic"));
+        assertTrue(ReaderBookDetector.isExcludedPackage("tv.danmaku.bili"));
+        assertTrue(ReaderBookDetector.isExcludedPackage("com.tencent.mm"));
+        assertTrue(ReaderBookDetector.isExcludedPackage("org.nobody.multitts"));
+        assertTrue(ReaderBookDetector.isExcludedPackage("com.android.systemui"));
+        assertFalse(ReaderBookDetector.isExcludedPackage("io.legado.app"));
+        assertFalse(ReaderBookDetector.isExcludedPackage("com.tencent.weread"));
+
+        assertTrue(ReaderBookDetector.isKnownReaderPackage("io.legado.app"));
+        assertTrue(ReaderBookDetector.isKnownReaderPackage("com.tencent.weread"));
+        assertTrue(ReaderBookDetector.isKnownReaderPackage("com.dragon.read"));
+        assertTrue(ReaderBookDetector.isKnownReaderPackage("com.qidian.QDReader"));
+        assertFalse(ReaderBookDetector.isKnownReaderPackage("com.example.unknown"));
+
+        assertEquals("楚臣", ReaderBookDetector.extractCleanBookTitle(
+                "io.legado.app", "正在朗读：《楚臣》", "第123章 惊变", "开源阅读", ""));
+        assertEquals("猛卒", ReaderBookDetector.extractCleanBookTitle(
+                "com.dragon.read", "猛卒 - 第45章 夜袭", "番茄小说", "", ""));
+        assertEquals("诡秘之主", ReaderBookDetector.extractCleanBookTitle(
+                "com.tencent.weread", "第10章 序幕", "爱潜水的乌贼", "", "诡秘之主"));
+        assertEquals("", ReaderBookDetector.extractCleanBookTitle(
+                "com.tencent.qqmusic", "《青花瓷》", "周杰伦", "", ""));
+        assertEquals("", ReaderBookDetector.extractCleanBookTitle(
+                "io.legado.app", "正在朗读", "第1章", "开源阅读", ""));
+    }
 }

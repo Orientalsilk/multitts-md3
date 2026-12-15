@@ -40,6 +40,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     public static final String KEY_CLOUD_PREFETCH_CACHE = "cloud_prefetch_cache";
     public static final String KEY_ACTIVE_BOOK = "active_role_book_name";
     public static final String KEY_GROUP_BY_BOOK = "group_role_by_book";
+    public static final String KEY_AUTO_FOLLOW_READER_BOOK = "auto_follow_reader_book";
     public static final String KEY_ROLE_ASSIGN_MODE = "role_assign_mode";
     public static final String ROLE_ASSIGN_MODE_LEGACY = "legacy";
     public static final String ROLE_ASSIGN_MODE_AI = "ai";
@@ -95,6 +96,20 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         return ctx.getApplicationContext()
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .getBoolean(KEY_GROUP_BY_BOOK, true);
+    }
+
+    public static boolean isAutoFollowReaderBookEnabled(Context ctx) {
+        if (ctx == null) return true;
+        return ctx.getApplicationContext()
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_AUTO_FOLLOW_READER_BOOK, true);
+    }
+
+    public static void setAutoFollowReaderBookEnabled(Context ctx, boolean enabled) {
+        if (ctx == null) return;
+        ctx.getApplicationContext()
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_AUTO_FOLLOW_READER_BOOK, enabled).apply();
     }
 
     public static String formatBookGroupPrefix(String bookName) {
@@ -153,6 +168,61 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         tvHint.setTextSize(12.5f);
         tvHint.setTextColor(CloudThemeHelper.textSecondary(activity));
         card.addView(tvHint);
+
+        LinearLayout autoFollowRow = new LinearLayout(activity);
+        autoFollowRow.setOrientation(LinearLayout.HORIZONTAL);
+        autoFollowRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams afLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        afLp.topMargin = CloudThemeHelper.dp(activity, 6);
+        autoFollowRow.setLayoutParams(afLp);
+
+        final CheckBox cbAutoFollow = new CheckBox(activity);
+        cbAutoFollow.setText("自动跟随阅读器书名");
+        cbAutoFollow.setTextSize(13f);
+        cbAutoFollow.setTextColor(CloudThemeHelper.textPrimary(activity));
+        cbAutoFollow.setChecked(isAutoFollowReaderBookEnabled(activity));
+        cbAutoFollow.setOnCheckedChangeListener((buttonView, isChecked) ->
+                setAutoFollowReaderBookEnabled(activity, isChecked));
+        autoFollowRow.addView(cbAutoFollow, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView tvPermBtn = new TextView(activity);
+        boolean listenerGranted = ReaderBookDetector.isNotificationListenerEnabled(activity);
+        tvPermBtn.setText(listenerGranted ? "已授权" : "去授权");
+        tvPermBtn.setTextSize(11.5f);
+        tvPermBtn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        tvPermBtn.setTextColor(listenerGranted
+                ? android.graphics.Color.parseColor("#146C2E")
+                : CloudThemeHelper.accent(activity));
+        android.graphics.drawable.GradientDrawable permBg = new android.graphics.drawable.GradientDrawable();
+        permBg.setCornerRadius(CloudThemeHelper.dp(activity, 10));
+        permBg.setColor(listenerGranted
+                ? android.graphics.Color.parseColor("#1F146C2E")
+                : android.graphics.Color.parseColor("#1F0B57D0"));
+        tvPermBtn.setBackground(permBg);
+        tvPermBtn.setPadding(CloudThemeHelper.dp(activity, 10), CloudThemeHelper.dp(activity, 4),
+                CloudThemeHelper.dp(activity, 10), CloudThemeHelper.dp(activity, 4));
+        tvPermBtn.setOnClickListener(v -> {
+            if (!ReaderBookDetector.openNotificationListenerSettings(activity)) {
+                Toast.makeText(activity, "请在系统设置 -> 通知使用权 中开启 MultiTTS", Toast.LENGTH_SHORT).show();
+            }
+        });
+        autoFollowRow.addView(tvPermBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(autoFollowRow);
+
+        TextView tvAutoStatus = new TextView(activity);
+        String lastDetected = ReaderBookDetector.getLastDetectedBook();
+        if (listenerGranted) {
+            tvAutoStatus.setText(lastDetected != null && !lastDetected.isEmpty()
+                    ? ("已开启通知监听 · 最近识别: 《" + lastDetected + "》")
+                    : "已开启通知监听 · 播放小说时自动切换（已屏蔽音乐/视频/聊天软件）");
+        } else {
+            tvAutoStatus.setText("未授权通知使用权：点右侧「去授权」开启后，可在切书时自动跟随阅读器");
+        }
+        tvAutoStatus.setTextSize(11.5f);
+        tvAutoStatus.setTextColor(CloudThemeHelper.textSecondary(activity));
+        card.addView(tvAutoStatus);
 
         final android.widget.EditText etNew = new android.widget.EditText(activity);
         etNew.setHint("或输入新书名（留空代表下方所选）");
@@ -304,6 +374,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         rebuildList[0].run();
         btnCancel.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dialog));
         btnSave.setOnClickListener(v -> {
+            setAutoFollowReaderBookEnabled(activity, cbAutoFollow.isChecked());
             String typed = etNew.getText() != null ? cleanBookName(etNew.getText().toString()) : "";
             String chosen = !typed.isEmpty() ? typed : selectedBook[0];
             setActiveBookName(activity, chosen);

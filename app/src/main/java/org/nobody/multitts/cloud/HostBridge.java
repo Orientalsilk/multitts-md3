@@ -428,6 +428,7 @@ public final class HostBridge {
             if (ctx == null || !AudioPostProcessCallback.isGroupByBookEnabled(ctx)) {
                 return null;
             }
+            ReaderBookDetector.maybeSyncActiveBookFromReader(ctx);
             String activeBook = AudioPostProcessCallback.getActiveBookName(ctx);
             if (activeBook == null || activeBook.isEmpty()) {
                 return null;

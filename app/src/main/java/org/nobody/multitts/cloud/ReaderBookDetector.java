@@ -1,0 +1,338 @@
+package org.nobody.multitts.cloud;
+
+import android.app.Notification;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.service.notification.StatusBarNotification;
+
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 通过系统媒体通知 / MediaSession 自动识别当前阅读器正在朗读的小说书名：
+ * 1. 严格排除音乐、视频、社交等非阅读器应用，绝不误切；
+ * 2. 优先匹配主流阅读器包名；未知包名仅在明确属于媒体/持续朗读通知且含书名/章节特征时采纳；
+ * 3. 清洗“正在朗读”“第xx章”及应用名噪音，宁可不切、绝不乱切。
+ */
+public final class ReaderBookDetector {
+
+    private static final long SYNC_THROTTLE_MS = 1500L;
+    private static volatile long sLastSyncMs = 0L;
+    private static volatile String sLastDetectedBook = "";
+    private static volatile String sLastDetectedPackage = "";
+
+    private static final Set<String> KNOWN_READER_PACKAGES = new HashSet<>(Arrays.asList(
+            "io.legado.app",
+            "io.legado.app.release",
+            "io.legado.app.beta",
+            "com.gedoor.monkeybook",
+            "xyz.fycz.myreader",
+            "com.tencent.weread",
+            "com.dragon.read",
+            "com.xs.fm",
+            "com.qidian.QDReader",
+            "com.qq.reader",
+            "com.chaozh.iReaderFree",
+            "com.chaozh.iReader",
+            "com.flyersoft.moonreader",
+            "com.flyersoft.moonreaderp",
+            "com.duokan.reader",
+            "com.shuqi.controller",
+            "com.kmxs.reader",
+            "org.geometerplus.zlibrary.ui.android",
+            "com.foobnix.pro.pdf.reader"
+    ));
+
+    private static final Set<String> EXCLUDED_PACKAGES = new HashSet<>(Arrays.asList(
+            "org.nobody.multitts",
+            "com.tencent.qqmusic",
+            "com.netease.cloudmusic",
+            "com.kugou.android",
+            "cn.kuwo.player",
+            "com.ximalaya.ting.android",
+            "com.spotify.music",
+            "com.apple.android.music",
+            "com.google.android.apps.youtube.music",
+            "com.ss.android.ugc.aweme",
+            "com.smile.gifmaker",
+            "tv.danmaku.bili",
+            "com.tencent.qqlive",
+            "com.qiyi.video",
+            "com.youku.phone",
+            "com.google.android.youtube",
+            "com.tencent.mm",
+            "com.tencent.mobileqq",
+            "com.android.systemui",
+            "android"
+    ));
+
+    private static final Set<String> GENERIC_APP_OR_STATUS_WORDS = new HashSet<>(Arrays.asList(
+            "开源阅读", "阅读", "Legado", "legado", "微信读书", "番茄小说", "番茄畅听",
+            "起点读书", "QQ阅读", "掌阅", "iReader", "静读天下", "多看阅读", "书旗小说",
+            "七猫免费小说", "MultiTTS", "正在朗读", "语音朗读", "朗读中", "朗读服务", "TTS", "未知书籍"
+    ));
+
+    private static final Pattern BRACKET_BOOK = Pattern.compile("《([^》]{1,40})》");
+    private static final Pattern LEADING_STATUS = Pattern.compile("^(?:正在朗读|正在播放|语音朗读|听书|朗读中)[：:\\s\\-·|]*");
+    private static final Pattern CHAPTER_SEGMENT = Pattern.compile("^第\\s*[零一二三四五六七八九十百千万两0-9]+\\s*[章回节卷集部篇话].*$");
+    private static final Pattern TRAILING_CHAPTER = Pattern.compile("\\s*(?:[-|·—_/]|\\s+)第\\s*[零一二三四五六七八九十百千万两0-9]+\\s*[章回节卷集部篇话].*$");
+    private static final Pattern TRAILING_PAREN_META = Pattern.compile("\\s*[(\\[（【](?:\\d+/\\d+|连载中|完结|第.*?章)[)\\]）】]\\s*$");
+    private static final Pattern HAS_CHAPTER_HINT = Pattern.compile("第\\s*[零一二三四五六七八九十百千万两0-9]+\\s*[章回节卷集]");
+
+    private ReaderBookDetector() {}
+
+    public static String getLastDetectedBook() {
+        return sLastDetectedBook;
+    }
+
+    public static String getLastDetectedPackage() {
+        return sLastDetectedPackage;
+    }
+
+    public static boolean isExcludedPackage(String pkg) {
+        if (pkg == null || pkg.trim().isEmpty()) return true;
+        String p = pkg.trim();
+        if (EXCLUDED_PACKAGES.contains(p)) return true;
+        return p.startsWith("com.android.") || p.startsWith("com.miui.player")
+                || p.startsWith("com.oppo.music") || p.startsWith("com.huawei.music");
+    }
+
+    public static boolean isKnownReaderPackage(String pkg) {
+        if (pkg == null) return false;
+        String p = pkg.trim();
+        if (KNOWN_READER_PACKAGES.contains(p)) return true;
+        String low = p.toLowerCase();
+        return low.contains("legado") || low.contains("weread") || low.contains("moonreader")
+                || low.contains("qidian") || low.contains("ireader");
+    }
+
+    public static boolean isNotificationListenerEnabled(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            String flat = Settings.Secure.getString(ctx.getContentResolver(), "enabled_notification_listeners");
+            if (flat == null || flat.isEmpty()) return false;
+            String cn = new ComponentName(ctx, ReaderBookNotificationService.class).flattenToString();
+            String shortCn = new ComponentName(ctx.getPackageName(), ReaderBookNotificationService.class.getName()).flattenToString();
+            return flat.contains(cn) || flat.contains(shortCn) || flat.contains(ReaderBookNotificationService.class.getName());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean openNotificationListenerSettings(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            Intent intent = new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS");
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static void maybeSyncActiveBookFromReader(Context ctx) {
+        if (ctx == null) return;
+        if (!AudioPostProcessCallback.isGroupByBookEnabled(ctx)
+                || !AudioPostProcessCallback.isAutoFollowReaderBookEnabled(ctx)) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - sLastSyncMs < SYNC_THROTTLE_MS) return;
+        sLastSyncMs = now;
+        if (!isNotificationListenerEnabled(ctx)) return;
+
+        String foundBook = "";
+        String foundPkg = "";
+
+        try {
+            ReaderBookNotificationService svc = ReaderBookNotificationService.getInstance();
+            if (svc != null) {
+                StatusBarNotification[] active = svc.getActiveNotifications();
+                if (active != null) {
+                    for (StatusBarNotification sbn : active) {
+                        if (sbn == null || sbn.getNotification() == null) continue;
+                        String pkg = sbn.getPackageName();
+                        if (isExcludedPackage(pkg)) continue;
+                        Notification n = sbn.getNotification();
+                        Bundle ex = n.extras;
+                        if (ex == null) continue;
+                        CharSequence cTitle = ex.getCharSequence(Notification.EXTRA_TITLE);
+                        CharSequence cText = ex.getCharSequence(Notification.EXTRA_TEXT);
+                        CharSequence cSub = Build.VERSION.SDK_INT >= 16 ? ex.getCharSequence(Notification.EXTRA_SUB_TEXT) : null;
+                        String title = cTitle != null ? cTitle.toString() : "";
+                        String text = cText != null ? cText.toString() : "";
+                        String sub = cSub != null ? cSub.toString() : "";
+
+                        boolean knownReader = isKnownReaderPackage(pkg);
+                        boolean transportLike = Notification.CATEGORY_TRANSPORT.equals(n.category)
+                                || (n.flags & Notification.FLAG_ONGOING_EVENT) != 0;
+                        if (!knownReader) {
+                            if (!transportLike) continue;
+                            String combined = title + " " + text + " " + sub;
+                            if (!BRACKET_BOOK.matcher(combined).find() && !HAS_CHAPTER_HINT.matcher(combined).find()) {
+                                continue;
+                            }
+                        }
+                        String book = extractCleanBookTitle(pkg, title, text, sub, "");
+                        if (!book.isEmpty()) {
+                            foundBook = book;
+                            foundPkg = pkg;
+                            if (knownReader) break;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        if (foundBook.isEmpty() && Build.VERSION.SDK_INT >= 21) {
+            try {
+                MediaSessionManager msm = (MediaSessionManager) ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
+                if (msm != null) {
+                    ComponentName cn = new ComponentName(ctx, ReaderBookNotificationService.class);
+                    List<MediaController> controllers = msm.getActiveSessions(cn);
+                    if (controllers != null) {
+                        for (MediaController mc : controllers) {
+                            if (mc == null) continue;
+                            String pkg = mc.getPackageName();
+                            if (isExcludedPackage(pkg)) continue;
+                            MediaMetadata meta = mc.getMetadata();
+                            if (meta == null) continue;
+                            String title = safeStr(meta.getString(MediaMetadata.METADATA_KEY_TITLE));
+                            String album = safeStr(meta.getString(MediaMetadata.METADATA_KEY_ALBUM));
+                            String artist = safeStr(meta.getString(MediaMetadata.METADATA_KEY_ARTIST));
+                            boolean knownReader = isKnownReaderPackage(pkg);
+                            if (!knownReader) {
+                                String combined = title + " " + album;
+                                if (!BRACKET_BOOK.matcher(combined).find() && !HAS_CHAPTER_HINT.matcher(combined).find()) {
+                                    continue;
+                                }
+                            }
+                            String book = extractCleanBookTitle(pkg, title, artist, "", album);
+                            if (!book.isEmpty()) {
+                                foundBook = book;
+                                foundPkg = pkg;
+                                if (knownReader) break;
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        if (!foundBook.isEmpty()) {
+            applyDetectedBook(ctx, foundBook, foundPkg);
+        }
+    }
+
+    static void onNotificationEvent(Context ctx, StatusBarNotification sbn) {
+        if (ctx == null || sbn == null || sbn.getNotification() == null) return;
+        if (!AudioPostProcessCallback.isGroupByBookEnabled(ctx)
+                || !AudioPostProcessCallback.isAutoFollowReaderBookEnabled(ctx)) {
+            return;
+        }
+        String pkg = sbn.getPackageName();
+        if (isExcludedPackage(pkg)) return;
+        Notification n = sbn.getNotification();
+        Bundle ex = n.extras;
+        if (ex == null) return;
+        CharSequence cTitle = ex.getCharSequence(Notification.EXTRA_TITLE);
+        CharSequence cText = ex.getCharSequence(Notification.EXTRA_TEXT);
+        CharSequence cSub = Build.VERSION.SDK_INT >= 16 ? ex.getCharSequence(Notification.EXTRA_SUB_TEXT) : null;
+        String title = cTitle != null ? cTitle.toString() : "";
+        String text = cText != null ? cText.toString() : "";
+        String sub = cSub != null ? cSub.toString() : "";
+        boolean knownReader = isKnownReaderPackage(pkg);
+        if (!knownReader) {
+            boolean transportLike = Notification.CATEGORY_TRANSPORT.equals(n.category)
+                    || (n.flags & Notification.FLAG_ONGOING_EVENT) != 0;
+            String combined = title + " " + text + " " + sub;
+            if (!transportLike || (!BRACKET_BOOK.matcher(combined).find() && !HAS_CHAPTER_HINT.matcher(combined).find())) {
+                return;
+            }
+        }
+        String book = extractCleanBookTitle(pkg, title, text, sub, "");
+        if (!book.isEmpty()) {
+            applyDetectedBook(ctx, book, pkg);
+        }
+    }
+
+    private static void applyDetectedBook(Context ctx, String cleanBook, String pkg) {
+        sLastDetectedBook = cleanBook;
+        sLastDetectedPackage = pkg != null ? pkg : "";
+        String current = AudioPostProcessCallback.getActiveBookName(ctx);
+        if (!cleanBook.equals(current)) {
+            AudioPostProcessCallback.setActiveBookName(ctx, cleanBook);
+        }
+    }
+
+    /**
+     * 从阅读器通知/MediaMetadata 各字段中提取干净的小说书名；提取不到安全书名则返回 ""。
+     */
+    public static String extractCleanBookTitle(String pkg, String title, String text, String subText, String album) {
+        if (isExcludedPackage(pkg)) return "";
+        String[] fields = new String[]{safeStr(title), safeStr(text), safeStr(subText), safeStr(album)};
+        for (String f : fields) {
+            if (f.isEmpty()) continue;
+            Matcher m = BRACKET_BOOK.matcher(f);
+            if (m.find()) {
+                String c = sanitizeCandidate(m.group(1));
+                if (!c.isEmpty()) return c;
+            }
+        }
+        String cleanAlbum = sanitizeCandidate(safeStr(album));
+        if (!cleanAlbum.isEmpty()) return cleanAlbum;
+
+        String cleanSub = sanitizeCandidate(safeStr(subText));
+        String cleanTitle = sanitizeCandidate(safeStr(title));
+        if (!cleanTitle.isEmpty()) return cleanTitle;
+
+        String cleanText = sanitizeCandidate(safeStr(text));
+        if (!cleanText.isEmpty()) return cleanText;
+
+        return cleanSub;
+    }
+
+    static String sanitizeCandidate(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty()) return "";
+        s = LEADING_STATUS.matcher(s).replaceFirst("").trim();
+        s = TRAILING_PAREN_META.matcher(s).replaceFirst("").trim();
+
+        String[] parts = s.split("\\s*(?:\\s-\\s|\\s\\|\\s|\\s·\\s|—)\\s*");
+        if (parts.length >= 2) {
+            for (String part : parts) {
+                String p = part.trim();
+                if (p.isEmpty() || GENERIC_APP_OR_STATUS_WORDS.contains(p)) continue;
+                if (CHAPTER_SEGMENT.matcher(p).matches()) continue;
+                s = p;
+                break;
+            }
+        }
+
+        s = TRAILING_CHAPTER.matcher(s).replaceFirst("").trim();
+        s = TRAILING_PAREN_META.matcher(s).replaceFirst("").trim();
+        s = AudioPostProcessCallback.cleanBookName(s);
+        if (s.length() < 2 || s.length() > 36) return "";
+        if (GENERIC_APP_OR_STATUS_WORDS.contains(s)) return "";
+        if (CHAPTER_SEGMENT.matcher(s).matches()) return "";
+        if (s.matches("^[0-9\\s\\p{Punct}]+$")) return "";
+        return s;
+    }
+
+    private static String safeStr(String s) {
+        return s != null ? s.trim() : "";
+    }
+}

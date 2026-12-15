@@ -755,6 +755,7 @@ public final class DirectTtsPipeline {
         }
         HostParams host = readHostParams(riObj);
         if (host == null) return UNHANDLED;
+        ReaderBookDetector.maybeSyncActiveBookFromReader(host.ctx);
 
         List<SegmentPlan> single = new ArrayList<>(1);
         single.add(new SegmentPlan(host.text, speaker, engine, speaker.name, speaker.name, "单音色", true));
@@ -801,6 +802,7 @@ public final class DirectTtsPipeline {
         ensureHostRoleListNonNull();
         HostParams host = readHostParams(riObj);
         if (host == null) return UNHANDLED;
+        ReaderBookDetector.maybeSyncActiveBookFromReader(host.ctx);
         DialogueContextTracker.enhanceSegments(host.ctx, segments);
 
         int curK = host.k;
