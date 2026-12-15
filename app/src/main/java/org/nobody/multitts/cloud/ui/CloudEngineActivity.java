@@ -136,11 +136,7 @@ public class CloudEngineActivity extends Activity {
         sortBtn.setElevation(dp(2));
         sortBtn.setOnClickListener(v -> showTopBarSortDialog());
         LinearLayout.LayoutParams sortLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sortLp.rightMargin = dp(8);
         topBar.addView(sortBtn, sortLp);
-
-        moreBtn.setOnClickListener(v -> showBackupMenu(moreBtn));
-        topBar.addView(moreBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
 
         main.addView(topBar);
 
@@ -304,46 +300,33 @@ public class CloudEngineActivity extends Activity {
         });
     }
 
-    private void showBackupMenu(View anchor) {
-        PopupMenu pm = new PopupMenu(this, anchor);
-        pm.getMenu().add(0, 0, 0, "运行统计与缓存");
-        pm.getMenu().add(0, 1, 1, "引擎健康与熔断");
-        pm.getMenu().add(0, 3, 3, "云端配置导入/导出");
-        pm.setOnMenuItemClickListener(item -> {
-            int id = item.getItemId();
-            if (id == 0) {
-                showStatsAndCacheDialog();
-            } else if (id == 1) {
-                showEngineHealthMd3Dialog();
-            } else {
-                new AlertDialog.Builder(this)
-                        .setTitle("云端配置导入/导出")
-                        .setMessage("可将当前云端 AI 引擎配置复制到剪贴板，或从剪贴板恢复。")
-                        .setPositiveButton("复制到剪贴板", (d, w) -> exportCloudBackupToClipboard())
-                        .setNeutralButton("从剪贴板恢复", (d, w) -> importCloudBackupFromClipboard())
-                        .setNegativeButton("取消", null)
-                        .show();
-            }
-            return true;
-        });
-        CloudThemeHelper.safeShowPopup(this, pm);
+    public static void showCloudBackupDialog(final Activity act, final Runnable onImported) {
+        if (act == null || act.isFinishing()) return;
+        new AlertDialog.Builder(act)
+                .setTitle("云端配置导入/导出")
+                .setMessage("可将当前云端 AI 引擎配置复制到剪贴板，或从剪贴板恢复。")
+                .setPositiveButton("复制到剪贴板", (d, w) -> exportCloudBackupToClipboard(act))
+                .setNeutralButton("从剪贴板恢复", (d, w) -> importCloudBackupFromClipboard(act, onImported))
+                .setNegativeButton("取消", null)
+                .show();
     }
 
-    private void showStatsAndCacheDialog() {
-        String summary = CloudAiTtsEngine.getStatsSummary(this);
-        new AlertDialog.Builder(this)
+    public static void showStatsAndCacheDialog(final Activity act) {
+        if (act == null || act.isFinishing()) return;
+        String summary = CloudAiTtsEngine.getStatsSummary(act);
+        new AlertDialog.Builder(act)
                 .setTitle("运行监控与缓存")
                 .setMessage(summary)
                 .setPositiveButton("清空音频缓存", (d, w) -> {
-                    int n = CloudAiTtsEngine.clearAudioCache(this);
-                    Toast.makeText(this, "已清理 " + n + " 条缓存音频", Toast.LENGTH_SHORT).show();
+                    int n = CloudAiTtsEngine.clearAudioCache(act);
+                    Toast.makeText(act, "已清理 " + n + " 条缓存音频", Toast.LENGTH_SHORT).show();
                 })
-                .setNeutralButton("清理孤立克隆文件", (d, w) -> cleanOrphanedCloneFilesAsync())
+                .setNeutralButton("清理孤立克隆文件", (d, w) -> cleanOrphanedCloneFilesAsync(act))
                 .setNegativeButton("关闭", null)
                 .show();
     }
 
-    private void cleanOrphanedCloneFilesAsync() {
+    private static void cleanOrphanedCloneFilesAsync(final Activity act) {
         SynthesisLimiter.runBackground(() -> {
             int deleted = 0;
             try {
@@ -359,7 +342,7 @@ public class CloudEngineActivity extends Activity {
                         }
                     }
                 }
-                java.io.File dir = new java.io.File(getFilesDir(), "cloud_clone_audio");
+                java.io.File dir = new java.io.File(act.getFilesDir(), "cloud_clone_audio");
                 java.io.File[] files = dir.listFiles();
                 if (files != null) {
                     for (java.io.File f : files) {
@@ -370,7 +353,7 @@ public class CloudEngineActivity extends Activity {
                 }
             } catch (Throwable ignored) {}
             final int dCount = deleted;
-            CloudThemeHelper.safeRunOnUi(this, () -> CloudThemeHelper.safeToast(this, "已清理 " + dCount + " 个孤立克隆音频文件", Toast.LENGTH_SHORT));
+            CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "已清理 " + dCount + " 个孤立克隆音频文件", Toast.LENGTH_SHORT));
         });
     }
 
@@ -394,17 +377,17 @@ public class CloudEngineActivity extends Activity {
                 .show();
     }
 
-    private void exportCloudBackupToClipboard() {
-        new AlertDialog.Builder(this)
+    private static void exportCloudBackupToClipboard(final Activity act) {
+        new AlertDialog.Builder(act)
                 .setTitle("导出配置到剪贴板")
                 .setMessage("如果仅用于分享给他人，建议选择「脱敏分享」以自动隐藏 API Key。")
                 .setNegativeButton("取消", null)
-                .setNeutralButton("脱敏分享（隐藏密钥）", (d, w) -> performExportBackup(true))
-                .setPositiveButton("完整备份（含密钥）", (d, w) -> performExportBackup(false))
+                .setNeutralButton("脱敏分享（隐藏密钥）", (d, w) -> performExportBackup(act, true))
+                .setPositiveButton("完整备份（含密钥）", (d, w) -> performExportBackup(act, false))
                 .show();
     }
 
-    private void performExportBackup(final boolean redactSecrets) {
+    private static void performExportBackup(final Activity act, final boolean redactSecrets) {
         SynthesisLimiter.runBackground(() -> {
             try {
                 List<Engine> list = loadEnginesViaReflection();
@@ -448,25 +431,25 @@ public class CloudEngineActivity extends Activity {
                 org.json.JSONObject root = new org.json.JSONObject();
                 root.put("version", 3);
                 root.put("engines", arr);
-                List<String> order = CloudTtsConfig.getTopBarOrder(this);
+                List<String> order = CloudTtsConfig.getTopBarOrder(act);
                 if (!order.isEmpty()) {
                     root.put("topBarOrder", new org.json.JSONArray(order));
                 }
                 final String json = root.toString(2);
                 final int cnt = arr.length();
-                CloudThemeHelper.safeRunOnUi(this, () -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                CloudThemeHelper.safeRunOnUi(act, () -> {
+                    if (act.isFinishing() || act.isDestroyed()) return;
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) act.getSystemService(CLIPBOARD_SERVICE);
                     if (cm != null) {
                         cm.setPrimaryClip(android.content.ClipData.newPlainText("multitts_cloud_backup", json));
                     }
                     String modeLabel = redactSecrets ? "（已脱敏，不含密钥）" : "（含密钥）";
-                    Toast.makeText(this, "已导出 " + cnt + " 个引擎配置到剪贴板" + modeLabel, Toast.LENGTH_SHORT).show();
+                    Toast.makeText(act, "已导出 " + cnt + " 个引擎配置到剪贴板" + modeLabel, Toast.LENGTH_SHORT).show();
                 });
             } catch (Throwable t) {
-                CloudThemeHelper.safeRunOnUi(this, () -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    Toast.makeText(this, "备份失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
+                CloudThemeHelper.safeRunOnUi(act, () -> {
+                    if (act.isFinishing() || act.isDestroyed()) return;
+                    Toast.makeText(act, "备份失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
                 });
             }
         });
@@ -507,23 +490,22 @@ public class CloudEngineActivity extends Activity {
         }
     }
 
-    private void importCloudBackupFromClipboard() {
-        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+    private static void importCloudBackupFromClipboard(final Activity act, final Runnable onImported) {
+        android.content.ClipboardManager cm = (android.content.ClipboardManager) act.getSystemService(CLIPBOARD_SERVICE);
         if (cm == null || !cm.hasPrimaryClip() || cm.getPrimaryClip().getItemCount() == 0) {
-            Toast.makeText(this, "剪贴板为空", Toast.LENGTH_SHORT).show();
+            Toast.makeText(act, "剪贴板为空", Toast.LENGTH_SHORT).show();
             return;
         }
-        CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+        CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(act);
         final String raw = cs != null ? cs.toString().trim() : "";
         if (!raw.startsWith("[") && !raw.startsWith("{")) {
-            Toast.makeText(this, "剪贴板内容不是有效的云配置 JSON", Toast.LENGTH_SHORT).show();
+            Toast.makeText(act, "剪贴板内容不是有效的云配置 JSON", Toast.LENGTH_SHORT).show();
             return;
         }
         SynthesisLimiter.runBackground(() -> {
             try {
                 final org.json.JSONObject root = raw.startsWith("{") ? new org.json.JSONObject(raw) : null;
                 org.json.JSONArray arr = root != null ? root.getJSONArray("engines") : new org.json.JSONArray(raw);
-                Class<?> helper = Class.forName("K6.d");
                 Class<?> qc = Class.forName("Q6.c");
                 int imported = 0;
                 for (int i = 0; i < arr.length(); i++) {
@@ -573,18 +555,18 @@ public class CloudEngineActivity extends Activity {
                         String c = ordArr.optString(i, "").trim();
                         if (!c.isEmpty()) ord.add(c);
                     }
-                    if (!ord.isEmpty()) CloudTtsConfig.saveTopBarOrder(this, ord);
+                    if (!ord.isEmpty()) CloudTtsConfig.saveTopBarOrder(act, ord);
                 }
                 CloudTtsConfig.invalidateRuntimeEngineCache();
                 qc.getMethod("Z").invoke(null);
                 HostBridge.reloadHostCaches();
                 final int count = imported;
-                CloudThemeHelper.safeRunOnUi(this, () -> {
-                    Toast.makeText(this, "已恢复 " + count + " 个云引擎配置", Toast.LENGTH_LONG).show();
-                    reloadContent();
+                CloudThemeHelper.safeRunOnUi(act, () -> {
+                    Toast.makeText(act, "已恢复 " + count + " 个云引擎配置", Toast.LENGTH_LONG).show();
+                    if (onImported != null) onImported.run();
                 });
             } catch (Throwable t) {
-                CloudThemeHelper.safeRunOnUi(this, () -> CloudThemeHelper.safeToast(this, "恢复失败：" + t.getMessage(), Toast.LENGTH_LONG));
+                CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "恢复失败：" + t.getMessage(), Toast.LENGTH_LONG));
             }
         });
     }
@@ -1695,7 +1677,7 @@ public class CloudEngineActivity extends Activity {
     }
 
     @SuppressWarnings("unchecked")
-    private List<Speaker> loadSpeakersForGroupViaReflection(String group) {
+    private static List<Speaker> loadSpeakersForGroupViaReflection(String group) {
         try {
             Class<?> qc = Class.forName("Q6.c");
             Object res = qc.getMethod("z", String.class).invoke(null, group);
@@ -1708,7 +1690,7 @@ public class CloudEngineActivity extends Activity {
     }
 
     @SuppressWarnings("unchecked")
-    private List<Engine> loadEnginesViaReflection() {
+    private static List<Engine> loadEnginesViaReflection() {
         try {
             Class<?> helper = Class.forName("K6.d");
             Object db = helper.getMethod("a").invoke(null);
@@ -1945,43 +1927,43 @@ public class CloudEngineActivity extends Activity {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
-    private void showEngineHealthMd3Dialog() {
-        Button btnDiag = CloudThemeHelper.createPillButton(this, "实时诊断日志", false);
-        LinearLayout outer = CloudThemeHelper.createDialogShell(this, "引擎健康度与熔断状态", btnDiag);
-        ScrollView sv = new ScrollView(this);
-        LinearLayout card = CloudThemeHelper.createCard(this);
-        TextView tv = new TextView(this);
+    public static void showEngineHealthDialog(final Activity act, final Runnable onReset) {
+        if (act == null || act.isFinishing()) return;
+        Button btnDiag = CloudThemeHelper.createPillButton(act, "实时诊断日志", false);
+        LinearLayout outer = CloudThemeHelper.createDialogShell(act, "引擎健康度与熔断状态", btnDiag);
+        ScrollView sv = new ScrollView(act);
+        LinearLayout card = CloudThemeHelper.createCard(act);
+        TextView tv = new TextView(act);
         tv.setText(org.nobody.multitts.cloud.EngineHealthMonitor.buildSummaryReport());
         tv.setTextSize(13f);
-        tv.setTextColor(CloudThemeHelper.textPrimary(this));
+        tv.setTextColor(CloudThemeHelper.textPrimary(act));
         card.addView(tv);
         sv.addView(card);
         outer.addView(sv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        LinearLayout row = new LinearLayout(this);
+        LinearLayout row = new LinearLayout(act);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        Button btnClose = CloudThemeHelper.createPillButton(this, "关闭", false);
+        Button btnClose = CloudThemeHelper.createPillButton(act, "关闭", false);
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        cLp.rightMargin = dp(8);
+        cLp.rightMargin = CloudThemeHelper.dp(act, 8);
         row.addView(btnClose, cLp);
-        Button btnReset = CloudThemeHelper.createPillButton(this, "重置全部熔断", true);
+        Button btnReset = CloudThemeHelper.createPillButton(act, "重置全部熔断", true);
         row.addView(btnReset, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
         outer.addView(row);
 
-        final android.app.Dialog dlg = CloudThemeHelper.createMd3Dialog(this, outer);
+        final android.app.Dialog dlg = CloudThemeHelper.createMd3Dialog(act, outer);
         btnDiag.setOnClickListener(v -> {
             CloudThemeHelper.safeDismissDialog(dlg);
-            org.nobody.multitts.cloud.TtsDiagnostics.showDialog(this);
+            org.nobody.multitts.cloud.TtsDiagnostics.showDialog(act);
         });
         btnReset.setOnClickListener(v -> {
             org.nobody.multitts.cloud.EngineHealthMonitor.resetAll();
-            reloadContent();
+            if (onReset != null) onReset.run();
             CloudThemeHelper.safeDismissDialog(dlg);
-            Toast.makeText(this, "已重置所有引擎熔断状态", Toast.LENGTH_SHORT).show();
+            Toast.makeText(act, "已重置所有引擎熔断状态", Toast.LENGTH_SHORT).show();
         });
         btnClose.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dlg));
-        CloudThemeHelper.safeShowDialog(this, dlg);
+        CloudThemeHelper.safeShowDialog(act, dlg);
     }
-
 }

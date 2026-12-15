@@ -1047,7 +1047,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         if (activity == null || activity.isFinishing()) return;
         final SharedPreferences sp = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
 
-        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "对话增强与合成诊断", null);
+        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "AI合成中枢", null);
         ScrollView sv = new ScrollView(activity);
         LinearLayout body = new LinearLayout(activity);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -1055,26 +1055,63 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         outer.addView(sv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // 卡片 0：实时诊断直达
+        // 卡片 0：状态与控制（紧凑两列布局，一屏直达）
         LinearLayout cardQuick = CloudThemeHelper.createCard(activity);
-        cardQuick.addView(CloudThemeHelper.createSectionTitle(activity, "合成诊断与状态"));
-        Button btnDiag = CloudThemeHelper.createPillButton(activity, "打开实时合成诊断与日志", false);
-        btnDiag.setTextSize(13f);
-        cardQuick.addView(btnDiag, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        cardQuick.addView(CloudThemeHelper.createSectionTitle(activity, "状态与控制"));
 
         ReaderBookDetector.forceSyncActiveBookFromReader(activity);
         String curBook = getActiveBookName(activity);
         final Button btnActiveBook = CloudThemeHelper.createPillButton(activity,
                 "当前在听小说：" + (curBook.isEmpty() ? "通用（未指定）" : ("《" + curBook + "》")), false);
         btnActiveBook.setTextSize(13f);
-        LinearLayout.LayoutParams abLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        abLp.topMargin = CloudThemeHelper.dp(activity, 6);
-        cardQuick.addView(btnActiveBook, abLp);
-        final Button btnTemplate = CloudThemeHelper.createPillButton(activity, "一键补全通用角色与声音池模板", false);
-        btnTemplate.setTextSize(13f);
-        LinearLayout.LayoutParams tplLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tplLp.topMargin = CloudThemeHelper.dp(activity, 6);
-        cardQuick.addView(btnTemplate, tplLp);
+        cardQuick.addView(btnActiveBook, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        int gap = CloudThemeHelper.dp(activity, 6);
+
+        LinearLayout row1 = new LinearLayout(activity);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams r1Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        r1Lp.topMargin = gap;
+        row1.setLayoutParams(r1Lp);
+        Button btnDiag = CloudThemeHelper.createPillButton(activity, "实时合成诊断", false);
+        btnDiag.setTextSize(12.5f);
+        btnDiag.setSingleLine(true);
+        Button btnHealth = CloudThemeHelper.createPillButton(activity, "引擎健康与熔断", false);
+        btnHealth.setTextSize(12.5f);
+        btnHealth.setSingleLine(true);
+        LinearLayout.LayoutParams colLeftLp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        colLeftLp1.rightMargin = gap;
+        row1.addView(btnDiag, colLeftLp1);
+        row1.addView(btnHealth, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        cardQuick.addView(row1);
+
+        LinearLayout row2 = new LinearLayout(activity);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams r2Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        r2Lp.topMargin = gap;
+        row2.setLayoutParams(r2Lp);
+        Button btnStats = CloudThemeHelper.createPillButton(activity, "运行统计与缓存", false);
+        btnStats.setTextSize(12.5f);
+        btnStats.setSingleLine(true);
+        final Button btnTemplate = CloudThemeHelper.createPillButton(activity, "补全角色模板", false);
+        btnTemplate.setTextSize(12.5f);
+        btnTemplate.setSingleLine(true);
+        LinearLayout.LayoutParams colLeftLp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        colLeftLp2.rightMargin = gap;
+        row2.addView(btnStats, colLeftLp2);
+        row2.addView(btnTemplate, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        cardQuick.addView(row2);
+
+        Button btnBackup = CloudThemeHelper.createPillButton(activity, "云端配置导入 / 导出", false);
+        btnBackup.setTextSize(12.5f);
+        LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bkLp.topMargin = gap;
+        cardQuick.addView(btnBackup, bkLp);
+
         body.addView(cardQuick);
 
         // 卡片 1：智能语速、多角色与弱网兜底
@@ -1093,8 +1130,6 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         cardRole.addView(cbFallback);
         cardRole.addView(cbPrefetch);
         body.addView(cardRole);
-
-
 
         // 底部按钮栏
         LinearLayout btnRow = new LinearLayout(activity);
@@ -1115,6 +1150,9 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
         final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
         btnDiag.setOnClickListener(v -> TtsDiagnostics.showDialog(activity));
+        btnStats.setOnClickListener(v -> org.nobody.multitts.cloud.ui.CloudEngineActivity.showStatsAndCacheDialog(activity));
+        btnHealth.setOnClickListener(v -> org.nobody.multitts.cloud.ui.CloudEngineActivity.showEngineHealthDialog(activity, null));
+        btnBackup.setOnClickListener(v -> org.nobody.multitts.cloud.ui.CloudEngineActivity.showCloudBackupDialog(activity, null));
         btnActiveBook.setOnClickListener(v -> showActiveBookSelectorDialog(activity, () -> {
             String nb = getActiveBookName(activity);
             btnActiveBook.setText("当前在听小说：" + (nb.isEmpty() ? "通用（未指定）" : ("《" + nb + "》")));
@@ -1127,20 +1165,20 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                     final RoleTemplateHelper.TemplateResult res = RoleTemplateHelper.completeTemplates(activity.getApplicationContext());
                     CloudThemeHelper.safeRunOnUi(activity, () -> {
                         btnTemplate.setEnabled(true);
-                        btnTemplate.setText("一键补全通用角色与声音池模板");
+                        btnTemplate.setText("补全角色模板");
                         Toast.makeText(activity, res.message, Toast.LENGTH_LONG).show();
                     });
                 } catch (Throwable t) {
                     CloudThemeHelper.safeRunOnUi(activity, () -> {
                         btnTemplate.setEnabled(true);
-                        btnTemplate.setText("一键补全通用角色与声音池模板");
+                        btnTemplate.setText("补全角色模板");
                         Toast.makeText(activity, "补全失败: " + t.getMessage(), Toast.LENGTH_SHORT).show();
                     });
                 }
             });
             if (!accepted) {
                 btnTemplate.setEnabled(true);
-                btnTemplate.setText("一键补全通用角色与声音池模板");
+                btnTemplate.setText("补全角色模板");
                 Toast.makeText(activity, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT).show();
             }
         });
