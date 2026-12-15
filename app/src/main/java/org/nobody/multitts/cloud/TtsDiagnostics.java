@@ -363,11 +363,12 @@ public final class TtsDiagnostics {
         outer.addView(outerScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // 卡片 1：引擎健康与对话记忆总览
+        // 卡片 1：运行概览（引擎健康、在听书目与缓存、异常监测）
         LinearLayout metaCard = CloudThemeHelper.createCard(activity);
-        metaCard.addView(CloudThemeHelper.createSectionTitle(activity, "引擎健康与对话记忆"));
+        metaCard.addView(CloudThemeHelper.createSectionTitle(activity, "运行概览"));
         final TextView tvMeta = new TextView(activity);
         tvMeta.setTextSize(12.5f);
+        tvMeta.setLineSpacing(CloudThemeHelper.dp(activity, 2), 1.0f);
         tvMeta.setTextColor(CloudThemeHelper.textPrimary(activity));
         tvMeta.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -392,8 +393,21 @@ public final class TtsDiagnostics {
         body.addView(logCard);
 
         final Runnable refreshUi = () -> {
-            tvMeta.setText(EngineHealthMonitor.buildSummaryReport()
-                    + "\n\n" + DialogueContextTracker.getTrackerSummary());
+            long hits = CACHE_HITS.get();
+            long misses = CACHE_MISSES.get();
+            long totalCache = hits + misses;
+            String hitStr = totalCache > 0
+                    ? String.format(Locale.US, "%.0f%% (%d/%d)", (hits * 100.0) / totalCache, hits, totalCache)
+                    : "0/0";
+            String activeBook = AudioPostProcessCallback.getActiveBookName(activity);
+            String bookLabel = activeBook.isEmpty() ? "通用模式" : ("《" + activeBook + "》");
+            String overview = EngineHealthMonitor.buildSummaryReport()
+                    + "\n• 当前书目：" + bookLabel + " · 缓存命中 " + hitStr
+                    + "\n• 异常监测：离线降级 " + FALLBACK_OFFLINE.get()
+                    + " · 削波 " + AUDIO_PCM_CLIP_EVENTS.get()
+                    + " · 格式拒收 " + AUDIO_FORMAT_REJECTED.get()
+                    + "\n\n" + DialogueContextTracker.getTrackerSummary();
+            tvMeta.setText(overview);
             tvLogTitle.setText("最近合成流水（共 " + size() + " 条，最新在前）");
             tvLog.setText(buildRecentEntriesText());
         };
