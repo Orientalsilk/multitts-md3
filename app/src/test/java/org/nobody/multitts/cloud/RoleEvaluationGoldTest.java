@@ -257,5 +257,16 @@ public class RoleEvaluationGoldTest {
         assertFalse(BackgroundRoleAnalyzer.isValidRoleName("沈漾苦涩"));
         assertEquals("沈漾", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("沈漾苦涩", java.util.Collections.singletonList("沈漾")));
         assertEquals("沈漾", DialogueContextTracker.cleanTransientCandidate("沈漾苦涩"));
+
+        // 25. 顿号并列宾语（请殷鹏、赵臻 / 与殷鹏、赵臻）不抢主语
+        String s1 = "王文谦待要请殷鹏、赵臻移到旁边的偏厅里商议事情之前，忍不住又问了郑畅一句：";
+        assertTrue(DialogueContextTracker.hasObjectMarkerBefore(s1, s1.indexOf("殷鹏")));
+        assertTrue(DialogueContextTracker.hasObjectMarkerBefore(s1, s1.indexOf("赵臻")));
+        assertFalse(DialogueContextTracker.hasObjectMarkerBefore(s1, s1.indexOf("王文谦")));
+        String s2 = "王珺正端着漆盘站在偏厅里，看到父亲与殷鹏、赵臻等人走进来，忙跟父亲说道：";
+        assertTrue(DialogueContextTracker.hasObjectMarkerBefore(s2, s2.indexOf("赵臻")));
+        assertFalse(DialogueContextTracker.hasObjectMarkerBefore(s2, s2.indexOf("王珺")));
+        String s3 = "张向、李明说道：";
+        assertFalse(DialogueContextTracker.hasObjectMarkerBefore(s3, s3.indexOf("李明")));
     }
 }

@@ -184,6 +184,24 @@ public final class DialogueContextTracker {
         if (s == null || pos <= 0 || pos > s.length()) return false;
         char prevCh = s.charAt(pos - 1);
         if (OBJECT_MARKERS.indexOf(prevCh) >= 0 || POSSESSIVE_OR_ATTR_MARKERS.indexOf(prevCh) >= 0) return true;
+        // 顿号并列宾语/受话人传递（如「请殷鹏、赵臻」「与殷鹏、赵臻」）：跳过前一项人名（2~4字）再检查前置介词/动词，避免把「张向、李明」里的名字尾字误判为介词
+        if (prevCh == '、') {
+            int commaIdx = pos - 1;
+            int minCheck = Math.max(0, commaIdx - 10);
+            int charsAfterComma = 0;
+            for (int k = commaIdx - 1; k >= minCheck; k--) {
+                char c = s.charAt(k);
+                if (c == '、') {
+                    charsAfterComma = 0;
+                    continue;
+                }
+                if (c < '\u4e00' || c > '\u9fa5') break;
+                charsAfterComma++;
+                if (charsAfterComma >= 3 && OBJECT_MARKERS.indexOf(c) >= 0) {
+                    return true;
+                }
+            }
+        }
         // Prefixes include both two- and three-character constructions (e.g. "告诉" and "对着").
         // Compare each complete suffix; truncating every candidate to two chars makes all
         // three-character markers impossible to match and can misattribute an object as speaker.
@@ -1295,6 +1313,23 @@ public final class DialogueContextTracker {
 
                 String prevText = getSegText(segments, i - 1);
                 String nextText = getSegText(segments, i + 1);
+                if (i >= 2 && !isEmptyStr(prevText)) {
+                    Object prevObj = segments.get(i - 1);
+                    Object prev2Obj = segments.get(i - 2);
+                    try {
+                        boolean prevIsDial = prevObj != null && fB.getBoolean(prevObj);
+                        boolean prev2IsDial = prev2Obj != null && fB.getBoolean(prev2Obj);
+                        String prev2Text = getSegText(segments, i - 2);
+                        if (!prevIsDial && !prev2IsDial && !isEmptyStr(prev2Text)) {
+                            String p2t = prev2Text.trim();
+                            char last2 = p2t.charAt(p2t.length() - 1);
+                            if (last2 != '。' && last2 != '！' && last2 != '？' && last2 != '!' && last2 != '?'
+                                    && last2 != '；' && last2 != '：' && last2 != ':' && last2 != '”' && last2 != '」') {
+                                prevText = p2t + prevText.trim();
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
                 if (isEmptyStr(prevText) && i == 0 && !isEmptyStr(sLastNarrationText)) {
                     boolean hasAfterCue = !isEmptyStr(nextText) && SPEECH_VERBS_PATTERN.matcher(nextText).find();
                     if (!hasAfterCue) {
