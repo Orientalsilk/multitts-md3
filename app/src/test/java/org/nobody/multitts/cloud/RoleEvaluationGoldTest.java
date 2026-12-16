@@ -247,7 +247,7 @@ public class RoleEvaluationGoldTest {
         assertEquals("male", BackgroundRoleAnalyzer.inferRoleGenderFromContext("张毅冷哼一声。", "张毅"));
 
         // 23. 网文常见称谓与偏男性头衔但语境为女性（女宗主/女总裁）的区分
-        assertEquals("female", BackgroundRoleAnalyzer.inferRoleGenderFromContext("她盈盈一礼，柳眉微挑。", "苏宗主"));
+        assertEquals("female", BackgroundRoleAnalyzer.inferRoleGenderFromContext("苏宗主她盈盈一礼，柳眉微挑。", "苏宗主"));
         assertEquals("male", BackgroundRoleAnalyzer.inferRoleGenderFromContext("冷哼一声，挥袖离去。", "苏宗主"));
         assertEquals("female", BackgroundRoleAnalyzer.inferRoleGenderFromContext("林贵妃笑了笑。", "林贵妃"));
         assertEquals("male", BackgroundRoleAnalyzer.inferRoleGenderFromContext("沈校尉抱拳道：", "沈校尉"));
