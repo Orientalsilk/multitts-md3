@@ -208,5 +208,49 @@ public class RoleEvaluationGoldTest {
         assertFalse(AppUpdateChecker.isRemotePatchNewer("v75", 75, 0));
         assertFalse(AppUpdateChecker.isRemotePatchNewer("MultiTTS-v1.8.4-V1.9", 75, 0));
         assertTrue(AppUpdateChecker.isRemotePatchNewer("v76", 75, 1));
+
+        // 18. 临时说话人过滤程度/情态副词及「的/地/得」短语（如「颇为怀疑的」）
+        assertNull(DialogueContextTracker.cleanTransientCandidate("颇为"));
+        assertNull(DialogueContextTracker.cleanTransientCandidate("颇为怀疑的"));
+        assertNull(DialogueContextTracker.cleanTransientCandidate("微微一笑"));
+
+        // 19. 过滤「哂然」「禁不住」「只是」及剥离粘连情态/动作尾词（杨恩哂然、张平也不、清阳幽幽、清阳看向云）
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("哂然"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("禁不住"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("只是"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("清阳看向云"));
+        assertEquals("杨恩", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("杨恩哂然", null));
+        assertEquals("张平", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("张平也不", null));
+        assertEquals("清阳", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("清阳幽幽", null));
+        assertEquals("清阳", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("清阳看向云", null));
+        assertNull(DialogueContextTracker.cleanTransientCandidate("只是"));
+        assertNull(DialogueContextTracker.cleanTransientCandidate("哂然"));
+        assertNull(DialogueContextTracker.cleanTransientCandidate("禁不住"));
+        assertEquals("清阳", DialogueContextTracker.cleanTransientCandidate("清阳幽幽"));
+
+        // 20. 称谓归一双向生效（清阳 <-> 清阳郡主 / 清阳君主）
+        assertEquals("清阳", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("清阳郡主", java.util.Collections.singletonList("清阳")));
+        assertEquals("清阳", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("清阳君主", java.util.Collections.singletonList("清阳")));
+        assertEquals("清阳郡主", DialogueContextTracker.resolveTitleAliasRole("清阳", java.util.Collections.singletonList("清阳郡主")));
+        // 21. 通用称谓归一：未硬编码的官职/封号（参军、刺史、仙尊、巡抚等）同样生效，且不误并普通长名
+        assertEquals("沈漾", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("沈漾参军", java.util.Collections.singletonList("沈漾")));
+        assertEquals("李普", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("李普刺史", java.util.Collections.singletonList("李普")));
+        assertEquals("清阳", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("清阳仙尊", java.util.Collections.singletonList("清阳")));
+        assertEquals("张平", DialogueContextTracker.resolveTitleAliasRole("张巡抚", java.util.Collections.singletonList("张平")));
+        assertEquals("张平安", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("张平安", java.util.Collections.singletonList("张平")));
+
+        // 22. 完善男女区分：避免“大人/他日”误判、支持前向代词与外貌动作线索
+        assertEquals("female", BackgroundRoleAnalyzer.inferRoleGenderFromContext("她轻声叹了口气，清阳郡主道：", "清阳郡主"));
+        assertEquals("female", BackgroundRoleAnalyzer.inferRoleGenderFromContext("沈大人柳眉微蹙，她摆手道：", "沈大人"));
+        assertEquals("male", BackgroundRoleAnalyzer.inferRoleGenderFromContext("他摸了摸下巴上的胡须，李普道：", "李普"));
+        assertEquals("female", BackgroundRoleAnalyzer.inferRoleGenderFromContext("他日再叙，苏婉柔声道：", "苏婉"));
+        assertEquals("male", BackgroundRoleAnalyzer.inferRoleGenderFromContext("张毅冷哼一声。", "张毅"));
+
+        // 23. 网文常见称谓与偏男性头衔但语境为女性（女宗主/女总裁）的区分
+        assertEquals("female", BackgroundRoleAnalyzer.inferRoleGenderFromContext("她盈盈一礼，柳眉微挑。", "苏宗主"));
+        assertEquals("male", BackgroundRoleAnalyzer.inferRoleGenderFromContext("冷哼一声，挥袖离去。", "苏宗主"));
+        assertEquals("female", BackgroundRoleAnalyzer.inferRoleGenderFromContext("林贵妃笑了笑。", "林贵妃"));
+        assertEquals("male", BackgroundRoleAnalyzer.inferRoleGenderFromContext("沈校尉抱拳道：", "沈校尉"));
+        assertEquals("韩谦", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("韩谦校尉", java.util.Collections.singletonList("韩谦")));
     }
 }

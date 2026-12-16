@@ -76,7 +76,7 @@ public final class BackgroundRoleAnalyzer {
     private static final String LEADING_MODIFIERS =
             "(?:轻声|低声|大声|冷声|沉声|笑着|冷笑|苦笑|微笑|怒|叹|急忙|连忙|赶忙|突然|忽然|当即|立刻|马上|顿时|随即|当下|登时|立时|旋即|厉色|正色|冷色|沉色|变色|附耳|咬牙|切齿|拱手|抱拳|回身|转身|起身|低头|抬头|摇头|点头|满脸|满心|惊奇地|愤怒地|无奈地|淡淡地|缓缓地|冷冷地|轻轻地|默默地)?";
     private static final String RAN_ADVERBS =
-            "(?:谦然|淡然|默然|冷然|毅然|决然|陡然|骤然|欣然|惨然|惘然|黯然|愕然|茫然|骇然|凛然|肃然|傲然|泰然|安然|悠然|飘然|悄然|勃然|愤然|颓然|恍然|悚然|凄然|怅然|粲然|怡然|坦然|断然|幡然|哑然|木然|微笑|轻笑|冷笑|苦笑|大笑|一笑|一愣|一怔|一叹|微怔|微愣|皱眉|挑眉|拱手|抱拳|点头|摇头|起身|转身|沉吟|冷哼)";
+            "(?:谦然|淡然|默然|冷然|毅然|决然|陡然|骤然|欣然|惨然|惘然|黯然|愕然|茫然|骇然|凛然|肃然|傲然|泰然|安然|悠然|飘然|悄然|勃然|愤然|颓然|恍然|悚然|凄然|怅然|粲然|怡然|坦然|断然|幡然|哑然|木然|哂然|嫣然|莞尔|微笑|轻笑|冷笑|苦笑|大笑|一笑|一愣|一怔|一叹|微怔|微愣|皱眉|挑眉|拱手|抱拳|点头|摇头|起身|转身|沉吟|冷哼)";
     private static final String SPEECH_MANNER_OR_ACTION_TAILS =
             "(?:听到这(?:里)?|看到这(?:里)?|说到这(?:里)?|想[到起]这(?:里)?|闻言|见状|见此|听罢|说罢|言罢|话落|感慨|感叹|叹息|唏嘘|猜测|猜想|推测|揣测|思忖|暗忖|思索|琢磨|盘算|迟疑|犹豫|附和|解释|辩解|反驳|追问|质问|反问|询问|提醒|叮嘱|吩咐|命令|禀报|回禀|汇报|安慰|劝说|劝慰|试探|打趣|调侃|嘲讽|讥讽|抱怨|嘟囔|嘀咕|喃喃|惊呼|痛呼|怒斥|厉斥|呵斥|训斥|求饶|赔罪|道歉|谢罪|发誓|附耳|变色|失声|厉色|正色|冷色|沉色|跪头|磕头|叩首|下跪|跪下|跪倒|跪地|俯首|作揖|行礼)";
     private static final String ADV_MOD =
@@ -93,18 +93,19 @@ public final class BackgroundRoleAnalyzer {
     private static final Pattern LEADING_MODIFIER_PREFIX = Pattern.compile(
             "^(?:只见|但见|却见|只听|听到|听见|这时|此时|然后|随后|接着|于是|那个|这个|那名|这名|一名|一位|那位|这位|当即|立刻|马上|顿时|随即|当下|登时|立时|旋即|厉色|正色|冷色|沉色|变色|和颜|悦色|怒容|笑容|冷眼|斜眼|横眉|咬牙|切齿|拍案|拍桌|附耳|凑近|俯身|轻声|低声|大声|冷声|沉声|笑着|冷笑|苦笑|微笑|急忙|连忙|赶忙|突然|忽然|回身|转身|起身|低头|抬头|摇头|点头|满脸|满心)+");
     private static final Pattern TRAILING_ADVERB_TAIL = Pattern.compile(
-            "(?:" + RAN_ADVERBS + "|" + SPEECH_MANNER_OR_ACTION_TAILS + "|回头|轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|连忙|急忙|忽然|突然)$");
+            "(?:" + RAN_ADVERBS + "|" + SPEECH_MANNER_OR_ACTION_TAILS + "|回头|轻轻|缓缓|淡淡|冷冷|幽幽|默默|静静|沉沉|低声|沉声|轻声|大声|微微|连忙|急忙|忽然|突然|禁不住|忍不住|不由得|情不自禁|下意识|也不禁|却不禁|竟不禁|也不|却不|竟不|还不|都不|亦不|终不|也是|也就|也都)$");
     private static final String TRAILING_ADVERB_CHARS = "又也却便就还都更忙才只再仍忽遂竟地";
     private static final Pattern PHRASE_OR_RANK_BLOCK = Pattern.compile(
             ".*(?:口中|之中|之内|之外|眼里|心里|手中|身边|身旁|面前|身后|头顶|脚下|身上|旁边|第[一二三四五六七八九十百千万0-9]+[子女人个位名房室]).*");
     private static final Pattern RAN_SUFFIX_BLOCK = Pattern.compile(
-            "^[\\u4e00-\\u9fa5]{1,3}(?:谦然|淡然|默然|冷然|毅然|决然|陡然|骤然|欣然|惨然|惘然|黯然|愕然|茫然|骇然|凛然|肃然|傲然|泰然|安然|悠然|飘然|悄然|勃然|愤然|颓然|恍然|悚然|凄然|怅然|粲然|怡然|坦然|断然|幡然|哑然|木然)$");
+            "^[\\u4e00-\\u9fa5]{1,3}(?:谦然|淡然|默然|冷然|毅然|决然|陡然|骤然|欣然|惨然|惘然|黯然|愕然|茫然|骇然|凛然|肃然|傲然|泰然|安然|悠然|飘然|悄然|勃然|愤然|颓然|恍然|悚然|凄然|怅然|粲然|怡然|坦然|断然|幡然|哑然|木然|哂然|嫣然|莞尔)$");
     private static final Pattern STOP_NAMES = Pattern.compile(
-            "^(?:他们|她们|我们|你们|自己|众人|大家|别人|有人|无人|此时|这时|那人|此人|对方|什么|怎么|为什么|因为|所以|但是|可是|不过|然而|如果|虽然|已经|正在|忽然|突然|只是|还是|就是|却是|正是|倒也|罢了|其实|原本|本来|仿佛|似乎|好像|大概|或许|也许|恐怕|只怕|眼看|眼见|连忙|立刻|马上|顿时|只见|听见|看见|说道|问道|笑道|冷笑|一声|片刻|随后|接着|低声|大声|轻声|冷声|沉声|回身|转身|满心|抱怨|招呼|招乎|的人|自圆自说|骂骂咧咧|头盖脸地|劈头盖脸|存心逗|见状乐|惊奇的反|继续|声音|嗓音|话音|语调|语气|神色|脸色|面色|神情|表情|眼神|目光|视线|心里|心中|脑海|耳边|身后|身旁|门口|门外|窗外|屋里|殿内|堂上|帐内|群臣|百官|大臣|侍卫|太监|宫女|丫鬟|下人|奴才|百姓|路人|旁人|来人|某人|颇为|甚为|尤为|极度|十分|非常|很是|实在|着实|略微|稍微|不禁|不由|迫不及待|笑嘻嘻|乐呵呵|冷冰冰|气冲冲|急匆匆|慢吞吞|喜滋滋|恶狠狠|怯生生|呆愣愣|傻乎乎|急吼吼|阴沉沉|战兢兢|颤巍巍|若有所思|无可奈何|哭笑不得|义愤填膺|面无表情|父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿|小子|丫头|家伙)$"
+            "^(?:他们|她们|我们|你们|自己|众人|大家|别人|有人|无人|此时|这时|那人|此人|对方|什么|怎么|为什么|因为|所以|但是|可是|不过|然而|如果|虽然|已经|正在|忽然|突然|只是|还是|就是|却是|正是|倒也|罢了|其实|原本|本来|仿佛|似乎|好像|大概|或许|也许|恐怕|只怕|眼看|眼见|连忙|立刻|马上|顿时|只见|听见|看见|说道|问道|笑道|冷笑|一声|片刻|随后|接着|低声|大声|轻声|冷声|沉声|回身|转身|满心|抱怨|招呼|招乎|的人|自圆自说|骂骂咧咧|头盖脸地|劈头盖脸|存心逗|见状乐|惊奇的反|继续|声音|嗓音|话音|语调|语气|神色|脸色|面色|神情|表情|眼神|目光|视线|心里|心中|脑海|耳边|身后|身旁|门口|门外|窗外|屋里|殿内|堂上|帐内|群臣|百官|大臣|侍卫|太监|宫女|丫鬟|下人|奴才|百姓|路人|旁人|来人|某人|颇为|甚为|尤为|极度|十分|非常|很是|实在|着实|略微|稍微|不禁|不由|禁不住|忍不住|不由得|情不自禁|下意识|哂然|嫣然|莞尔|幽幽|多少|有些|更加|越发|愈发|甚至|反而|倒是|究竟|到底|难道|莫非|岂非|多半|大致|几乎|差点|险些|勉强|索性|干脆|故意|刻意|迫不及待|笑嘻嘻|乐呵呵|冷冰冰|气冲冲|急匆匆|慢吞吞|喜滋滋|恶狠狠|怯生生|呆愣愣|傻乎乎|急吼吼|阴沉沉|战兢兢|颤巍巍|若有所思|无可奈何|哭笑不得|义愤填膺|面无表情|父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿|小子|丫头|家伙)$"
     );
     private static final Pattern BAD_PARTICLES = Pattern.compile(".*[的得地着了过么呢吧啊呀哦吗].*");
     private static final Pattern BAD_SUFFIXES = Pattern.compile(".*(?:笑|问|喊|叫|骂|说|道|反|逗|乐|叹|喝|哭|嚷|喃|语|言|声|气|意|味|斥|跪|叩|磕)$");
     private static final Pattern BAD_PREFIXES = Pattern.compile("^(?:他|她|它|我|你|您|这|那|每|某|众|诸|各|有|无|不|没|别|再|又|还|也|都|就|才|却|把|将|被|朝|向|对|给|跟|和|与).*");
+    private static final Pattern CONTAINS_ACTION_VERB = Pattern.compile("(?:看向|看着|望着|盯住|盯着|瞅着|瞪着|扫了|看了|望了|听见|听到|看见|看到|想起|想到|说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|怒道|骂道|哭道|乐道)");
 
     static final class PoolVoice {
         String id;
@@ -602,6 +603,7 @@ public final class BackgroundRoleAnalyzer {
         if (BAD_PARTICLES.matcher(n).matches()) return false;
         if (PHRASE_OR_RANK_BLOCK.matcher(n).matches()) return false;
         if (RAN_SUFFIX_BLOCK.matcher(n).matches()) return false;
+        if (CONTAINS_ACTION_VERB.matcher(n).find()) return false;
         boolean reduplicated = n.length() >= 3 && n.charAt(n.length() - 1) == n.charAt(n.length() - 2);
         if (reduplicated && n.length() == 3 && "笑哭怒乐气急冷慢恶傻呆喜羞怯阴亮沉".indexOf(n.charAt(0)) >= 0) return false;
         if (!reduplicated && n.length() >= 3 && TRAILING_ADVERB_CHARS.indexOf(n.charAt(n.length() - 1)) >= 0) return false;
@@ -615,6 +617,10 @@ public final class BackgroundRoleAnalyzer {
         String s = raw.trim().replaceAll("[\\s，。！？；：、“”\"‘’「」『』()（）]", "");
         if (s.isEmpty()) return null;
         s = LEADING_MODIFIER_PREFIX.matcher(s).replaceFirst("");
+        Matcher avm = CONTAINS_ACTION_VERB.matcher(s);
+        if (avm.find() && avm.start() >= 2) {
+            s = s.substring(0, avm.start());
+        }
         boolean changed = true;
         while (changed && s.length() > 2) {
             changed = false;
@@ -672,13 +678,18 @@ public final class BackgroundRoleAnalyzer {
         return out;
     }
 
+    // 通用称谓尾缀：保留单字常见尊称/亲属尾字，以及任意以常见职衔/称谓根字结尾的 2~3 字官职/宗门/封号（如「郡主/君主/参军/刺史/仙尊/大师兄」）
+    private static final Pattern GENERAL_TITLE_TAIL = Pattern.compile(
+            "^(?:[老爷爷公总叔伯哥姐弟妹氏]|大[人爷哥姐夫使师]|小[姐弟妹]|老[太爷太太师祖板]|"
+            + "[\u4e00-\u9fa5]{1,2}[主长爷王皇帝后妃君伯侯子师圣仙神魔尊祖宗相书郎使将军督领守史令抚官生授理监管制板下兄姐妹叔辈人太娘爵卿尉丞尹判宪台帅座卫保傅辅士客姑婆奶嫂姨婶姬婢怪痴狂鬼侠尼僧道修])$");
     private static final Pattern KNOWN_TITLE_OR_MOD_TAIL = Pattern.compile(
             "^(?:" + RAN_ADVERBS + "|又|也|却|便|就|还|都|更|大人|主事|公子|少爷|小姐|姑娘|夫人|太太|师父|师傅|长老|宗主|掌门|殿下|陛下|王爷|将军|统领|先生|医生|教授|队长|老板|总)$");
 
     private static boolean isKnownModifierOrTitleTail(String tail) {
         if (tail == null || tail.isEmpty()) return false;
         return TRAILING_ADVERB_TAIL.matcher(tail).matches()
-                || KNOWN_TITLE_OR_MOD_TAIL.matcher(tail).matches();
+                || KNOWN_TITLE_OR_MOD_TAIL.matcher(tail).matches()
+                || GENERAL_TITLE_TAIL.matcher(tail).matches();
     }
 
     private static boolean isDerivedFromKnownRole(String name, Collection<String> knownPureNames) {
@@ -722,26 +733,48 @@ public final class BackgroundRoleAnalyzer {
         return sample.substring(start, end);
     }
 
+    private static final Pattern ROLE_FEMALE_TITLE = Pattern.compile(
+            "(?:女|姑娘|小姐|夫人|太太|妈|娘|姐|妹|嫂|婆|姨|婶|奶|妃|太后|皇后|王后|姬|妾|婢|丫鬟|丫头|公主|郡主|格格|福晋|才人|婕妤|昭仪|良娣|贵人|女官|女卫|女帝|女皇|女修|女侠|女将|女医|女巫|巫女|尼姑|道姑|师姑|师母|少妇|仙子|圣女|魔女|妖女|神女|侍女|婢女|宫女|绣娘|花魁|大婶|大妈|老太|老妪|老妇|御姐|萝莉|[\u4e00-\u9fa5]氏$)");
+    private static final Pattern ROLE_MALE_TITLE = Pattern.compile(
+            "(?:男|少爷|公子|大叔|叔|伯|爷|父|哥|弟|兄|汉|先生|将军|少帅|大帅|元帅|统帅|参军|刺史|太守|县令|知府|知县|府尹|巡抚|总督|提督|都督|尚书|侍郎|丞相|宰相|首辅|太师|太傅|太保|国师|校尉|都尉|太尉|总兵|千户|百户|老者|老头|老翁|老汉|道长|老道|道士|真人|天师|和尚|高僧|老僧|神僧|禅师|方丈|住持|沙弥|相公|官人|丈夫|皇帝|太子|皇子|世子|亲王|郡王|王爷|侯爷|国公|伯爵|公爵|驸马|大侠|少侠|剑客|刀客|剑圣|剑尊|剑魔|老魔|老怪|老鬼|书生|才子|秀才|举人|进士|状元|郎|翁|叟|僧|男修|员外|老爷|公公|太监|道童|小厮|小子|壮汉|大汉|侍卫|锦衣卫)");
+    // 传统多为男性但网文中偶见女性的头衔（如“苏宗主/林总裁”）：若语境出现明确女性线索则尊重语境，否则按男性兜底
+    private static final Pattern ROLE_USUALLY_MALE_TITLE = Pattern.compile(
+            "(?:宗主|掌门|殿主|阁主|谷主|城主|帮主|教主|寨主|舵主|坛主|堂主|长老|师父|师傅|师祖|老祖|掌柜|东家|大夫|总裁|老板|经理|神探|保镖)");
+    private static final Pattern ROLE_FEMALE_CTX = Pattern.compile(
+            "(?:她|姑娘|小姐|夫人|少女|女子|女人|美妇|少妇|妇人|老妇|老妪|丫鬟|婢女|侍女|宫女|女官|仙子|圣女|美人|绝美|倾城|倾国|婀娜|曼妙|妩媚|娇躯|娇嗔|娇羞|娇笑|酥胸|秀眉|柳眉|桃花眼|樱唇|朱唇|玉手|纤手|红唇|美眸|杏眼|青丝|云鬓|霓裳|裙裾|凤冠|霞帔|嫁衣|嫁妆|身孕|怀胎|福身|万福)");
+    private static final Pattern ROLE_MALE_CTX = Pattern.compile(
+            "(?:他|公子|少爷|男子|男人|汉子|大汉|壮汉|老汉|老翁|老头|老者|书生|英俊|俊朗|虎背熊腰|胡须|胡子|长须|短须|胡茬|胡渣|络腮胡|山羊胡|浓眉|剑眉|喉结|虎躯|健硕|魁梧|雄浑|太监|公公|娶妻|纳妾)");
+    private static final Pattern ROLE_FEMALE_NAME_CHARS = Pattern.compile("[婉娥婷娟霞琳薇颖倩黛珊娜娇媛嫣妍菲菁蕊婵雯瑶瑾璇璐莉萍蕾芳莹芸茜芙蓉莲翠凤凰燕莺鹂]");
+    private static final Pattern ROLE_MALE_NAME_CHARS = Pattern.compile("[刚强勇毅伟雄杰磊军威猛虎彪豹龙鹏峰岳铭凯涛振霆钧]");
+
     static String inferRoleGenderFromContext(String sample, String name) {
         if (name == null || name.isEmpty()) return "unknown";
         if (sample == null) sample = "";
-        if (name.matches(".*(娘|婆|姑|姨|姐|妹|妃|太后|皇后|王后|姬|夫人|小姐|姑娘|丫头|公主|郡主|才人|婕妤|大婶|大妈).*")) return "female";
-        if (name.matches(".*(少爷|公子|皇帝|王爷|世子|太子|叔父|伯父|大叔|大伯|大爷|老爷|老翁|老汉|哥哥|弟弟|师兄|师弟).*")) return "male";
-        if (name.matches(".*[婉娥婷娟霞琳薇颖倩黛珊娜娇媛嫣妍菲菁蕊婵].*")) return "female";
+        if (ROLE_FEMALE_TITLE.matcher(name).find()) return "female";
+        if (ROLE_MALE_TITLE.matcher(name).find()) return "male";
+
         int femScore = 0, maleScore = 0;
         int idx = 0;
         while ((idx = sample.indexOf(name, idx)) >= 0) {
-            // 仅看同句内后文，不在句末标点后把下一句的“他/她”串到当前人名上
-            String win = extractBoundedClauseWindow(sample, idx, name.length(), 0, 28);
+            // 同句内前后双向窗口，过滤“其他/他们/他日/无他”等非人称干扰
+            String win = extractBoundedClauseWindow(sample, idx, name.length(), 16, 32);
             win = win.replace("其他", "").replace("其它", "")
                     .replace("他们", "").replace("她们", "").replace("它们", "")
-                    .replace("他人", "");
-            if (win.contains("她") || win.contains("姑娘") || win.contains("小姐") || win.contains("夫人") || win.contains("少女")) femScore++;
-            if (win.contains("他") || win.contains("公子") || win.contains("少爷") || win.contains("大人")) maleScore++;
+                    .replace("他人", "").replace("他日", "").replace("他乡", "")
+                    .replace("他处", "").replace("无他", "");
+            if (ROLE_FEMALE_CTX.matcher(win).find()) femScore += 2;
+            if (ROLE_MALE_CTX.matcher(win).find()) maleScore += 2;
             idx += name.length();
         }
         if (femScore > maleScore) return "female";
         if (maleScore > femScore) return "male";
+
+        String nativeG = DialogueContextTracker.inferGenderByNativeRegex(name);
+        if (!"unknown".equals(nativeG)) return nativeG;
+
+        if (ROLE_FEMALE_NAME_CHARS.matcher(name).find() && !ROLE_MALE_NAME_CHARS.matcher(name).find()) return "female";
+        if (ROLE_MALE_NAME_CHARS.matcher(name).find() && !ROLE_FEMALE_NAME_CHARS.matcher(name).find()) return "male";
+        if (ROLE_USUALLY_MALE_TITLE.matcher(name).find()) return "male";
         return "unknown";
     }
 

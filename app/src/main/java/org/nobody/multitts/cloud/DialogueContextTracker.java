@@ -144,7 +144,7 @@ public final class DialogueContextTracker {
     private static final Map<String, Integer> TRANSIENT_ROLE_COUNTS = new HashMap<>();
     private static final Pattern CLAUSE_SPLIT = Pattern.compile("[。！？…；，,、\\s“”‘’「」『』:：]");
     private static final Pattern ADVERB_TAIL_PHRASE = Pattern.compile(
-            "(?:轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|继续|不确定|忍不住|不由|下意识的|下意识地|连忙|急忙|随即|接着|终于|立刻|忽然|突然|撇嘴|抿嘴|摇摇头|摇头|点点头|点头|皱眉|挑眉|咧嘴|瞪眼|叹了口气|叹气|低头|抬头|转身|起身|拱手|抱拳|笑着|微笑|轻笑|冷笑|苦笑|冷哼|大怒|大惊|大喜|大笑|狂笑|一笑|一愣|一怔|一叹|微怔|微愣|沉吟|谦然|淡然|默然|冷然|毅然|决然|陡然|骤然|欣然|惨然|惘然|黯然|愕然|茫然|骇然|凛然|肃然|傲然|泰然|安然|悠然|飘然|悄然|勃然|愤然|颓然|恍然|悚然|凄然|怅然|粲然|怡然|坦然|断然|幡然|哑然|木然)$");
+            "(?:轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|继续|不确定|忍不住|不由|下意识的|下意识地|连忙|急忙|随即|接着|终于|立刻|忽然|突然|撇嘴|抿嘴|摇摇头|摇头|点点头|点头|皱眉|挑眉|咧嘴|瞪眼|叹了口气|叹气|低头|抬头|转身|起身|拱手|抱拳|笑着|微笑|轻笑|冷笑|苦笑|冷哼|大怒|大惊|大喜|大笑|狂笑|一笑|一愣|一怔|一叹|微怔|微愣|沉吟|谦然|淡然|默然|冷然|毅然|决然|陡然|骤然|欣然|惨然|惘然|黯然|愕然|茫然|骇然|凛然|肃然|傲然|泰然|安然|悠然|飘然|悄然|勃然|愤然|颓然|恍然|悚然|凄然|怅然|粲然|怡然|坦然|断然|幡然|哑然|木然|哂然|嫣然|莞尔|幽幽|禁不住|情不自禁|下意识|也不禁|却不禁|竟不禁|也不|却不|竟不|还不|都不|亦不|终不|也是|也就|也都)$");
     private static final String ADVERB_TAIL_CHARS = "又也却便就还都更忙大笑冷苦轻淡惊喜怒地";
     private static final Pattern LEADING_JUNK = Pattern.compile("^(?:只见|但见|却见|只听|听到|听见|这时|此时|然后|随后|接着|于是|而|但|便|又|可|却|就|那个|这个|另一个|另一名|那名|这名|一名|一位|那位|这位|那|这)+");
     private static final Pattern TRANSIENT_AFTER = Pattern.compile("^[，,。\\s]*([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS);
@@ -217,11 +217,8 @@ public final class DialogueContextTracker {
         }
         return false;
     }
-    private static final Pattern TRANSIENT_THROWAWAY = Pattern.compile("^(?:众人|大家|所有人|有人|对方|那人|此人|旁人|其他人|大伙|他们|她们|我们|你们|咱们|两人|三人|二人|几人|一人|来人|自己|别人|无人|声音|话音|气愤|愤怒|生气|高兴|开心|兴奋|激动|惊恐|惊讶|疑惑|好奇|无奈|得意|欣喜|悲伤|凄然|黯然|傲然|冷然|漠然|默然|茫然|愕然|骇然|恍然|微笑|苦笑|冷笑|大笑|轻笑|继续)$");
+    private static final Pattern TRANSIENT_THROWAWAY = Pattern.compile("^(?:众人|大家|所有人|有人|对方|那人|此人|旁人|其他人|大伙|他们|她们|我们|你们|咱们|两人|三人|二人|几人|一人|来人|自己|别人|无人|声音|话音|气愤|愤怒|生气|高兴|开心|兴奋|激动|惊恐|惊讶|疑惑|好奇|无奈|得意|欣喜|悲伤|凄然|黯然|傲然|冷然|漠然|默然|茫然|愕然|骇然|恍然|只是|还是|就是|却是|正是|倒也|哂然|嫣然|莞尔|幽幽|禁不住|忍不住|不由得|情不自禁|下意识|多少|有些|更加|越发|愈发|甚至|反而|倒是|究竟|到底|难道|莫非|岂非|多半|大致|几乎|差点|险些|微笑|苦笑|冷笑|大笑|轻笑|继续|颇为|极为|甚为|大为|尤为|极度|略微|稍微|十分|非常|格外|异常|相当|极其|无比|实在|着实|果真|果然|竟然|居然|显然|明显|似乎|好像|仿佛|大概|或许|也许|暗暗|偷偷|悄悄|默默|静静|缓缓|慢慢|轻轻|重重|微微|淡淡|冷冷|急忙|连忙|赶忙|赶紧|赶快|迅速|立刻|马上|顿时|忽然|突然|猛然|不禁|不由|勉强|故意|刻意|索性|干脆|怀疑|犹豫|迟疑|警惕|谨慎|尴尬|羞涩|羞恼|恼怒|委屈|愧疚|心虚|紧张|担忧|担心|害怕|恐惧|吃惊|震惊|诧异|纳闷|不解|困惑|迷茫|沉吟|思考|思索|琢磨|感叹|感慨|叹息|嘲讽|讥讽|戏谑|调侃|郑重|严肃|认真|诚恳|恭敬|谦虚|客气|冷漠|淡漠|平静|镇定|从容)$");
     private static final Pattern KINSHIP_ANONYMOUS = Pattern.compile("^(?:父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿|小子|丫头|师父|师傅|家伙)$");
-    private static final Pattern FEMALE_TITLE = Pattern.compile("(?:女|姑娘|小姐|夫人|太太|妈|娘|姐|妹|嫂|婆|姨|婶|妃|皇后|太后|王后|姬|妾|婢|丫鬟|丫头|公主|格格|仙子|少妇|闺|媳|妇|尼姑|道姑|才人|婕妤|女官|女卫|老太|[\u4e00-\u9fa5]氏$)");
-    private static final Pattern FEMALE_NAME_CHARS = Pattern.compile("[婉娥婷娟霞琳薇颖倩黛珊娜娇媛嫣妍菲菁蕊婵]");
-    private static final Pattern MALE_TITLE = Pattern.compile("(?:男|少爷|公子|大叔|叔|伯|爷|父|哥|弟|兄|汉|先生|将军|老者|老头|老翁|道长|老道|道士|和尚|相公|官人|丈夫|皇帝|太子|大侠|书生|郎|翁|叟|僧|师傅|师父|掌柜|员外|老爷|公公|徒弟|道童|小厮|小子)");
     private static final Pattern ELDER_TITLE = Pattern.compile("(?:老[者头翁妇妪人太婆汉爷道]|爷爷|奶奶|婆婆|祖|翁|叟|太后|老太|公公|老爷子)");
     private static final Pattern CHILD_TITLE = Pattern.compile("(?:幼童|孩童|小童|童子|男童|女童|娃娃|小宝|萌宝|奶娃|小孩)");
     private static final Pattern YOUTH_TITLE = Pattern.compile("(?:少年|少女|孩|童|小姑娘|丫头|小子|小[男女]|公主|幼|娃|徒弟|道童|小厮)");
@@ -645,8 +642,10 @@ public final class DialogueContextTracker {
         sVoicePairLoadMs = now;
     }
 
+    // 通用称谓匹配：支持「1~2字姓/名 + 单字尊称」或「1~2字姓/名 + 2字通用职衔/封号（以常见称谓根字结尾）」
     private static final Pattern TITLE_ALIAS_PATTERN = Pattern.compile(
-            "^([\\u4e00-\\u9fa5]{1,2}?)(?:大人|老|公|爷|少爷|公子|小姐|姑娘|夫人|太太|师父|师傅|长老|宗主|掌门|殿下|陛下|王爷|将军|统领|主事|尚书|侍郎|先生|医生|教授|队长|警官|老板|总)$"
+            "^([\u4e00-\u9fa5]{1,2}?)(?:大人|老|公|爷|总|叔|伯|哥|姐|氏|"
+            + "[\u4e00-\u9fa5][主长爷王皇帝后妃君伯侯子师圣仙神魔尊祖宗相书郎使将军督领守史令抚官生授理监管制板下兄姐妹叔辈人太娘爵卿尉丞尹判宪台帅座卫保傅辅士客姑婆奶嫂姨婶姬婢怪痴狂鬼侠尼僧道修])$"
     );
 
     private static final String KEY_ROLE_ALIAS_MAP = "role_alias_to_main_json";
@@ -826,21 +825,45 @@ public final class DialogueContextTracker {
 
     static String resolveTitleAliasRole(String roleCandidate, java.util.Collection<String> knownRoles) {
         if (roleCandidate == null || roleCandidate.isEmpty() || knownRoles == null || knownRoles.isEmpty()) return null;
-        Matcher m = TITLE_ALIAS_PATTERN.matcher(roleCandidate.trim());
-        if (!m.matches()) return null;
-        String stem = m.group(1);
-        if (stem == null || stem.isEmpty()) return null;
-        String uniqueMatch = null;
-        for (String r : knownRoles) {
-            if (r == null || r.isEmpty()) continue;
-            if (r.length() > stem.length() && r.startsWith(stem)) {
-                if (uniqueMatch != null && !uniqueMatch.equals(r)) {
-                    return null; // 同姓多角色存在歧义，宁可不合并也不错配
+        String cand = roleCandidate.trim();
+        Matcher m = TITLE_ALIAS_PATTERN.matcher(cand);
+        if (m.matches()) {
+            String stem = m.group(1);
+            if (stem == null || stem.isEmpty()) return null;
+            // 若已知角色中已存在完整短名（如「清阳」），优先归一到短名，不再匹配自身「清阳郡主」
+            for (String r : knownRoles) {
+                if (stem.equals(r)) {
+                    return r;
                 }
-                uniqueMatch = r;
             }
+            String uniqueMatch = null;
+            for (String r : knownRoles) {
+                if (r == null || r.isEmpty() || r.equals(cand)) continue;
+                if (r.length() > stem.length() && r.startsWith(stem)) {
+                    if (uniqueMatch != null && !uniqueMatch.equals(r)) {
+                        return null; // 同姓多角色存在歧义，宁可不合并也不错配
+                    }
+                    uniqueMatch = r;
+                }
+            }
+            return uniqueMatch;
         }
-        return uniqueMatch;
+        // 反向兜底：若先入库的是「清阳郡主」，后续出现短名「清阳」，仅当「known = cand + 已知称谓」且唯一时才归一
+        if (cand.length() >= 2 && cand.length() <= 3) {
+            String uniqueTitled = null;
+            for (String r : knownRoles) {
+                if (r == null || r.length() <= cand.length() || !r.startsWith(cand)) continue;
+                Matcher rm = TITLE_ALIAS_PATTERN.matcher(r);
+                if (rm.matches() && cand.equals(rm.group(1))) {
+                    if (uniqueTitled != null && !uniqueTitled.equals(r)) {
+                        return null;
+                    }
+                    uniqueTitled = r;
+                }
+            }
+            return uniqueTitled;
+        }
+        return null;
     }
 
     private static String resolveSingleSpeakerFromContext(String beforeRaw, String afterRaw) {
@@ -932,9 +955,16 @@ public final class DialogueContextTracker {
         return null;
     }
 
-    private static String cleanTransientCandidate(String raw) {
+    static String cleanTransientCandidate(String raw) {
         if (isEmptyStr(raw)) return null;
-        String s = stripAdverbTail(raw.trim());
+        String trimmedRaw = raw.trim();
+        for (int i = 0; i < trimmedRaw.length(); i++) {
+            char ch = trimmedRaw.charAt(i);
+            if (ch == '的' || ch == '地' || ch == '得' || ch == '着' || ch == '了' || ch == '过') {
+                return null;
+            }
+        }
+        String s = stripAdverbTail(trimmedRaw);
         s = LEADING_JUNK.matcher(s).replaceFirst("");
         if (s.length() < 2 || s.length() > 6) return null;
         if (TRANSIENT_THROWAWAY.matcher(s).matches()) return null;
@@ -954,13 +984,19 @@ public final class DialogueContextTracker {
             String aliased = resolveTitleAliasRole(s, sSortedRoleNames);
             return aliased != null ? aliased : s;
         }
-        return BackgroundRoleAnalyzer.cleanAndNormalizeRoleName(s, sSortedRoleNames);
+        String normalized = BackgroundRoleAnalyzer.cleanAndNormalizeRoleName(s, sSortedRoleNames);
+        if (isEmptyStr(normalized) || TRANSIENT_THROWAWAY.matcher(normalized).matches()
+                || !BackgroundRoleAnalyzer.isValidRoleName(normalized)) {
+            return null;
+        }
+        return normalized;
     }
 
     private static String guessTransientSpeakerName(String beforeRaw, String afterRaw) {
         if (!isEmptyStr(afterRaw)) {
             String after = afterRaw.trim();
             if (after.length() > CONTEXT_LENGTH) after = after.substring(0, CONTEXT_LENGTH);
+            if (isIntroducesNextNarration(after)) after = "";
             Matcher ma = TRANSIENT_AFTER.matcher(after);
             if (ma.find()) {
                 String c = cleanTransientCandidate(ma.group(1));
@@ -1004,6 +1040,15 @@ public final class DialogueContextTracker {
     private static volatile Pattern sNativeFemaleRegex = null;
     private static volatile Pattern sNativeMaleRegex = null;
     private static volatile long sNativeRegexLoadMs = 0L;
+
+    static String inferGenderByNativeRegex(String name) {
+        if (name == null || name.isEmpty()) return "unknown";
+        boolean hitF = sNativeFemaleRegex != null && sNativeFemaleRegex.matcher(name).find();
+        boolean hitM = sNativeMaleRegex != null && sNativeMaleRegex.matcher(name).find();
+        if (hitF && !hitM) return "female";
+        if (hitM && !hitF) return "male";
+        return "unknown";
+    }
 
     private static void ensureNativeGenderRegexes(Context ctx) {
         if (ctx == null) return;
@@ -1070,29 +1115,9 @@ public final class DialogueContextTracker {
             return cached;
         }
 
-        String gender = "unknown";
-        if (FEMALE_TITLE.matcher(roleName).find()) gender = "female";
-        else if (MALE_TITLE.matcher(roleName).find()) gender = "male";
-        else if (FEMALE_NAME_CHARS.matcher(roleName).find()) gender = "female";
-        else {
-            ensureNativeGenderRegexes(ctx);
-            boolean hitF = sNativeFemaleRegex != null && sNativeFemaleRegex.matcher(roleName).find();
-            boolean hitM = sNativeMaleRegex != null && sNativeMaleRegex.matcher(roleName).find();
-            if (hitF && !hitM) {
-                gender = "female";
-            } else if (hitM && !hitF) {
-                gender = "male";
-            } else {
-                String ctxWin = (beforeRaw != null ? beforeRaw : "") + " " + (afterRaw != null ? afterRaw : "");
-                ctxWin = ctxWin.replace("其他", "").replace("其它", "")
-                        .replace("他们", "").replace("她们", "").replace("它们", "")
-                        .replace("他人", "");
-                boolean hasShe = ctxWin.contains("她");
-                boolean hasHe = ctxWin.contains("他");
-                if (hasShe && !hasHe) gender = "female";
-                else if (hasHe && !hasShe) gender = "male";
-            }
-        }
+        ensureNativeGenderRegexes(ctx);
+        String ctxWin = (beforeRaw != null ? beforeRaw : "") + " " + (afterRaw != null ? afterRaw : "");
+        String gender = BackgroundRoleAnalyzer.inferRoleGenderFromContext(ctxWin, roleName);
 
         String ageKw = "青年";
         if (CHILD_TITLE.matcher(roleName).find()) {
@@ -1345,6 +1370,9 @@ public final class DialogueContextTracker {
                             // 宿主传了无效词（如“笑嘻嘻”“迫不及待”），不要保留它的错配音色，交由后续双人交替或通用对话池重新分配
                             fC.setBoolean(seg, true);
                             fE.set(seg, null);
+                            try {
+                                if (fields.hostRoleTag != null) fields.hostRoleTag.set(seg, null);
+                            } catch (Throwable ignored) {}
                             explicitSpk = null;
                         } else {
                             String finalVoice = explicitSpk;

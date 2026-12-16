@@ -650,12 +650,14 @@ public class CloudAiTtsEngine implements h {
                     futures.add(null);
                 }
                 try {
-                    while (nextSubmit < chunks.size() && futures.size() < winSize) {
-                        final String chunk = chunks.get(nextSubmit++);
-                        futures.add(submitPreSynthesisOrNull(engineKey, effConcurrency, () -> {
-                            if (isCancelled(myEpoch)) return new byte[0];
-                            return synthesizeInternal(speed, pitch, chunk, myEpoch);
-                        }));
+                    if (!canStreamChunk0 || effConcurrency > 1) {
+                        while (nextSubmit < chunks.size() && futures.size() < winSize) {
+                            final String chunk = chunks.get(nextSubmit++);
+                            futures.add(submitPreSynthesisOrNull(engineKey, effConcurrency, () -> {
+                                if (isCancelled(myEpoch)) return new byte[0];
+                                return synthesizeInternal(speed, pitch, chunk, myEpoch);
+                            }));
+                        }
                     }
                     boolean started = false;
                     int startIdx = 0;
@@ -711,6 +713,13 @@ public class CloudAiTtsEngine implements h {
                             }
                         } finally {
                             SynthesisLimiter.releasePool(pool0);
+                        }
+                        while (nextSubmit < chunks.size() && futures.size() < winSize) {
+                            final String chunk = chunks.get(nextSubmit++);
+                            futures.add(submitPreSynthesisOrNull(engineKey, effConcurrency, () -> {
+                                if (isCancelled(myEpoch)) return new byte[0];
+                                return synthesizeInternal(speed, pitch, chunk, myEpoch);
+                            }));
                         }
                         if (c0Failed[0] && !isCancelled(myEpoch)) {
                             for (int j = 1; j < futures.size(); j++) {
@@ -864,13 +873,18 @@ public class CloudAiTtsEngine implements h {
                     return;
                 }
                 byte[] audioBytes = synthesizeInternal(speed, pitch, speakable, myEpoch);
+                SynthesisLimiter.releasePool(pool);
+                pool = null;
                 if (isCancelled(myEpoch)) return;
                 if (audioBytes == null || audioBytes.length == 0) {
                     sink.onError("Cloud TTS returned empty audio");
                     return;
                 }
                 if (!deliverAudioChunkToSink(sink, audioBytes, true, true, myEpoch, false) && !isCancelled(myEpoch)) {
+                    pool = SynthesisLimiter.acquirePool(engineKey, effConcurrency);
                     byte[] retryBytes = synthesizeDirect(speed, pitch, speakable, myEpoch);
+                    SynthesisLimiter.releasePool(pool);
+                    pool = null;
                     if (!isCancelled(myEpoch)) {
                         if (retryBytes != null && retryBytes.length > 0) {
                             deliverAudioChunkToSink(sink, retryBytes, true, true, myEpoch, true);
