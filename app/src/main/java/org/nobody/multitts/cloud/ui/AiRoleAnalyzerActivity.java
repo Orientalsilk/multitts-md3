@@ -351,15 +351,36 @@ public class AiRoleAnalyzerActivity extends Activity {
     }
 
     private void runRoleLibraryAudit() {
-        Toast.makeText(this, "正在体检自动角色条目…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "正在扫描角色库脏词条目…", Toast.LENGTH_SHORT).show();
         org.nobody.multitts.cloud.SynthesisLimiter.runCriticalBackground(() -> {
-            int removed = BackgroundRoleAnalyzer.auditAndCleanDirtyAutoRoles(getApplicationContext());
+            final java.util.List<String[]> dirty = BackgroundRoleAnalyzer.findDirtyRoleEntries(getApplicationContext());
             CloudThemeHelper.safeRunOnUi(this, () -> {
-                reloadPoolAndRoles();
-                Toast.makeText(this,
-                        removed > 0 ? ("体检完成：已清理 " + removed + " 条脏词/失效自动条目")
-                                : "角色库很干净，未发现脏词自动条目",
-                        Toast.LENGTH_LONG).show();
+                if (dirty.isEmpty()) {
+                    Toast.makeText(this, "角色库很干净，未发现脏词条目", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                StringBuilder preview = new StringBuilder();
+                int showCount = Math.min(dirty.size(), 15);
+                for (int i = 0; i < showCount; i++) {
+                    if (i > 0) preview.append("、");
+                    preview.append(dirty.get(i)[2]);
+                }
+                if (dirty.size() > showCount) {
+                    preview.append(" 等共 ").append(dirty.size()).append(" 条");
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle("发现 " + dirty.size() + " 条疑似脏词/粘连条目")
+                        .setMessage("以下条目将被安全清理（不影响正常角色）：\n\n" + preview)
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("确认清理", (d, w) ->
+                                org.nobody.multitts.cloud.SynthesisLimiter.runCriticalBackground(() -> {
+                                    int removed = BackgroundRoleAnalyzer.deleteDirtyRoleEntries(dirty);
+                                    CloudThemeHelper.safeRunOnUi(this, () -> {
+                                        reloadPoolAndRoles();
+                                        Toast.makeText(this, "已清理 " + removed + " 条脏词条目", Toast.LENGTH_LONG).show();
+                                    });
+                                }))
+                        .show();
             });
         });
     }

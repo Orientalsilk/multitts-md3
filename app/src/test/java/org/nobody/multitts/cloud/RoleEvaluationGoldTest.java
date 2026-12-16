@@ -285,5 +285,17 @@ public class RoleEvaluationGoldTest {
         EngineHealthMonitor.recordFailure("volc_translate", "HTTP 429", null, false);
         assertTrue(BackgroundRoleAnalyzer.getVoiceHealthScoreBonus(pvEdge) > BackgroundRoleAnalyzer.getVoiceHealthScoreBonus(pvVolc));
         EngineHealthMonitor.resetAll();
+
+        // 28. 拦截建议/质疑/负手/和稀/郑家，并剥离黄化继续/陈如意回/韩谦没/冯翊颇为
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("建议"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("质疑"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("负手"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("和稀"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("郑家"));
+        assertEquals("黄化", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("黄化继续", null));
+        assertEquals("陈如意", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("陈如意回", null));
+        assertEquals("韩谦", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("韩谦没", null));
+        assertEquals("冯翊", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("冯翊颇为", null));
+        assertNull(DialogueContextTracker.cleanTransientCandidate("建议"));
     }
 }
