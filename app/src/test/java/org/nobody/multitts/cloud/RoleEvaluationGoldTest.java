@@ -201,5 +201,12 @@ public class RoleEvaluationGoldTest {
         EngineHealthMonitor.recordFailure("t_429", "HTTP 429", null, false);
         assertTrue(EngineHealthMonitor.isCircuitOpen("t_429"));
         EngineHealthMonitor.resetAll();
+
+        // 17. 升级版本号支持整数与小数（如 V75.1 / V75.10）
+        assertTrue(AppUpdateChecker.isRemotePatchNewer("multitts-V75.1", 75, 0));
+        assertTrue(AppUpdateChecker.isRemotePatchNewer("v75.10", 75, 2));
+        assertFalse(AppUpdateChecker.isRemotePatchNewer("v75", 75, 0));
+        assertFalse(AppUpdateChecker.isRemotePatchNewer("MultiTTS-v1.8.4-V1.9", 75, 0));
+        assertTrue(AppUpdateChecker.isRemotePatchNewer("v76", 75, 1));
     }
 }

@@ -37,8 +37,9 @@ import org.json.JSONObject;
  */
 public final class AppUpdateChecker {
 
-    public static final int PATCH_VERSION = 74;
-    public static final String PATCH_LABEL = "v74";
+    public static final int PATCH_VERSION = 75;
+    public static final int PATCH_MINOR = 0;
+    public static final String PATCH_LABEL = "v75";
     public static final String REPO_OWNER = "Orientalsilk";
     public static final String REPO_NAME = "multitts-md3";
     public static final String LATEST_RELEASE_API =
@@ -90,7 +91,7 @@ public final class AppUpdateChecker {
                     JSONObject json = fetchLatestReleaseJson();
                     if (json == null) return;
                     String tag = json.optString("tag_name", "").trim();
-                    boolean newer = isRemotePatchNewer(tag, PATCH_VERSION);
+                    boolean newer = isRemotePatchNewer(tag, PATCH_VERSION, PATCH_MINOR);
                     appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
                             .putLong(KEY_LAST_CHECK_MS, System.currentTimeMillis())
                             .putString(KEY_REMOTE_TAG, tag)
@@ -135,7 +136,7 @@ public final class AppUpdateChecker {
                         }
                     }
 
-                    final boolean hasNewer = isRemotePatchNewer(tagName, PATCH_VERSION);
+                    final boolean hasNewer = isRemotePatchNewer(tagName, PATCH_VERSION, PATCH_MINOR);
                     activity.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
                             .putString(KEY_REMOTE_TAG, tagName)
                             .putBoolean(KEY_HAS_NEWER, hasNewer)
@@ -205,15 +206,24 @@ public final class AppUpdateChecker {
     }
 
     public static boolean isRemotePatchNewer(String remoteTag, int localPatch) {
+        return isRemotePatchNewer(remoteTag, localPatch, 0);
+    }
+
+    public static boolean isRemotePatchNewer(String remoteTag, int localMajor, int localMinor) {
         if (TextUtils.isEmpty(remoteTag)) return false;
         String clean = remoteTag.trim();
-        // 支持 "v59" / "MultiTTS-v59" 等纯补丁号；遇到 "MultiTTS-v1.8.4-V1.9" 这种带小数点的历史标签，不误拼成 18419
+        // 支持 "v75" / "multitts-V75.1" 等整数或小数补丁号；遇到 "MultiTTS-v1.8.4-V1.9" 仅匹配末尾 V1.9
         java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("(?:^|[-_])[vV](\\d+)$")
+                .compile("(?:^|[-_])[vV](\\d+)(?:\\.(\\d+))?$")
                 .matcher(clean);
         if (m.find()) {
             try {
-                return Integer.parseInt(m.group(1)) > localPatch;
+                int remoteMajor = Integer.parseInt(m.group(1));
+                int remoteMinor = m.group(2) != null ? Integer.parseInt(m.group(2)) : 0;
+                if (remoteMajor != localMajor) {
+                    return remoteMajor > localMajor;
+                }
+                return remoteMinor > localMinor;
             } catch (Throwable ignored) {}
         }
         return false;

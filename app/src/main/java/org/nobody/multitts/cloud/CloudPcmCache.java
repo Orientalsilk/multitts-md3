@@ -130,7 +130,7 @@ public final class CloudPcmCache {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             StringBuilder raw = new StringBuilder(128);
-            raw.append("v74|");
+            raw.append("v75|");
             appendLenField(raw, speakerId);
             // Match CloudAiTtsEngine's 0.01 precision. Coarser rounding can
             // reuse PCM generated with a visibly different speed or pitch.
