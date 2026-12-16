@@ -103,6 +103,12 @@ public final class BackgroundRoleAnalyzer {
             "^(?:他们|她们|我们|你们|自己|众人|大家|别人|有人|无人|此时|这时|那人|此人|对方|什么|怎么|为什么|因为|所以|但是|可是|不过|然而|如果|虽然|已经|正在|忽然|突然|只是|还是|就是|却是|正是|倒也|罢了|其实|原本|本来|仿佛|似乎|好像|大概|或许|也许|恐怕|只怕|眼看|眼见|连忙|立刻|马上|顿时|只见|听见|看见|说道|问道|笑道|冷笑|一声|片刻|随后|接着|低声|大声|轻声|冷声|沉声|回身|转身|满心|抱怨|招呼|招乎|的人|自圆自说|骂骂咧咧|头盖脸地|劈头盖脸|存心逗|见状乐|惊奇的反|继续|声音|嗓音|话音|语调|语气|神色|脸色|面色|神情|表情|眼神|目光|视线|心里|心中|脑海|耳边|身后|身旁|门口|门外|窗外|屋里|殿内|堂上|帐内|群臣|百官|大臣|侍卫|太监|宫女|丫鬟|下人|奴才|百姓|路人|旁人|来人|某人|建议|提议|质疑|负手|背手|袖手|叉腰|抱臂|抱胸|和稀|颇为|甚为|尤为|极度|十分|非常|很是|实在|着实|略微|稍微|不禁|不由|禁不住|忍不住|不由得|情不自禁|下意识|哂然|嫣然|莞尔|幽幽|多少|有些|更加|越发|愈发|甚至|反而|倒是|究竟|到底|难道|莫非|岂非|多半|大致|几乎|差点|险些|勉强|索性|干脆|故意|刻意|迫不及待|笑嘻嘻|乐呵呵|冷冰冰|气冲冲|急匆匆|慢吞吞|喜滋滋|恶狠狠|怯生生|呆愣愣|傻乎乎|急吼吼|阴沉沉|战兢兢|颤巍巍|若有所思|无可奈何|哭笑不得|义愤填膺|面无表情|父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿|小子|丫头|家伙|冷意|笑意|杀意|敌意|寒意|暖意|醉意|睡意|倦意|醋意|善意|恶意|怒意|战意|凉意|惬意|满意|注意|愿意|同意|随意|任意)$"
     );
     private static final Pattern BAD_PARTICLES = Pattern.compile(".*[的得地着了过么呢吧啊呀哦吗].*");
+    private static final Pattern FAMILIAL_DE_NAME = Pattern.compile("^[\u4e00-\u9fa5]{1,3}家的$");
+    private static final Pattern FAMILIAL_DE_STOP = Pattern.compile("^(?:大家|人家|自家|别家|谁家|哪家|老家|娘家|婆家|东家|西家|左家|右家|上家|下家|两家|三家|万家|千家|百家|他家|她家|我家|你家|这家|那家|各家|每家)的$");
+
+    static boolean isFamilialDeName(String n) {
+        return n != null && FAMILIAL_DE_NAME.matcher(n).matches() && !FAMILIAL_DE_STOP.matcher(n).matches();
+    }
     private static final Pattern BAD_SUFFIXES = Pattern.compile(".*(?:笑|问|喊|叫|骂|说|道|反|逗|乐|叹|喝|哭|嚷|喃|语|言|声|气|味|斥|跪|叩|磕|回)$");
     private static final Pattern BAD_PREFIXES = Pattern.compile("^(?:他|她|它|我|你|您|这|那|每|某|众|诸|各|有|无|不|没|别|再|又|还|也|都|就|才|却|把|将|被|朝|向|对|给|跟|和|与).*");
     private static final Pattern CONTAINS_ACTION_VERB = Pattern.compile("(?:看向|看着|望着|盯住|盯着|瞅着|瞪着|扫了|看了|望了|听见|听到|看见|看到|想起|想到|说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|怒道|骂道|哭道|乐道)");
@@ -630,11 +636,11 @@ public final class BackgroundRoleAnalyzer {
     }
 
     public static boolean isValidRoleName(String n) {
-        if (n == null || n.isEmpty() || n.length() < 2 || n.length() > 5) return false;
+        if (n == null || n.isEmpty() || n.length() < 2 || n.length() > 6) return false;
         if (STOP_NAMES.matcher(n).matches()) return false;
         if (TRAILING_ADVERB_TAIL.matcher(n).find()) return false;
         if (sAssetStopwords.contains(n)) return false;
-        if (BAD_PARTICLES.matcher(n).matches()) return false;
+        if (BAD_PARTICLES.matcher(n).matches() && !isFamilialDeName(n)) return false;
         if (PHRASE_OR_RANK_BLOCK.matcher(n).matches()) return false;
         if (RAN_SUFFIX_BLOCK.matcher(n).matches()) return false;
         if (CONTAINS_ACTION_VERB.matcher(n).find()) return false;
@@ -742,6 +748,7 @@ public final class BackgroundRoleAnalyzer {
 
     /** 姓氏与介词存在歧义时，结合后续字词判断是否为完整人名。 */
     private static boolean keepsPrepCharSurname(String n) {
+        if (n.startsWith("诸葛") || n.startsWith("那拉") || n.startsWith("有熊")) return true;
         char head = n.charAt(0);
         if (head != '向' && head != '和' && head != '令') return false;
         char second = n.charAt(1);
@@ -768,9 +775,9 @@ public final class BackgroundRoleAnalyzer {
     }
 
     private static final Pattern ROLE_FEMALE_TITLE = Pattern.compile(
-            "(?:女|姑娘|小姐|夫人|太太|妈|娘|姐|妹|嫂|婆|姨|婶|奶|妃|太后|皇后|王后|姬|妾|婢|丫鬟|丫头|公主|郡主|格格|福晋|才人|婕妤|昭仪|良娣|贵人|女官|女卫|女帝|女皇|女修|女侠|女将|女医|女巫|巫女|尼姑|道姑|师姑|师母|少妇|仙子|圣女|魔女|妖女|神女|侍女|婢女|宫女|绣娘|花魁|大婶|大妈|老太|老妪|老妇|御姐|萝莉|[\u4e00-\u9fa5]氏$)");
+            "(?:女|姑娘|小姐|夫人|太太|妈|娘|姐|妹|嫂|婆|姨|婶|奶|妃|太后|皇后|王后|姬|妾|婢|丫鬟|丫头|公主|郡主|格格|福晋|才人|婕妤|昭仪|良娣|贵人|女官|女卫|女帝|女皇|女修|女侠|女将|女医|女巫|巫女|尼姑|道姑|师姑|师母|少妇|仙子|圣女|魔女|妖女|神女|侍女|婢女|宫女|绣娘|花魁|大婶|大妈|老太|老妪|老妇|御姐|萝莉|[\u4e00-\u9fa5]氏$|家的$)");
     private static final Pattern ROLE_MALE_TITLE = Pattern.compile(
-            "(?:男|少爷|公子|大叔|叔|伯|爷|父|哥|弟|兄|汉|先生|将军|少帅|大帅|元帅|统帅|参军|刺史|太守|县令|知府|知县|府尹|巡抚|总督|提督|都督|尚书|侍郎|丞相|宰相|首辅|太师|太傅|太保|国师|校尉|都尉|太尉|总兵|千户|百户|老者|老头|老翁|老汉|道长|老道|道士|真人|天师|和尚|高僧|老僧|神僧|禅师|方丈|住持|沙弥|相公|官人|丈夫|皇帝|太子|皇子|世子|亲王|郡王|王爷|侯爷|国公|伯爵|公爵|驸马|大侠|少侠|剑客|刀客|剑圣|剑尊|剑魔|老魔|老怪|老鬼|书生|才子|秀才|举人|进士|状元|郎|翁|叟|僧|男修|员外|老爷|公公|太监|道童|小厮|小子|壮汉|大汉|侍卫|锦衣卫)");
+            "(?:男|少爷|公子|大叔|叔|伯|爷|父|爹|哥|弟|兄|汉|先生|将军|少帅|大帅|元帅|统帅|参军|刺史|太守|县令|知府|知县|府尹|巡抚|总督|提督|都督|尚书|侍郎|丞相|宰相|首辅|太师|太傅|太保|国师|校尉|都尉|太尉|总兵|千户|百户|老者|老头|老翁|老汉|道长|老道|道士|真人|天师|和尚|高僧|老僧|神僧|禅师|方丈|住持|沙弥|相公|官人|丈夫|皇帝|太子|皇子|世子|亲王|郡王|王爷|侯爷|国公|伯爵|公爵|驸马|大侠|少侠|剑客|刀客|剑圣|剑尊|剑魔|老魔|老怪|老鬼|书生|才子|秀才|举人|进士|状元|郎|翁|叟|僧|男修|员外|老爷|公公|太监|道童|小厮|小子|壮汉|大汉|侍卫|锦衣卫)");
     // 传统多为男性但网文中偶见女性的头衔（如“苏宗主/林总裁”）：若语境出现明确女性线索则尊重语境，否则按男性兜底
     private static final Pattern ROLE_USUALLY_MALE_TITLE = Pattern.compile(
             "(?:宗主|掌门|殿主|阁主|谷主|城主|帮主|教主|寨主|舵主|坛主|堂主|长老|师父|师傅|师祖|老祖|掌柜|东家|大夫|总裁|老板|经理|神探|保镖)");

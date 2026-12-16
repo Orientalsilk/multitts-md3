@@ -989,9 +989,10 @@ public final class DialogueContextTracker {
     static String cleanTransientCandidate(String raw) {
         if (isEmptyStr(raw)) return null;
         String trimmedRaw = raw.trim();
+        boolean familialDe = BackgroundRoleAnalyzer.isFamilialDeName(trimmedRaw);
         for (int i = 0; i < trimmedRaw.length(); i++) {
             char ch = trimmedRaw.charAt(i);
-            if (ch == '的' || ch == '地' || ch == '得' || ch == '着' || ch == '了' || ch == '过') {
+            if ((ch == '的' && !familialDe) || ch == '地' || ch == '得' || ch == '着' || ch == '了' || ch == '过') {
                 return null;
             }
         }
@@ -1001,8 +1002,10 @@ public final class DialogueContextTracker {
         if (TRANSIENT_THROWAWAY.matcher(s).matches()) return null;
         char head = s.charAt(0);
         if (BAD_START.indexOf(head) >= 0) {
-            // 某些姓氏也可能是介词。整名能通过角色校验时保留，人称代词形式仍应过滤。
-            boolean surname = (head == '向' || head == '和') && BackgroundRoleAnalyzer.isValidRoleName(s);
+            // 某些姓氏也可能是介词。整名能通过角色校验时保留，虚词/人称代词形式仍应过滤。
+            boolean isYuFunc = head == '于' && s.matches("^于(?:是|此|今|心|事|理|内|外|中|公|私|前|后|上|下|无|有|人|己|朝|野).*");
+            boolean surname = (head == '向' || head == '和' || (head == '于' && !isYuFunc))
+                    && BackgroundRoleAnalyzer.isValidRoleName(s);
             if (!surname) return null;
         }
         ensureVoicePairCache();

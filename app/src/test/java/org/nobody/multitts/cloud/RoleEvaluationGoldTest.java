@@ -297,5 +297,39 @@ public class RoleEvaluationGoldTest {
         assertEquals("韩谦", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("韩谦没", null));
         assertEquals("冯翊", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("冯翊颇为", null));
         assertNull(DialogueContextTracker.cleanTransientCandidate("建议"));
+
+        // 29. 阅读器暂停/状态前缀清洗（朗读暂停：楚臣 -> 楚臣）
+        assertEquals("楚臣", ReaderBookDetector.sanitizeCandidate("朗读暂停：楚臣"));
+        assertEquals("楚臣", ReaderBookDetector.sanitizeCandidate("阅读 - 朗读暂停: 楚臣"));
+        assertEquals("楚臣", AudioPostProcessCallback.cleanBookName("《朗读暂停：楚臣》"));
+
+        // 30. 乡土/俗称人名保护（王大娘、李老爹、王二家的），同时继续拦截泛指“大家的/卖菜的”
+        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("王大娘"));
+        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("李老爹"));
+        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("王二家的"));
+        assertEquals("王大娘", DialogueContextTracker.cleanTransientCandidate("王大娘"));
+        assertEquals("李老爹", DialogueContextTracker.cleanTransientCandidate("李老爹"));
+        assertEquals("王二家的", DialogueContextTracker.cleanTransientCandidate("王二家的"));
+        assertEquals("female", BackgroundRoleAnalyzer.inferRoleGenderFromContext("", "王大娘"));
+        assertEquals("male", BackgroundRoleAnalyzer.inferRoleGenderFromContext("", "李老爹"));
+        assertEquals("female", BackgroundRoleAnalyzer.inferRoleGenderFromContext("", "王二家的"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("大家的"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("卖菜的"));
+        assertNull(DialogueContextTracker.cleanTransientCandidate("人家的"));
+
+        // 31. 复姓保护（诸葛亮、诸葛孔明、欧阳克、司马懿、上官婉儿、慕容复、令狐冲、夏侯惇）
+        for (String cs : new String[]{"诸葛亮", "诸葛孔明", "欧阳克", "司马懿", "上官婉儿", "慕容复", "令狐冲", "夏侯惇"}) {
+            assertTrue("Should accept compound surname: " + cs, BackgroundRoleAnalyzer.isValidRoleName(cs));
+            assertEquals(cs, DialogueContextTracker.cleanTransientCandidate(cs));
+        }
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("诸人"));
+
+        // 32. 6 字日系复姓与「那拉/有熊/于」姓氏放行，同时继续拦截「于是/于此」
+        for (String extra : new String[]{"佐佐木小次郎", "那拉容若", "有熊氏", "于谦"}) {
+            assertTrue("Should accept: " + extra, BackgroundRoleAnalyzer.isValidRoleName(extra));
+            assertEquals(extra, DialogueContextTracker.cleanTransientCandidate(extra));
+        }
+        assertNull(DialogueContextTracker.cleanTransientCandidate("于是"));
+        assertNull(DialogueContextTracker.cleanTransientCandidate("于此"));
     }
 }

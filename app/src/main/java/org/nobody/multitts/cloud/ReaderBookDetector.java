@@ -82,11 +82,17 @@ public final class ReaderBookDetector {
     private static final Set<String> GENERIC_APP_OR_STATUS_WORDS = new HashSet<>(Arrays.asList(
             "开源阅读", "阅读", "Legado", "legado", "微信读书", "番茄小说", "番茄畅听",
             "起点读书", "QQ阅读", "掌阅", "iReader", "静读天下", "多看阅读", "书旗小说",
-            "七猫免费小说", "MultiTTS", "正在朗读", "语音朗读", "朗读中", "朗读服务", "TTS", "未知书籍"
+            "七猫免费小说", "MultiTTS", "正在朗读", "正在播放", "语音朗读", "语音播放",
+            "朗读中", "播放中", "朗读暂停", "暂停朗读", "暂停播放", "朗读已暂停", "已暂停",
+            "暂停中", "暂停", "正在听书", "听书中", "继续朗读", "准备朗读", "AI朗读", "自动朗读",
+            "朗读服务", "TTS", "未知书籍"
     ));
 
     private static final Pattern BRACKET_BOOK = Pattern.compile("《([^》]{1,40})》");
-    private static final Pattern LEADING_STATUS = Pattern.compile("^(?:正在朗读|正在播放|语音朗读|听书|朗读中)[：:\\s\\-·|]*");
+    private static final Pattern LEADING_STATUS = Pattern.compile(
+            "^(?:正在朗读|正在播放|语音朗读|语音播放|朗读暂停|暂停朗读|暂停播放|朗读已暂停|已暂停|暂停中|继续朗读|准备朗读|正在听书|听书中|听书|朗读中|播放中|AI朗读|自动朗读|暂停)[：:\\s\\-·|]*");
+    private static final Pattern TRAILING_STATUS = Pattern.compile(
+            "\\s*(?:[（(\\[【](?:已暂停|暂停中|朗读暂停|暂停|正在朗读|播放中)[）)\\]】]|[-|·—_/]\\s*(?:已暂停|暂停中|朗读暂停|暂停|正在朗读|播放中))\\s*$");
     private static final Pattern CHAPTER_SEGMENT = Pattern.compile("^第\\s*[零一二三四五六七八九十百千万两0-9]+\\s*[章回节卷集部篇话].*$");
     private static final Pattern TRAILING_CHAPTER = Pattern.compile("\\s*(?:[-|·—_/]|\\s+)第\\s*[零一二三四五六七八九十百千万两0-9]+\\s*[章回节卷集部篇话].*$");
     private static final Pattern TRAILING_PAREN_META = Pattern.compile("\\s*[(\\[（【](?:\\d+/\\d+|连载中|完结|第.*?章)[)\\]）】]\\s*$");
@@ -353,12 +359,14 @@ public final class ReaderBookDetector {
         String s = raw.trim();
         if (s.isEmpty()) return "";
         s = LEADING_STATUS.matcher(s).replaceFirst("").trim();
+        s = TRAILING_STATUS.matcher(s).replaceFirst("").trim();
         s = TRAILING_PAREN_META.matcher(s).replaceFirst("").trim();
 
         String[] parts = s.split("\\s*(?:\\s-\\s|\\s\\|\\s|\\s·\\s|—)\\s*");
         if (parts.length >= 2) {
             for (String part : parts) {
-                String p = part.trim();
+                String p = LEADING_STATUS.matcher(part.trim()).replaceFirst("").trim();
+                p = TRAILING_STATUS.matcher(p).replaceFirst("").trim();
                 if (p.isEmpty() || GENERIC_APP_OR_STATUS_WORDS.contains(p)) continue;
                 if (CHAPTER_SEGMENT.matcher(p).matches()) continue;
                 s = p;
@@ -366,6 +374,8 @@ public final class ReaderBookDetector {
             }
         }
 
+        s = LEADING_STATUS.matcher(s).replaceFirst("").trim();
+        s = TRAILING_STATUS.matcher(s).replaceFirst("").trim();
         s = TRAILING_CHAPTER.matcher(s).replaceFirst("").trim();
         s = TRAILING_PAREN_META.matcher(s).replaceFirst("").trim();
         s = AudioPostProcessCallback.cleanBookName(s);

@@ -55,9 +55,13 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         return ctx.getSharedPreferences(ctx.getPackageName() + "_preferences", Context.MODE_PRIVATE);
     }
 
+    private static final java.util.regex.Pattern BOOK_STATUS_PREFIX = java.util.regex.Pattern.compile(
+            "^(?:正在朗读|正在播放|语音朗读|语音播放|朗读暂停|暂停朗读|暂停播放|朗读已暂停|已暂停|暂停中|继续朗读|准备朗读|正在听书|听书中|朗读中|播放中|AI朗读|自动朗读)[：:\\s\\-·|]+");
+
     public static String cleanBookName(String raw) {
         if (raw == null) return "";
         String s = raw.replace("《", "").replace("》", "").replace("+", "").trim();
+        s = BOOK_STATUS_PREFIX.matcher(s).replaceFirst("").trim();
         if ("通用".equals(s) || "不限".equals(s) || "未分组".equals(s)) return "";
         return s;
     }

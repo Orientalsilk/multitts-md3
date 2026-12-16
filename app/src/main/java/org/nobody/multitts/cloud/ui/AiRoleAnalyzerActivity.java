@@ -190,7 +190,11 @@ public class AiRoleAnalyzerActivity extends Activity {
         LinearLayout bookRow = new LinearLayout(this);
         bookRow.setOrientation(LinearLayout.HORIZONTAL);
         bookRow.setGravity(Gravity.CENTER_VERTICAL);
-        etBookName = CloudThemeHelper.createInput(this, "归属书名（如：楚臣；留空则为通用，避免串到别的书）", "", 1);
+        String initActiveBook = AudioPostProcessCallback.getActiveBookName(this);
+        if (!TextUtils.isEmpty(initActiveBook)) {
+            currentBookName = initActiveBook;
+        }
+        etBookName = CloudThemeHelper.createInput(this, "归属书名（如：楚臣；留空则为通用，避免串到别的书）", initActiveBook, 1);
         etBookName.setSingleLine(true);
         etBookName.setTextSize(13f);
         bookRow.addView(etBookName, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -1259,7 +1263,10 @@ public class AiRoleAnalyzerActivity extends Activity {
 
         Button btnGen = CloudThemeHelper.createPillButton(this, "清空书名（写入「通用」）", false);
         btnGen.setOnClickListener(v -> {
+            currentBookName = "";
             if (etBookName != null) etBookName.setText("");
+            loadExistingRolesFromDb();
+            refreshStatus();
             CloudThemeHelper.safeDismissDialog(d);
         });
         card.addView(btnGen);
@@ -1272,7 +1279,10 @@ public class AiRoleAnalyzerActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.topMargin = dp(6);
             btnB.setOnClickListener(v -> {
-                if (etBookName != null) etBookName.setText(b);
+                currentBookName = AudioPostProcessCallback.cleanBookName(b);
+                if (etBookName != null) etBookName.setText(currentBookName);
+                loadExistingRolesFromDb();
+                refreshStatus();
                 CloudThemeHelper.safeDismissDialog(d);
             });
             card.addView(btnB, lp);
