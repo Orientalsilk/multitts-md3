@@ -912,7 +912,7 @@ public final class DirectTtsPipeline {
             return UNHANDLED;
         }
 
-        return executePlans(riObj, host, plans, callback);
+        return executePlans(riObj, host, plans, callback, dctBefore, dctPlanned);
     }
 
     static boolean isBlankSpeakText(String text) {
@@ -1305,6 +1305,12 @@ public final class DirectTtsPipeline {
     }
 
     private static String executePlans(Object riObj, HostParams host, List<SegmentPlan> plans, final SynthesisCallback callback) {
+        return executePlans(riObj, host, plans, callback, null, null);
+    }
+
+    private static String executePlans(Object riObj, HostParams host, List<SegmentPlan> plans, final SynthesisCallback callback,
+                                       final DialogueContextTracker.StateSnapshot dctBefore,
+                                       final DialogueContextTracker.StateSnapshot dctPlanned) {
         final long myEpoch = PIPELINE_EPOCH.get();
         final long cacheGenerationAtStart = CloudPcmCache.cacheGeneration();
         final int fallbackRate = host.sampleRate;
