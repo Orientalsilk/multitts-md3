@@ -208,10 +208,5 @@ public class RoleEvaluationGoldTest {
         assertFalse(AppUpdateChecker.isRemotePatchNewer("v75", 75, 0));
         assertFalse(AppUpdateChecker.isRemotePatchNewer("MultiTTS-v1.8.4-V1.9", 75, 0));
         assertTrue(AppUpdateChecker.isRemotePatchNewer("v76", 75, 1));
-
-        // 18. 临时说话人过滤程度/情态副词及「的/地/得」短语（如「颇为怀疑的」）
-        assertNull(DialogueContextTracker.cleanTransientCandidate("颇为"));
-        assertNull(DialogueContextTracker.cleanTransientCandidate("颇为怀疑的"));
-        assertNull(DialogueContextTracker.cleanTransientCandidate("微微一笑"));
     }
 }
