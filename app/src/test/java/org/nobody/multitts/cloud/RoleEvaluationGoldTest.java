@@ -252,5 +252,10 @@ public class RoleEvaluationGoldTest {
         assertEquals("female", BackgroundRoleAnalyzer.inferRoleGenderFromContext("林贵妃笑了笑。", "林贵妃"));
         assertEquals("male", BackgroundRoleAnalyzer.inferRoleGenderFromContext("沈校尉抱拳道：", "沈校尉"));
         assertEquals("韩谦", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("韩谦校尉", java.util.Collections.singletonList("韩谦")));
+
+        // 24. 剥离情态形容词尾缀（沈漾苦涩 -> 沈漾），避免误建新角色并错配女声
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("沈漾苦涩"));
+        assertEquals("沈漾", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("沈漾苦涩", java.util.Collections.singletonList("沈漾")));
+        assertEquals("沈漾", DialogueContextTracker.cleanTransientCandidate("沈漾苦涩"));
     }
 }
