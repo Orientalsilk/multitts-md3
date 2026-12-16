@@ -645,7 +645,7 @@ public final class DialogueContextTracker {
     // 通用称谓匹配：支持「1~2字姓/名 + 单字尊称」或「1~2字姓/名 + 2字通用职衔/封号（以常见称谓根字结尾）」
     private static final Pattern TITLE_ALIAS_PATTERN = Pattern.compile(
             "^([\u4e00-\u9fa5]{1,2}?)(?:大人|老|公|爷|总|叔|伯|哥|姐|氏|"
-            + "[\u4e00-\u9fa5][主长爷王皇帝后妃君伯侯子师圣仙神魔尊祖宗相书郎使将军督领守史令抚官生授理监管制板下兄姐妹叔辈人太娘爵卿尉丞尹判宪台帅座卫保傅辅士客姑婆奶嫂姨婶姬婢怪痴狂鬼侠尼僧道修])$"
+            + "[\u4e00-\u9fa5][主长爷王皇帝后妃君伯侯子师圣仙神魔尊祖宗相书郎使将军督领守史令抚官生授理监管制板下兄姐妹叔辈人太娘爵卿尉丞尹判宪台帅座卫保傅辅士事客姑婆奶嫂姨婶姬婢怪痴狂鬼侠尼僧道修])$"
     );
 
     private static final String KEY_ROLE_ALIAS_MAP = "role_alias_to_main_json";
