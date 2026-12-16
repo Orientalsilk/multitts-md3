@@ -331,5 +331,11 @@ public class RoleEvaluationGoldTest {
         }
         assertNull(DialogueContextTracker.cleanTransientCandidate("于是"));
         assertNull(DialogueContextTracker.cleanTransientCandidate("于此"));
+
+        // 33. 拦截实测录屏中的剩余脏词（迫切/一脸/说话人/头疼/自感/看秦/艰难/怒吼/径直/一边/粗瘦身影/自顾/忙劝）
+        for (String dirty : new String[]{"迫切", "一脸", "说话人", "头疼", "自感", "看秦", "艰难", "怒吼", "径直", "一边", "粗瘦身影", "自顾", "忙劝"}) {
+            assertFalse("Should reject dirty entry: " + dirty, BackgroundRoleAnalyzer.isValidRoleName(dirty));
+            assertNull("Transient should reject: " + dirty, DialogueContextTracker.cleanTransientCandidate(dirty));
+        }
     }
 }
