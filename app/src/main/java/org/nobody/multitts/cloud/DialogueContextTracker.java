@@ -1520,6 +1520,7 @@ public final class DialogueContextTracker {
                 }
             } catch (Throwable ignored) {}
         }
+        STATE_VERSION.incrementAndGet();
     }
 
     static boolean isAbstractHostRole(String roleTag) {
@@ -1652,7 +1653,6 @@ public final class DialogueContextTracker {
             if (isSegDialogue(segments, i)) return true;
         }
         return false;
-            STATE_VERSION.incrementAndGet();
     }
 
 
