@@ -268,5 +268,22 @@ public class RoleEvaluationGoldTest {
         assertFalse(DialogueContextTracker.hasObjectMarkerBefore(s2, s2.indexOf("王珺")));
         String s3 = "张向、李明说道：";
         assertFalse(DialogueContextTracker.hasObjectMarkerBefore(s3, s3.indexOf("李明")));
+
+        // 26. 性别自我纠正累计得分阈值验证（单句不误翻，多处同向证据达 ±4 才触发纠偏）
+        assertEquals(2, BackgroundRoleAnalyzer.inferRoleGenderScore("他笑了笑，张平道：", "张平"));
+        assertTrue(BackgroundRoleAnalyzer.inferRoleGenderScore("他笑了笑，张平道：张平摸了摸胡须，他又道：", "张平") >= 4);
+        assertTrue(BackgroundRoleAnalyzer.inferRoleGenderScore("她柳眉微蹙，苏青道：苏青掩唇轻笑，她说道：", "苏青") <= -4);
+
+        // 27. 临时选声健康度权重：熔断/连续失败引擎降权，低延迟健康引擎加分
+        EngineHealthMonitor.resetAll();
+        BackgroundRoleAnalyzer.PoolVoice pvVolc = new BackgroundRoleAnalyzer.PoolVoice();
+        pvVolc.id = "volc_translate_test";
+        BackgroundRoleAnalyzer.PoolVoice pvEdge = new BackgroundRoleAnalyzer.PoolVoice();
+        pvEdge.id = "edgetts_test";
+        EngineHealthMonitor.recordSuccess("edgetts", 600L);
+        EngineHealthMonitor.recordFailure("volc_translate", "HTTP 429", null, false);
+        EngineHealthMonitor.recordFailure("volc_translate", "HTTP 429", null, false);
+        assertTrue(BackgroundRoleAnalyzer.getVoiceHealthScoreBonus(pvEdge) > BackgroundRoleAnalyzer.getVoiceHealthScoreBonus(pvVolc));
+        EngineHealthMonitor.resetAll();
     }
 }

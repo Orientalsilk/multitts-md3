@@ -115,6 +115,9 @@ public final class DialogueContextTracker {
     private static final List<String> RECENT_SPEAKERS = new ArrayList<>();
     private static final Map<Object, String> SEG_ROLE_HINTS = new WeakHashMap<>();
     private static final Map<String, String> TRANSIENT_ROLE_VOICES = new HashMap<>();
+    private static final Map<String, String> TRANSIENT_ROLE_GENDERS = new HashMap<>();
+    private static final Map<String, Integer> TRANSIENT_ROLE_CONFIDENCE = new HashMap<>();
+    private static final Map<String, Integer> TRANSIENT_GENDER_SCORE = new HashMap<>();
     private static final Set<String> HOST_MANUAL_ROLES = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
     private static volatile List<BackgroundRoleAnalyzer.HostRoleRule> sHostRoleRules = Collections.emptyList();
     private static final Set<String> CLEANED_AUTO_KEYS = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
@@ -311,6 +314,9 @@ public final class DialogueContextTracker {
         sVoicePairLoadMs = 0L;
         TRANSIENT_ROLE_VOICES.clear();
         TRANSIENT_ROLE_COUNTS.clear();
+        TRANSIENT_ROLE_GENDERS.clear();
+        TRANSIENT_ROLE_CONFIDENCE.clear();
+        TRANSIENT_GENDER_SCORE.clear();
         sLastNarrationText = null;
         resetSceneAlternation();
     }
@@ -336,6 +342,9 @@ public final class DialogueContextTracker {
             if (KINSHIP_ANONYMOUS.matcher(k).matches()) {
                 it.remove();
                 TRANSIENT_ROLE_COUNTS.remove(k);
+                TRANSIENT_ROLE_GENDERS.remove(k);
+                TRANSIENT_ROLE_CONFIDENCE.remove(k);
+                TRANSIENT_GENDER_SCORE.remove(k);
             }
         }
     }
@@ -407,6 +416,10 @@ public final class DialogueContextTracker {
         RECENT_SPEAKERS.clear();
         SEG_ROLE_HINTS.clear();
         TRANSIENT_ROLE_VOICES.clear();
+        TRANSIENT_ROLE_COUNTS.clear();
+        TRANSIENT_ROLE_GENDERS.clear();
+        TRANSIENT_ROLE_CONFIDENCE.clear();
+        TRANSIENT_GENDER_SCORE.clear();
     }
 
     public static synchronized String getTrackerSummary() {
@@ -1121,22 +1134,7 @@ public final class DialogueContextTracker {
         return null;
     }
 
-    private static String resolveTransientVoice(Context ctx, String roleName, String beforeRaw, String afterRaw) {
-        if (ctx == null || isEmptyStr(roleName)) return null;
-        String cached = TRANSIENT_ROLE_VOICES.get(roleName);
-        if (!isEmptyStr(cached)) {
-            int cnt = TRANSIENT_ROLE_COUNTS.getOrDefault(roleName, 1) + 1;
-            TRANSIENT_ROLE_COUNTS.put(roleName, cnt);
-            if (cnt == 2 && !KINSHIP_ANONYMOUS.matcher(roleName).matches()) {
-                BackgroundRoleAnalyzer.autoPersistTransientRoleAsync(ctx, roleName, cached);
-            }
-            return cached;
-        }
-
-        ensureNativeGenderRegexes(ctx);
-        String ctxWin = (beforeRaw != null ? beforeRaw : "") + " " + (afterRaw != null ? afterRaw : "");
-        String gender = BackgroundRoleAnalyzer.inferRoleGenderFromContext(ctxWin, roleName);
-
+    private static String inferAgeKwForTransient(String roleName, String gender, String beforeRaw, String afterRaw) {
         String ageKw = "青年";
         if (CHILD_TITLE.matcher(roleName).find()) {
             ageKw = "female".equals(gender) ? "女童" : ("male".equals(gender) ? "男童" : "儿童");
@@ -1157,6 +1155,56 @@ public final class DialogueContextTracker {
                 ageKw = "中年";
             }
         }
+        return ageKw;
+    }
+
+    private static String resolveTransientVoice(Context ctx, String roleName, String beforeRaw, String afterRaw) {
+        if (ctx == null || isEmptyStr(roleName)) return null;
+        String ctxWin = (beforeRaw != null ? beforeRaw : "") + " " + (afterRaw != null ? afterRaw : "");
+        String cached = TRANSIENT_ROLE_VOICES.get(roleName);
+        if (!isEmptyStr(cached)) {
+            int conf = TRANSIENT_ROLE_CONFIDENCE.getOrDefault(roleName, 0);
+            if (conf < 2) {
+                int delta = BackgroundRoleAnalyzer.inferRoleGenderScore(ctxWin, roleName);
+                if (delta != 0) {
+                    int acc = TRANSIENT_GENDER_SCORE.getOrDefault(roleName, 0) + delta;
+                    TRANSIENT_GENDER_SCORE.put(roleName, acc);
+                    if (Math.abs(acc) >= 4) {
+                        String correctedGender = acc >= 4 ? "male" : "female";
+                        String curVoiceGender = BackgroundRoleAnalyzer.getPoolVoiceGender(ctx, cached);
+                        if (!"unknown".equals(curVoiceGender) && !correctedGender.equals(curVoiceGender)) {
+                            String ageKw = inferAgeKwForTransient(roleName, correctedGender, beforeRaw, afterRaw);
+                            Set<String> used = new LinkedHashSet<>(TRANSIENT_ROLE_VOICES.values());
+                            String repicked = BackgroundRoleAnalyzer.pickVoiceForTransientRole(ctx, correctedGender, ageKw, used);
+                            if (!isEmptyStr(repicked)) {
+                                try {
+                                    Class<?> qb = Class.forName("Q6.b");
+                                    if (qb.getMethod("b", String.class).invoke(null, repicked) != null) {
+                                        TRANSIENT_ROLE_VOICES.put(roleName, repicked);
+                                        TRANSIENT_ROLE_GENDERS.put(roleName, correctedGender);
+                                        TRANSIENT_ROLE_CONFIDENCE.put(roleName, 2);
+                                        cached = repicked;
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
+                        } else if (correctedGender.equals(curVoiceGender)) {
+                            TRANSIENT_ROLE_GENDERS.put(roleName, correctedGender);
+                            TRANSIENT_ROLE_CONFIDENCE.put(roleName, 2);
+                        }
+                    }
+                }
+            }
+            int cnt = TRANSIENT_ROLE_COUNTS.getOrDefault(roleName, 1) + 1;
+            TRANSIENT_ROLE_COUNTS.put(roleName, cnt);
+            if (cnt == 2 && !KINSHIP_ANONYMOUS.matcher(roleName).matches()) {
+                BackgroundRoleAnalyzer.autoPersistTransientRoleAsync(ctx, roleName, cached);
+            }
+            return cached;
+        }
+
+        ensureNativeGenderRegexes(ctx);
+        String gender = BackgroundRoleAnalyzer.inferRoleGenderFromContext(ctxWin, roleName);
+        String ageKw = inferAgeKwForTransient(roleName, gender, beforeRaw, afterRaw);
 
         Set<String> used = new LinkedHashSet<>(TRANSIENT_ROLE_VOICES.values());
         String picked = BackgroundRoleAnalyzer.pickVoiceForTransientRole(ctx, gender, ageKw, used);
@@ -1167,7 +1215,12 @@ public final class DialogueContextTracker {
         } catch (Throwable ignored) {
             return null;
         }
+        int initScore = BackgroundRoleAnalyzer.inferRoleGenderScore(ctxWin, roleName);
+        int initConf = Math.abs(initScore) >= 10 ? 2 : (Math.abs(initScore) >= 2 ? 1 : 0);
         TRANSIENT_ROLE_VOICES.put(roleName, picked);
+        TRANSIENT_ROLE_GENDERS.put(roleName, gender);
+        TRANSIENT_ROLE_CONFIDENCE.put(roleName, initConf);
+        TRANSIENT_GENDER_SCORE.put(roleName, initScore);
         int cnt = TRANSIENT_ROLE_COUNTS.getOrDefault(roleName, 0) + 1;
         TRANSIENT_ROLE_COUNTS.put(roleName, cnt);
         return picked;

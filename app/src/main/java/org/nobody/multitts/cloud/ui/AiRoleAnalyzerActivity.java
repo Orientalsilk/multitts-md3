@@ -316,6 +316,12 @@ public class AiRoleAnalyzerActivity extends Activity {
         TextView h3 = makeSectionTitle("3. 识别与配音");
         resHeader.addView(h3, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        TextView auditBtn = makePillBtn("体检清理", v -> runRoleLibraryAudit());
+        LinearLayout.LayoutParams auditLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        auditLp.rightMargin = dp(6);
+        resHeader.addView(auditBtn, auditLp);
+
         TextView applyBtn = makePillBtn("写入角色表", v -> applyToDatabase());
         resHeader.addView(applyBtn);
         resCard.addView(resHeader);
@@ -342,6 +348,20 @@ public class AiRoleAnalyzerActivity extends Activity {
             }
         }
         reloadPoolAndRoles();
+    }
+
+    private void runRoleLibraryAudit() {
+        Toast.makeText(this, "正在体检自动角色条目…", Toast.LENGTH_SHORT).show();
+        org.nobody.multitts.cloud.SynthesisLimiter.runCriticalBackground(() -> {
+            int removed = BackgroundRoleAnalyzer.auditAndCleanDirtyAutoRoles(getApplicationContext());
+            CloudThemeHelper.safeRunOnUi(this, () -> {
+                reloadPoolAndRoles();
+                Toast.makeText(this,
+                        removed > 0 ? ("体检完成：已清理 " + removed + " 条脏词/失效自动条目")
+                                : "角色库很干净，未发现脏词自动条目",
+                        Toast.LENGTH_LONG).show();
+            });
+        });
     }
 
     private void reloadPoolAndRoles() {

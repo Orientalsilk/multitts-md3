@@ -1344,7 +1344,19 @@ public final class DirectTtsPipeline {
                 if (enablePrefetchCache) {
                     SegmentPrep curPrepCheck = preps.get(idx);
                     boolean curUsesRiObj = !curPrepCheck.useCloud && !curPrepCheck.useDirectBuiltIn;
-                    int limit = Math.min(total - 1, idx + PREFETCH_AHEAD);
+                    int prefetchAhead = PREFETCH_AHEAD;
+                    int probeEnd = Math.min(total - 1, idx + PREFETCH_AHEAD + 1);
+                    for (int pj = idx + 1; pj <= probeEnd; pj++) {
+                        SegmentPrep pProbe = preps.get(pj);
+                        if (pProbe.useCloud && pProbe.plan != null && pProbe.plan.engine != null) {
+                            EngineHealthMonitor.Status st = EngineHealthMonitor.getStatus(pProbe.plan.engine.code);
+                            if (st != null && st.lastLatencyMs >= 5000L) {
+                                prefetchAhead = PREFETCH_AHEAD + 1;
+                                break;
+                            }
+                        }
+                    }
+                    int limit = Math.min(total - 1, idx + prefetchAhead);
                     for (int j = idx + 1; j <= limit; j++) {
                         if (prefetches[j] != null) continue;
                         SegmentPrep fp = preps.get(j);
