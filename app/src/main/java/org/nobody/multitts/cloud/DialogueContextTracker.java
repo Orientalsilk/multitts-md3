@@ -217,7 +217,7 @@ public final class DialogueContextTracker {
         }
         return false;
     }
-    private static final Pattern TRANSIENT_THROWAWAY = Pattern.compile("^(?:众人|大家|所有人|有人|对方|那人|此人|旁人|其他人|大伙|他们|她们|我们|你们|咱们|两人|三人|二人|几人|一人|来人|自己|别人|无人|声音|话音|气愤|愤怒|生气|高兴|开心|兴奋|激动|惊恐|惊讶|疑惑|好奇|无奈|得意|欣喜|悲伤|凄然|黯然|傲然|冷然|漠然|默然|茫然|愕然|骇然|恍然|微笑|苦笑|冷笑|大笑|轻笑|继续)$");
+    private static final Pattern TRANSIENT_THROWAWAY = Pattern.compile("^(?:众人|大家|所有人|有人|对方|那人|此人|旁人|其他人|大伙|他们|她们|我们|你们|咱们|两人|三人|二人|几人|一人|来人|自己|别人|无人|声音|话音|气愤|愤怒|生气|高兴|开心|兴奋|激动|惊恐|惊讶|疑惑|好奇|无奈|得意|欣喜|悲伤|凄然|黯然|傲然|冷然|漠然|默然|茫然|愕然|骇然|恍然|微笑|苦笑|冷笑|大笑|轻笑|继续|颇为|极为|甚为|大为|尤为|极度|略微|稍微|十分|非常|格外|异常|相当|极其|无比|实在|着实|果真|果然|竟然|居然|显然|明显|似乎|好像|仿佛|大概|或许|也许|暗暗|偷偷|悄悄|默默|静静|缓缓|慢慢|轻轻|重重|微微|淡淡|冷冷|急忙|连忙|赶忙|赶紧|赶快|迅速|立刻|马上|顿时|忽然|突然|猛然|不禁|不由|勉强|故意|刻意|索性|干脆|怀疑|犹豫|迟疑|警惕|谨慎|尴尬|羞涩|羞恼|恼怒|委屈|愧疚|心虚|紧张|担忧|担心|害怕|恐惧|吃惊|震惊|诧异|纳闷|不解|困惑|迷茫|沉吟|思考|思索|琢磨|感叹|感慨|叹息|嘲讽|讥讽|戏谑|调侃|郑重|严肃|认真|诚恳|恭敬|谦虚|客气|冷漠|淡漠|平静|镇定|从容)$");
     private static final Pattern KINSHIP_ANONYMOUS = Pattern.compile("^(?:父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿|小子|丫头|师父|师傅|家伙)$");
     private static final Pattern FEMALE_TITLE = Pattern.compile("(?:女|姑娘|小姐|夫人|太太|妈|娘|姐|妹|嫂|婆|姨|婶|妃|皇后|太后|王后|姬|妾|婢|丫鬟|丫头|公主|格格|仙子|少妇|闺|媳|妇|尼姑|道姑|才人|婕妤|女官|女卫|老太|[\u4e00-\u9fa5]氏$)");
     private static final Pattern FEMALE_NAME_CHARS = Pattern.compile("[婉娥婷娟霞琳薇颖倩黛珊娜娇媛嫣妍菲菁蕊婵]");
@@ -932,9 +932,16 @@ public final class DialogueContextTracker {
         return null;
     }
 
-    private static String cleanTransientCandidate(String raw) {
+    static String cleanTransientCandidate(String raw) {
         if (isEmptyStr(raw)) return null;
-        String s = stripAdverbTail(raw.trim());
+        String trimmedRaw = raw.trim();
+        for (int i = 0; i < trimmedRaw.length(); i++) {
+            char ch = trimmedRaw.charAt(i);
+            if (ch == '的' || ch == '地' || ch == '得' || ch == '着' || ch == '了' || ch == '过') {
+                return null;
+            }
+        }
+        String s = stripAdverbTail(trimmedRaw);
         s = LEADING_JUNK.matcher(s).replaceFirst("");
         if (s.length() < 2 || s.length() > 6) return null;
         if (TRANSIENT_THROWAWAY.matcher(s).matches()) return null;
@@ -954,13 +961,19 @@ public final class DialogueContextTracker {
             String aliased = resolveTitleAliasRole(s, sSortedRoleNames);
             return aliased != null ? aliased : s;
         }
-        return BackgroundRoleAnalyzer.cleanAndNormalizeRoleName(s, sSortedRoleNames);
+        String normalized = BackgroundRoleAnalyzer.cleanAndNormalizeRoleName(s, sSortedRoleNames);
+        if (isEmptyStr(normalized) || TRANSIENT_THROWAWAY.matcher(normalized).matches()
+                || !BackgroundRoleAnalyzer.isValidRoleName(normalized)) {
+            return null;
+        }
+        return normalized;
     }
 
     private static String guessTransientSpeakerName(String beforeRaw, String afterRaw) {
         if (!isEmptyStr(afterRaw)) {
             String after = afterRaw.trim();
             if (after.length() > CONTEXT_LENGTH) after = after.substring(0, CONTEXT_LENGTH);
+            if (isIntroducesNextNarration(after)) after = "";
             Matcher ma = TRANSIENT_AFTER.matcher(after);
             if (ma.find()) {
                 String c = cleanTransientCandidate(ma.group(1));
