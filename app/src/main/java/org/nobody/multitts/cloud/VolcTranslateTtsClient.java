@@ -34,8 +34,8 @@ public final class VolcTranslateTtsClient implements DirectBuiltInTtsClient {
     private static final String CRX_ORIGIN = "chrome-extension://klgfhbiooeogdfodpopgppeadghjjemk";
     private static final String DEFAULT_COOKIE =
             "vtm%253D%257B%2522vtm_aid%2522%253A%2522www.volcengine.com%2522%252C%2522vtm_bid%2522%253A%2522%252Fdocs%252F6561%252F1257544%2522%252C%2522vtm_render_id%2522%253A%2522d47d4dc3-f680-4a0a-8401-fb023a274da4%2522%257D";
-    private static final int CONNECT_TIMEOUT_MS = 4_000;
-    private static final int READ_TIMEOUT_MS = 8_000;
+    private static final int CONNECT_TIMEOUT_MS = 3_000;
+    private static final int READ_TIMEOUT_MS = 5_000;
     private static final int MAX_RESP_BYTES = 16 * 1024 * 1024;
 
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -98,6 +98,19 @@ public final class VolcTranslateTtsClient implements DirectBuiltInTtsClient {
         if (activeConn == conn) activeConn = null;
         try { conn.disconnect(); } catch (Throwable ignored) {}
         return false;
+    }
+
+    private static void scalePcm16Mono(byte[] pcm, float scale) {
+        if (pcm == null || pcm.length < 2) return;
+        int len = pcm.length & ~1;
+        for (int i = 0; i < len; i += 2) {
+            short s = (short) ((pcm[i] & 0xFF) | ((pcm[i + 1] & 0xFF) << 8));
+            int v = Math.round(s * scale);
+            if (v > Short.MAX_VALUE) v = Short.MAX_VALUE;
+            else if (v < Short.MIN_VALUE) v = Short.MIN_VALUE;
+            pcm[i] = (byte) (v & 0xFF);
+            pcm[i + 1] = (byte) ((v >>> 8) & 0xFF);
+        }
     }
 
     private static void notifyErrorOnce(CloudAiTtsEngine.DirectSink sink, String message, AtomicBoolean notified) {
@@ -195,6 +208,20 @@ public final class VolcTranslateTtsClient implements DirectBuiltInTtsClient {
                 notifyErrorOnce(sink, "火山翻译未产出有效音频", errorCallbackSent);
                 return;
             }
+            float speedMul = Math.max(0.5f, Math.min(3.0f, speed / 50.0f));
+            float pitchMul = Math.max(0.5f, Math.min(2.0f, pitch / 50.0f));
+            if (!SonicPcmProcessor.isIdentity(speedMul, pitchMul)) {
+                SonicPcmProcessor sonic = new SonicPcmProcessor(streamRate, speedMul, pitchMul);
+                byte[] processed = sonic.processBytes(allPcm, 0, allPcm.length, true);
+                if (processed != null && (processed.length & ~1) > 0) {
+                    allPcm = processed;
+                }
+            }
+            float volScale = Math.max(0.0f, Math.min(2.0f, volume / 50.0f));
+            if (Math.abs(volScale - 1.0f) > 0.02f) {
+                scalePcm16Mono(allPcm, volScale);
+            }
+            allPcm = Pcm16Framer.trimAndCompressSilencePcm16Mono(allPcm, streamRate);
             Pcm16Framer.applyEdgeFadePcm16Mono(allPcm, streamRate, true, true);
             providerAudioReady.set(true);
             EngineHealthMonitor.recordSuccess(HEALTH_KEY, System.currentTimeMillis() - startMs, this);

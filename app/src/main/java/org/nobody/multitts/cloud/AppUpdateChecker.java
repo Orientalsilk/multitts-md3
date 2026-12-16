@@ -83,7 +83,6 @@ public final class AppUpdateChecker {
         if (now - sp.getLong(KEY_LAST_CHECK_MS, 0L) < 12 * 3600 * 1000L) {
             return;
         }
-        sp.edit().putLong(KEY_LAST_CHECK_MS, now).apply();
         SynthesisLimiter.runBackground(new Runnable() {
             @Override
             public void run() {
@@ -93,6 +92,7 @@ public final class AppUpdateChecker {
                     String tag = json.optString("tag_name", "").trim();
                     boolean newer = isRemotePatchNewer(tag, PATCH_VERSION);
                     appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+                            .putLong(KEY_LAST_CHECK_MS, System.currentTimeMillis())
                             .putString(KEY_REMOTE_TAG, tag)
                             .putBoolean(KEY_HAS_NEWER, newer)
                             .apply();
@@ -414,12 +414,25 @@ public final class AppUpdateChecker {
             return;
         }
 
+        final java.util.concurrent.atomic.AtomicBoolean userCancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicReference<HttpURLConnection> connRef =
+                new java.util.concurrent.atomic.AtomicReference<>();
+
         final ProgressDialog pd = new ProgressDialog(activity);
         pd.setTitle("正在下载更新");
         pd.setMessage("准备下载 " + fileName + "…");
         pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
         pd.setMax(100);
         pd.setCancelable(false);
+        pd.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "取消下载", (d, w) -> {
+            userCancelled.set(true);
+            final HttpURLConnection c = connRef.get();
+            if (c != null) {
+                SynthesisLimiter.runBackground(() -> {
+                    try { c.disconnect(); } catch (Throwable ignored) {}
+                });
+            }
+        });
         CloudThemeHelper.safeShowDialog(activity, pd);
 
         SynthesisLimiter.runBackground(new Runnable() {
@@ -433,14 +446,26 @@ public final class AppUpdateChecker {
                 boolean success = false;
                 try {
                     conn = (HttpURLConnection) new URL(apkUrl).openConnection();
+                    connRef.set(conn);
                     conn.setConnectTimeout(15000);
                     conn.setReadTimeout(30000);
                     conn.setInstanceFollowRedirects(true);
                     conn.setRequestProperty("User-Agent", "MultiTTS-MD3-Updater");
+                    if (userCancelled.get()) {
+                        throw new IllegalStateException("Cancelled");
+                    }
                     if (conn.getResponseCode() != 200) {
                         throw new IllegalStateException("HTTP " + conn.getResponseCode());
                     }
                     final int total = conn.getContentLength();
+                    if (total <= 0) {
+                        CloudThemeHelper.safeRunOnUi(activity, () -> {
+                            if (pd.isShowing()) {
+                                pd.setIndeterminate(true);
+                                pd.setMessage("正在下载 " + fileName + "…");
+                            }
+                        });
+                    }
                     is = conn.getInputStream();
 
                     if (Build.VERSION.SDK_INT >= 29) {
@@ -461,8 +486,13 @@ public final class AppUpdateChecker {
                     long downloaded = 0;
                     byte[] header = new byte[2];
                     int headerLen = 0;
+                    int lastPct = -1;
+                    long lastUiMs = 0L;
                     int n;
                     while ((n = is.read(buf)) != -1) {
+                        if (userCancelled.get()) {
+                            throw new IllegalStateException("Cancelled");
+                        }
                         if (headerLen < 2) {
                             int copy = Math.min(2 - headerLen, n);
                             System.arraycopy(buf, 0, header, headerLen, copy);
@@ -470,10 +500,26 @@ public final class AppUpdateChecker {
                         }
                         outStream.write(buf, 0, n);
                         downloaded += n;
+                        long nowMs = System.currentTimeMillis();
                         if (total > 0) {
                             final int pct = (int) ((downloaded * 100L) / total);
-                            CloudThemeHelper.safeRunOnUi(activity, () -> { if (pd.isShowing()) pd.setProgress(pct); });
+                            if (pct != lastPct && (pct >= 100 || nowMs - lastUiMs >= 100L)) {
+                                lastPct = pct;
+                                lastUiMs = nowMs;
+                                CloudThemeHelper.safeRunOnUi(activity, () -> {
+                                    if (pd.isShowing()) pd.setProgress(pct);
+                                });
+                            }
+                        } else if (nowMs - lastUiMs >= 250L) {
+                            lastUiMs = nowMs;
+                            final long kb = downloaded / 1024L;
+                            CloudThemeHelper.safeRunOnUi(activity, () -> {
+                                if (pd.isShowing()) pd.setMessage("已下载 " + kb + " KB…");
+                            });
                         }
+                    }
+                    if (userCancelled.get()) {
+                        throw new IllegalStateException("Cancelled");
                     }
                     outStream.flush();
                     outStream.close();
@@ -496,8 +542,13 @@ public final class AppUpdateChecker {
                         installApkTarget(activity, finalMediaUri, finalApk, apkUrl, fallbackPage);
                     });
                 } catch (final Throwable t) {
+                    final boolean cancelled = userCancelled.get();
                     CloudThemeHelper.safeRunOnUi(activity, () -> {
                         CloudThemeHelper.safeDismissDialog(pd);
+                        if (cancelled) {
+                            CloudThemeHelper.safeToast(activity, "已取消下载", Toast.LENGTH_SHORT);
+                            return;
+                        }
                         CloudThemeHelper.safeShowAlert(activity, new AlertDialog.Builder(activity)
                                 .setTitle("下载失败")
                                 .setMessage("直接下载出错：" + t.getMessage() + "\n你可以改用浏览器下载安装。")
@@ -505,6 +556,7 @@ public final class AppUpdateChecker {
                                 .setNegativeButton("取消", null));
                     });
                 } finally {
+                    connRef.set(null);
                     if (outStream != null) {
                         try { outStream.close(); } catch (Throwable ignored) {}
                     }
@@ -543,23 +595,48 @@ public final class AppUpdateChecker {
         return new File(ctx.getCacheDir(), fileName);
     }
 
+    private static Uri resolveInstallUri(Activity activity, Uri mediaUri, File apkFile) throws Exception {
+        if (mediaUri != null) return mediaUri;
+        if (apkFile == null) throw new IllegalStateException("安装包文件不存在");
+        Throwable lastErr = null;
+        try {
+            Class<?> fpCls = Class.forName("androidx.core.content.FileProvider");
+            Method getUri = fpCls.getMethod("getUriForFile", Context.class, String.class, File.class);
+            String pkg = activity.getPackageName();
+            String[] authorities = new String[] { pkg, pkg + ".fileprovider" };
+            for (String auth : authorities) {
+                try {
+                    Uri u = (Uri) getUri.invoke(null, activity, auth, apkFile);
+                    if (u != null) return u;
+                } catch (Throwable t) {
+                    lastErr = t;
+                }
+            }
+        } catch (Throwable t) {
+            lastErr = t;
+        }
+        if (Build.VERSION.SDK_INT < 24) {
+            return Uri.fromFile(apkFile);
+        }
+        if (lastErr instanceof Exception) throw (Exception) lastErr;
+        throw new IllegalStateException(lastErr != null ? lastErr.getMessage() : "FileProvider URI 解析失败");
+    }
+
     private static void installApkTarget(Activity activity, Uri mediaUri, File apkFile, String apkUrl, String fallbackPage) {
         try {
-            Uri uri = mediaUri;
-            if (uri == null) {
-                Class<?> fpCls = Class.forName("androidx.core.content.FileProvider");
-                Method getUri = fpCls.getMethod("getUriForFile", Context.class, String.class, File.class);
-                uri = (Uri) getUri.invoke(null, activity, activity.getPackageName(), apkFile);
-            }
+            Uri uri = resolveInstallUri(activity, mediaUri, apkFile);
             Intent intent = new Intent(Intent.ACTION_VIEW);
             intent.setDataAndType(uri, "application/vnd.android.package-archive");
             intent.setClipData(android.content.ClipData.newRawUri("APK", uri));
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             activity.startActivity(intent);
         } catch (Throwable t) {
+            String savedLoc = mediaUri != null
+                    ? "系统「Download/MultiTTS」目录"
+                    : (apkFile != null ? apkFile.getAbsolutePath() : "本地缓存目录");
             CloudThemeHelper.safeShowAlert(activity, new AlertDialog.Builder(activity)
                     .setTitle("调起安装失败")
-                    .setMessage("系统未允许直接安装：" + t.getMessage() + "\n安装包已保存到系统「Download/MultiTTS」目录，或点击用浏览器打开下载。")
+                    .setMessage("系统未允许直接安装：" + t.getMessage() + "\n安装包已保存到" + savedLoc + "，或点击用浏览器打开下载。")
                     .setPositiveButton("浏览器打开", (d, w) -> openUrl(activity, !TextUtils.isEmpty(apkUrl) ? apkUrl : fallbackPage))
                     .setNegativeButton("取消", null));
         }

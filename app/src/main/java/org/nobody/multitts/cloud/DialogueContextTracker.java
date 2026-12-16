@@ -48,6 +48,70 @@ public final class DialogueContextTracker {
     private static String sQuoteCarryRole = null;
     private static String sLastNarrationText = null;
     private static long sLastTimeMs = 0L;
+    private static final java.util.concurrent.atomic.AtomicLong STATE_VERSION = new java.util.concurrent.atomic.AtomicLong(0L);
+
+    public static final class StateSnapshot {
+        final long version;
+        final String speakerA;
+        final String speakerB;
+        final String lastDialogueSpeaker;
+        final String quoteCarrySpeaker;
+        final String quoteCarryRole;
+        final String lastNarrationText;
+        final long lastTimeMs;
+        final List<String> recentSpeakers;
+
+        StateSnapshot(long version, String speakerA, String speakerB, String lastDialogueSpeaker,
+                      String quoteCarrySpeaker, String quoteCarryRole, String lastNarrationText,
+                      long lastTimeMs, List<String> recentSpeakers) {
+            this.version = version;
+            this.speakerA = speakerA;
+            this.speakerB = speakerB;
+            this.lastDialogueSpeaker = lastDialogueSpeaker;
+            this.quoteCarrySpeaker = quoteCarrySpeaker;
+            this.quoteCarryRole = quoteCarryRole;
+            this.lastNarrationText = lastNarrationText;
+            this.lastTimeMs = lastTimeMs;
+            this.recentSpeakers = recentSpeakers;
+        }
+    }
+
+    public static synchronized StateSnapshot captureStateSnapshot() {
+        return new StateSnapshot(
+                STATE_VERSION.get(),
+                sSpeakerA,
+                sSpeakerB,
+                sLastDialogueSpeaker,
+                sQuoteCarrySpeaker,
+                sQuoteCarryRole,
+                sLastNarrationText,
+                sLastTimeMs,
+                new ArrayList<>(RECENT_SPEAKERS)
+        );
+    }
+
+    /**
+     * 乐观锁回滚：
+     * 若本轮规划的合成在真正输出音频前被取消、过期或失败，且期间无更新轮次提交，
+     * 则无条件恢复到规划前快照，防止无效文本污染跨句对话记忆。
+     */
+    public static synchronized boolean rollbackIfUnchanged(StateSnapshot before, StateSnapshot planned) {
+        if (before == null || planned == null) return false;
+        if (STATE_VERSION.get() != planned.version) return false;
+        sSpeakerA = before.speakerA;
+        sSpeakerB = before.speakerB;
+        sLastDialogueSpeaker = before.lastDialogueSpeaker;
+        sQuoteCarrySpeaker = before.quoteCarrySpeaker;
+        sQuoteCarryRole = before.quoteCarryRole;
+        sLastNarrationText = before.lastNarrationText;
+        sLastTimeMs = before.lastTimeMs;
+        RECENT_SPEAKERS.clear();
+        if (before.recentSpeakers != null) {
+            RECENT_SPEAKERS.addAll(before.recentSpeakers);
+        }
+        STATE_VERSION.incrementAndGet();
+        return true;
+    }
     private static final List<String> RECENT_SPEAKERS = new ArrayList<>();
     private static final Map<Object, String> SEG_ROLE_HINTS = new WeakHashMap<>();
     private static final Map<String, String> TRANSIENT_ROLE_VOICES = new HashMap<>();
@@ -90,8 +154,11 @@ public final class DialogueContextTracker {
     private static final String OBJECT_MARKERS = "对把将跟给向被让叫请令使找喊唤骂瞪盯拉推扶抱拍抓碰摸拦挡追随陪替从与和同朝冲问看望";
     private static final String[] OBJECT_PREFIXES_2 = {
             "对着", "向着", "朝着", "冲着", "看着", "盯着", "望着", "拉着", "扶着", "陪着", "跟着",
-            "介绍", "告诉", "通知", "提醒", "询问", "提起", "想起", "问起", "说到", "谈到", "想到"
+            "介绍", "告诉", "通知", "提醒", "询问", "提起", "想起", "问起", "说到", "谈到", "想到",
+            "吩咐", "嘱咐", "叮嘱", "交代", "交待", "安排", "命令", "喝令"
     };
+    private static final Pattern DIRECTIVE_CLAUSE_VERB = Pattern.compile(
+            "(?:吩咐|嘱咐|叮嘱|交代|交待|命令|喝令|告诉|通知|提醒|询问|对着|向着|朝着|冲着)");
     private static final String BAD_START = "的了是在也都就还又却但只于而且并这那有被把将对向跟给和与及或如若虽既因所其";
 
     private static final class RolePatterns {
@@ -129,6 +196,24 @@ public final class DialogueContextTracker {
         if (pos >= 2) {
             String two = s.substring(pos - 2, pos);
             if ("没有".equals(two) || "不如".equals(two) || "不像".equals(two)) return true;
+        }
+        // 同子句内若出现「吩咐/嘱咐/告诉/对着...」等指向受话人的动词（如「韩谦又吩咐...的林胜、何柳锋：」），
+        // 即使中间隔着修饰语或顿号，其后紧邻冒号的人名也属于受话对象而非说话人。
+        int clauseStart = Math.max(0, pos - 28);
+        for (int i = pos - 1; i >= clauseStart; i--) {
+            char ch = s.charAt(i);
+            if (ch == '。' || ch == '！' || ch == '？' || ch == '；' || ch == '，' || ch == ','
+                    || ch == '：' || ch == ':' || ch == '\n' || ch == '“' || ch == '”'
+                    || ch == '「' || ch == '」' || ch == '『' || ch == '』') {
+                clauseStart = i + 1;
+                break;
+            }
+        }
+        if (pos > clauseStart) {
+            String clausePrefix = s.substring(clauseStart, pos);
+            if (DIRECTIVE_CLAUSE_VERB.matcher(clausePrefix).find()) {
+                return true;
+            }
         }
         return false;
     }
@@ -771,6 +856,9 @@ public final class DialogueContextTracker {
         if (after.length() > CONTEXT_LENGTH) {
             after = after.substring(0, CONTEXT_LENGTH);
         }
+        if (isIntroducesNextNarration(after)) {
+            after = "";
+        }
 
         Map<String, RolePatterns> patMap = sRolePatterns;
         boolean afterHasSpeechVerb = !after.isEmpty() && SPEECH_VERBS_PATTERN.matcher(after).find();
@@ -816,8 +904,11 @@ public final class DialogueContextTracker {
         }
         if (matchedName != null) return matchedName;
 
-        // 2) 长前文唯一主语匹配（如「杨帆嘿嘿一笑，把那盘子往怀里一塞，说道：」）
-        if (!before.isEmpty() && PREV_SPEECH_CUE.matcher(before).matches()) {
+        // 2) 长前文唯一主语匹配（如「杨帆嘿嘿一笑，把那盘子往怀里一塞，说道：」或「韩谦又吩咐...的林胜、何柳锋：」）
+        boolean hasDirectiveColon = !before.isEmpty()
+                && (before.endsWith("：") || before.endsWith(":"))
+                && DIRECTIVE_CLAUSE_VERB.matcher(before).find();
+        if (!before.isEmpty() && (PREV_SPEECH_CUE.matcher(before).matches() || hasDirectiveColon)) {
             String uniqueSubject = null;
             for (String name : candidates) {
                 RolePatterns rp = patMap.get(name);
@@ -936,6 +1027,7 @@ public final class DialogueContextTracker {
         String before = beforeRaw == null ? "" : beforeRaw.trim();
         if (before.length() > CONTEXT_LENGTH) before = before.substring(before.length() - CONTEXT_LENGTH);
         String after = afterRaw == null ? "" : afterRaw.trim();
+        if (isIntroducesNextNarration(after)) after = "";
         if (after.length() > CONTEXT_LENGTH) after = after.substring(0, CONTEXT_LENGTH);
         if (!before.isEmpty() && PREV_SPEECH_CUE.matcher(before).matches()) {
             String hit = null;
@@ -1490,13 +1582,66 @@ public final class DialogueContextTracker {
         return n;
     }
 
+    /**
+     * 冒号前瞻防串音：
+     * 两段对话之间的旁白若以冒号结尾且无句末标点（如「张三说道：」），
+     * 必为引导下一句对白，禁止被上一句误用作后置归因。
+     */
+    static boolean isIntroducesNextNarration(String s) {
+        if (s == null) return false;
+        String t = s.trim();
+        if (t.isEmpty()) return false;
+        char last = t.charAt(t.length() - 1);
+        if (last != '：' && last != ':') return false;
+        String body = t.substring(0, t.length() - 1);
+        return !HAS_SENTENCE_PUNC.matcher(body).matches();
+    }
+
+    /**
+     * 成对栈式引号平衡检测：
+     * 返回 >0 表示存在未闭合开引号层数，<0 表示出现段首孤立闭引号，0 表示引号成对闭合。
+     */
+    static int computeQuoteStackBalance(String s) {
+        if (s == null || s.isEmpty()) return 0;
+        char[] stack = new char[16];
+        int top = 0;
+        int leadingClose = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '“' || c == '「' || c == '『') {
+                char expectedClose = (c == '“') ? '”' : (c == '「' ? '」' : '』');
+                if (top < stack.length) stack[top++] = expectedClose;
+            } else if (c == '”' || c == '」' || c == '』') {
+                if (top > 0 && stack[top - 1] == c) {
+                    top--;
+                } else if (top > 0) {
+                    // 跨层容错：向栈内查找匹配
+                    int found = -1;
+                    for (int j = top - 1; j >= 0; j--) {
+                        if (stack[j] == c) { found = j; break; }
+                    }
+                    if (found >= 0) top = found;
+                    else leadingClose++;
+                } else {
+                    leadingClose++;
+                }
+            } else if (c == '"') {
+                if (top > 0 && stack[top - 1] == '"') {
+                    top--;
+                } else if (top < stack.length) {
+                    stack[top++] = '"';
+                }
+            }
+        }
+        return top > 0 ? top : -leadingClose;
+    }
+
     private static void updateQuoteCarryAfterDialogue(String segText, String speaker, String role) {
-        int open = countOpenQuotes(segText);
-        int close = countCloseQuotes(segText);
-        if (open > close && speaker != null && !speaker.isEmpty()) {
+        int balance = computeQuoteStackBalance(segText);
+        if (balance > 0 && speaker != null && !speaker.isEmpty()) {
             sQuoteCarrySpeaker = speaker;
             sQuoteCarryRole = role;
-        } else if (close >= open) {
+        } else if (balance <= 0) {
             sQuoteCarrySpeaker = null;
             sQuoteCarryRole = null;
         }
@@ -1507,7 +1652,9 @@ public final class DialogueContextTracker {
             if (isSegDialogue(segments, i)) return true;
         }
         return false;
+            STATE_VERSION.incrementAndGet();
     }
+
 
     private static boolean isSegDialogue(List<?> segments, int idx) {
         if (idx < 0 || idx >= segments.size()) return false;

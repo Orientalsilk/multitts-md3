@@ -270,7 +270,7 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
         final AtomicBoolean providerAudioReady = new AtomicBoolean(false);
         final AtomicBoolean errorCallbackSent = new AtomicBoolean(false);
         final String vid = resolveVid(speaker);
-        final int spdInt = mapSpeed(speed);
+        final int spdInt = 0; // 固定传 speed=0 获取自然基准音频，交由本地 Sonic 做保音调变速
         final int volInt = mapVolume(volume);
         final String fakeIp = randomPublicIp();
 
@@ -336,6 +336,20 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
                 EngineHealthMonitor.recordFailure(HEALTH_KEY, "讯飞配音未产出有效音频", this);
                 notifyErrorOnce(sink, "讯飞配音未产出有效音频", errorCallbackSent);
                 return;
+            }
+            allPcm = Pcm16Framer.trimAndCompressSilencePcm16Mono(allPcm, streamRate);
+            float speedMul = Math.max(0.5f, Math.min(3.0f, speed / 50.0f));
+            float pitchMul = Math.max(0.5f, Math.min(2.0f, pitch / 50.0f));
+            if (!SonicPcmProcessor.isIdentity(speedMul, pitchMul)) {
+                SonicPcmProcessor sonic = new SonicPcmProcessor(streamRate, speedMul, pitchMul);
+                byte[] processed = sonic.processBytes(allPcm, 0, allPcm.length, true);
+                if (processed != null && (processed.length & ~1) > 0) {
+                    allPcm = processed;
+                }
+            }
+            float volScale = Math.max(0.0f, Math.min(2.0f, volume / 50.0f));
+            if (Math.abs(volScale - 1.0f) > 0.02f) {
+                scalePcm16Mono(allPcm, volScale);
             }
             Pcm16Framer.applyEdgeFadePcm16Mono(allPcm, streamRate, true, true);
             providerAudioReady.set(true);
@@ -483,4 +497,18 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
         }
         return bos.toByteArray();
     }
+
+    private static void scalePcm16Mono(byte[] pcm, float scale) {
+        if (pcm == null || pcm.length < 2) return;
+        int len = pcm.length & ~1;
+        for (int i = 0; i < len; i += 2) {
+            short s = (short) ((pcm[i] & 0xFF) | ((pcm[i + 1] & 0xFF) << 8));
+            int v = Math.round(s * scale);
+            if (v > Short.MAX_VALUE) v = Short.MAX_VALUE;
+            else if (v < Short.MIN_VALUE) v = Short.MIN_VALUE;
+            pcm[i] = (byte) (v & 0xFF);
+            pcm[i + 1] = (byte) ((v >>> 8) & 0xFF);
+        }
+    }
+
 }

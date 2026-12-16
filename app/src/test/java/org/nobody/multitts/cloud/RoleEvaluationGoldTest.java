@@ -169,5 +169,37 @@ public class RoleEvaluationGoldTest {
         assertNotNull(RoleTemplateHelper.pickSpeakerForCategory(Collections.singletonList(youngF), "female", "young", null));
         assertNull(RoleTemplateHelper.pickSpeakerForCategory(Collections.singletonList(youngF), "female", "child", null));
         assertNull(RoleTemplateHelper.pickSpeakerForCategory(Collections.singletonList(youngF), "female", "elder", null));
+
+        // 13. 冒号前瞻防串音与成对栈式引号平衡
+        assertTrue(DialogueContextTracker.isIntroducesNextNarration("张三说道："));
+        assertFalse(DialogueContextTracker.isIntroducesNextNarration("他点点头。张三说道："));
+        assertTrue(DialogueContextTracker.computeQuoteStackBalance("“这事还没完，") > 0);
+        assertEquals(0, DialogueContextTracker.computeQuoteStackBalance("“这事还没完”"));
+        assertTrue(DialogueContextTracker.computeQuoteStackBalance("”他叹了口气。") < 0);
+
+        // 14. 乐观锁回滚：取消/失败后恢复状态
+        DialogueContextTracker.StateSnapshot snapBefore = DialogueContextTracker.captureStateSnapshot();
+        DialogueContextTracker.StateSnapshot snapFakePlanned = new DialogueContextTracker.StateSnapshot(
+                snapBefore.version, "A", "B", "B", null, null, null, 0L, Collections.emptyList());
+        assertTrue(DialogueContextTracker.rollbackIfUnchanged(snapBefore, snapFakePlanned));
+
+        // 15. 智能静音裁剪与压缩：保留有效音频并裁短长静音
+        byte[] silPlusVoice = new byte[16000 * 2]; // 1s @ 16kHz
+        for (int i = 6400; i < 9600; i += 2) {
+            silPlusVoice[i] = 0x10;
+            silPlusVoice[i + 1] = 0x20;
+        }
+        byte[] trimmed = Pcm16Framer.trimAndCompressSilencePcm16Mono(silPlusVoice, 16000);
+        assertTrue(trimmed.length < silPlusVoice.length);
+        assertTrue(trimmed.length >= 3200);
+
+        // 16. 分级熔断与试听隔离
+        EngineHealthMonitor.resetAll();
+        EngineHealthMonitor.recordFailure("t_429", "HTTP 429", null, true); // 试听不计入
+        assertNull(EngineHealthMonitor.getStatus("t_429").lastError.isEmpty() ? null : "err");
+        EngineHealthMonitor.recordFailure("t_429", "HTTP 429", null, false);
+        EngineHealthMonitor.recordFailure("t_429", "HTTP 429", null, false);
+        assertTrue(EngineHealthMonitor.isCircuitOpen("t_429"));
+        EngineHealthMonitor.resetAll();
     }
 }

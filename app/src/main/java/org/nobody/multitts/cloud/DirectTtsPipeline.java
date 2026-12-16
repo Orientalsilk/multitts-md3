@@ -803,7 +803,9 @@ public final class DirectTtsPipeline {
         HostParams host = readHostParams(riObj);
         if (host == null) return UNHANDLED;
         ReaderBookDetector.maybeSyncActiveBookFromReader(host.ctx);
+        final DialogueContextTracker.StateSnapshot dctBefore = DialogueContextTracker.captureStateSnapshot();
         DialogueContextTracker.enhanceSegments(host.ctx, segments);
+        final DialogueContextTracker.StateSnapshot dctPlanned = DialogueContextTracker.captureStateSnapshot();
 
         int curK = host.k;
         int curL = host.l;
@@ -953,7 +955,8 @@ public final class DirectTtsPipeline {
             float spkPitMul = (plan.speaker != null && plan.speaker.pitch > 0.0f) ? plan.speaker.pitch : 1.0f;
             this.cloudSpeed = Math.max(5.0f, Math.min(150.0f, this.effSpeed * spkSpdMul));
             this.cloudPitch = Math.max(10.0f, Math.min(150.0f, this.effPitch * spkPitMul));
-            this.effVolume = host != null ? host.volume : 50.0f;
+            float spkVolMul = (plan.speaker != null && plan.speaker.volume > 0.0f) ? plan.speaker.volume : 1.0f;
+            this.effVolume = Math.max(0.0f, Math.min(150.0f, (host != null ? host.volume : 50.0f) * spkVolMul));
             int rolePause = RoleProsodyManager.getExtraPauseMs(ctx, plan.roleName, spkDisplayName);
             int breathPause = computeInterSegmentBreathPauseMs(ctx, plan, nextPlan);
             this.extraPauseMs = Math.max(rolePause, breathPause);
@@ -1799,6 +1802,9 @@ public final class DirectTtsPipeline {
                     prefetches[k].cancelAll();
                 }
             }
+            if (!started.get() && (errored.get() || clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch)) {
+                DialogueContextTracker.rollbackIfUnchanged(dctBefore, dctPlanned);
+            }
         }
 
         if (errored.get()) {
@@ -2232,10 +2238,16 @@ public final class DirectTtsPipeline {
     }
 
     private static Speaker findFallbackSpeaker(Context ctx, Speaker primary, Engine primaryEngine, String[] narrators) {
-        // 1. 优先从 SQLite 查找同性别的已安装离线 .so 音色 (type == 0)
+        // 1. 优先从 SQLite 查找同性别的已安装离线 .so 音色 (type == 0)，尽量避开当前旁白音色以免对话串成旁白
         if (ctx != null) {
+            Set<String> narratorEx = new HashSet<>();
+            if (narrators != null) {
+                for (String n : narrators) {
+                    if (!isEmptyStr(n)) narratorEx.add(n.trim());
+                }
+            }
             Speaker offlineMatch = findOfflineSpeakerFromDb(ctx, primary != null ? primary.gender : 0,
-                    primary != null ? primary.name : "");
+                    primary != null ? primary.name : "", narratorEx);
             if (offlineMatch != null) return offlineMatch;
         }
         // 2. 尝试旁白池中的健康音色
@@ -2260,9 +2272,14 @@ public final class DirectTtsPipeline {
     }
 
     private static Speaker findOfflineSpeakerFromDb(Context ctx, short targetGender, String excludeName) {
+        return findOfflineSpeakerFromDb(ctx, targetGender, excludeName, null);
+    }
+
+    private static Speaker findOfflineSpeakerFromDb(Context ctx, short targetGender, String excludeName, Set<String> narratorEx) {
         String[] dbNames = ctx.databaseList();
         if (dbNames == null) return null;
         String firstNeutralKey = null;
+        String firstNarratorKey = null;
         for (String dbName : dbNames) {
             if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
             File dbFile = ctx.getDatabasePath(dbName);
@@ -2278,7 +2295,14 @@ public final class DirectTtsPipeline {
                         String key = !isEmptyStr(id) ? id : name;
                         if (isEmptyStr(key)) continue;
                         if (!isEmptyStr(name) && name.equals(excludeName)) continue;
+                        boolean isNarratorVoice = narratorEx != null && !narratorEx.isEmpty()
+                                && ((!isEmptyStr(name) && narratorEx.contains(name.trim()))
+                                || (!isEmptyStr(id) && narratorEx.contains(id.trim())));
                         if (targetGender == 0) {
+                            if (isNarratorVoice) {
+                                if (firstNarratorKey == null) firstNarratorKey = key;
+                                continue;
+                            }
                             Speaker s = resolveSpeakerByName(key);
                             if (s != null) return s;
                         } else if (g == targetGender) {
@@ -2287,16 +2311,24 @@ public final class DirectTtsPipeline {
                                 if (firstNeutralKey == null) firstNeutralKey = key;
                                 continue;
                             }
+                            if (isNarratorVoice) {
+                                if (firstNarratorKey == null) firstNarratorKey = key;
+                                continue;
+                            }
                             Speaker s = resolveSpeakerByName(key);
                             if (s != null) return s;
-                        } else if (g == 0 && firstNeutralKey == null) {
+                        } else if (g == 0 && firstNeutralKey == null && !isNarratorVoice) {
                             firstNeutralKey = key;
                         }
                     }
                 } catch (Throwable ignored) {}
             } catch (Throwable ignored) {}
         }
-        return firstNeutralKey != null ? resolveSpeakerByName(firstNeutralKey) : null;
+        if (firstNeutralKey != null) {
+            Speaker s = resolveSpeakerByName(firstNeutralKey);
+            if (s != null) return s;
+        }
+        return firstNarratorKey != null ? resolveSpeakerByName(firstNarratorKey) : null;
     }
 
     private static String findTableWithColumns(SQLiteDatabase db, String c1, String c2, String c3) {

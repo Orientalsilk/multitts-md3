@@ -210,6 +210,7 @@ public final class EdgeFreeTtsClient implements DirectBuiltInTtsClient {
             if (finalEvenLen != pcm.length) {
                 pcm = java.util.Arrays.copyOf(pcm, finalEvenLen);
             }
+            pcm = Pcm16Framer.trimAndCompressSilencePcm16Mono(pcm, rate);
             Pcm16Framer.applyEdgeFadePcm16Mono(pcm, rate, true, true);
             if (cancelled.get()) {
                 EngineHealthMonitor.releaseProbe("EdgeTTS", this);

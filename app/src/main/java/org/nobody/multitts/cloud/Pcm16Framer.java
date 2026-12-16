@@ -202,4 +202,68 @@ public final class Pcm16Framer {
             }
         }
     }
+
+    private static final int SILENCE_THRESHOLD = 512;
+
+    /**
+     * 智能静音裁剪与压缩：
+     * - 首尾静音最多保留 40ms；
+     * - 句内 >= 160ms 的长静音压缩至 max(原长/4, 60ms)；
+     * - 严格按 16-bit 帧对齐，全静音或过短音频原样返回。
+     */
+    public static byte[] trimAndCompressSilencePcm16Mono(byte[] pcm, int sampleRate) {
+        if (pcm == null || sampleRate <= 0) return pcm;
+        int evenLen = pcm.length & ~1;
+        int frameSamples = Math.max(1, sampleRate / 100); // 10ms per frame
+        int frameBytes = frameSamples * 2;
+        int totalFrames = evenLen / frameBytes;
+        if (totalFrames <= 8) return pcm;
+
+        boolean[] silent = new boolean[totalFrames];
+        int firstNonSilent = -1;
+        int lastNonSilent = -1;
+        for (int fi = 0; fi < totalFrames; fi++) {
+            int base = fi * frameBytes;
+            boolean isSil = true;
+            for (int off = 0; off < frameBytes; off += 2) {
+                int lo = pcm[base + off] & 0xFF;
+                int hi = pcm[base + off + 1];
+                int sample = (hi << 8) | lo;
+                if (Math.abs(sample) > SILENCE_THRESHOLD) {
+                    isSil = false;
+                    break;
+                }
+            }
+            silent[fi] = isSil;
+            if (!isSil) {
+                if (firstNonSilent == -1) firstNonSilent = fi;
+                lastNonSilent = fi;
+            }
+        }
+        if (firstNonSilent == -1) return pcm;
+
+        int startFrame = Math.max(0, firstNonSilent - 4);
+        int endFrame = Math.min(totalFrames - 1, lastNonSilent + 4);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream((endFrame - startFrame + 1) * frameBytes);
+        int fi = startFrame;
+        while (fi <= endFrame) {
+            if (!silent[fi]) {
+                out.write(pcm, fi * frameBytes, frameBytes);
+                fi++;
+            } else {
+                int runStart = fi;
+                while (fi <= endFrame && silent[fi]) fi++;
+                int runLen = fi - runStart;
+                int keep = (runLen >= 16) ? Math.max(6, runLen / 4) : runLen;
+                out.write(pcm, runStart * frameBytes, keep * frameBytes);
+            }
+        }
+        int tailRem = evenLen - (totalFrames * frameBytes);
+        if (endFrame == totalFrames - 1 && tailRem > 0) {
+            out.write(pcm, totalFrames * frameBytes, tailRem);
+        }
+        byte[] result = out.toByteArray();
+        return result.length >= 2 ? result : pcm;
+    }
+
 }

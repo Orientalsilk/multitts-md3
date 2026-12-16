@@ -347,6 +347,7 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
                 notifyErrorOnce(sink, "百度在线未产出有效音频", errorCallbackSent);
                 return;
             }
+            allPcm = Pcm16Framer.trimAndCompressSilencePcm16Mono(allPcm, streamRate);
             Pcm16Framer.applyEdgeFadePcm16Mono(allPcm, streamRate, true, true);
             providerAudioReady.set(true);
             EngineHealthMonitor.recordSuccess(HEALTH_KEY, System.currentTimeMillis() - startMs, this);

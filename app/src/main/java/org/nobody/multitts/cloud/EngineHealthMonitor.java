@@ -11,7 +11,17 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class EngineHealthMonitor {
 
     private static final int FAIL_THRESHOLD = 3;
-    private static final long COOLDOWN_MS = 20_000L;
+    private static final int RATE_LIMIT_THRESHOLD = 2;
+    private static final long COOLDOWN_MS = 15_000L;
+    private static final long RATE_LIMIT_COOLDOWN_MS = 60_000L;
+
+    public static boolean isRateLimitOrServerError(String errorMsg) {
+        if (errorMsg == null) return false;
+        String m = errorMsg.toLowerCase(java.util.Locale.US);
+        return m.contains("429") || m.contains("rate limit") || m.contains("too many")
+                || m.contains("quota") || m.contains("500") || m.contains("502")
+                || m.contains("503") || m.contains("504") || m.contains("http 5");
+    }
 
     public static final class Status {
         public long lastLatencyMs = -1L;
@@ -123,8 +133,19 @@ public final class EngineHealthMonitor {
     }
 
     public static void recordSuccess(String key, long latencyMs, Object requestOwner) {
+        recordSuccess(key, latencyMs, requestOwner, false);
+    }
+
+    public static void recordSuccess(String key, long latencyMs, Object requestOwner, boolean isPreview) {
         Status s = getOrCreate(key);
         synchronized (s) {
+            if (isPreview) {
+                if (s.halfOpenProbeInFlight && s.halfOpenProbeOwner == requestOwner) {
+                    s.halfOpenProbeInFlight = false;
+                    s.halfOpenProbeOwner = null;
+                }
+                return;
+            }
             if (s.halfOpenProbeInFlight && s.halfOpenProbeOwner != requestOwner) return;
             s.lastLatencyMs = Math.max(1L, latencyMs);
             s.lastSuccessAtMs = System.currentTimeMillis();
@@ -138,12 +159,23 @@ public final class EngineHealthMonitor {
     }
 
     public static void recordFailure(String key, String errorMsg) {
-        recordFailure(key, errorMsg, null);
+        recordFailure(key, errorMsg, null, false);
     }
 
     public static void recordFailure(String key, String errorMsg, Object requestOwner) {
+        recordFailure(key, errorMsg, requestOwner, false);
+    }
+
+    public static void recordFailure(String key, String errorMsg, Object requestOwner, boolean isPreview) {
         Status s = getOrCreate(key);
         synchronized (s) {
+            if (isPreview) {
+                if (s.halfOpenProbeInFlight && s.halfOpenProbeOwner == requestOwner) {
+                    s.halfOpenProbeInFlight = false;
+                    s.halfOpenProbeOwner = null;
+                }
+                return;
+            }
             if (s.halfOpenProbeInFlight && s.halfOpenProbeOwner != requestOwner) return;
             if (isBenignFailure(errorMsg)) {
                 s.halfOpenProbeInFlight = false;
@@ -157,8 +189,11 @@ public final class EngineHealthMonitor {
             s.lastError = errorMsg != null ? errorMsg : "error";
             s.halfOpenProbeInFlight = false;
             s.halfOpenProbeOwner = null;
-            if (s.consecutiveFails >= FAIL_THRESHOLD) {
-                s.circuitOpenUntilMs = now + COOLDOWN_MS;
+            boolean severe = isRateLimitOrServerError(errorMsg);
+            int threshold = severe ? RATE_LIMIT_THRESHOLD : FAIL_THRESHOLD;
+            long cooldown = severe ? RATE_LIMIT_COOLDOWN_MS : COOLDOWN_MS;
+            if (s.consecutiveFails >= threshold) {
+                s.circuitOpenUntilMs = now + cooldown;
             }
         }
     }
