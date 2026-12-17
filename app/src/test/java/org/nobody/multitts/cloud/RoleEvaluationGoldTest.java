@@ -397,5 +397,22 @@ public class RoleEvaluationGoldTest {
         assertFalse(BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook("《楚臣》+王五", "ok_voice_id", "楚臣", true));
         assertFalse(BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook("《猛卒》+赵六", "dead_voice_id", "楚臣", false));
         assertTrue(BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook("通用角色", "", "楚臣", false));
+
+        // 41. 现代/都市高频呼语反转与防误判（单字职务需强边界，避免“王总算/周工作”误判）
+        assertTrue(DialogueContextTracker.isSelfAddressedVocative("“王总，这份合同您过目一下。”", "王明"));
+        assertTrue(DialogueContextTracker.isSelfAddressedVocative("“李哥你别急。”", "李强"));
+        assertTrue(DialogueContextTracker.isSelfAddressedVocative("“林队，嫌疑人抓到了。”", "林远"));
+        assertTrue(DialogueContextTracker.isSelfAddressedVocative("“张教授，这个问题怎么解？”", "张建国"));
+        assertFalse(DialogueContextTracker.isSelfAddressedVocative("“王总算想起来了。”", "王明"));
+        assertFalse(DialogueContextTracker.isSelfAddressedVocative("“周工作为项目负责人……”", "周明"));
+
+        // 42. 官场/军旅/仙侠高频呼语补全与单字边界防误判
+        assertTrue(DialogueContextTracker.isSelfAddressedVocative("“张书记，这件事还要您拍板。”", "张建国"));
+        assertTrue(DialogueContextTracker.isSelfAddressedVocative("“李常委，请留步。”", "李明"));
+        assertTrue(DialogueContextTracker.isSelfAddressedVocative("“王政委！”", "王强"));
+        assertTrue(DialogueContextTracker.isSelfAddressedVocative("“陈厅，材料放您桌上了。”", "陈刚"));
+        assertTrue(DialogueContextTracker.isSelfAddressedVocative("“赵团长，高地拿下来了！”", "赵铁柱"));
+        assertTrue(DialogueContextTracker.isSelfAddressedVocative("“林仙子，请随我来。”", "林婉"));
+        assertFalse(DialogueContextTracker.isSelfAddressedVocative("“陈厅里坐着三个人。”", "陈刚"));
     }
 }
