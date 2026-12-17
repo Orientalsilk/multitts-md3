@@ -242,6 +242,11 @@ public final class DialogueContextTracker {
     private static final Pattern KINSHIP_ANONYMOUS = Pattern.compile("^(?:父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿|小子|丫头|师父|师傅|家伙)$");
     private static final Pattern VOCATIVE_TITLES = Pattern.compile(
             "(?:道长|将军|大人|侯爷|王爷|殿下|陛下|师兄|师姐|师弟|师妹|师父|师傅|先生|公子|小姐|郡主|公主|娘娘|太后|兄台|阁下|前辈|老丈|掌门|宗主|总督|刺史|参军|县令|太守|老爷|夫人|大娘|老爹|大叔|掌柜)");
+    // v77: 泛化「姓氏 + 1~2字称谓 + 敬称/官职根字」呼语检测（覆盖宫使、织造、副使、使君等，避免无穷词表）
+    private static final Pattern VOCATIVE_ROOT_SUFFIX = Pattern.compile(
+            "^[\u4e00-\u9fa5]{1,2}[使官将帅郎君王公侯伯爵主师老长娘姐妹兄弟爷奶叔姨婶妇人子卿相书督领守史令抚尉丞尹判宪台座卫保傅辅士事客姑婆嫂姬婢造]$");
+    private static final Pattern VOCATIVE_FOLLOW_BOUNDARY = Pattern.compile(
+            "^(?:$|[，。？！、：；,.?!:;“”\"「」『』\\s]|是|也|竟|可|何|怎|这|那|莫|岂|对|往|在|要|想|看|听|知|有|无|不|又|还|若|如|此|请|别|休|当|真|既|虽|却|就|便|总)");
 
     static boolean isSelfAddressedVocative(String quoteText, String candidateRole) {
         if (isEmptyStr(quoteText) || isEmptyStr(candidateRole) || candidateRole.length() < 2) return false;
@@ -258,8 +263,25 @@ public final class DialogueContextTracker {
         if (vm.find() && vm.start() == 1 && head.charAt(0) == surname) {
             return true;
         }
+        if (head.charAt(0) == surname) {
+            for (int len = 3; len >= 2; len--) {
+                if (head.length() >= 1 + len) {
+                    String titlePart = head.substring(1, 1 + len);
+                    if (VOCATIVE_ROOT_SUFFIX.matcher(titlePart).matches()) {
+                        String rest = head.substring(1 + len);
+                        if (VOCATIVE_FOLLOW_BOUNDARY.matcher(rest).find()) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
         return false;
     }
+
+    // v77: 泛指路人/龙套标签，仅保留在内存临时池，不自动落库污染长期角色表
+    private static final Pattern GENERIC_PASSERBY_ROLE = Pattern.compile(
+            "^(?:(?:刀)?疤脸|独眼|胖|瘦|高|矮|黑|白|老|小|年轻|中年|青年|少年)?(?:汉子|男子|女子|青年|少年|少女|老汉|老者|老头|老妇|老婆子|妇人|女孩|男孩|小孩|孩子|丫鬟|婢女|侍卫|护卫|兵士|士兵|军汉|将领|太监|宫女|女宫|内侍|小厮|仆人|奴才|家丁|下人|店小二|小二|伙计|掌柜|船夫|车夫|樵夫|渔夫|乞丐|路人|众人|旁人|行人|百姓|村民|乡民|商贩|客商|食客|宾客|道士|和尚|僧人|尼姑|捕快|衙役|差役|狱卒|官差|密探|探子|刺客|杀手|贼人|强盗|山贼|土匪)(?:[甲乙丙丁戊己庚辛一二三四五六七八九十\\d])?$");
 
     private static final Pattern ELDER_TITLE = Pattern.compile("(?:老[者头翁妇妪人太婆汉爷道]|爷爷|奶奶|婆婆|祖|翁|叟|太后|老太|公公|老爷子)");
     private static final Pattern CHILD_TITLE = Pattern.compile("(?:幼童|孩童|小童|童子|男童|女童|娃娃|小宝|萌宝|奶娃|小孩)");
@@ -1221,7 +1243,8 @@ public final class DialogueContextTracker {
             }
             int cnt = TRANSIENT_ROLE_COUNTS.getOrDefault(roleName, 1) + 1;
             TRANSIENT_ROLE_COUNTS.put(roleName, cnt);
-            if (cnt == 2 && !KINSHIP_ANONYMOUS.matcher(roleName).matches()) {
+            if (cnt == 3 && !KINSHIP_ANONYMOUS.matcher(roleName).matches()
+                    && !GENERIC_PASSERBY_ROLE.matcher(roleName).matches()) {
                 BackgroundRoleAnalyzer.autoPersistTransientRoleAsync(ctx, roleName, cached);
             }
             return cached;

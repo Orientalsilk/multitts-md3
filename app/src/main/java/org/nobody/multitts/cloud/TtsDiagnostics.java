@@ -37,6 +37,9 @@ public final class TtsDiagnostics {
     private static final java.util.concurrent.atomic.AtomicLong AUDIO_FORMAT_CONVERSIONS = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong AUDIO_FORMAT_REJECTED = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong AUDIO_PCM_CLIP_EVENTS = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong WATCHDOG_TRIGGERED = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong DIALOGUE_TOTAL = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong DIALOGUE_FALLBACK_GENERIC = new java.util.concurrent.atomic.AtomicLong(0L);
     private static volatile String LAST_AUDIO_FORMAT_NOTE = "";
     private static final java.util.concurrent.atomic.AtomicLong RUNTIME_WARNINGS = new java.util.concurrent.atomic.AtomicLong(0L);
     private static volatile String LAST_RUNTIME_WARNING = "";
@@ -59,6 +62,8 @@ public final class TtsDiagnostics {
     public static void incFallbackOffline() { FALLBACK_OFFLINE.incrementAndGet(); }
     public static void incCacheHit() { CACHE_HITS.incrementAndGet(); }
     public static void incCacheMiss() { CACHE_MISSES.incrementAndGet(); }
+    public static void incWatchdogTriggered() { WATCHDOG_TRIGGERED.incrementAndGet(); }
+    public static long getWatchdogTriggered() { return WATCHDOG_TRIGGERED.get(); }
     public static long getCacheHits() { return CACHE_HITS.get(); }
     public static long getCacheMisses() { return CACHE_MISSES.get(); }
     public static void recordRuntimeWarning(String tag, String detail) {
@@ -158,6 +163,14 @@ public final class TtsDiagnostics {
                 (failPhase == null || failPhase.isEmpty()) ? (ok ? "NONE" : "BEFORE_FIRST_PCM") : failPhase,
                 (endReason == null || endReason.isEmpty()) ? (ok ? "OK" : "ERROR") : endReason
         );
+        if (e.mode.contains("多角色") && e.roleAndSpeaker != null && !"-".equals(e.roleAndSpeaker)) {
+            if (e.roleAndSpeaker.startsWith("对话 → ") || e.roleAndSpeaker.startsWith("对话(") || "对话".equals(e.roleAndSpeaker)) {
+                DIALOGUE_TOTAL.incrementAndGet();
+                DIALOGUE_FALLBACK_GENERIC.incrementAndGet();
+            } else if (!e.roleAndSpeaker.startsWith("旁白")) {
+                DIALOGUE_TOTAL.incrementAndGet();
+            }
+        }
         synchronized (ENTRIES) {
             if (ENTRIES.size() >= MAX_ENTRIES) {
                 ENTRIES.removeFirst();
@@ -178,6 +191,9 @@ public final class TtsDiagnostics {
         AUDIO_FORMAT_CONVERSIONS.set(0L);
         AUDIO_FORMAT_REJECTED.set(0L);
         AUDIO_PCM_CLIP_EVENTS.set(0L);
+        WATCHDOG_TRIGGERED.set(0L);
+        DIALOGUE_TOTAL.set(0L);
+        DIALOGUE_FALLBACK_GENERIC.set(0L);
         LAST_AUDIO_FORMAT_NOTE = "";
         ROLE_HIT_SOURCES.clear();
     }
@@ -210,12 +226,19 @@ public final class TtsDiagnostics {
         long totalCache = hits + misses;
         String hitRate = totalCache > 0 ? String.format(Locale.US, "%.0f%% (%d/%d)", (hits * 100.0) / totalCache, hits, totalCache) : "0/0";
         sb.append("【宿主状态】\n").append("• ").append(HostBridge.verifyHostContract()).append("\n\n");
+        long dlgTotal = DIALOGUE_TOTAL.get();
+        long dlgFallback = DIALOGUE_FALLBACK_GENERIC.get();
+        String dlgFallbackRate = dlgTotal > 0
+                ? String.format(Locale.US, "%.0f%% (%d/%d)", (dlgFallback * 100.0) / dlgTotal, dlgFallback, dlgTotal)
+                : "0/0";
         sb.append("【关键指标】\n")
                 .append("• 缓存命中: ").append(hitRate)
                 .append(" · 保留宿主显式音色: ").append(EXPLICIT_E_PRESERVED.get())
                 .append(" · 取消隔离未计熔断: ").append(CANCEL_IGNORED_FAILS.get())
                 .append(" · 离线兜底: ").append(FALLBACK_OFFLINE.get())
-                .append("\n• 音频格式转换: ").append(AUDIO_FORMAT_CONVERSIONS.get())
+                .append("\n• 通用对话回退: ").append(dlgFallbackRate)
+                .append(" · 看门狗放行: ").append(WATCHDOG_TRIGGERED.get())
+                .append(" · 音频格式转换: ").append(AUDIO_FORMAT_CONVERSIONS.get())
                 .append(" · 格式拒绝: ").append(AUDIO_FORMAT_REJECTED.get())
                 .append(" · 削波异常: ").append(AUDIO_PCM_CLIP_EVENTS.get());
         String lastAudio = LAST_AUDIO_FORMAT_NOTE;

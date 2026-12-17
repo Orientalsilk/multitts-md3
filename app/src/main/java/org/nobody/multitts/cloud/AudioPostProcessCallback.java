@@ -591,6 +591,14 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     }
 
     private static final float TARGET_RMS = 3200.0f;
+    private static final long IDLE_WITHOUT_PCM_MS = 15_000L;
+    private static final java.util.concurrent.ScheduledExecutorService WATCHDOG_EXEC =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread th = new Thread(r, "multitts-cb-watchdog");
+                th.setDaemon(true);
+                return th;
+            });
+    private java.util.concurrent.ScheduledFuture<?> idleWatchdogFuture;
     private static final float GAIN_SMOOTH_REFERENCE_MS = 20.0f;
 
     static float smoothRmsGain(float previousGain, float desiredGain, int sampleValues,
@@ -856,6 +864,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         this.finished = false;
         resetStreamState();
         initEqCoeffs(this.sampleRate);
+        armIdleWatchdog();
         return delegate.start(sampleRateInHz, audioFormat, channelCount);
     }
 
@@ -879,10 +888,14 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     @Override
     public synchronized int audioAvailable(byte[] buffer, int offset, int length) {
+        if (finished) {
+            return TextToSpeech.SUCCESS;
+        }
         if (buffer == null || length <= 0 || offset < 0 || offset + length > buffer.length) {
             return delegate.audioAvailable(buffer, offset, length);
         }
         hasAudioSinceReset = true;
+        armIdleWatchdog();
         boolean pcm16 = (audioFormat == AudioFormat.ENCODING_PCM_16BIT || audioFormat == AudioFormat.ENCODING_DEFAULT);
         if (!autoLoudnessRuntime || !pcm16 || (channelCount != 1 && channelCount != 2)) {
             return delegate.audioAvailable(buffer, offset, length);
@@ -1004,6 +1017,32 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         return Math.min(max, remaining & ~1);
     }
 
+    private void cancelIdleWatchdog() {
+        java.util.concurrent.ScheduledFuture<?> f = idleWatchdogFuture;
+        idleWatchdogFuture = null;
+        if (f != null) {
+            f.cancel(false);
+        }
+    }
+
+    private void armIdleWatchdog() {
+        cancelIdleWatchdog();
+        idleWatchdogFuture = WATCHDOG_EXEC.schedule(() -> {
+            SynthesisCallback target;
+            synchronized (AudioPostProcessCallback.this) {
+                if (!started || finished) return;
+                finished = true;
+                idleWatchdogFuture = null;
+                resetStreamState();
+                target = delegate;
+            }
+            TtsDiagnostics.incWatchdogTriggered();
+            try {
+                target.error(TextToSpeech.ERROR_SYNTHESIS);
+            } catch (Throwable ignored) {}
+        }, IDLE_WITHOUT_PCM_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
+
     @Override
     public synchronized int done() {
         hasPendingByte = false;
@@ -1011,17 +1050,28 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             return TextToSpeech.SUCCESS;
         }
         finished = true;
+        cancelIdleWatchdog();
         return delegate.done();
     }
 
     @Override
     public synchronized void error() {
+        if (finished) {
+            return;
+        }
+        finished = true;
+        cancelIdleWatchdog();
         resetStreamState();
         delegate.error();
     }
 
     @Override
     public synchronized void error(int errorCode) {
+        if (finished) {
+            return;
+        }
+        finished = true;
+        cancelIdleWatchdog();
         resetStreamState();
         delegate.error(errorCode);
     }

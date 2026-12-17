@@ -1344,8 +1344,12 @@ public final class BackgroundRoleAnalyzer {
         String hk = mapVoiceIdToHealthKey(pv.id);
         if (hk == null) return 0;
         if (EngineHealthMonitor.isCircuitOpen(hk)) return -500;
-        EngineHealthMonitor.Status st = EngineHealthMonitor.getStatus(hk);
         int bonus = 0;
+        if (EngineHealthMonitor.isInSoftCooldown(hk)) {
+            bonus -= 120;
+        }
+        EngineHealthMonitor.Status st = EngineHealthMonitor.getStatus(hk);
+        if (st == null) return bonus;
         if (st.consecutiveFails > 0) {
             bonus -= 80 * Math.min(3, st.consecutiveFails);
         }
