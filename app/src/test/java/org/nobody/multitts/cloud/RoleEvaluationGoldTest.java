@@ -392,10 +392,10 @@ public class RoleEvaluationGoldTest {
         TtsDiagnostics.clear();
 
         // 40. 只读体检失效/空音色条目筛选逻辑（按书目隔离，不误报他书）
-        assertTrue(BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook("楚臣+张三", "", "楚臣", false));
-        assertTrue(BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook("楚臣+李四", "dead_voice_id", "楚臣", false));
-        assertFalse(BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook("楚臣+王五", "ok_voice_id", "楚臣", true));
-        assertFalse(BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook("猛卒+赵六", "dead_voice_id", "楚臣", false));
+        assertTrue(BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook("《楚臣》+张三", "", "楚臣", false));
+        assertTrue(BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook("《楚臣》+李四", "dead_voice_id", "楚臣", false));
+        assertFalse(BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook("《楚臣》+王五", "ok_voice_id", "楚臣", true));
+        assertFalse(BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook("《猛卒》+赵六", "dead_voice_id", "楚臣", false));
         assertTrue(BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook("通用角色", "", "楚臣", false));
     }
 }
