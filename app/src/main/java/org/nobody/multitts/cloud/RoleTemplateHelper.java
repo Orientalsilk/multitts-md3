@@ -1,6 +1,7 @@
 package org.nobody.multitts.cloud;
 
 import android.content.Context;
+import android.text.TextUtils;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import java.io.BufferedReader;
@@ -156,15 +157,25 @@ public final class RoleTemplateHelper {
         }
 
         File filesDir = ctx.getFilesDir();
+        File poolFile = new File(filesDir, "voice_pool.yaml");
         res.addedRoles = completeRolesYaml(new File(filesDir, "roles.yaml"), speakers);
-        res.addedPoolVoices = completeVoicePoolYaml(new File(filesDir, "voice_pool.yaml"), speakers);
+        res.addedPoolVoices = completeVoicePoolYaml(poolFile, speakers);
+
+        String poolYaml = readTextFile(poolFile);
+        int syncedPoolDb = 0;
+        String[] poolErr = new String[1];
+        if (!TextUtils.isEmpty(poolYaml)) {
+            syncedPoolDb = CloudBackupManager.restoreVoicePoolIntoHostDb(ctx, poolYaml, poolErr);
+        }
         HostBridge.reloadHostCaches();
         DialogueContextTracker.invalidateVoicePairCache();
 
-        if (res.addedRoles == 0 && res.addedPoolVoices == 0) {
+        if (res.addedRoles == 0 && res.addedPoolVoices == 0 && syncedPoolDb <= 0) {
             res.message = "你的角色管理与声音池已经完整，无需补全（已有配置均未改动）";
+        } else if (poolErr[0] != null && !poolErr[0].isEmpty() && syncedPoolDb <= 0) {
+            res.message = "补全已写入 YAML（角色 +" + res.addedRoles + "、声音池 +" + res.addedPoolVoices + "），但同步宿主声音池失败：" + poolErr[0];
         } else {
-            res.message = "一键补全完成：角色管理 +" + res.addedRoles + " 条、声音池 +" + res.addedPoolVoices + " 条（已有规则与开关均完整保留）";
+            res.message = "一键补全完成：角色管理 +" + res.addedRoles + " 条、声音池 +" + res.addedPoolVoices + " 条（已同步宿主声音池 " + syncedPoolDb + " 条）";
         }
         return res;
     }

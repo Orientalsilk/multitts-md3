@@ -47,6 +47,8 @@ import org.nobody.multitts.tts.engine.Engine;
  * 打包云端引擎配置、Key、替换规则 replaces.yaml、界面排序与试听文本。
  */
 public final class CloudBackupManager {
+    private static volatile int lastVoicePoolRestoreCount = -1;
+    private static volatile String lastVoicePoolRestoreError = "";
 
     private static final String PREF_WEBDAV = "cloud_webdav_prefs";
     private static final String KEY_URL = "webdav_url";
@@ -258,14 +260,20 @@ public final class CloudBackupManager {
                     if (!SynthesisLimiter.runCriticalBackground(() -> {
                         final boolean ok = importFullBackupJson(activity, finalRaw);
                         final boolean hasVoicePool = finalRaw.contains("\"voicePoolYaml\"") && !finalRaw.contains("\"voicePoolYaml\": \"\"");
+                        final int vpRestored = lastVoicePoolRestoreCount;
+                        final String vpErr = lastVoicePoolRestoreError;
                         CloudThemeHelper.safeRunOnUi(activity, () -> {
                             String msg;
                             if (!ok) {
                                 msg = "备份格式无效";
                             } else if (!hasVoicePool) {
                                 msg = "本地备份已恢复（注意：该备份不含声音池）";
+                            } else if (vpRestored > 0) {
+                                msg = "本地备份已恢复（声音池 " + vpRestored + " 条）";
+                            } else if (vpErr != null && !vpErr.isEmpty()) {
+                                msg = "本地备份已恢复，但声音池写入失败：" + vpErr;
                             } else {
-                                msg = "本地备份已恢复";
+                                msg = "本地备份已恢复（声音池解析 0 条）";
                             }
                             CloudThemeHelper.safeToast(activity, msg, Toast.LENGTH_SHORT);
                             if (ok) {
@@ -501,9 +509,13 @@ public final class CloudBackupManager {
                     writeUtf8(new File(ctx.getFilesDir(), yf[1]), content);
                 }
             }
+            lastVoicePoolRestoreCount = -1;
+            lastVoicePoolRestoreError = "";
             String vpYaml = root.optString("voicePoolYaml", "");
             if (!TextUtils.isEmpty(vpYaml)) {
-                restoreVoicePoolIntoHostDb(ctx, vpYaml);
+                String[] errOut = new String[1];
+                lastVoicePoolRestoreCount = restoreVoicePoolIntoHostDb(ctx, vpYaml, errOut);
+                lastVoicePoolRestoreError = errOut[0] == null ? "" : errOut[0];
             }
 
             JSONArray vpArr = root.optJSONArray("voicePairs");
@@ -538,7 +550,11 @@ public final class CloudBackupManager {
      * 解析 voicePoolYaml 并写回宿主 Room 数据库的 VoiceItem 表（按列名动态探测表名），
      * 再配合 HostBridge.reloadVoicePoolCaches() 立即刷入内存与 UI。
      */
-    private static int restoreVoicePoolIntoHostDb(Context ctx, String yaml) {
+    static int restoreVoicePoolIntoHostDb(Context ctx, String yaml) {
+        return restoreVoicePoolIntoHostDb(ctx, yaml, null);
+    }
+
+    static int restoreVoicePoolIntoHostDb(Context ctx, String yaml, String[] outError) {
         if (ctx == null || TextUtils.isEmpty(yaml)) return 0;
         java.util.List<String[]> items = new java.util.ArrayList<>();
         String curGroup = "";
@@ -617,25 +633,31 @@ public final class CloudBackupManager {
                                 }
                             } catch (Throwable ignored) {}
                         }
-                        android.content.ContentValues cv = new android.content.ContentValues();
-                        cv.put("id", id);
-                        cv.put("group", grp);
-                        cv.put("name", nm);
-                        cv.put("value", val);
-                        cv.put("activate", act ? 1 : 0);
-                        long r = db.insertWithOnConflict(targetTbl, null, cv,
-                                android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE);
-                        if (r >= 0) restored++;
+                        String sql = "INSERT OR REPLACE INTO `" + targetTbl
+                                + "` (`id`,`group`,`activate`,`name`,`value`) VALUES (?,?,?,?,?)";
+                        db.execSQL(sql, new Object[]{id, grp, act ? 1 : 0, nm, val});
+                        restored++;
                     }
                     db.setTransactionSuccessful();
                 } finally {
                     db.endTransaction();
                 }
+                try {
+                    android.database.Cursor wc = db.rawQuery("PRAGMA wal_checkpoint(PASSIVE)", null);
+                    if (wc != null) wc.close();
+                } catch (Throwable ignored) {}
                 if (restored > 0) break;
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                if (outError != null && (outError[0] == null || outError[0].isEmpty())) {
+                    String m = t.getMessage();
+                    outError[0] = t.getClass().getSimpleName() + (m == null ? "" : ": " + m);
+                }
             } finally {
                 if (db != null) try { db.close(); } catch (Throwable ignored) {}
             }
+        }
+        if (restored == 0 && outError != null && (outError[0] == null || outError[0].isEmpty())) {
+            outError[0] = "未找到宿主声音池数据表";
         }
         return restored;
     }
