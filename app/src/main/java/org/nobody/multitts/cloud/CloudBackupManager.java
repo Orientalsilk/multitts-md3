@@ -261,7 +261,7 @@ public final class CloudBackupManager {
                             String msg;
                             if (!ok) {
                                 msg = "备份格式无效";
-                            } else if (!raw.contains("\"voicePoolYaml\"") || raw.contains("\"voicePoolYaml\": \"\"")) {
+                            } else if (!hasVoicePool) {
                                 msg = "本地备份已恢复（注意：该备份不含声音池）";
                             } else {
                                 msg = "本地备份已恢复";
