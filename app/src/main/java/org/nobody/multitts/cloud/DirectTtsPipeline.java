@@ -975,7 +975,11 @@ public final class DirectTtsPipeline {
                 float keyPitch = (cfg != null) ? CloudAiTtsEngine.cacheKeyPitch(plan.engine, cfg, baseKeyPitch) : baseKeyPitch;
                 String edgeStyleKey = emo.styleHint;
                 int keySr = (plan.speaker != null && plan.speaker.sampleRate > 0) ? plan.speaker.sampleRate : 24000;
-                this.cacheKey = CloudPcmCache.buildKey(spkKey, keySpeed, keyPitch, keySr, edgeStyleKey, emo.instructionHint, plan.text);
+                boolean isShortFiller = plan.text.trim().length() <= 6;
+                this.cacheKey = CloudPcmCache.buildKey(spkKey, keySpeed, keyPitch, keySr,
+                        isShortFiller ? "" : edgeStyleKey,
+                        isShortFiller ? "" : emo.instructionHint,
+                        plan.text);
             } else {
                 this.cacheKey = null;
             }
@@ -1583,7 +1587,7 @@ public final class DirectTtsPipeline {
                             }
                         } catch (java.util.concurrent.TimeoutException te) {
                             prefetches[idx].cancelAll();
-                            prefetchErr = "预取超时 (20s)";
+                            prefetchErr = "预取超时 (10s)";
                             skipForegroundRetry = true;
                         } catch (Throwable pt) {
                             prefetchErr = pt.getMessage();

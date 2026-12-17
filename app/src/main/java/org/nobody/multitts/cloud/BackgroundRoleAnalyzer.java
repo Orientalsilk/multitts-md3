@@ -1351,6 +1351,8 @@ public final class BackgroundRoleAnalyzer {
         }
         if (st.lastLatencyMs > 8000L) {
             bonus -= 30;
+        } else if (st.lastLatencyMs > 4000L) {
+            bonus -= 15;
         } else if (st.lastLatencyMs > 0L && st.lastLatencyMs <= 2000L) {
             bonus += 20;
         }
@@ -1381,6 +1383,43 @@ public final class BackgroundRoleAnalyzer {
             }
         } catch (Throwable ignored) {}
         return dirty;
+    }
+
+    /** 只读扫描角色库中疑似同人/近义重复条目（仅提示，不自动删除），返回 "A ↔ B" 列表。 */
+    public static List<String> findSimilarRolePairs(Context ctx) {
+        List<String> hints = new ArrayList<>();
+        if (ctx == null) return hints;
+        try {
+            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+            Object res = vpCls.getMethod("load").invoke(null);
+            if (!(res instanceof List)) return hints;
+            List<String> names = new ArrayList<>();
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (Object item : (List<?>) res) {
+                if (item == null) continue;
+                String p = (String) vpCls.getField("person").get(item);
+                if (isEmptyStr(p)) continue;
+                int plus = p.indexOf('+');
+                String pure = (plus >= 0 && plus + 1 < p.length()) ? p.substring(plus + 1).trim() : p.trim();
+                if (pure.length() < 2 || pure.length() > 6 || pure.contains("*") || pure.contains("|")) continue;
+                if (isValidRoleName(pure) && seen.add(pure)) {
+                    names.add(pure);
+                }
+            }
+            for (int i = 0; i < names.size() && hints.size() < 20; i++) {
+                String a = names.get(i);
+                for (int j = i + 1; j < names.size() && hints.size() < 20; j++) {
+                    String b = names.get(j);
+                    if (Math.abs(a.length() - b.length()) > 1) continue;
+                    String shorter = a.length() <= b.length() ? a : b;
+                    String longer = a.length() <= b.length() ? b : a;
+                    if (shorter.length() >= 3 && (longer.startsWith(shorter) || longer.endsWith(shorter))) {
+                        hints.add(shorter + " ↔ " + longer);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return hints;
     }
 
     /** 删除指定的脏词条目并刷新宿主缓存。 */

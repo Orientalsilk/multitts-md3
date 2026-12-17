@@ -337,5 +337,29 @@ public class RoleEvaluationGoldTest {
             assertFalse("Should reject dirty entry: " + dirty, BackgroundRoleAnalyzer.isValidRoleName(dirty));
             assertNull("Transient should reject: " + dirty, DialogueContextTracker.cleanTransientCandidate(dirty));
         }
+
+        // 34. 拦截/清洗「韩谦慢」「赵庭儿s」「赵直贤s」
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("韩谦慢"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("赵庭儿s"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("赵直贤s"));
+        assertEquals("韩谦", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("韩谦慢", null));
+        assertEquals("赵庭儿", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("赵庭儿s", null));
+        assertEquals("赵直贤", BackgroundRoleAnalyzer.cleanAndNormalizeRoleName("赵直贤s", null));
+
+        // 35. 台词内呼语反转（“云道长对……有何看法？”不能绑定到云朴子）
+        assertTrue(DialogueContextTracker.isSelfAddressedVocative("“云道长对乌金岭一战，有何看法？”", "云朴子"));
+        assertTrue(DialogueContextTracker.isSelfAddressedVocative("“韩谦，此事如何？”", "韩谦"));
+        assertFalse(DialogueContextTracker.isSelfAddressedVocative("“老道在皇城之中，也是闲云野鹤一个。”", "云朴子"));
+
+        // 36. 慢引擎软降权（仅用于新角色初次分配：4~8s 轻度降权，>8s 重度降权）
+        EngineHealthMonitor.resetAll();
+        EngineHealthMonitor.recordSuccess("volc_translate", 5200L);
+        EngineHealthMonitor.recordSuccess("bdotts", 1200L);
+        BackgroundRoleAnalyzer.PoolVoice pvSlow = new BackgroundRoleAnalyzer.PoolVoice();
+        pvSlow.id = "volc_translate:test";
+        BackgroundRoleAnalyzer.PoolVoice pvFast = new BackgroundRoleAnalyzer.PoolVoice();
+        pvFast.id = "bdotts:test";
+        assertTrue(BackgroundRoleAnalyzer.getVoiceHealthScoreBonus(pvFast) > BackgroundRoleAnalyzer.getVoiceHealthScoreBonus(pvSlow));
+        EngineHealthMonitor.resetAll();
     }
 }

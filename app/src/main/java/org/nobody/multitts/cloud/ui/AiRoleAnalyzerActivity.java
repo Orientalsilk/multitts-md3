@@ -358,9 +358,23 @@ public class AiRoleAnalyzerActivity extends Activity {
         Toast.makeText(this, "正在扫描角色库脏词条目…", Toast.LENGTH_SHORT).show();
         org.nobody.multitts.cloud.SynthesisLimiter.runCriticalBackground(() -> {
             final java.util.List<String[]> dirty = BackgroundRoleAnalyzer.findDirtyRoleEntries(getApplicationContext());
+            final java.util.List<String> simPairs = BackgroundRoleAnalyzer.findSimilarRolePairs(getApplicationContext());
             CloudThemeHelper.safeRunOnUi(this, () -> {
+                if (dirty.isEmpty() && simPairs.isEmpty()) {
+                    Toast.makeText(this, "角色库很干净，未发现脏词或疑似重复条目", Toast.LENGTH_LONG).show();
+                    return;
+                }
                 if (dirty.isEmpty()) {
-                    Toast.makeText(this, "角色库很干净，未发现脏词条目", Toast.LENGTH_LONG).show();
+                    StringBuilder sbSim = new StringBuilder();
+                    for (int i = 0; i < Math.min(simPairs.size(), 10); i++) {
+                        if (i > 0) sbSim.append("\n");
+                        sbSim.append("• ").append(simPairs.get(i));
+                    }
+                    new AlertDialog.Builder(this)
+                            .setTitle("未发现脏词 · 提示 " + simPairs.size() + " 组疑似重复")
+                            .setMessage("以下角色名非常接近，请按需在分配表手动核对（不会自动删除）：\n\n" + sbSim)
+                            .setPositiveButton("知道了", null)
+                            .show();
                     return;
                 }
                 StringBuilder preview = new StringBuilder();
