@@ -1300,7 +1300,13 @@ public final class DialogueContextTracker {
             if (isEmptyStr(voice)) return null;
             Class<?> qb = Class.forName("Q6.b");
             Object spk = qb.getMethod("b", String.class).invoke(null, voice);
-            return spk != null ? voice : null;
+            if (spk == null) {
+                if (ctx != null) {
+                    BackgroundRoleAnalyzer.autoRebindDeadVoiceAsync(ctx, roleName, voice);
+                }
+                return null;
+            }
+            return voice;
         } catch (Throwable ignored) {
             return null;
         }

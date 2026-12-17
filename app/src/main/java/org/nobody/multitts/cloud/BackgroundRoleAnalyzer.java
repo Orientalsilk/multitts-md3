@@ -1272,6 +1272,81 @@ public final class BackgroundRoleAnalyzer {
         // 已停用绕开 AI 的临时角色自动写库，避免杂词或别名污染 VoicePair 分配表。
     }
 
+    private static final java.util.Set<String> IN_FLIGHT_DEAD_REBINDS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * 当已有 VoicePair 绑定的音色已被删除时，后台自动松绑并重新绑定一个可用音色（保持原书目分组与尽可能保留原性别）。
+     */
+    public static void autoRebindDeadVoiceAsync(final Context ctx, final String roleName, final String deadVoice) {
+        if (ctx == null || isEmptyStr(roleName) || isEmptyStr(deadVoice)) return;
+        final String dedupKey = roleName + "\0" + deadVoice;
+        if (!IN_FLIGHT_DEAD_REBINDS.add(dedupKey)) return;
+        final Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        SynthesisLimiter.runCriticalBackground(() -> {
+            try {
+                Class<?> qb = Class.forName("Q6.b");
+                if (qb.getMethod("b", String.class).invoke(null, deadVoice) != null) {
+                    return; // 音色仍可用（可能只是瞬态未加载）
+                }
+                String activeBook = AudioPostProcessCallback.getActiveBookName(appCtx);
+                Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+                Object res = vpCls.getMethod("load").invoke(null);
+                if (!(res instanceof List)) return;
+
+                List<String> staleKeys = new ArrayList<>();
+                for (Object item : (List<?>) res) {
+                    if (item == null) continue;
+                    String p = (String) vpCls.getField("person").get(item);
+                    String v = (String) vpCls.getField("voice").get(item);
+                    if (isEmptyStr(p) || !deadVoice.equals(v)) continue;
+                    String itemBook = AudioPostProcessCallback.extractBookNameFromPersonKey(p);
+                    if (!isEmptyStr(activeBook) && !isEmptyStr(itemBook) && !activeBook.equals(itemBook)) {
+                        continue;
+                    }
+                    int plus = p.lastIndexOf('+');
+                    String pure = (plus >= 0 && plus + 1 < p.length()) ? p.substring(plus + 1) : p;
+                    if (roleName.equals(p) || roleName.equals(pure)) {
+                        staleKeys.add(p);
+                    }
+                }
+                if (staleKeys.isEmpty()) return;
+
+                String targetGender = "unknown";
+                String firstKey = staleKeys.get(0);
+                if (firstKey.contains("男") || firstKey.contains("少年") || firstKey.contains("青年男") || firstKey.contains("老年男")) {
+                    targetGender = "male";
+                } else if (firstKey.contains("女") || firstKey.contains("少女") || firstKey.contains("青年女") || firstKey.contains("老年女")) {
+                    targetGender = "female";
+                }
+                String newVoiceId = pickVoiceForTransientRole(appCtx, targetGender, null, null);
+                if (isEmptyStr(newVoiceId) || deadVoice.equals(newVoiceId)) return;
+                if (qb.getMethod("b", String.class).invoke(null, newVoiceId) == null) return;
+
+                Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
+                Method addMethod = vpCls.getMethod("add", vpCls);
+                boolean changed = false;
+                synchronized (BackgroundRoleAnalyzer.class) {
+                    for (String key : staleKeys) {
+                        HostBridge.deleteVoicePair(key, deadVoice);
+                        addMethod.invoke(null, ctor.newInstance(key, newVoiceId));
+                        HostBridge.putRoleMemoryCache(key, newVoiceId);
+                        changed = true;
+                    }
+                    if (changed) {
+                        DialogueContextTracker.invalidateVoicePairCache();
+                    }
+                }
+                if (changed) {
+                    TtsDiagnostics.recordRuntimeWarning("自动重绑", roleName + ": 失效音色已自动替换为可用音色");
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                IN_FLIGHT_DEAD_REBINDS.remove(dedupKey);
+            }
+        });
+    }
+
     public static String pickVoiceForTransientRole(Context ctx, String targetGender, String targetAgeKeyword, java.util.Set<String> excludeVoices) {
         if (ctx == null) return null;
         long now = System.currentTimeMillis();
