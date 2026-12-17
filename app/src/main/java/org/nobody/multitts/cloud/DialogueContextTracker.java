@@ -144,6 +144,9 @@ public final class DialogueContextTracker {
         }
         return null;
     }
+    static boolean isDisallowedSingleCharSuffixRole(String name) {
+        return name == null || name.isEmpty() || (name.length() == 1 && SINGLE_CHAR_KIN_OR_TITLE.matcher(name).matches());
+    }
     private static final Map<String, Integer> TRANSIENT_ROLE_COUNTS = new HashMap<>();
     private static final Pattern CLAUSE_SPLIT = Pattern.compile("[。！？…；，,、\\s“”‘’「」『』:：]");
     private static final Pattern ADVERB_TAIL_PHRASE = Pattern.compile(
@@ -247,6 +250,7 @@ public final class DialogueContextTracker {
             "^[\u4e00-\u9fa5]{1,2}[使官将帅郎君王公侯伯爵主师老长娘姐妹兄弟爷奶叔姨婶妇人子卿相书督领守史令抚尉丞尹判宪台座卫保傅辅士事客姑婆嫂姬婢造]$");
     // 现代高频「姓氏 + 单字职务/称谓」（严格限定后续呼语边界，避免“王总算/周工作”误判）
     private static final Pattern VOCATIVE_SINGLE_CHAR_SUFFIX = Pattern.compile("^[总董局厅部处科队导工哥姐叔姨伯婶]$");
+    private static final Pattern SINGLE_CHAR_KIN_OR_TITLE = Pattern.compile("^[姐哥弟妹叔姨伯婶总董局厅部处科]$");
     private static final Pattern VOCATIVE_SINGLE_FOLLOW = Pattern.compile(
             "^(?:$|[，。？！、：；,.?!:;“”\"「」『』\\s]|啊|呀|呐|呢|吧|您|你|咱|这|那|请|别|快|帮|看|听|说|来|走|坐|有|没|是|在|也|还|不|怎|何|谁)");
     private static final Pattern VOCATIVE_FOLLOW_BOUNDARY = Pattern.compile(

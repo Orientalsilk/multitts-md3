@@ -288,7 +288,8 @@ public final class AiConfigHelper {
                     .put("role", "user")
                     .put("parts", new JSONArray().put(new JSONObject().put("text", userPrompt))));
             req.put("contents", contents);
-            JSONObject genCfg = new JSONObject().put("temperature", 0.2);
+            JSONObject genCfg = new JSONObject().put("temperature", 0.0)
+                    .put("responseMimeType", "application/json");
             if (maxTokens > 0) genCfg.put("maxOutputTokens", maxTokens);
             req.put("generationConfig", genCfg);
             body = req.toString().getBytes(StandardCharsets.UTF_8);
@@ -296,7 +297,7 @@ public final class AiConfigHelper {
             endpoint = u.endsWith("/chat/completions") ? u : (u + "/chat/completions");
             JSONObject req = new JSONObject();
             req.put("model", m);
-            req.put("temperature", 0.2);
+            req.put("temperature", 0.0);
             if (maxTokens > 0) req.put("max_tokens", maxTokens);
             JSONArray msgs = new JSONArray();
             if (!TextUtils.isEmpty(systemPrompt)) {

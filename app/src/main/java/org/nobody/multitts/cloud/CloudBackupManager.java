@@ -258,7 +258,15 @@ public final class CloudBackupManager {
                     if (!SynthesisLimiter.runCriticalBackground(() -> {
                         final boolean ok = importFullBackupJson(activity, finalRaw);
                         CloudThemeHelper.safeRunOnUi(activity, () -> {
-                            CloudThemeHelper.safeToast(activity, ok ? "本地备份已恢复" : "备份格式无效", Toast.LENGTH_SHORT);
+                            String msg;
+                            if (!ok) {
+                                msg = "备份格式无效";
+                            } else if (!raw.contains("\"voicePoolYaml\"") || raw.contains("\"voicePoolYaml\": \"\"")) {
+                                msg = "本地备份已恢复（注意：该备份不含声音池）";
+                            } else {
+                                msg = "本地备份已恢复";
+                            }
+                            CloudThemeHelper.safeToast(activity, msg, Toast.LENGTH_SHORT);
                             if (ok) {
                                 CloudThemeHelper.safeDismissDialog(parentDlg);
                                 if (onRestored != null) onRestored.run();
@@ -492,6 +500,10 @@ public final class CloudBackupManager {
                     writeUtf8(new File(ctx.getFilesDir(), yf[1]), content);
                 }
             }
+            String vpYaml = root.optString("voicePoolYaml", "");
+            if (!TextUtils.isEmpty(vpYaml)) {
+                restoreVoicePoolIntoHostDb(ctx, vpYaml);
+            }
 
             JSONArray vpArr = root.optJSONArray("voicePairs");
             if (vpArr != null && vpArr.length() > 0) {
@@ -519,6 +531,148 @@ public final class CloudBackupManager {
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    /**
+     * 解析 voicePoolYaml 并写回宿主 Room 数据库的 VoiceItem 表（按列名动态探测表名），
+     * 再配合 HostBridge.reloadVoicePoolCaches() 立即刷入内存与 UI。
+     */
+    private static int restoreVoicePoolIntoHostDb(Context ctx, String yaml) {
+        if (ctx == null || TextUtils.isEmpty(yaml)) return 0;
+        java.util.List<String[]> items = new java.util.ArrayList<>();
+        String curGroup = "";
+        String curName = "";
+        String curValue = "";
+        boolean curActive = true;
+        boolean inItem = false;
+        for (String rawLine : yaml.split("\r?\n")) {
+            String t = rawLine.trim();
+            if (t.isEmpty() || t.startsWith("#")) continue;
+            if (!rawLine.startsWith(" ") && !rawLine.startsWith("\t") && !t.startsWith("-") && t.endsWith(":")) {
+                if (inItem && !curGroup.isEmpty() && !curValue.isEmpty()) {
+                    items.add(new String[]{curGroup, curName, curValue, curActive ? "1" : "0"});
+                }
+                curGroup = stripYamlQuotes(t.substring(0, t.length() - 1).trim());
+                inItem = false;
+                curName = ""; curValue = ""; curActive = true;
+                continue;
+            }
+            if (t.startsWith("-")) {
+                if (inItem && !curGroup.isEmpty() && !curValue.isEmpty()) {
+                    items.add(new String[]{curGroup, curName, curValue, curActive ? "1" : "0"});
+                }
+                inItem = true;
+                curName = ""; curValue = ""; curActive = true;
+                t = t.substring(1).trim();
+                if (t.isEmpty()) continue;
+            }
+            int colon = t.indexOf(':');
+            if (inItem && colon > 0) {
+                String k = t.substring(0, colon).trim();
+                String v = stripYamlQuotes(t.substring(colon + 1).trim());
+                if ("group".equals(k) && !v.isEmpty()) curGroup = v;
+                else if ("name".equals(k)) curName = v;
+                else if ("value".equals(k)) curValue = v;
+                else if ("activate".equals(k)) curActive = !"false".equalsIgnoreCase(v) && !"0".equals(v);
+            }
+        }
+        if (inItem && !curGroup.isEmpty() && !curValue.isEmpty()) {
+            items.add(new String[]{curGroup, curName, curValue, curActive ? "1" : "0"});
+        }
+        if (items.isEmpty()) return 0;
+
+        int restored = 0;
+        String[] dbNames = ctx.databaseList();
+        if (dbNames == null) return 0;
+        Class<?> viCls = null;
+        try { viCls = Class.forName("org.nobody.multitts.tts.role.VoiceItem"); } catch (Throwable ignored) {}
+        for (String dbName : dbNames) {
+            if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
+            File dbFile = ctx.getDatabasePath(dbName);
+            if (dbFile == null || !dbFile.exists()) continue;
+            android.database.sqlite.SQLiteDatabase db = null;
+            try {
+                db = android.database.sqlite.SQLiteDatabase.openDatabase(
+                        dbFile.getAbsolutePath(), null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE);
+                String targetTbl = findVoiceItemTable(db);
+                if (targetTbl == null) continue;
+                db.beginTransaction();
+                try {
+                    for (String[] row : items) {
+                        String grp = row[0];
+                        String nm = row[1];
+                        String val = row[2];
+                        boolean act = "1".equals(row[3]);
+                        String id = grp + "_" + val;
+                        if (viCls != null) {
+                            try {
+                                Object vi = viCls.getConstructor(String.class, String.class, String.class)
+                                        .newInstance(grp, nm, val);
+                                viCls.getField("activate").setBoolean(vi, act);
+                                viCls.getMethod("fillId").invoke(vi);
+                                Object realId = viCls.getField("id").get(vi);
+                                if (realId instanceof String && !((String) realId).isEmpty()) {
+                                    id = (String) realId;
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                        android.content.ContentValues cv = new android.content.ContentValues();
+                        cv.put("id", id);
+                        cv.put("group", grp);
+                        cv.put("name", nm);
+                        cv.put("value", val);
+                        cv.put("activate", act ? 1 : 0);
+                        long r = db.insertWithOnConflict(targetTbl, null, cv,
+                                android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE);
+                        if (r >= 0) restored++;
+                    }
+                    db.setTransactionSuccessful();
+                } finally {
+                    db.endTransaction();
+                }
+                if (restored > 0) break;
+            } catch (Throwable ignored) {
+            } finally {
+                if (db != null) try { db.close(); } catch (Throwable ignored) {}
+            }
+        }
+        return restored;
+    }
+
+    private static String findVoiceItemTable(android.database.sqlite.SQLiteDatabase db) {
+        android.database.Cursor c = null;
+        try {
+            c = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null);
+            while (c.moveToNext()) {
+                String tbl = c.getString(0);
+                if (tbl == null || tbl.startsWith("sqlite_") || tbl.startsWith("android_") || tbl.startsWith("room_")) continue;
+                java.util.Set<String> cols = new java.util.HashSet<>();
+                android.database.Cursor tc = null;
+                try {
+                    tc = db.rawQuery("PRAGMA table_info(`" + tbl + "`)", null);
+                    while (tc.moveToNext()) cols.add(tc.getString(1));
+                } catch (Throwable ignored) {
+                } finally {
+                    if (tc != null) tc.close();
+                }
+                if (cols.contains("id") && cols.contains("group") && cols.contains("name")
+                        && cols.contains("value") && cols.contains("activate")) {
+                    return tbl;
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return null;
+    }
+
+    private static String stripYamlQuotes(String s) {
+        if (s == null || s.length() < 2) return s == null ? "" : s;
+        if ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith("\"") && s.endsWith("\""))) {
+            return s.substring(1, s.length() - 1).trim();
+        }
+        return s;
     }
 
     private static void exportToClipboard(Activity activity) {

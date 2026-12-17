@@ -414,5 +414,44 @@ public class RoleEvaluationGoldTest {
         assertTrue(DialogueContextTracker.isSelfAddressedVocative("“赵团长，高地拿下来了！”", "赵铁柱"));
         assertTrue(DialogueContextTracker.isSelfAddressedVocative("“林仙子，请随我来。”", "林婉"));
         assertFalse(DialogueContextTracker.isSelfAddressedVocative("“陈厅里坐着三个人。”", "陈刚"));
+
+        // 43. 形态学正则拦脏词（无需无限堆词）
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("微微停顿"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("沈曼一边"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("直接"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("半天"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("一面"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("哼哼"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("而是"));
+        assertFalse(BackgroundRoleAnalyzer.isValidRoleName("一个女生"));
+        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("沈曼"));
+        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("颜雨峰"));
+        assertTrue(BackgroundRoleAnalyzer.isValidRoleName("孙明"));
+
+        // 44. 同书高频主语前缀归并（保留妻/父/母等明确亲属关系后缀）
+        java.util.Map<String, Integer> rawCounts = new java.util.LinkedHashMap<>();
+        rawCounts.put("孙明", 10);
+        rawCounts.put("孙明接口", 1);
+        rawCounts.put("孙明苦笑", 2);
+        rawCounts.put("颜雨峰", 8);
+        rawCounts.put("颜雨峰奇", 1);
+        rawCounts.put("王学超", 6);
+        rawCounts.put("王学超大", 1);
+        rawCounts.put("赵直贤", 5);
+        rawCounts.put("赵直贤妻", 2);
+        java.util.Map<String, Integer> merged = BackgroundRoleAnalyzer.absorbLowFreqStickyVariants(rawCounts);
+        assertTrue(merged.containsKey("孙明"));
+        assertFalse(merged.containsKey("孙明接口"));
+        assertFalse(merged.containsKey("孙明苦笑"));
+        assertEquals(Integer.valueOf(13), merged.get("孙明"));
+        assertFalse(merged.containsKey("颜雨峰奇"));
+        assertFalse(merged.containsKey("王学超大"));
+        assertTrue(merged.containsKey("赵直贤妻"));
+
+        // 45. 单字亲属/职务后缀禁止独立成角（防晨姐/洋姐撞车成姐）
+        assertTrue(DialogueContextTracker.isDisallowedSingleCharSuffixRole("姐"));
+        assertTrue(DialogueContextTracker.isDisallowedSingleCharSuffixRole("总"));
+        assertFalse(DialogueContextTracker.isDisallowedSingleCharSuffixRole("晨姐"));
+        assertFalse(DialogueContextTracker.isDisallowedSingleCharSuffixRole("洋姐"));
     }
 }

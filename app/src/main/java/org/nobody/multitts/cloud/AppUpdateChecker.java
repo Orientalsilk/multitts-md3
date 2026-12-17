@@ -635,10 +635,20 @@ public final class AppUpdateChecker {
     private static void installApkTarget(Activity activity, Uri mediaUri, File apkFile, String apkUrl, String fallbackPage) {
         try {
             Uri uri = resolveInstallUri(activity, mediaUri, apkFile);
-            Intent intent = new Intent(Intent.ACTION_VIEW);
+            Intent intent = new Intent(Intent.ACTION_INSTALL_PACKAGE);
             intent.setDataAndType(uri, "application/vnd.android.package-archive");
             intent.setClipData(android.content.ClipData.newRawUri("APK", uri));
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            intent.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true);
+            android.content.pm.PackageManager pm = activity.getPackageManager();
+            android.content.pm.ResolveInfo resolved = pm != null ? pm.resolveActivity(intent, 0) : null;
+            if (resolved == null || (resolved.activityInfo != null
+                    && activity.getPackageName().equals(resolved.activityInfo.packageName))) {
+                intent = new Intent(Intent.ACTION_VIEW);
+                intent.setDataAndType(uri, "application/vnd.android.package-archive");
+                intent.setClipData(android.content.ClipData.newRawUri("APK", uri));
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            }
             activity.startActivity(intent);
         } catch (Throwable t) {
             String savedLoc = mediaUri != null

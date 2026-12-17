@@ -93,7 +93,7 @@ public final class BackgroundRoleAnalyzer {
     private static final Pattern LEADING_MODIFIER_PREFIX = Pattern.compile(
             "^(?:只见|但见|却见|只听|听到|听见|这时|此时|然后|随后|接着|于是|那个|这个|那名|这名|一名|一位|那位|这位|当即|立刻|马上|顿时|随即|当下|登时|立时|旋即|厉色|正色|冷色|沉色|变色|和颜|悦色|怒容|笑容|冷眼|斜眼|横眉|咬牙|切齿|拍案|拍桌|附耳|凑近|俯身|轻声|低声|大声|冷声|沉声|笑着|冷笑|苦笑|微笑|急忙|连忙|赶忙|突然|忽然|回身|转身|起身|低头|抬头|摇头|点头|满脸|满心)+");
     private static final Pattern TRAILING_ADVERB_TAIL = Pattern.compile(
-            "(?:" + RAN_ADVERBS + "|" + SPEECH_MANNER_OR_ACTION_TAILS + "|回头|轻轻|缓缓|淡淡|冷冷|幽幽|默默|静静|沉沉|低声|沉声|轻声|大声|微微|连忙|急忙|忽然|突然|禁不住|忍不住|不由得|情不自禁|下意识|也不禁|却不禁|竟不禁|也不|却不|竟不|还不|都不|亦不|终不|也是|也就|也都|苦涩|悲凉|凄凉|沧桑|沙哑|干涩|嘶哑|沉重|凝重|严肃|正色|冷峻|阴沉|平静|淡定|从容|温和|温柔|欣慰|开心|高兴|兴奋|激动|惊恐|惊讶|诧异|疑惑|好奇|无奈|得意|尴尬|羞涩|羞恼|恼怒|委屈|愧疚|心虚|紧张|担忧|担心|害怕|恐惧|吃惊|震惊|纳闷|不解|困惑|迷茫|嘲讽|讥讽|戏谑|调侃|诚恳|恭敬|谦虚|客气|冷漠|淡漠|镇定|烦躁|郁闷|沮丧|失落|愤怒|气愤|生气|欢喜|惊喜|狂喜|哀伤|悲伤|忧伤|凄楚|幽怨|继续|接着|随后|随即|当即|立刻|马上|顿时|连忙|急忙|赶忙|赶紧|赶快|缓缓|慢慢|重重|默默|静静|暗暗|悄悄|偷偷|颇为|甚为|极为|大为|尤为|十分|非常|极其|无比|格外|异常|相当|稍微|略微|有些|多少|更加|越发|愈发)$");
+            "(?:" + RAN_ADVERBS + "|" + SPEECH_MANNER_OR_ACTION_TAILS + "|一边|一面|一旁|在旁|接口|苦笑|冷笑|奇怪|笃定|商量|随口|回头|轻轻|缓缓|淡淡|冷冷|幽幽|默默|静静|沉沉|低声|沉声|轻声|大声|微微|连忙|急忙|忽然|突然|禁不住|忍不住|不由得|情不自禁|下意识|也不禁|却不禁|竟不禁|也不|却不|竟不|还不|都不|亦不|终不|也是|也就|也都|苦涩|悲凉|凄凉|沧桑|沙哑|干涩|嘶哑|沉重|凝重|严肃|正色|冷峻|阴沉|平静|淡定|从容|温和|温柔|欣慰|开心|高兴|兴奋|激动|惊恐|惊讶|诧异|疑惑|好奇|无奈|得意|尴尬|羞涩|羞恼|恼怒|委屈|愧疚|心虚|紧张|担忧|担心|害怕|恐惧|吃惊|震惊|纳闷|不解|困惑|迷茫|嘲讽|讥讽|戏谑|调侃|诚恳|恭敬|谦虚|客气|冷漠|淡漠|镇定|烦躁|郁闷|沮丧|失落|愤怒|气愤|生气|欢喜|惊喜|狂喜|哀伤|悲伤|忧伤|凄楚|幽怨|继续|接着|随后|随即|当即|立刻|马上|顿时|连忙|急忙|赶忙|赶紧|赶快|缓缓|慢慢|重重|默默|静静|暗暗|悄悄|偷偷|颇为|甚为|极为|大为|尤为|十分|非常|极其|无比|格外|异常|相当|稍微|略微|有些|多少|更加|越发|愈发)$");
     private static final String TRAILING_ADVERB_CHARS = "又也却便就还都更忙才只再仍忽遂竟地没回慢";
     private static final Pattern PHRASE_OR_RANK_BLOCK = Pattern.compile(
             ".*(?:口中|之中|之内|之外|眼里|心里|手中|身边|身旁|面前|身后|头顶|脚下|身上|旁边|第[一二三四五六七八九十百千万0-9]+[子女人个位名房室]|身影|背影|人影|面孔|脸庞|面容).*|^[\u4e00-\u9fa5]家$");
@@ -112,6 +112,18 @@ public final class BackgroundRoleAnalyzer {
     private static final Pattern BAD_SUFFIXES = Pattern.compile(".*(?:笑|问|喊|叫|骂|说|道|反|逗|乐|叹|喝|哭|嚷|喃|语|言|声|气|味|斥|跪|叩|磕|回|吼|哮)$");
     private static final Pattern BAD_PREFIXES = Pattern.compile("^(?:他|她|它|我|你|您|这|那|每|某|众|诸|各|有|无|不|没|别|再|又|还|也|都|就|才|却|把|将|被|朝|向|对|给|跟|和|与|看|望|盯|瞅|瞪|忙|自).*");
     private static final Pattern CONTAINS_ACTION_VERB = Pattern.compile("(?:看向|看着|望着|盯住|盯着|瞅着|瞪着|扫了|看了|望了|听见|听到|看见|看到|想起|想到|说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|怒道|骂道|哭道|乐道)");
+    // 形态学脏词正则（替代无限堆词）：数词/半+量词/时间/方向，程度/连词虚词开头，叠词拟声。
+    private static final Pattern MORPH_NUMERAL_MEASURE_BLOCK = Pattern.compile(
+            "^[一二三四五六七八九十半每各数几][面边天晌会次下声口气眼脸番个名位].*$");
+    private static final Pattern MORPH_DEGREE_CONJ_PREFIX_BLOCK = Pattern.compile(
+            "^(?:微|略|而|但|可|却|虽|因|所|若|或|且|既|除|并|直|竟|终|随|主|继|正)[\u4e00-\u9fa5]{1,3}$");
+    private static final Pattern MORPH_REDUPLICATED_ONOMATOPOEIA = Pattern.compile(
+            "^([\u4e00-\u9fa5])\\1$");
+    private static final Pattern MORPH_KINSHIP_REDUPLICATED_ALLOW = Pattern.compile(
+            "^(?:爸爸|妈妈|哥哥|姐姐|弟弟|妹妹|爷爷|奶奶|外公|外婆|伯伯|叔叔|姑姑|舅舅|婶婶|姥姥|公公|婆婆|囡囡|宝宝|雯雯|西西|笑笑|乐乐|安安|圆圆|朵朵|果果|糖糖)$");
+    // 同书高频主语前缀归并时保留的明确亲属/头衔后缀，避免误伤「赵直贤妻」「谭育良妻」等独立角色
+    private static final Pattern STICKY_VARIANT_PRESERVE_TAIL = Pattern.compile(
+            "^(?:妻|父|母|兄|弟|姐|妹|叔|姨|伯|婶|舅|姑|嫂|爹|娘|婆|公|爷|奶|总|董|哥|王|后|妃|帝|侯|公)$");
 
     static final class PoolVoice {
         String id;
@@ -584,9 +596,21 @@ public final class BackgroundRoleAnalyzer {
                 + "仅返回纯JSON数组（严禁 markdown 代码块或解释文字），格式："
                 + "{\"name\":\"人物主名\",\"aliases\":[\"别名\"],\"gender\":\"male|female|unknown\",\"age\":\"child|teen|young|middle|elder\""
                 + (includeImportance ? ",\"importance\":\"protagonist|supporting|minor\"" : "") + "}";
-        String user = "从以下小说片段中提取有对话出场的主要人物（最多" + maxRoles + "个，合并同一人别名）：\n\n" + sample;
+        String user = "请系统性提取以下小说片段中所有有明确姓名/称谓且有对话出场的角色（上限" + maxRoles
+                + "个，不含无名路人，合并同一人别名，勿提前截断）：\n\n" + sample;
         String resp = AiConfigHelper.chatCompletion(ctx, sys, user, includeImportance ? 1800 : 900);
-        return parseAiRolesJson(resp, sample, knownPureNames, maxRoles);
+        List<FoundRole> parsed = parseAiRolesJson(resp, sample, knownPureNames, maxRoles);
+        // 长文本异常少返回（如 6 万字仅返回 1 人）时自动换 Key 重试一次，取更完整的结果
+        if (sample != null && sample.length() >= 5000 && parsed.size() < 3) {
+            try {
+                String retryResp = AiConfigHelper.chatCompletion(ctx, sys, user, includeImportance ? 1800 : 900);
+                List<FoundRole> retryParsed = parseAiRolesJson(retryResp, sample, knownPureNames, maxRoles);
+                if (retryParsed.size() > parsed.size()) {
+                    return retryParsed;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return parsed;
     }
 
     public static List<Map.Entry<String, Integer>> extractLocalRoleCounts(String sample) {
@@ -620,12 +644,19 @@ public final class BackgroundRoleAnalyzer {
 
     public static List<FoundRole> analyzeLocally(String sample, Collection<String> knownPureNames, int maxRoles) {
         List<Map.Entry<String, Integer>> sorted = extractLocalRoleCounts(sample);
-        List<FoundRole> out = new ArrayList<>();
+        Map<String, Integer> mergedCounts = new LinkedHashMap<>();
         for (Map.Entry<String, Integer> e : sorted) {
             String cleaned = cleanAndNormalizeRoleName(e.getKey(), knownPureNames);
             if (cleaned == null) continue;
+            mergedCounts.put(cleaned, mergedCounts.getOrDefault(cleaned, 0) + e.getValue());
+        }
+        Map<String, Integer> absorbed = absorbLowFreqStickyVariants(mergedCounts);
+        List<Map.Entry<String, Integer>> finalList = new ArrayList<>(absorbed.entrySet());
+        finalList.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+        List<FoundRole> out = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : finalList) {
             FoundRole r = new FoundRole();
-            r.name = cleaned;
+            r.name = e.getKey();
             r.gender = inferRoleGenderFromContext(sample, r.name);
             r.age = inferRoleAgeFromContext(sample, r.name);
             r.importance = "supporting";
@@ -635,10 +666,50 @@ public final class BackgroundRoleAnalyzer {
         return out;
     }
 
+    /**
+     * 同书高频主语自包含归并：若 X (长度>=2) 已是本书高频角色，则将低频 X+1~2字 变体
+     * （如「孙明接口」「颜雨峰奇」「沈曼一边」「王学超大」）归并回 X；保留亲属/头衔后缀（如「赵直贤妻」）。
+     */
+    static Map<String, Integer> absorbLowFreqStickyVariants(Map<String, Integer> counts) {
+        if (counts == null || counts.size() < 2) return counts == null ? new LinkedHashMap<>() : new LinkedHashMap<>(counts);
+        Map<String, Integer> out = new LinkedHashMap<>(counts);
+        List<String> keys = new ArrayList<>(counts.keySet());
+        keys.sort((a, b) -> Integer.compare(b.length(), a.length()));
+        for (String k : keys) {
+            if (k == null || k.length() < 3) continue;
+            Integer kCnt = out.get(k);
+            if (kCnt == null) continue;
+            String bestBase = null;
+            int bestBaseCnt = -1;
+            for (String base : counts.keySet()) {
+                if (base == null || base.length() < 2 || base.length() >= k.length()) continue;
+                int diff = k.length() - base.length();
+                if (diff > 2 || !k.startsWith(base)) continue;
+                String tail = k.substring(base.length());
+                if (STICKY_VARIANT_PRESERVE_TAIL.matcher(tail).matches()) continue;
+                Integer bCnt = out.get(base);
+                if (bCnt != null && bCnt >= kCnt && (base.length() > (bestBase == null ? 0 : bestBase.length())
+                        || (base.length() == (bestBase == null ? 0 : bestBase.length()) && bCnt > bestBaseCnt))) {
+                    bestBase = base;
+                    bestBaseCnt = bCnt;
+                }
+            }
+            if (bestBase != null) {
+                out.put(bestBase, out.get(bestBase) + kCnt);
+                out.remove(k);
+            }
+        }
+        return out;
+    }
+
     public static boolean isValidRoleName(String n) {
         if (n == null || n.isEmpty() || n.length() < 2 || n.length() > 6) return false;
         if (STOP_NAMES.matcher(n).matches()) return false;
         if (TRAILING_ADVERB_TAIL.matcher(n).find()) return false;
+        if (MORPH_NUMERAL_MEASURE_BLOCK.matcher(n).matches()) return false;
+        if (MORPH_DEGREE_CONJ_PREFIX_BLOCK.matcher(n).matches()) return false;
+        if (MORPH_REDUPLICATED_ONOMATOPOEIA.matcher(n).matches()
+                && !MORPH_KINSHIP_REDUPLICATED_ALLOW.matcher(n).matches()) return false;
         if (sAssetStopwords.contains(n)) return false;
         if (BAD_PARTICLES.matcher(n).matches() && !isFamilialDeName(n)) return false;
         if (PHRASE_OR_RANK_BLOCK.matcher(n).matches()) return false;

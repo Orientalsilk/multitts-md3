@@ -434,6 +434,28 @@ public final class RoleTemplateHelper {
                 }
             }
         } catch (Throwable ignored) {}
+        // Break empty-VoicePool deadlock: if user cleared VoicePool (O6.j empty), rebuild from live Speaker rows.
+        if (list.isEmpty() && !dbNamesMap.isEmpty()) {
+            for (Map.Entry<String, String> e : dbNamesMap.entrySet()) {
+                String id = e.getKey();
+                if (id == null || id.isEmpty() || !seen.add(id)) continue;
+                String name = e.getValue() != null ? e.getValue() : "";
+                String group = dbGroupMap.containsKey(id) ? dbGroupMap.get(id) : "";
+                int dbg = dbGenderMap.containsKey(id) ? dbGenderMap.get(id) : 0;
+                Boolean on = dbOnlineMap.get(id);
+                SpeakerInfo sp = new SpeakerInfo();
+                sp.id = id;
+                sp.name = name;
+                sp.group = group;
+                sp.gender = BackgroundRoleAnalyzer.inferVoiceGender(name.isEmpty() ? id : name, group, dbg);
+                sp.ageGroup = BackgroundRoleAnalyzer.inferAgeGroupLabel(name.isEmpty() ? id : name, group, sp.gender);
+                sp.isOnline = on != null ? on : (id.startsWith("cloud_") || id.startsWith("edgetts_")
+                        || id.startsWith("xfpeiyin_") || id.startsWith("bytedance_"));
+                String narSrc = name + " " + group + " " + id;
+                sp.isNarration = narSrc.contains("旁白") || narSrc.contains("解说") || narSrc.contains("叙述");
+                list.add(sp);
+            }
+        }
         return list;
     }
 

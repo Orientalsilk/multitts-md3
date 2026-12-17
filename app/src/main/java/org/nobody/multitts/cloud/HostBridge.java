@@ -47,6 +47,29 @@ public final class HostBridge {
             m.invoke(null);
         } catch (ReflectiveOperationException | RuntimeException ignored) {
         }
+        reloadVoicePoolCaches();
+    }
+
+    /**
+     * 强制宿主从 Room DB 重新加载声音池（O6.j.f / O6.j.g），并重置脏标记数组与角色缓存。
+     */
+    public static void reloadVoicePoolCaches() {
+        try {
+            Class<?> o6j = Class.forName("O6.j");
+            try { o6j.getMethod("j").invoke(null); } catch (Throwable ignored) {}
+            try { o6j.getMethod("m").invoke(null); } catch (Throwable ignored) {}
+            try {
+                Object dirty = o6j.getField("c").get(null);
+                if (dirty instanceof boolean[]) {
+                    java.util.Arrays.fill((boolean[]) dirty, true);
+                }
+            } catch (Throwable ignored) {}
+            try {
+                Object cache = o6j.getField("d").get(null);
+                if (cache != null) cache.getClass().getMethod("invalidateAll").invoke(cache);
+            } catch (Throwable ignored) {}
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+        }
     }
 
     private static Object getRoleMemoryCache() {
