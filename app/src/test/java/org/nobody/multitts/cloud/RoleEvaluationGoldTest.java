@@ -356,10 +356,11 @@ public class RoleEvaluationGoldTest {
         EngineHealthMonitor.recordSuccess("volc_translate", 5200L);
         EngineHealthMonitor.recordSuccess("bdotts", 1200L);
         BackgroundRoleAnalyzer.PoolVoice pvSlow = new BackgroundRoleAnalyzer.PoolVoice();
-        pvSlow.id = "volc_translate:test";
+        pvSlow.id = "volc_translate_test";
         BackgroundRoleAnalyzer.PoolVoice pvFast = new BackgroundRoleAnalyzer.PoolVoice();
-        pvFast.id = "bdotts:test";
-        assertTrue(BackgroundRoleAnalyzer.getVoiceHealthScoreBonus(pvFast) > BackgroundRoleAnalyzer.getVoiceHealthScoreBonus(pvSlow));
+        pvFast.id = "bdotts_test";
+        assertEquals(20, BackgroundRoleAnalyzer.getVoiceHealthScoreBonus(pvFast));
+        assertEquals(-15, BackgroundRoleAnalyzer.getVoiceHealthScoreBonus(pvSlow));
         EngineHealthMonitor.resetAll();
     }
 }
