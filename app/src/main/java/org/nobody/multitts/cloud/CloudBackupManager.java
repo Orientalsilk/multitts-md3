@@ -49,6 +49,8 @@ import org.nobody.multitts.tts.engine.Engine;
 public final class CloudBackupManager {
     private static volatile int lastVoicePoolRestoreCount = -1;
     private static volatile String lastVoicePoolRestoreError = "";
+    private static volatile int lastVoicePoolExportCount = 0;
+    private static volatile String lastVoicePoolExportError = "";
 
     private static final String PREF_WEBDAV = "cloud_webdav_prefs";
     private static final String KEY_URL = "webdav_url";
@@ -387,11 +389,23 @@ public final class CloudBackupManager {
                     root.put(yf[0], readUtf8(f));
                 }
             }
-            // 优先从宿主实时内存 O6.j.f 导出完整声音池，避免仅导出模板生成的旧 voice_pool.yaml
-            String liveVpYaml = exportLiveVoicePoolYaml();
-            if (!TextUtils.isEmpty(liveVpYaml)) {
-                root.put("voicePoolYaml", liveVpYaml);
+            lastVoicePoolExportCount = 0;
+            lastVoicePoolExportError = "";
+            int[] memCnt = new int[1];
+            int[] dbCnt = new int[1];
+            String[] memErr = new String[1];
+            String[] dbErr = new String[1];
+            String memYaml = exportLiveVoicePoolYaml(memCnt, memErr);
+            String dbYaml = exportVoicePoolFromHostDb(ctx, dbCnt, dbErr);
+            if (dbCnt[0] > memCnt[0] && !TextUtils.isEmpty(dbYaml)) {
+                root.put("voicePoolYaml", dbYaml);
+                lastVoicePoolExportCount = dbCnt[0];
+            } else if (memCnt[0] > 0 && !TextUtils.isEmpty(memYaml)) {
+                root.put("voicePoolYaml", memYaml);
+                lastVoicePoolExportCount = memCnt[0];
             } else {
+                String err = (memErr[0] != null ? memErr[0] : "") + (dbErr[0] != null ? (" | " + dbErr[0]) : "");
+                lastVoicePoolExportError = err;
                 File vpFile = new File(ctx.getFilesDir(), "voice_pool.yaml");
                 if (vpFile.isFile() && vpFile.length() > 0 && vpFile.length() < 2 * 1024 * 1024) {
                     root.put("voicePoolYaml", readUtf8(vpFile));
@@ -759,14 +773,18 @@ public final class CloudBackupManager {
 
 
     @SuppressWarnings("unchecked")
-    private static String exportLiveVoicePoolYaml() {
+    private static String exportLiveVoicePoolYaml(int[] outCount, String[] outErr) {
         try {
             Class<?> o6j = Class.forName("O6.j");
             Object mapObj = o6j.getField("f").get(null);
-            if (!(mapObj instanceof java.util.Map)) return "";
+            if (!(mapObj instanceof java.util.Map)) {
+                if (outErr != null) outErr[0] = "O6.j.f 不是 Map";
+                return "";
+            }
             java.util.Map<?, ?> map = (java.util.Map<?, ?>) mapObj;
             if (map.isEmpty()) return "";
             StringBuilder sb = new StringBuilder();
+            int count = 0;
             Class<?> viCls = Class.forName("org.nobody.multitts.tts.role.VoiceItem");
             java.lang.reflect.Field actField = viCls.getField("activate");
             java.lang.reflect.Field grpField = viCls.getField("group");
@@ -779,24 +797,97 @@ public final class CloudBackupManager {
                 java.util.List<?> list = (java.util.List<?>) v;
                 if (list.isEmpty()) continue;
                 String grp = k == null ? "" : String.valueOf(k);
-                sb.append(grp).append(":\n");
+                sb.append(quoteYamlKeyOrVal(grp)).append(":\n");
                 for (Object item : list) {
                     if (item == null) continue;
                     boolean act = actField.getBoolean(item);
-                    String ig = String.valueOf(grpField.get(item) == null ? grp : grpField.get(item));
-                    String nm = String.valueOf(nameField.get(item) == null ? "" : nameField.get(item));
-                    String val = String.valueOf(valField.get(item) == null ? "" : valField.get(item));
+                    Object go = grpField.get(item);
+                    Object no = nameField.get(item);
+                    Object vo = valField.get(item);
+                    String ig = go == null ? grp : String.valueOf(go);
+                    String nm = no == null ? "" : String.valueOf(no);
+                    String val = vo == null ? "" : String.valueOf(vo);
                     if (val.isEmpty()) continue;
                     sb.append("  - activate: ").append(act ? "true" : "false").append("\n")
-                            .append("    group: ").append(ig).append("\n")
-                            .append("    name: ").append(nm).append("\n")
-                            .append("    value: ").append(val).append("\n");
+                            .append("    group: ").append(quoteYamlKeyOrVal(ig)).append("\n")
+                            .append("    name: ").append(quoteYamlKeyOrVal(nm)).append("\n")
+                            .append("    value: ").append(quoteYamlKeyOrVal(val)).append("\n");
+                    count++;
                 }
             }
+            if (outCount != null) outCount[0] = count;
             return sb.toString();
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (outErr != null) outErr[0] = "O6.j.f:" + t.getClass().getSimpleName() + ":" + t.getMessage();
             return "";
         }
+    }
+
+    private static String exportVoicePoolFromHostDb(Context ctx, int[] outCount, String[] outErr) {
+        if (ctx == null) return "";
+        String[] dbNames = ctx.databaseList();
+        if (dbNames == null) return "";
+        for (String dbName : dbNames) {
+            if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
+            File dbFile = ctx.getDatabasePath(dbName);
+            if (dbFile == null || !dbFile.exists()) continue;
+            android.database.sqlite.SQLiteDatabase db = null;
+            android.database.Cursor c = null;
+            try {
+                db = android.database.sqlite.SQLiteDatabase.openDatabase(
+                        dbFile.getAbsolutePath(), null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY);
+                String targetTbl = findVoiceItemTable(db);
+                if (targetTbl == null) continue;
+                java.util.LinkedHashMap<String, java.util.List<String[]>> grouped = new java.util.LinkedHashMap<>();
+                c = db.rawQuery("SELECT `group`,`name`,`value`,`activate` FROM `" + targetTbl + "`", null);
+                int count = 0;
+                while (c.moveToNext()) {
+                    String grp = c.getString(0);
+                    String nm = c.getString(1);
+                    String val = c.getString(2);
+                    int act = c.getInt(3);
+                    if (val == null || val.isEmpty()) continue;
+                    if (grp == null) grp = "通用";
+                    if (nm == null) nm = "";
+                    java.util.List<String[]> list = grouped.get(grp);
+                    if (list == null) {
+                        list = new java.util.ArrayList<>();
+                        grouped.put(grp, list);
+                    }
+                    list.add(new String[]{grp, nm, val, act != 0 ? "true" : "false"});
+                    count++;
+                }
+                if (count > 0) {
+                    StringBuilder sb = new StringBuilder();
+                    for (java.util.Map.Entry<String, java.util.List<String[]>> e : grouped.entrySet()) {
+                        sb.append(quoteYamlKeyOrVal(e.getKey())).append(":\n");
+                        for (String[] row : e.getValue()) {
+                            sb.append("  - activate: ").append(row[3]).append("\n")
+                                    .append("    group: ").append(quoteYamlKeyOrVal(row[0])).append("\n")
+                                    .append("    name: ").append(quoteYamlKeyOrVal(row[1])).append("\n")
+                                    .append("    value: ").append(quoteYamlKeyOrVal(row[2])).append("\n");
+                        }
+                    }
+                    if (outCount != null) outCount[0] = count;
+                    return sb.toString();
+                }
+            } catch (Throwable t) {
+                if (outErr != null) outErr[0] = "DB:" + t.getClass().getSimpleName() + ":" + t.getMessage();
+            } finally {
+                if (c != null) try { c.close(); } catch (Throwable ignored) {}
+                if (db != null) try { db.close(); } catch (Throwable ignored) {}
+            }
+        }
+        return "";
+    }
+
+    private static String quoteYamlKeyOrVal(String s) {
+        if (s == null) return "''";
+        if (s.isEmpty() || s.contains(":") || s.contains("#") || s.contains("'") || s.contains("\"")
+                || s.startsWith(" ") || s.endsWith(" ")) {
+            return "'" + s.replace("'", "''") + "'";
+        }
+        return s;
     }
 
     private static String stripYamlQuotes(String s) {

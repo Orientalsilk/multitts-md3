@@ -138,7 +138,7 @@ public final class BackgroundRoleAnalyzer {
             + "乔阴胥能苍双闻莘党翟谭贡劳逄姬申扶堵冉宰郦雍郤璩桑桂濮牛寿通边扈燕冀郏浦尚农温别"
             + "庄晏柴瞿阎充慕连茹习宦艾鱼容向古易慎戈廖庾终暨居衡步都耿满弘匡国文寇广禄阙东欧殳"
             + "沃利蔚越夔隆师巩厍聂晁勾敖融冷訾辛阚那简饶空曾毋沙乜养鞠须丰巢关蒯相查后荆红游竺"
-            + "权逯盖益桓晋楚闫法汝鄢涂钦归海帅缑亢况岳商牟佘佴伯赏墨哈谯笪年爱阳佟肖韦";
+            + "权逯盖益桓晋楚闫法汝鄢涂钦归海帅缑亢况岳商牟佘佴伯赏墨谯笪年爱阳佟肖韦";
     private static final Pattern SURNAME_NAME_PRIOR = Pattern.compile(
             "^(?:" + COMPOUND_SURNAMES + "[\u4e00-\u9fa5]{1,2}|[" + SINGLE_SURNAMES + "][\u4e00-\u9fa5]{1,2})$");
     private static final Pattern TITLE_KINSHIP_SUFFIX = Pattern.compile(
@@ -620,10 +620,41 @@ public final class BackgroundRoleAnalyzer {
                 aiRoles = analyzeWithAi(ctx, sample, knownPureNames, maxRoles, includeImportance);
             } catch (Throwable ignored) {}
         }
-        if (aiRoles != null && !aiRoles.isEmpty()) {
-            return aiRoles;
+        List<FoundRole> localRoles = analyzeLocally(sample, knownPureNames, maxRoles);
+        if (aiRoles == null || aiRoles.isEmpty()) {
+            return localRoles;
         }
-        return analyzeLocally(sample, knownPureNames, maxRoles);
+        // 真正的 AI + 本地混合：AI 负责性别/年龄/别名/定位，过滤无结构先验的 AI 误报，并补回 AI 漏抓的本地高置信人名
+        List<FoundRole> merged = new ArrayList<>();
+        java.util.Set<String> covered = new java.util.LinkedHashSet<>();
+        for (FoundRole ar : aiRoles) {
+            if (ar == null || ar.name == null || ar.name.isEmpty()) continue;
+            if (!hasStructuralPersonPrior(ar.name)) {
+                int c = 0, idx = 0;
+                while (sample != null && (idx = sample.indexOf(ar.name, idx)) >= 0) {
+                    c++;
+                    idx += ar.name.length();
+                }
+                if (c < 5) continue;
+            }
+            if (covered.add(ar.name)) {
+                merged.add(ar);
+            }
+            if (ar.aliases != null) {
+                for (String al : ar.aliases) {
+                    if (al != null && !al.trim().isEmpty()) covered.add(al.trim());
+                }
+            }
+        }
+        for (FoundRole lr : localRoles) {
+            if (merged.size() >= maxRoles) break;
+            if (lr == null || lr.name == null || lr.name.isEmpty()) continue;
+            if (!hasStructuralPersonPrior(lr.name)) continue;
+            if (covered.contains(lr.name)) continue;
+            merged.add(lr);
+            covered.add(lr.name);
+        }
+        return merged;
     }
 
     private static List<FoundRole> analyzeWithAi(Context ctx, String sample, Collection<String> knownPureNames,
