@@ -124,6 +124,45 @@ public final class BackgroundRoleAnalyzer {
     // 同书高频主语前缀归并时保留的明确亲属/头衔后缀，避免误伤「赵直贤妻」「谭育良妻」等独立角色
     private static final Pattern STICKY_VARIANT_PRESERVE_TAIL = Pattern.compile(
             "^(?:妻|父|母|兄|弟|姐|妹|叔|姨|伯|婶|舅|姑|嫂|爹|娘|婆|公|爷|奶|总|董|哥|王|后|妃|帝|侯|公)$");
+    // 封闭集合正向结构先验（替代无限堆词）：复姓/百家姓 + 1-2字、封闭称谓/亲属尾缀、叠字小名、句末语气词。
+    private static final String COMPOUND_SURNAMES =
+            "(?:欧阳|司马|上官|诸葛|夏侯|皇甫|慕容|东方|独孤|尉迟|长孙|公孙|南宫|轩辕|宇文|令狐|端木|司徒|司空|百里|申屠|赫连|拓跋|宗政|濮阳|闻人|太史|西门|东门|羊舌|呼延|梁丘|左丘|东郭|南门|微生|有琴)";
+    private static final String SINGLE_SURNAMES =
+            "赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻柏水窦章"
+            + "云苏潘葛奚范彭郎鲁韦昌马苗凤花方俞任袁柳酆鲍史唐费廉岑薛雷贺倪汤滕殷罗毕郝邬安常"
+            + "乐于时傅皮卞齐康伍余元卜顾孟平黄和穆萧尹姚邵湛汪祁毛禹狄米贝明臧计伏成戴谈宋茅庞"
+            + "熊纪舒屈项祝董梁杜阮蓝闵席季麻强贾路娄危江童颜郭梅盛林刁钟徐邱骆高夏蔡田樊胡凌霍"
+            + "虞万支柯昝管卢莫经房裘缪干解应宗丁宣邓郁单杭洪包诸左石崔吉钮龚程嵇邢滑裴陆荣翁荀"
+            + "羊於惠甄曲家封芮羿储靳汲邴糜松井段富巫乌焦巴弓牧隗山谷车侯宓蓬全郗班仰秋仲伊宫宁"
+            + "仇栾暴甘钭厉戎祖武符刘景詹束龙叶幸司韶郜黎蓟薄印宿白怀蒲邰从鄂索咸籍赖卓蔺屠蒙池"
+            + "乔阴胥能苍双闻莘党翟谭贡劳逄姬申扶堵冉宰郦雍郤璩桑桂濮牛寿通边扈燕冀郏浦尚农温别"
+            + "庄晏柴瞿阎充慕连茹习宦艾鱼容向古易慎戈廖庾终暨居衡步都耿满弘匡国文寇广禄阙东欧殳"
+            + "沃利蔚越夔隆师巩厍聂晁勾敖融冷訾辛阚那简饶空曾毋沙乜养鞠须丰巢关蒯相查后荆红游竺"
+            + "权逯盖益桓晋楚闫法汝鄢涂钦归海帅缑亢况岳商牟佘佴伯赏墨哈谯笪年爱阳佟肖韦";
+    private static final Pattern SURNAME_NAME_PRIOR = Pattern.compile(
+            "^(?:" + COMPOUND_SURNAMES + "[\u4e00-\u9fa5]{1,2}|[" + SINGLE_SURNAMES + "][\u4e00-\u9fa5]{1,2})$");
+    private static final Pattern TITLE_KINSHIP_SUFFIX = Pattern.compile(
+            "(?:公子|少爷|小姐|姑娘|夫人|太太|先生|女士|医生|大夫|律师|老师|教授|校长|经理|老板|总裁|"
+            + "长老|宗主|掌门|殿下|陛下|大人|将军|统领|队长|组长|科长|部长|局长|书记|主任|师傅|师父|"
+            + "警官|法官|护士|管家|丫鬟|侍卫|太监|掌柜|伙计|书生|修士|专员|助理|秘书|"
+            + "[总董哥姐弟妹叔伯姨姑嫂爷奶爹娘爸妈父母妻子夫婆公王皇后妃帝侯侠客仙神魔妖鬼僧尼道师祖尊])$");
+    private static final Pattern MODAL_PARTICLE_TAIL = Pattern.compile(
+            "[呵哈嘿哼啊呀哦嘛呢吧啦哇唉咦唔嗯呦哎诶]+$");
+
+    static boolean hasStructuralPersonPrior(String n) {
+        if (n == null || n.length() < 2) return false;
+        if (isFamilialDeName(n)) return true;
+        if (SURNAME_NAME_PRIOR.matcher(n).matches()) return true;
+        if (TITLE_KINSHIP_SUFFIX.matcher(n).find()) return true;
+        if (MORPH_KINSHIP_REDUPLICATED_ALLOW.matcher(n).matches()) return true;
+        return n.length() == 2 && n.charAt(0) == n.charAt(1);
+    }
+
+    static String stripModalParticleTail(String n) {
+        if (n == null || n.length() < 3) return n;
+        String s = MODAL_PARTICLE_TAIL.matcher(n).replaceAll("");
+        return s.length() >= 2 ? s : n;
+    }
 
     static final class PoolVoice {
         String id;
@@ -610,7 +649,48 @@ public final class BackgroundRoleAnalyzer {
                 }
             } catch (Throwable ignored) {}
         }
-        return parsed;
+        return absorbStickyVariantsAgainstList(parsed, sample);
+    }
+
+    private static List<FoundRole> absorbStickyVariantsAgainstList(List<FoundRole> roles, String sample) {
+        if (roles == null || roles.size() < 2) return roles;
+        Map<String, Integer> freqMap = new LinkedHashMap<>();
+        if (sample != null && !sample.isEmpty()) {
+            for (FoundRole r : roles) {
+                if (r == null || r.name == null || r.name.length() < 2) continue;
+                int c = 0, idx = 0;
+                while ((idx = sample.indexOf(r.name, idx)) >= 0) {
+                    c++;
+                    idx += r.name.length();
+                }
+                freqMap.put(r.name, c);
+            }
+        }
+        List<FoundRole> out = new ArrayList<>();
+        java.util.Set<String> kept = new java.util.LinkedHashSet<>();
+        for (FoundRole r : roles) {
+            if (r == null || r.name == null || r.name.isEmpty()) continue;
+            boolean folded = false;
+            if (r.name.length() >= 3) {
+                for (FoundRole base : roles) {
+                    if (base == null || base.name == null || base.name.length() < 2 || base.name.length() >= r.name.length()) continue;
+                    int diff = r.name.length() - base.name.length();
+                    if (diff > 2 || !r.name.startsWith(base.name)) continue;
+                    String tail = r.name.substring(base.name.length());
+                    if (STICKY_VARIANT_PRESERVE_TAIL.matcher(tail).matches()) continue;
+                    int baseCnt = freqMap.getOrDefault(base.name, 0);
+                    int varCnt = freqMap.getOrDefault(r.name, 0);
+                    if (baseCnt >= varCnt && baseCnt >= 1) {
+                        folded = true;
+                        break;
+                    }
+                }
+            }
+            if (!folded && kept.add(r.name)) {
+                out.add(r);
+            }
+        }
+        return out;
     }
 
     public static List<Map.Entry<String, Integer>> extractLocalRoleCounts(String sample) {
@@ -630,8 +710,9 @@ public final class BackgroundRoleAnalyzer {
         for (Map.Entry<String, Integer> e : counts.entrySet()) {
             String name = e.getKey();
             int freq = e.getValue();
-            // 3-4 字候选要求至少出现 2 次，宁缺毋滥，杜绝动作成语误入表
+            // 3-4 字候选要求至少出现 2 次；无姓氏/称谓/叠字正向结构先验的候选需高频独立出现（>=5次）
             if (name.length() >= 3 && freq < 2) continue;
+            if (!hasStructuralPersonPrior(name) && freq < 5) continue;
             sorted.add(e);
         }
         Collections.sort(sorted, (a, b) -> b.getValue().compareTo(a.getValue()));
@@ -730,6 +811,7 @@ public final class BackgroundRoleAnalyzer {
         s = s.replaceAll("([\u4e00-\u9fa5])[sS]+$", "$1");
         if (s.isEmpty()) return null;
         s = LEADING_MODIFIER_PREFIX.matcher(s).replaceFirst("");
+        s = stripModalParticleTail(s);
         Matcher avm = CONTAINS_ACTION_VERB.matcher(s);
         if (avm.find() && avm.start() >= 2) {
             s = s.substring(0, avm.start());

@@ -454,4 +454,18 @@ public class RoleEvaluationGoldTest {
         assertFalse(DialogueContextTracker.isDisallowedSingleCharSuffixRole("晨姐"));
         assertFalse(DialogueContextTracker.isDisallowedSingleCharSuffixRole("洋姐"));
     }
+    @Test
+    public void testStructuralPersonPriorAndModalStrip() {
+        assertTrue(BackgroundRoleAnalyzer.hasStructuralPersonPrior("石磊"));
+        assertTrue(BackgroundRoleAnalyzer.hasStructuralPersonPrior("朱慕云"));
+        assertTrue(BackgroundRoleAnalyzer.hasStructuralPersonPrior("三公子"));
+        assertTrue(BackgroundRoleAnalyzer.hasStructuralPersonPrior("赵直贤妻"));
+        assertTrue(BackgroundRoleAnalyzer.hasStructuralPersonPrior("娜娜"));
+        assertFalse(BackgroundRoleAnalyzer.hasStructuralPersonPrior("开口"));
+        assertFalse(BackgroundRoleAnalyzer.hasStructuralPersonPrior("娇嗔"));
+        assertFalse(BackgroundRoleAnalyzer.hasStructuralPersonPrior("摇头"));
+        assertFalse(BackgroundRoleAnalyzer.hasStructuralPersonPrior("拒绝"));
+        assertFalse(BackgroundRoleAnalyzer.hasStructuralPersonPrior("纠正"));
+        assertEquals("赵庆红", BackgroundRoleAnalyzer.stripModalParticleTail("赵庆红呵"));
+    }
 }
