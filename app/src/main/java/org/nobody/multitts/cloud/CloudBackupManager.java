@@ -1,4 +1,4 @@
-package org.nobody.multitts.cloud;
+﻿package org.nobody.multitts.cloud;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -257,6 +257,7 @@ public final class CloudBackupManager {
                     final String finalRaw = raw;
                     if (!SynthesisLimiter.runCriticalBackground(() -> {
                         final boolean ok = importFullBackupJson(activity, finalRaw);
+                        final boolean hasVoicePool = finalRaw.contains("\"voicePoolYaml\"") && !finalRaw.contains("\"voicePoolYaml\": \"\"");
                         CloudThemeHelper.safeRunOnUi(activity, () -> {
                             String msg;
                             if (!ok) {
