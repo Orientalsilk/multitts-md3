@@ -379,13 +379,22 @@ public final class CloudBackupManager {
 
             String[][] yamlFiles = {
                     {"replacesYaml", "replaces.yaml"},
-                    {"rolesYaml", "roles.yaml"},
-                    {"voicePoolYaml", "voice_pool.yaml"}
+                    {"rolesYaml", "roles.yaml"}
             };
             for (String[] yf : yamlFiles) {
                 File f = new File(ctx.getFilesDir(), yf[1]);
                 if (f.isFile() && f.length() > 0 && f.length() < 2 * 1024 * 1024) {
                     root.put(yf[0], readUtf8(f));
+                }
+            }
+            // 优先从宿主实时内存 O6.j.f 导出完整声音池，避免仅导出模板生成的旧 voice_pool.yaml
+            String liveVpYaml = exportLiveVoicePoolYaml();
+            if (!TextUtils.isEmpty(liveVpYaml)) {
+                root.put("voicePoolYaml", liveVpYaml);
+            } else {
+                File vpFile = new File(ctx.getFilesDir(), "voice_pool.yaml");
+                if (vpFile.isFile() && vpFile.length() > 0 && vpFile.length() < 2 * 1024 * 1024) {
+                    root.put("voicePoolYaml", readUtf8(vpFile));
                 }
             }
 
@@ -746,6 +755,48 @@ public final class CloudBackupManager {
             if (c != null) c.close();
         }
         return null;
+    }
+
+
+    @SuppressWarnings("unchecked")
+    private static String exportLiveVoicePoolYaml() {
+        try {
+            Class<?> o6j = Class.forName("O6.j");
+            Object mapObj = o6j.getField("f").get(null);
+            if (!(mapObj instanceof java.util.Map)) return "";
+            java.util.Map<?, ?> map = (java.util.Map<?, ?>) mapObj;
+            if (map.isEmpty()) return "";
+            StringBuilder sb = new StringBuilder();
+            Class<?> viCls = Class.forName("org.nobody.multitts.tts.role.VoiceItem");
+            java.lang.reflect.Field actField = viCls.getField("activate");
+            java.lang.reflect.Field grpField = viCls.getField("group");
+            java.lang.reflect.Field nameField = viCls.getField("name");
+            java.lang.reflect.Field valField = viCls.getField("value");
+            for (java.util.Map.Entry<?, ?> entry : map.entrySet()) {
+                Object k = entry.getKey();
+                Object v = entry.getValue();
+                if (!(v instanceof java.util.List)) continue;
+                java.util.List<?> list = (java.util.List<?>) v;
+                if (list.isEmpty()) continue;
+                String grp = k == null ? "" : String.valueOf(k);
+                sb.append(grp).append(":\n");
+                for (Object item : list) {
+                    if (item == null) continue;
+                    boolean act = actField.getBoolean(item);
+                    String ig = String.valueOf(grpField.get(item) == null ? grp : grpField.get(item));
+                    String nm = String.valueOf(nameField.get(item) == null ? "" : nameField.get(item));
+                    String val = String.valueOf(valField.get(item) == null ? "" : valField.get(item));
+                    if (val.isEmpty()) continue;
+                    sb.append("  - activate: ").append(act ? "true" : "false").append("\n")
+                            .append("    group: ").append(ig).append("\n")
+                            .append("    name: ").append(nm).append("\n")
+                            .append("    value: ").append(val).append("\n");
+                }
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
     }
 
     private static String stripYamlQuotes(String s) {
