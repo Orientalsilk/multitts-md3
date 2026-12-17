@@ -1390,6 +1390,16 @@ public final class BackgroundRoleAnalyzer {
     }
 
     /** 只读扫描角色库中疑似同人/近义重复条目（仅提示，不自动删除），返回 "A ↔ B" 列表。 */
+    /** 纯逻辑判断某条 VoicePair 是否属于当前书目且音色引用失效/为空（供只读体检与单测复用）。 */
+    static boolean isUnresolvedVoiceEntryForBook(String person, String voice, String curBook, boolean voiceExists) {
+        if (isEmptyStr(person)) return false;
+        String itemBook = AudioPostProcessCallback.extractBookNameFromPersonKey(person);
+        if (!isEmptyStr(curBook) && !"通用".equals(curBook) && !isEmptyStr(itemBook) && !itemBook.equals(curBook)) {
+            return false;
+        }
+        return isEmptyStr(voice) || !voiceExists;
+    }
+
     public static List<String> findSimilarRolePairs(Context ctx) {
         List<String> hints = new ArrayList<>();
         if (ctx == null) return hints;

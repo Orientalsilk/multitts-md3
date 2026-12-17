@@ -104,6 +104,7 @@ public class AiRoleAnalyzerActivity extends Activity {
     private final List<AnalyzedRole> analyzedRoles = new ArrayList<>();
     private final List<PoolVoice> poolVoices = new ArrayList<>();
     private final Map<String, String> existingRoles = new LinkedHashMap<>();
+    private int existingRoleCount = 0;
     private boolean isNight;
     private String currentBookName = "";
 
@@ -354,25 +355,62 @@ public class AiRoleAnalyzerActivity extends Activity {
         reloadPoolAndRoles();
     }
 
+    private java.util.List<String> findUnresolvedVoiceEntries(String curBook) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        try {
+            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+            Object res = vpCls.getMethod("load").invoke(null);
+            if (!(res instanceof List)) return out;
+            Class<?> qb = null;
+            try { qb = Class.forName("Q6.b"); } catch (Throwable ignored) {}
+            for (Object item : (List<?>) res) {
+                if (item == null) continue;
+                String p = (String) vpCls.getField("person").get(item);
+                String v = (String) vpCls.getField("voice").get(item);
+                boolean voiceExists = !TextUtils.isEmpty(v);
+                if (voiceExists && qb != null) {
+                    try {
+                        if (qb.getMethod("b", String.class).invoke(null, v) == null) voiceExists = false;
+                    } catch (Throwable ignored) {}
+                }
+                if (BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook(p, v, curBook, voiceExists)) {
+                    out.add(p + " -> " + (TextUtils.isEmpty(v) ? "(空音色)" : v));
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
     private void runRoleLibraryAudit() {
         Toast.makeText(this, "正在扫描角色库脏词条目…", Toast.LENGTH_SHORT).show();
+        final String curBook = AudioPostProcessCallback.cleanBookName(resolveBookPrefix());
         org.nobody.multitts.cloud.SynthesisLimiter.runCriticalBackground(() -> {
             final java.util.List<String[]> dirty = BackgroundRoleAnalyzer.findDirtyRoleEntries(getApplicationContext());
             final java.util.List<String> simPairs = BackgroundRoleAnalyzer.findSimilarRolePairs(getApplicationContext());
+            final java.util.List<String> unresolved = findUnresolvedVoiceEntries(curBook);
             CloudThemeHelper.safeRunOnUi(this, () -> {
-                if (dirty.isEmpty() && simPairs.isEmpty()) {
-                    Toast.makeText(this, "角色库很干净，未发现脏词或疑似重复条目", Toast.LENGTH_LONG).show();
+                if (dirty.isEmpty() && simPairs.isEmpty() && unresolved.isEmpty()) {
+                    Toast.makeText(this, "角色库很干净，未发现脏词、疑似重复或失效音色条目", Toast.LENGTH_LONG).show();
                     return;
                 }
                 if (dirty.isEmpty()) {
-                    StringBuilder sbSim = new StringBuilder();
-                    for (int i = 0; i < Math.min(simPairs.size(), 10); i++) {
-                        if (i > 0) sbSim.append("\n");
-                        sbSim.append("• ").append(simPairs.get(i));
+                    StringBuilder sbInfo = new StringBuilder();
+                    if (!simPairs.isEmpty()) {
+                        sbInfo.append("疑似重复（").append(simPairs.size()).append(" 组）：\n");
+                        for (int i = 0; i < Math.min(simPairs.size(), 10); i++) {
+                            sbInfo.append("• ").append(simPairs.get(i)).append("\n");
+                        }
+                    }
+                    if (!unresolved.isEmpty()) {
+                        if (sbInfo.length() > 0) sbInfo.append("\n");
+                        sbInfo.append("音色引用失效/为空（").append(unresolved.size()).append(" 条，不会自动删除）：\n");
+                        for (int i = 0; i < Math.min(unresolved.size(), 10); i++) {
+                            sbInfo.append("• ").append(unresolved.get(i)).append("\n");
+                        }
                     }
                     new AlertDialog.Builder(this)
-                            .setTitle("未发现脏词 · 提示 " + simPairs.size() + " 组疑似重复")
-                            .setMessage("以下角色名非常接近，请按需在分配表手动核对（不会自动删除）：\n\n" + sbSim)
+                            .setTitle("未发现脏词 · 只读核对提示")
+                            .setMessage("以下条目请按需在分配表手动核对（不会自动删除）：\n\n" + sbInfo)
                             .setPositiveButton("知道了", null)
                             .show();
                     return;
@@ -438,10 +476,10 @@ public class AiRoleAnalyzerActivity extends Activity {
     private void refreshStatus() {
         String srcLabel = AiConfigHelper.getActiveSourceLabel(this);
         if (!TextUtils.isEmpty(srcLabel)) {
-            tvStatus.setText("当前 AI：" + srcLabel + " · 声音池 " + poolVoices.size() + " 个 · 已有角色 " + existingRoles.size() + " 条");
+            tvStatus.setText("当前 AI：" + srcLabel + " · 声音池 " + poolVoices.size() + " 个 · 已有角色 " + existingRoleCount + " 条");
             tvStatus.setOnClickListener(null);
         } else {
-            tvStatus.setText("未配置 AI（点此前往配置，或直接用本地规则） · 声音池 " + poolVoices.size() + " 个 · 已有角色 " + existingRoles.size() + " 条");
+            tvStatus.setText("未配置 AI（点此前往配置，或直接用本地规则） · 声音池 " + poolVoices.size() + " 个 · 已有角色 " + existingRoleCount + " 条");
             tvStatus.setOnClickListener(v -> AiConfigHelper.showConfigDialog(this, this::refreshStatus));
         }
     }
@@ -1322,6 +1360,7 @@ public class AiRoleAnalyzerActivity extends Activity {
 
     private void loadExistingRolesFromDb() {
         existingRoles.clear();
+        existingRoleCount = 0;
         String curBook = AudioPostProcessCallback.cleanBookName(resolveBookPrefix());
         try {
             Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
@@ -1336,6 +1375,7 @@ public class AiRoleAnalyzerActivity extends Activity {
                         if (!itemBook.isEmpty() && !itemBook.equals(curBook)) {
                             continue;
                         }
+                        existingRoleCount++;
                         existingRoles.put(p, v);
                         int plus = p.indexOf('+');
                         if (plus >= 0 && plus + 1 < p.length()) {

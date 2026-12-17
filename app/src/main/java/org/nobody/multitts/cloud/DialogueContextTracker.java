@@ -242,7 +242,7 @@ public final class DialogueContextTracker {
     private static final Pattern KINSHIP_ANONYMOUS = Pattern.compile("^(?:父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿|小子|丫头|师父|师傅|家伙)$");
     private static final Pattern VOCATIVE_TITLES = Pattern.compile(
             "(?:道长|将军|大人|侯爷|王爷|殿下|陛下|师兄|师姐|师弟|师妹|师父|师傅|先生|公子|小姐|郡主|公主|娘娘|太后|兄台|阁下|前辈|老丈|掌门|宗主|总督|刺史|参军|县令|太守|老爷|夫人|大娘|老爹|大叔|掌柜)");
-    // v77: 泛化「姓氏 + 1~2字称谓 + 敬称/官职根字」呼语检测（覆盖宫使、织造、副使、使君等，避免无穷词表）
+    // 泛化「姓氏 + 1~2字称谓 + 敬称/官职根字」呼语检测（覆盖宫使、织造、副使、使君等，避免无穷词表）
     private static final Pattern VOCATIVE_ROOT_SUFFIX = Pattern.compile(
             "^[\u4e00-\u9fa5]{1,2}[使官将帅郎君王公侯伯爵主师老长娘姐妹兄弟爷奶叔姨婶妇人子卿相书督领守史令抚尉丞尹判宪台座卫保傅辅士事客姑婆嫂姬婢造]$");
     private static final Pattern VOCATIVE_FOLLOW_BOUNDARY = Pattern.compile(
@@ -279,7 +279,7 @@ public final class DialogueContextTracker {
         return false;
     }
 
-    // v77: 泛指路人/龙套标签，仅保留在内存临时池，不自动落库污染长期角色表
+    // 泛指路人/龙套标签，仅保留在内存临时池，不自动落库污染长期角色表
     private static final Pattern GENERIC_PASSERBY_ROLE = Pattern.compile(
             "^(?:(?:刀)?疤脸|独眼|胖|瘦|高|矮|黑|白|老|小|年轻|中年|青年|少年)?(?:汉子|男子|女子|青年|少年|少女|老汉|老者|老头|老妇|老婆子|妇人|女孩|男孩|小孩|孩子|丫鬟|婢女|侍卫|护卫|兵士|士兵|军汉|将领|太监|宫女|女宫|内侍|小厮|仆人|奴才|家丁|下人|店小二|小二|伙计|掌柜|船夫|车夫|樵夫|渔夫|乞丐|路人|众人|旁人|行人|百姓|村民|乡民|商贩|客商|食客|宾客|道士|和尚|僧人|尼姑|捕快|衙役|差役|狱卒|官差|密探|探子|刺客|杀手|贼人|强盗|山贼|土匪)(?:[甲乙丙丁戊己庚辛一二三四五六七八九十\\d])?$");
 

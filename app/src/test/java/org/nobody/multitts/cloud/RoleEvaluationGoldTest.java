@@ -363,14 +363,14 @@ public class RoleEvaluationGoldTest {
         assertEquals(-15, BackgroundRoleAnalyzer.getVoiceHealthScoreBonus(pvSlow));
         EngineHealthMonitor.resetAll();
 
-        // 37. v77 泛化称谓根字呼语反转（姚宫使、赵织造、陈副使、林使君）
+        // 37. 泛化称谓根字呼语反转（姚宫使、赵织造、陈副使、林使君）
         assertTrue(DialogueContextTracker.isSelfAddressedVocative("“姚宫使是不是很是好奇我为何没事跑到罗山来？”", "姚惜水"));
         assertTrue(DialogueContextTracker.isSelfAddressedVocative("“赵织造，这批军械何时启运？”", "赵明"));
         assertTrue(DialogueContextTracker.isSelfAddressedVocative("“陈副使此言差矣。”", "陈平"));
         assertTrue(DialogueContextTracker.isSelfAddressedVocative("“林使君！”", "林远"));
         assertFalse(DialogueContextTracker.isSelfAddressedVocative("“昨日我已去过宫使衙门。”", "姚惜水"));
 
-        // 38. v77 单次超时短时软冷却（20s）与新角色软降权
+        // 38. 单次超时短时软冷却（20s）与新角色软降权
         EngineHealthMonitor.resetAll();
         EngineHealthMonitor.recordFailure("volc_translate", "火山翻译直连失败: timeout");
         assertTrue(EngineHealthMonitor.isInSoftCooldown("volc_translate"));
@@ -380,7 +380,7 @@ public class RoleEvaluationGoldTest {
         assertFalse(EngineHealthMonitor.isInSoftCooldown("volc_translate"));
         EngineHealthMonitor.resetAll();
 
-        // 39. v77 诊断报告新增「通用对话回退」与「看门狗放行」指标
+        // 39. 诊断报告新增「通用对话回退」与「看门狗放行」指标
         TtsDiagnostics.clear();
         TtsDiagnostics.record("多角色分段(原生)", "“你怎么认得我？”", "对话 → 小爱星河", "小米语音", 0L, true, "");
         TtsDiagnostics.record("多角色分段", "“原来是云和公主啊。”", "王辙 → 男青年聆明泽", "讯飞配音", 1200L, true, "");
@@ -390,5 +390,12 @@ public class RoleEvaluationGoldTest {
         assertTrue(diagReport.contains("通用对话回退: 50% (1/2)"));
         assertTrue(diagReport.contains("看门狗放行: 1"));
         TtsDiagnostics.clear();
+
+        // 40. 只读体检失效/空音色条目筛选逻辑（按书目隔离，不误报他书）
+        assertTrue(BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook("楚臣+张三", "", "楚臣", false));
+        assertTrue(BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook("楚臣+李四", "dead_voice_id", "楚臣", false));
+        assertFalse(BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook("楚臣+王五", "ok_voice_id", "楚臣", true));
+        assertFalse(BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook("猛卒+赵六", "dead_voice_id", "楚臣", false));
+        assertTrue(BackgroundRoleAnalyzer.isUnresolvedVoiceEntryForBook("通用角色", "", "楚臣", false));
     }
 }

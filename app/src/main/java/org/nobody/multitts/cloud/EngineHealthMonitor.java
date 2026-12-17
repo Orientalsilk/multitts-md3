@@ -210,7 +210,7 @@ public final class EngineHealthMonitor {
         }
     }
 
-    /** v77: 单次超时后的短时软冷却（20s），避免紧接着的下一句重复撞向刚超时的引擎。 */
+    /** 单次超时后的短时软冷却（20s），避免紧接着的下一句重复撞向刚超时的引擎。 */
     public static boolean isInSoftCooldown(String key) {
         Status s = STATS.get(normKey(key));
         if (s == null) return false;
