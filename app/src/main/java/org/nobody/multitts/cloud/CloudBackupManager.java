@@ -656,10 +656,68 @@ public final class CloudBackupManager {
                 if (db != null) try { db.close(); } catch (Throwable ignored) {}
             }
         }
+        if (restored > 0) {
+            mergeVoiceItemsIntoHostMemory(items);
+        }
         if (restored == 0 && outError != null && (outError[0] == null || outError[0].isEmpty())) {
             outError[0] = "未找到宿主声音池数据表";
         }
         return restored;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void mergeVoiceItemsIntoHostMemory(java.util.List<String[]> items) {
+        if (items == null || items.isEmpty()) return;
+        try {
+            Class<?> o6j = Class.forName("O6.j");
+            Class<?> viCls = Class.forName("org.nobody.multitts.tts.role.VoiceItem");
+            java.lang.reflect.Field fField = o6j.getField("f");
+            Object mapObj = fField.get(null);
+            java.util.Map<String, java.util.List<Object>> map;
+            if (mapObj instanceof java.util.Map) {
+                map = (java.util.Map<String, java.util.List<Object>>) mapObj;
+            } else {
+                map = new java.util.LinkedHashMap<>();
+                fField.set(null, map);
+            }
+            java.lang.reflect.Constructor<?> ctor = viCls.getConstructor(String.class, String.class, String.class);
+            java.lang.reflect.Field actField = viCls.getField("activate");
+            java.lang.reflect.Field idField = viCls.getField("id");
+            java.lang.reflect.Method fillId = viCls.getMethod("fillId");
+            for (String[] row : items) {
+                String grp = row[0];
+                String nm = row[1];
+                String val = row[2];
+                boolean act = "1".equals(row[3]);
+                Object vi = ctor.newInstance(grp, nm, val);
+                actField.setBoolean(vi, act);
+                fillId.invoke(vi);
+                Object newIdObj = idField.get(vi);
+                String newId = (newIdObj instanceof String) ? (String) newIdObj : (grp + "_" + val);
+
+                java.util.List<Object> list = map.get(grp);
+                if (list == null) {
+                    list = new java.util.ArrayList<>();
+                    map.put(grp, list);
+                }
+                boolean replaced = false;
+                for (int i = 0; i < list.size(); i++) {
+                    Object cur = list.get(i);
+                    if (cur == null) continue;
+                    Object curIdObj = idField.get(cur);
+                    if (newId.equals(curIdObj)) {
+                        list.set(i, vi);
+                        replaced = true;
+                        break;
+                    }
+                }
+                if (!replaced) {
+                    list.add(vi);
+                }
+            }
+            try { o6j.getMethod("c").invoke(null); } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        }
     }
 
     private static String findVoiceItemTable(android.database.sqlite.SQLiteDatabase db) {

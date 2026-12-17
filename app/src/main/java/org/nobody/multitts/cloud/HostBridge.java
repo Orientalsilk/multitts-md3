@@ -51,12 +51,13 @@ public final class HostBridge {
     }
 
     /**
-     * 强制宿主从 Room DB 重新加载声音池（O6.j.f / O6.j.g），并重置脏标记数组与角色缓存。
+     * 重建宿主声音池启用列表（O6.j.c() 从 O6.j.f 重建 O6.j.g），并重置脏标记数组与角色缓存。
+     * 注意：绝不能调用 O6.j.j()，因为 O6.j.j() 是“清空数据库表并把内存 O6.j.f 写回数据库”。
      */
     public static void reloadVoicePoolCaches() {
         try {
             Class<?> o6j = Class.forName("O6.j");
-            try { o6j.getMethod("j").invoke(null); } catch (Throwable ignored) {}
+            try { o6j.getMethod("c").invoke(null); } catch (Throwable ignored) {}
             try { o6j.getMethod("m").invoke(null); } catch (Throwable ignored) {}
             try {
                 Object dirty = o6j.getField("c").get(null);
