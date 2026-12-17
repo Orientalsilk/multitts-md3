@@ -375,7 +375,7 @@ public class RoleEvaluationGoldTest {
         EngineHealthMonitor.recordFailure("volc_translate", "火山翻译直连失败: timeout");
         assertTrue(EngineHealthMonitor.isInSoftCooldown("volc_translate"));
         assertFalse(EngineHealthMonitor.isInSoftCooldown("bdotts"));
-        assertEquals(-120, BackgroundRoleAnalyzer.getVoiceHealthScoreBonus(pvSlow));
+        assertEquals(-200, BackgroundRoleAnalyzer.getVoiceHealthScoreBonus(pvSlow)); // -120 软冷却 + -80 连续失败1次
         EngineHealthMonitor.recordSuccess("volc_translate", 900L);
         assertFalse(EngineHealthMonitor.isInSoftCooldown("volc_translate"));
         EngineHealthMonitor.resetAll();
