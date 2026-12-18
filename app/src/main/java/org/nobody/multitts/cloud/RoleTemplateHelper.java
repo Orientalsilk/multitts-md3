@@ -686,6 +686,206 @@ public final class RoleTemplateHelper {
         return list;
     }
 
+    /**
+     * 统计三项可清空数据的当前条数：[声音池, 分配表(全部书), 角色管理]。
+     */
+    public static int[] countClearTargets(Context ctx) {
+        int poolCount = 0;
+        int pairCount = 0;
+        int roleCount = 0;
+        try {
+            Object fObj = Class.forName("O6.j").getField("f").get(null);
+            if (fObj instanceof Map) {
+                for (Object v : ((Map<?, ?>) fObj).values()) {
+                    if (v instanceof List) poolCount += ((List<?>) v).size();
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (poolCount == 0 && ctx != null) {
+            int[] cnt = new int[1];
+            CloudBackupManager.exportVoicePoolFromHostDb(ctx, cnt, null);
+            poolCount = cnt[0];
+        }
+        try {
+            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+            Object res = vpCls.getMethod("load").invoke(null);
+            if (res instanceof List) pairCount = ((List<?>) res).size();
+        } catch (Throwable ignored) {}
+        try {
+            Object kObj = Class.forName("O6.d").getField("k").get(null);
+            if (kObj instanceof List) roleCount = ((List<?>) kObj).size();
+        } catch (Throwable ignored) {}
+        return new int[]{poolCount, pairCount, roleCount};
+    }
+
+    private static String findTableWithCols(SQLiteDatabase db, String... cols) {
+        try (Cursor c = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null)) {
+            while (c.moveToNext()) {
+                String tbl = c.getString(0);
+                if (tbl == null || tbl.startsWith("sqlite_") || tbl.startsWith("android_") || tbl.startsWith("room_")) continue;
+                if (hasColumns(db, tbl, cols)) return tbl;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /**
+     * 一键彻底清空声音池（SQLite VoiceItem 表 + 内存 O6.j.f + filesDir/voice_pool.yaml）。
+     */
+    public static int clearVoicePoolCompletely(Context ctx, String[] outErr) {
+        if (ctx == null) return 0;
+        int removed = 0;
+        try {
+            String[] dbNames = ctx.databaseList();
+            if (dbNames != null) {
+                for (String dbName : dbNames) {
+                    if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
+                    File dbFile = ctx.getDatabasePath(dbName);
+                    if (dbFile == null || !dbFile.exists()) continue;
+                    try (SQLiteDatabase db = SQLiteDatabase.openDatabase(
+                            dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE)) {
+                        String tbl = findTableWithCols(db, "id", "group", "name", "value", "activate");
+                        if (tbl == null) continue;
+                        try (Cursor cc = db.rawQuery("SELECT COUNT(*) FROM `" + tbl + "`", null)) {
+                            if (cc.moveToFirst()) removed += cc.getInt(0);
+                        } catch (Throwable ignored) {}
+                        db.execSQL("DELETE FROM `" + tbl + "`");
+                        try (Cursor wc = db.rawQuery("PRAGMA wal_checkpoint(PASSIVE)", null)) {
+                            if (wc != null) wc.close();
+                        } catch (Throwable ignored) {}
+                    } catch (Throwable t) {
+                        if (outErr != null && TextUtils.isEmpty(outErr[0])) {
+                            outErr[0] = t.getClass().getSimpleName() + ": " + t.getMessage();
+                        }
+                    }
+                }
+            }
+            try {
+                Class<?> o6j = Class.forName("O6.j");
+                synchronized (o6j) {
+                    Object fObj = o6j.getField("f").get(null);
+                    if (fObj instanceof Map) {
+                        int memCount = 0;
+                        for (Object v : ((Map<?, ?>) fObj).values()) {
+                            if (v instanceof List) memCount += ((List<?>) v).size();
+                        }
+                        if (memCount > removed) removed = memCount;
+                        ((Map<?, ?>) fObj).clear();
+                    }
+                }
+            } catch (Throwable ignored) {}
+            try {
+                File poolFile = new File(ctx.getFilesDir(), "voice_pool.yaml");
+                if (poolFile.exists()) poolFile.delete();
+            } catch (Throwable ignored) {}
+            HostBridge.reloadHostCaches();
+        } catch (Throwable t) {
+            if (outErr != null && TextUtils.isEmpty(outErr[0])) {
+                outErr[0] = t.getClass().getSimpleName() + ": " + t.getMessage();
+            }
+        }
+        return removed;
+    }
+
+    /**
+     * 一键彻底清空全部书的分配表（VoicePair + SQLite 表 + 内存缓存）。
+     */
+    public static int clearVoicePairsCompletely(Context ctx, String[] outErr) {
+        if (ctx == null) return 0;
+        int removed = 0;
+        try {
+            try {
+                Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+                Object res = vpCls.getMethod("load").invoke(null);
+                if (res instanceof List) {
+                    List<?> snapshot = new ArrayList<>((List<?>) res);
+                    for (Object item : snapshot) {
+                        if (item == null) continue;
+                        String p = (String) vpCls.getField("person").get(item);
+                        String v = (String) vpCls.getField("voice").get(item);
+                        if (p != null && HostBridge.deleteVoicePairNoVerify(p, v)) {
+                            removed++;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+            String[] dbNames = ctx.databaseList();
+            if (dbNames != null) {
+                for (String dbName : dbNames) {
+                    if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
+                    File dbFile = ctx.getDatabasePath(dbName);
+                    if (dbFile == null || !dbFile.exists()) continue;
+                    try (SQLiteDatabase db = SQLiteDatabase.openDatabase(
+                            dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE)) {
+                        String tbl = findTableWithCols(db, "person", "voice");
+                        if (tbl == null) continue;
+                        int dbCount = 0;
+                        try (Cursor cc = db.rawQuery("SELECT COUNT(*) FROM `" + tbl + "`", null)) {
+                            if (cc.moveToFirst()) dbCount = cc.getInt(0);
+                        } catch (Throwable ignored) {}
+                        if (dbCount > 0) {
+                            db.execSQL("DELETE FROM `" + tbl + "`");
+                            removed += dbCount;
+                        }
+                        try (Cursor wc = db.rawQuery("PRAGMA wal_checkpoint(PASSIVE)", null)) {
+                            if (wc != null) wc.close();
+                        } catch (Throwable ignored) {}
+                    } catch (Throwable t) {
+                        if (outErr != null && TextUtils.isEmpty(outErr[0])) {
+                            outErr[0] = t.getClass().getSimpleName() + ": " + t.getMessage();
+                        }
+                    }
+                }
+            }
+            DialogueContextTracker.invalidateVoicePairCache();
+        } catch (Throwable t) {
+            if (outErr != null && TextUtils.isEmpty(outErr[0])) {
+                outErr[0] = t.getClass().getSimpleName() + ": " + t.getMessage();
+            }
+        }
+        return removed;
+    }
+
+    /**
+     * 一键彻底清空宿主「角色管理」（O6.d.k + O6.d.k() 持久化 + filesDir/roles.yaml）。
+     */
+    public static int clearRoleRulesCompletely(Context ctx, String[] outErr) {
+        int removed = 0;
+        try {
+            Class<?> o6d = Class.forName("O6.d");
+            java.lang.reflect.Field kField = o6d.getField("k");
+            java.lang.reflect.Method saveMethod = o6d.getMethod("k");
+            synchronized (o6d) {
+                Object listObj = kField.get(null);
+                if (listObj instanceof List) {
+                    removed = ((List<?>) listObj).size();
+                    ((List<?>) listObj).clear();
+                }
+                // 同步清空宿主已编译的正则与映射缓存，防止重启前旧规则仍命中
+                for (String listField : new String[]{"a", "b", "c"}) {
+                    try {
+                        Object o = o6d.getField(listField).get(null);
+                        if (o instanceof List) ((List<?>) o).clear();
+                    } catch (Throwable ignored) {}
+                }
+                for (String patField : new String[]{"d", "e"}) {
+                    try { o6d.getField(patField).set(null, null); } catch (Throwable ignored) {}
+                }
+                try {
+                    Object hObj = o6d.getField("h").get(null);
+                    if (hObj instanceof Map) ((Map<?, ?>) hObj).clear();
+                } catch (Throwable ignored) {}
+                // 由宿主自身异步持久化空列表（避免手动 delete 与异步写盘竞态）
+                saveMethod.invoke(null);
+            }
+        } catch (Throwable t) {
+            if (outErr != null && TextUtils.isEmpty(outErr[0])) {
+                outErr[0] = t.getClass().getSimpleName() + ": " + t.getMessage();
+            }
+        }
+        return removed;
+    }
+
     private static String findSpeakerTable(SQLiteDatabase db) {
         try (Cursor c = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null)) {
             while (c.moveToNext()) {

@@ -345,6 +345,146 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         }
     }
 
+    private static void showBatchClearDialog(final Activity activity, final Runnable onAfter) {
+        if (activity == null || activity.isFinishing()) return;
+        final int[] counts = new int[]{-1, -1, -1};
+        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "批量清空", null);
+
+        TextView tvWarn = new TextView(activity);
+        tvWarn.setText("操作不可撤销，请按需单独选择并二次确认");
+        tvWarn.setTextSize(12f);
+        tvWarn.setTextColor(CloudThemeHelper.textSecondary(activity));
+        LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wLp.bottomMargin = CloudThemeHelper.dp(activity, 10);
+        outer.addView(tvWarn, wLp);
+
+        final Button btnClearPool = CloudThemeHelper.createPillButton(activity, "一键清空声音池（统计中…）", false);
+        btnClearPool.setTextSize(12.5f);
+        btnClearPool.setTextColor(0xFFC62828);
+        outer.addView(btnClearPool, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final Button btnClearPairs = CloudThemeHelper.createPillButton(activity, "一键清空分配表 · 全部书（统计中…）", false);
+        btnClearPairs.setTextSize(12.5f);
+        btnClearPairs.setTextColor(0xFFC62828);
+        LinearLayout.LayoutParams p2Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p2Lp.topMargin = CloudThemeHelper.dp(activity, 8);
+        outer.addView(btnClearPairs, p2Lp);
+
+        final Button btnClearRoles = CloudThemeHelper.createPillButton(activity, "一键清空角色管理（统计中…）", false);
+        btnClearRoles.setTextSize(12.5f);
+        btnClearRoles.setTextColor(0xFFC62828);
+        LinearLayout.LayoutParams p3Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p3Lp.topMargin = CloudThemeHelper.dp(activity, 8);
+        outer.addView(btnClearRoles, p3Lp);
+
+        Button btnCancel = CloudThemeHelper.createPillButton(activity, "取消", false);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cLp.topMargin = CloudThemeHelper.dp(activity, 10);
+        outer.addView(btnCancel, cLp);
+
+        final Dialog dlg = CloudThemeHelper.createMd3Dialog(activity, outer);
+        btnCancel.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dlg));
+        btnClearPool.setOnClickListener(v -> {
+            CloudThemeHelper.safeDismissDialog(dlg);
+            String cText = counts[0] >= 0 ? (" " + counts[0] + " 条") : "全部";
+            confirmBatchClearAction(activity, "确认清空声音池？",
+                    "将彻底删除宿主声音池表中的" + cText + "音色及本地缓存文件，清空后可再点「补全模板」重建。",
+                    0, onAfter);
+        });
+        btnClearPairs.setOnClickListener(v -> {
+            CloudThemeHelper.safeDismissDialog(dlg);
+            String cText = counts[1] >= 0 ? (" " + counts[1] + " 条") : "全部";
+            confirmBatchClearAction(activity, "确认清空全部分配表？",
+                    "将删除所有书籍的" + cText + "角色→音色分配记录（不可撤销，建议先备份）。",
+                    1, onAfter);
+        });
+        btnClearRoles.setOnClickListener(v -> {
+            CloudThemeHelper.safeDismissDialog(dlg);
+            String cText = counts[2] >= 0 ? (" " + counts[2] + " 条") : "全部";
+            confirmBatchClearAction(activity, "确认清空角色管理？",
+                    "将删除「角色管理」里的" + cText + "角色规则（不可撤销），清空后可再点「补全模板」重建。",
+                    2, onAfter);
+        });
+        CloudThemeHelper.safeShowDialog(activity, dlg);
+
+        SynthesisLimiter.runCriticalBackground(() -> {
+            final int[] live = RoleTemplateHelper.countClearTargets(activity.getApplicationContext());
+            CloudThemeHelper.safeRunOnUi(activity, () -> {
+                counts[0] = live[0];
+                counts[1] = live[1];
+                counts[2] = live[2];
+                btnClearPool.setText("一键清空声音池（当前 " + live[0] + " 条）");
+                btnClearPairs.setText("一键清空分配表 · 全部书（当前 " + live[1] + " 条）");
+                btnClearRoles.setText("一键清空角色管理（当前 " + live[2] + " 条）");
+            });
+        });
+    }
+
+    private static void confirmBatchClearAction(final Activity activity, String title, String msg,
+                                                final int targetType, final Runnable onAfter) {
+        if (activity == null || activity.isFinishing()) return;
+        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, title, null);
+        TextView tvMsg = new TextView(activity);
+        tvMsg.setText(msg);
+        tvMsg.setTextSize(12.5f);
+        tvMsg.setTextColor(CloudThemeHelper.textPrimary(activity));
+        outer.addView(tvMsg);
+
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rLp.topMargin = CloudThemeHelper.dp(activity, 12);
+        row.setLayoutParams(rLp);
+
+        Button btnNo = CloudThemeHelper.createPillButton(activity, "取消", false);
+        LinearLayout.LayoutParams nLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        nLp.rightMargin = CloudThemeHelper.dp(activity, 8);
+        row.addView(btnNo, nLp);
+
+        Button btnYes = CloudThemeHelper.createPillButton(activity, "确认清空", true);
+        row.addView(btnYes, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        outer.addView(row);
+
+        final Dialog dlg = CloudThemeHelper.createMd3Dialog(activity, outer);
+        btnNo.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dlg));
+        btnYes.setOnClickListener(v -> {
+            CloudThemeHelper.safeDismissDialog(dlg);
+            boolean accepted = SynthesisLimiter.runCriticalBackground(() -> {
+                String[] err = new String[1];
+                final int removed;
+                final String label;
+                if (targetType == 0) {
+                    removed = RoleTemplateHelper.clearVoicePoolCompletely(activity.getApplicationContext(), err);
+                    label = "声音池";
+                } else if (targetType == 1) {
+                    removed = RoleTemplateHelper.clearVoicePairsCompletely(activity.getApplicationContext(), err);
+                    label = "分配表";
+                } else {
+                    removed = RoleTemplateHelper.clearRoleRulesCompletely(activity.getApplicationContext(), err);
+                    label = "角色管理";
+                }
+                final String errMsg = err[0];
+                CloudThemeHelper.safeRunOnUi(activity, () -> {
+                    String toast = TextUtils.isEmpty(errMsg)
+                            ? ("已清空" + label + "（共 " + removed + " 条）")
+                            : ("清空" + label + "完成（" + removed + " 条），部分异常：" + errMsg);
+                    Toast.makeText(activity, toast, Toast.LENGTH_LONG).show();
+                    if (onAfter != null) onAfter.run();
+                });
+            });
+            if (!accepted) {
+                Toast.makeText(activity, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT).show();
+            }
+        });
+        CloudThemeHelper.safeShowDialog(activity, dlg);
+    }
+
     private static void showVoicePoolDbChoiceDialog(final Activity activity, int staleCount,
                                                     final Runnable onKeepDb, final Runnable onRebuild) {
         if (activity == null || activity.isFinishing()) return;
@@ -1676,6 +1816,15 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         maintRow.addView(btnStats, tLp2);
         maintRow.addView(btnBackup, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         cardTools.addView(maintRow);
+
+        Button btnBatchClear = CloudThemeHelper.createPillButton(activity, "批量清空（声音池 / 分配表 / 角色管理）", false);
+        btnBatchClear.setTextSize(11.5f);
+        btnBatchClear.setSingleLine(true);
+        btnBatchClear.setTextColor(0xFFC62828);
+        LinearLayout.LayoutParams bcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bcLp.topMargin = gap;
+        cardTools.addView(btnBatchClear, bcLp);
         body.addView(cardTools);
 
         // 底部按钮栏
@@ -1697,6 +1846,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
         final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
         btnDiag.setOnClickListener(v -> TtsDiagnostics.showDialog(activity));
+        btnBatchClear.setOnClickListener(v -> showBatchClearDialog(activity, refreshBookCard));
         btnStats.setOnClickListener(v -> org.nobody.multitts.cloud.ui.CloudEngineActivity.showStatsAndCacheDialog(activity));
         btnBackup.setOnClickListener(v -> org.nobody.multitts.cloud.ui.CloudEngineActivity.showCloudBackupDialog(activity, null));
         cardBook.setOnClickListener(v -> showActiveBookSelectorDialog(activity, refreshBookCard));
