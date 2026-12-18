@@ -908,10 +908,23 @@ public class AiRoleAnalyzerActivity extends Activity {
         }
     }
 
+    private static String normalizePoolGroupKey(String raw) {
+        if (raw == null) return "未分组";
+        // 剥离分组名前缀的 emoji / 图标 / 空白，合并「👨 男性青年」与「男性青年」等同类分组
+        String s = raw.replaceAll("^[^\u4e00-\u9fa5A-Za-z0-9]+", "").trim();
+        return s.isEmpty() ? "未分组" : s;
+    }
+
     private void showGroupedVoicePickerDialog(final AnalyzedRole r) {
         final Map<String, List<PoolVoice>> byGroup = new LinkedHashMap<>();
+        final java.util.Set<String> seenIds = new java.util.LinkedHashSet<>();
+        final List<PoolVoice> uniqueVoices = new ArrayList<>();
         for (PoolVoice pv : poolVoices) {
-            String grp = TextUtils.isEmpty(pv.group) ? "未分组" : pv.group;
+            if (pv == null || TextUtils.isEmpty(pv.id)) continue;
+            String grp = normalizePoolGroupKey(pv.group);
+            // 同分组内按音色 id 去重，避免导入与补全重复显示
+            if (!seenIds.add(grp + "|" + pv.id)) continue;
+            uniqueVoices.add(pv);
             List<PoolVoice> list = byGroup.get(grp);
             if (list == null) {
                 list = new ArrayList<>();
@@ -924,7 +937,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         groupKeys.add("全部");
         groupKeys.addAll(byGroup.keySet());
 
-        String defaultGroup = mapGroup(r.gender, r.age);
+        String defaultGroup = normalizePoolGroupKey(mapGroup(r.gender, r.age));
         String matchedGroup = "全部";
         if (byGroup.containsKey(defaultGroup)) {
             matchedGroup = defaultGroup;
@@ -939,7 +952,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         final String[] selectedGroup = new String[]{matchedGroup};
 
         LinearLayout outer = CloudThemeHelper.createDialogShell(
-                this, "为「" + r.name + "」选择音色（共 " + poolVoices.size() + " 个）", null);
+                this, "为「" + r.name + "」选择音色（共 " + uniqueVoices.size() + " 个）", null);
 
         final EditText etSearch = new EditText(this);
         etSearch.setHint("搜索音色名称或分组...");
@@ -951,84 +964,65 @@ public class AiRoleAnalyzerActivity extends Activity {
                 CloudThemeHelper.dp(this, 10), CloudThemeHelper.dp(this, 8));
         outer.addView(etSearch);
 
+        // 单行横向滚动分组标签，避免 5 行标签挤掉下面音色列表
+        android.widget.HorizontalScrollView hsv = new android.widget.HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
         final LinearLayout groupBar = new LinearLayout(this);
-        groupBar.setOrientation(LinearLayout.VERTICAL);
+        groupBar.setOrientation(LinearLayout.HORIZONTAL);
+        hsv.addView(groupBar);
         LinearLayout.LayoutParams gbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         gbLp.topMargin = CloudThemeHelper.dp(this, 6);
         gbLp.bottomMargin = CloudThemeHelper.dp(this, 6);
-        groupBar.setLayoutParams(gbLp);
-        outer.addView(groupBar);
+        outer.addView(hsv, gbLp);
 
-        final List<PoolVoice> filtered = new ArrayList<>();
-        final List<String> displayItems = new ArrayList<>();
-        final ArrayAdapter<String> adapter = new ArrayAdapter<>(
-                this, android.R.layout.simple_list_item_1, displayItems);
-
-        final ListView listView = new ListView(this);
-        listView.setAdapter(adapter);
-        LinearLayout.LayoutParams lvLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, CloudThemeHelper.dp(this, 360));
-        outer.addView(listView, lvLp);
+        // 使用 ScrollView + 显式样式行替代 simple_list_item_1 ListView，彻底避免 HyperOS/深浅主题下白字或高度塌陷
+        android.widget.ScrollView listScroll = new android.widget.ScrollView(this);
+        final LinearLayout listContainer = new LinearLayout(this);
+        listContainer.setOrientation(LinearLayout.VERTICAL);
+        listScroll.addView(listContainer, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams lsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        outer.addView(listScroll, lsLp);
 
         Button btnClose = CloudThemeHelper.createPillButton(this, "关闭", false);
         LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        closeLp.topMargin = CloudThemeHelper.dp(this, 6);
+        closeLp.topMargin = CloudThemeHelper.dp(this, 8);
         outer.addView(btnClose, closeLp);
 
         final Dialog dialog = CloudThemeHelper.createMd3Dialog(this, outer);
+        android.view.Window win = dialog.getWindow();
+        if (win != null) {
+            int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.94f);
+            int h = (int) (getResources().getDisplayMetrics().heightPixels * 0.78f);
+            win.setLayout(w, h);
+        }
+
         final Runnable refreshList = new Runnable() {
             @Override
             public void run() {
-                String q = etSearch.getText() != null ? etSearch.getText().toString().trim().toLowerCase(java.util.Locale.ROOT) : "";
-                filtered.clear();
-                displayItems.clear();
-                List<PoolVoice> base = !q.isEmpty() || "全部".equals(selectedGroup[0])
-                        ? poolVoices
-                        : byGroup.getOrDefault(selectedGroup[0], poolVoices);
-                for (PoolVoice pv : base) {
-                    String dn = !TextUtils.isEmpty(pv.displayName) ? pv.displayName : pv.id;
-                    String grp = TextUtils.isEmpty(pv.group) ? "未分组" : pv.group;
-                    if (!q.isEmpty()) {
-                        if (!dn.toLowerCase(java.util.Locale.ROOT).contains(q)
-                                && !grp.toLowerCase(java.util.Locale.ROOT).contains(q)
-                                && !pv.id.toLowerCase(java.util.Locale.ROOT).contains(q)) {
-                            continue;
-                        }
-                    }
-                    filtered.add(pv);
-                    String mark = pv.id.equals(r.assignedVoice) ? " ✓" : "";
-                    displayItems.add("[" + grp + "] " + dn + mark);
-                }
-                adapter.notifyDataSetChanged();
+                String q = etSearch.getText() != null
+                        ? etSearch.getText().toString().trim().toLowerCase(java.util.Locale.ROOT) : "";
 
+                // 刷新分组 chip
                 groupBar.removeAllViews();
-                LinearLayout currentRow = null;
-                int cols = 3;
                 for (int idx = 0; idx < groupKeys.size(); idx++) {
                     final String gk = groupKeys.get(idx);
-                    if (idx % cols == 0) {
-                        currentRow = new LinearLayout(AiRoleAnalyzerActivity.this);
-                        currentRow.setOrientation(LinearLayout.HORIZONTAL);
-                        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                        if (idx > 0) rLp.topMargin = CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 4);
-                        groupBar.addView(currentRow, rLp);
-                    }
-                    int cnt = "全部".equals(gk) ? poolVoices.size() : byGroup.get(gk).size();
+                    int cnt = "全部".equals(gk) ? uniqueVoices.size() : byGroup.get(gk).size();
                     boolean active = gk.equals(selectedGroup[0]) && q.isEmpty();
-                    Button chip = CloudThemeHelper.createPillButton(AiRoleAnalyzerActivity.this, gk + " (" + cnt + ")", active);
-                    chip.setTextSize(11.5f);
+                    Button chip = CloudThemeHelper.createPillButton(
+                            AiRoleAnalyzerActivity.this, gk + " (" + cnt + ")", active);
+                    chip.setTextSize(12f);
                     chip.setSingleLine(true);
-                    chip.setEllipsize(TextUtils.TruncateAt.END);
-                    chip.setPadding(CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 6),
-                            CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 5),
+                    chip.setPadding(CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 10),
                             CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 6),
-                            CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 5));
+                            CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 10),
+                            CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 6));
                     LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
-                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                    if (idx % cols < cols - 1) cLp.rightMargin = CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 4);
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    if (idx < groupKeys.size() - 1) cLp.rightMargin = CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 6);
                     chip.setOnClickListener(cv -> {
                         selectedGroup[0] = gk;
                         if (!TextUtils.isEmpty(etSearch.getText())) {
@@ -1037,17 +1031,75 @@ public class AiRoleAnalyzerActivity extends Activity {
                             this.run();
                         }
                     });
-                    currentRow.addView(chip, cLp);
+                    groupBar.addView(chip, cLp);
                 }
-                if (currentRow != null && groupKeys.size() % cols != 0) {
-                    int rem = cols - (groupKeys.size() % cols);
-                    for (int s = 0; s < rem; s++) {
-                        View spacer = new View(AiRoleAnalyzerActivity.this);
-                        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
-                                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                        if (s < rem - 1) spLp.rightMargin = CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 4);
-                        currentRow.addView(spacer, spLp);
+
+                // 刷新音色列表行
+                listContainer.removeAllViews();
+                List<PoolVoice> base = (!q.isEmpty() || "全部".equals(selectedGroup[0]))
+                        ? uniqueVoices
+                        : byGroup.getOrDefault(selectedGroup[0], uniqueVoices);
+                int shown = 0;
+                for (final PoolVoice pv : base) {
+                    String dn = !TextUtils.isEmpty(pv.displayName) ? pv.displayName : pv.id;
+                    String grp = normalizePoolGroupKey(pv.group);
+                    if (!q.isEmpty()) {
+                        if (!dn.toLowerCase(java.util.Locale.ROOT).contains(q)
+                                && !grp.toLowerCase(java.util.Locale.ROOT).contains(q)
+                                && !pv.id.toLowerCase(java.util.Locale.ROOT).contains(q)) {
+                            continue;
+                        }
                     }
+                    shown++;
+                    boolean isCurrent = pv.id.equals(r.assignedVoice);
+                    LinearLayout row = new LinearLayout(AiRoleAnalyzerActivity.this);
+                    row.setOrientation(LinearLayout.VERTICAL);
+                    row.setPadding(CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 10),
+                            CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 10),
+                            CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 10),
+                            CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 10));
+                    row.setClickable(true);
+                    row.setFocusable(true);
+
+                    TextView tvTitle = new TextView(AiRoleAnalyzerActivity.this);
+                    tvTitle.setText((isCurrent ? "✓ " : "") + dn);
+                    tvTitle.setTextSize(14f);
+                    tvTitle.setTextColor(isCurrent
+                            ? CloudThemeHelper.primary(AiRoleAnalyzerActivity.this)
+                            : CloudThemeHelper.textPrimary(AiRoleAnalyzerActivity.this));
+                    row.addView(tvTitle);
+
+                    TextView tvSub = new TextView(AiRoleAnalyzerActivity.this);
+                    tvSub.setText("[" + grp + "] " + pv.id);
+                    tvSub.setTextSize(11.5f);
+                    tvSub.setTextColor(CloudThemeHelper.textSecondary(AiRoleAnalyzerActivity.this));
+                    row.addView(tvSub);
+
+                    row.setOnClickListener(rv -> {
+                        r.assignedVoice = pv.id;
+                        r.selected = true;
+                        renderRoles();
+                        CloudThemeHelper.safeDismissDialog(dialog);
+                    });
+                    listContainer.addView(row, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                    View div = new View(AiRoleAnalyzerActivity.this);
+                    div.setBackgroundColor(CloudThemeHelper.divider(AiRoleAnalyzerActivity.this));
+                    listContainer.addView(div, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, 1));
+                }
+
+                if (shown == 0) {
+                    TextView empty = new TextView(AiRoleAnalyzerActivity.this);
+                    empty.setText("没有匹配的音色，请换个关键字或分组");
+                    empty.setTextSize(13f);
+                    empty.setTextColor(CloudThemeHelper.textSecondary(AiRoleAnalyzerActivity.this));
+                    empty.setPadding(CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 12),
+                            CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 24),
+                            CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 12),
+                            CloudThemeHelper.dp(AiRoleAnalyzerActivity.this, 24));
+                    listContainer.addView(empty);
                 }
             }
         };
@@ -1056,15 +1108,6 @@ public class AiRoleAnalyzerActivity extends Activity {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(android.text.Editable s) { refreshList.run(); }
-        });
-
-        listView.setOnItemClickListener((parent, view, position, id) -> {
-            if (position >= 0 && position < filtered.size()) {
-                r.assignedVoice = filtered.get(position).id;
-                r.selected = true;
-                renderRoles();
-                CloudThemeHelper.safeDismissDialog(dialog);
-            }
         });
         btnClose.setOnClickListener(cv -> CloudThemeHelper.safeDismissDialog(dialog));
         refreshList.run();
