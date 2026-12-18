@@ -1224,10 +1224,7 @@ public class AiRoleAnalyzerActivity extends Activity {
     }
 
     private static String normalizePoolGroupKey(String raw) {
-        if (raw == null) return "未分组";
-        // 剥离分组名前缀的 emoji / 图标 / 空白，合并「👨 男性青年」与「男性青年」等同类分组
-        String s = raw.replaceAll("^[^\u4e00-\u9fa5A-Za-z0-9]+", "").trim();
-        return s.isEmpty() ? "未分组" : s;
+        return org.nobody.multitts.cloud.CloudBackupManager.normalizePoolGroupKey(raw);
     }
 
     private void showGroupedVoicePickerDialog(final AnalyzedRole r) {
@@ -1539,7 +1536,7 @@ public class AiRoleAnalyzerActivity extends Activity {
                             String gField = (String) viCls.getField("group").get(vi);
                             if (!TextUtils.isEmpty(gField)) vGrp = gField;
                         } catch (Throwable ignored) {}
-                        if (TextUtils.isEmpty(val) || !seenIds.add(val)) continue;
+                        if (TextUtils.isEmpty(val) || !seenIds.add(normalizePoolGroupKey(vGrp) + "|" + val)) continue;
                         PoolVoice pv = new PoolVoice();
                         pv.id = val;
                         pv.displayName = !TextUtils.isEmpty(vName) ? vName : (spkNames.containsKey(val) ? spkNames.get(val) : val);

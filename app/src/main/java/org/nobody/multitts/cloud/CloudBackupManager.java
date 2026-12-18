@@ -725,8 +725,28 @@ public final class CloudBackupManager {
                 String targetTbl = findVoiceItemTable(db);
                 if (targetTbl == null) continue;
                 db.beginTransaction();
+                java.util.LinkedHashMap<String, String[]> mergedAll = new java.util.LinkedHashMap<>();
                 try {
+                    // 关键修复：先读出库里已有的全部记录（含旧的带 emoji 前缀分组如 "👨 男性青年"、"👩 女性青年"），
+                    // 统一按 normalizePoolGroupKey(group) + value 合并去重，再清空重写，彻底消除双份分组。
+                    try (android.database.Cursor ec = db.rawQuery(
+                            "SELECT `group`, `name`, `value`, `activate` FROM `" + targetTbl + "`", null)) {
+                        while (ec.moveToNext()) {
+                            String eg = normalizePoolGroupKey(ec.getString(0));
+                            String en = ec.getString(1) == null ? "" : ec.getString(1);
+                            String ev = ec.getString(2) == null ? "" : ec.getString(2);
+                            String ea = ec.getInt(3) != 0 ? "1" : "0";
+                            if (!ev.isEmpty()) {
+                                mergedAll.put(eg + "\u0000" + ev, new String[]{eg, en, ev, ea});
+                            }
+                        }
+                    } catch (Throwable ignored) {}
                     for (String[] row : items) {
+                        String ng = normalizePoolGroupKey(row[0]);
+                        mergedAll.put(ng + "\u0000" + row[2], new String[]{ng, row[1], row[2], row[3]});
+                    }
+                    db.execSQL("DELETE FROM `" + targetTbl + "`");
+                    for (String[] row : mergedAll.values()) {
                         String grp = row[0];
                         String nm = row[1];
                         String val = row[2];
@@ -795,6 +815,39 @@ public final class CloudBackupManager {
             java.lang.reflect.Field actField = viCls.getField("activate");
             java.lang.reflect.Field idField = viCls.getField("id");
             java.lang.reflect.Method fillId = viCls.getMethod("fillId");
+            // 先全量规范化迁移 O6.j.f 中所有带 emoji/空白前缀的旧分组 key，彻底杜绝内存双份并存
+            java.util.List<String> allKeysSnapshot = new java.util.ArrayList<>(map.keySet());
+            for (String ek : allKeysSnapshot) {
+                if (ek == null) continue;
+                String nk = normalizePoolGroupKey(ek);
+                if (nk.equals(ek)) continue;
+                java.util.List<Object> oldList = map.remove(ek);
+                if (oldList == null) continue;
+                java.util.List<Object> targetList = map.get(nk);
+                if (targetList == null) {
+                    targetList = new java.util.ArrayList<>();
+                    map.put(nk, targetList);
+                }
+                java.lang.reflect.Field vf = null;
+                try { vf = viCls.getField("value"); } catch (Throwable ignored) {}
+                java.lang.reflect.Field gf = null;
+                try { gf = viCls.getField("group"); } catch (Throwable ignored) {}
+                for (Object oldObj : oldList) {
+                    if (oldObj == null) continue;
+                    Object oldVal = vf != null ? vf.get(oldObj) : null;
+                    boolean dup = false;
+                    for (Object cur : targetList) {
+                        if (cur == null) continue;
+                        Object curVal = vf != null ? vf.get(cur) : null;
+                        if (oldVal != null && oldVal.equals(curVal)) { dup = true; break; }
+                    }
+                    if (!dup) {
+                        if (gf != null) try { gf.set(oldObj, nk); } catch (Throwable ignored) {}
+                        try { fillId.invoke(oldObj); } catch (Throwable ignored) {}
+                        targetList.add(oldObj);
+                    }
+                }
+            }
             for (String[] row : items) {
                 String grp = normalizePoolGroupKey(row[0]);
                 String nm = row[1];

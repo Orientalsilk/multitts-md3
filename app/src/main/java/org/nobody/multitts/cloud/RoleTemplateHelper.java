@@ -170,17 +170,30 @@ public final class RoleTemplateHelper {
 
         int syncedPoolDb = 0;
         String[] poolErr = new String[1];
-        if (res.addedPoolVoices > 0) {
-            String poolYaml = readTextFile(poolFile);
-            if (!TextUtils.isEmpty(poolYaml)) {
-                syncedPoolDb = CloudBackupManager.restoreVoicePoolIntoHostDb(ctx, poolYaml, poolErr);
+        boolean needMergeCleanup = false;
+        if (!TextUtils.isEmpty(livePoolYaml)) {
+            for (String ln : livePoolYaml.split("\r?\n")) {
+                if (!ln.startsWith(" ") && !ln.startsWith("\t") && ln.trim().endsWith(":")) {
+                    String rawG = ln.trim();
+                    rawG = unquoteYaml(rawG.substring(0, rawG.length() - 1).trim());
+                    if (!rawG.equals(CloudBackupManager.normalizePoolGroupKey(rawG))) {
+                        needMergeCleanup = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (res.addedPoolVoices > 0 || needMergeCleanup) {
+            String syncYaml = (res.addedPoolVoices > 0) ? readTextFile(poolFile) : livePoolYaml;
+            if (!TextUtils.isEmpty(syncYaml)) {
+                syncedPoolDb = CloudBackupManager.restoreVoicePoolIntoHostDb(ctx, syncYaml, poolErr);
             }
             HostBridge.reloadHostCaches();
         } else {
             DialogueContextTracker.invalidateVoicePairCache();
         }
 
-        if (res.addedRoles == 0 && res.addedPoolVoices == 0) {
+        if (res.addedRoles == 0 && res.addedPoolVoices == 0 && !needMergeCleanup) {
             res.message = "你的角色管理与声音池已经完整，无需补全（已有配置均未改动）";
         } else if (poolErr[0] != null && !poolErr[0].isEmpty() && res.addedPoolVoices > 0 && syncedPoolDb <= 0) {
             res.message = "补全已写入 YAML（角色 +" + res.addedRoles + "、声音池 +" + res.addedPoolVoices + "），但同步宿主声音池失败：" + poolErr[0];
