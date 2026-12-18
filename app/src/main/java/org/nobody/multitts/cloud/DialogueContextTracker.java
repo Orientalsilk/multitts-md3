@@ -1425,7 +1425,8 @@ public final class DialogueContextTracker {
             }
             if (!swBatch.isEmpty()) {
                 java.util.Set<String> swRoles = new java.util.HashSet<>(sVoicePairByPureName.keySet());
-                SlidingWindowSpeakerCache.scheduleWindowAnalysis(ctx, swBook, swBatch, swRoles);
+                boolean swFirstPerson = !isEmptyStr(AudioPostProcessCallback.getBookSelfVoice(ctx, swBook));
+                SlidingWindowSpeakerCache.scheduleWindowAnalysis(ctx, swBook, swBatch, swRoles, swFirstPerson);
             }
         }
 
@@ -1646,7 +1647,12 @@ public final class DialogueContextTracker {
                 //      允许已缓存的 AI 结果直接覆盖正则，纠偏受话人误抓与第一人称「我」。
                 if (ctx != null && SlidingWindowSpeakerCache.isEnabled(ctx)
                         && (isEmptyStr(prevText) || !(prevText.endsWith("：") || prevText.endsWith(":")))) {
-                    String swPreRole = SlidingWindowSpeakerCache.getCachedSpeaker(ctx, swBook, segText);
+                    String swRawPrev = "";
+                    for (int ri = i - 1; ri >= 0; ri--) {
+                        String rt = getSegText(segments, ri);
+                        if (rt != null && !rt.trim().isEmpty()) { swRawPrev = rt.trim(); break; }
+                    }
+                    String swPreRole = SlidingWindowSpeakerCache.getCachedSpeaker(ctx, swBook, swRawPrev, segText);
                     if (SlidingWindowSpeakerCache.LABEL_NARRATOR.equals(swPreRole)) {
                         TtsDiagnostics.recordRoleHitSource("AI窗口-旁白");
                         fB.setBoolean(seg, false);
@@ -1770,7 +1776,12 @@ public final class DialogueContextTracker {
                         }
                     }
                     if (ctx != null && SlidingWindowSpeakerCache.isEnabled(ctx)) {
-                        String cachedRole = SlidingWindowSpeakerCache.getCachedSpeaker(ctx, swBook, segText);
+                        String swRawPrev2 = "";
+                        for (int ri = i - 1; ri >= 0; ri--) {
+                            String rt = getSegText(segments, ri);
+                            if (rt != null && !rt.trim().isEmpty()) { swRawPrev2 = rt.trim(); break; }
+                        }
+                        String cachedRole = SlidingWindowSpeakerCache.getCachedSpeaker(ctx, swBook, swRawPrev2, segText);
                         if (SlidingWindowSpeakerCache.LABEL_NARRATOR.equals(cachedRole)) {
                             fB.setBoolean(seg, false);
                             fC.setBoolean(seg, true);

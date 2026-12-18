@@ -3245,12 +3245,32 @@ public class CloudTtsCoreTest {
 
     @Test
     public void testSlidingWindowMemCachedSpeakerLookup() {
-        String h = SlidingWindowSpeakerCache.paragraphHash("“这事交给我吧。”");
+        String h = SlidingWindowSpeakerCache.contextParagraphHash("", "“这事交给我吧。”");
         SlidingWindowSpeakerCache.putCachedSpeaker(null, "测试书", h, "我");
         assertEquals("我", SlidingWindowSpeakerCache.getMemCachedSpeaker("测试书", "“这事交给我吧。”"));
         assertEquals("", SlidingWindowSpeakerCache.getMemCachedSpeaker("另一本书", "“这事交给我吧。”"));
         SlidingWindowSpeakerCache.clearAll(null);
         assertEquals("", SlidingWindowSpeakerCache.getMemCachedSpeaker("测试书", "“这事交给我吧。”"));
+    }
+
+    @Test
+    public void testContextParagraphHashAvoidsShortLineCollision() {
+        String hZhang = SlidingWindowSpeakerCache.contextParagraphHash("张三点了点头：", "“嗯。”");
+        String hLi = SlidingWindowSpeakerCache.contextParagraphHash("李四叹了口气：", "“嗯。”");
+        String hZhangSame = SlidingWindowSpeakerCache.contextParagraphHash("  张三点了点头： ", " “嗯。” ");
+        assertEquals(hZhang, hZhangSame);
+        assertFalse(hZhang.equals(hLi));
+    }
+
+    @Test
+    public void testSlidingWindowUniversalSystemPrompt() {
+        String p3 = SlidingWindowSpeakerCache.buildSystemPrompt(false);
+        assertTrue(p3.contains("受话人"));
+        assertTrue(p3.contains("旁白"));
+        assertTrue(p3.contains("不确定"));
+        assertFalse(p3.contains("第一人称视角"));
+        String p1 = SlidingWindowSpeakerCache.buildSystemPrompt(true);
+        assertTrue(p1.contains("第一人称视角"));
     }
 
     @Test

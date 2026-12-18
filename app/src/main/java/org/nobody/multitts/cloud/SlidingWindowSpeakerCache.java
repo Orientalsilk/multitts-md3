@@ -48,6 +48,9 @@ public final class SlidingWindowSpeakerCache {
                 }
             };
     private static final Set<String> IN_FLIGHT = Collections.synchronizedSet(new HashSet<String>());
+    private static final int MAX_OVERLAP_LINES = 4;
+    private static final Map<String, List<String>> LAST_WINDOW_OVERLAP =
+            Collections.synchronizedMap(new HashMap<String, List<String>>());
     private static volatile CacheDb sDb;
 
     private SlidingWindowSpeakerCache() {}
@@ -94,6 +97,34 @@ public final class SlidingWindowSpeakerCache {
         }
     }
 
+    /**
+     * 结合上一句末尾片段计算上下文哈希，避免全书重复短句（如「嗯。」「好。」「什么？」）互相撞缓存。
+     */
+    public static String contextParagraphHash(String prevText, String curText) {
+        String curNorm = curText == null ? "" : curText.replaceAll("\\s+", "").trim();
+        if (curNorm.isEmpty()) return "";
+        String prevNorm = prevText == null ? "" : prevText.replaceAll("\\s+", "").trim();
+        if (prevNorm.length() > 32) {
+            prevNorm = prevNorm.substring(prevNorm.length() - 32);
+        }
+        return paragraphHash(prevNorm + "\n" + curNorm);
+    }
+
+    public static String buildSystemPrompt(boolean isFirstPerson) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("你是小说对白说话人归因助手，适配古风、现代、仙侠、校园、官场、网聊、重生等全部题材。")
+          .append("只输出严格 JSON 对象（键为行号，值只能取已知角色名、我、旁白、不确定），如 {\"1\":\"张三\",\"3\":\"我\",\"5\":\"不确定\"}。\n")
+          .append("通用判断原则：\n")
+          .append("1. 严格区分施事说话人与受话人（被问、被看、被吩咐、被拉住的对象不是说话人）。\n")
+          .append("2. 引号内被称呼的姓名/称谓/网名通常是受话人，不是说话人。\n")
+          .append("3. 仅表强调、术语、书名号替代或叙述引用的短引号必须标为\"旁白\"。\n")
+          .append("4. 结合上下文仍无法确定时必须标为\"不确定\"，禁止猜测。");
+        if (isFirstPerson) {
+            sb.append("\n5. 本书为第一人称视角，\"我\"固定指叙述者本人。");
+        }
+        return sb.toString();
+    }
+
     private static String cacheKey(String bookName, String paraHash) {
         String b = bookName == null ? "" : bookName.trim();
         return b + "\u0000" + paraHash;
@@ -103,7 +134,11 @@ public final class SlidingWindowSpeakerCache {
      * 仅查内存 LRU，不做任何磁盘 SQLite I/O，可安全在触发/主链路高频调用。
      */
     public static String getMemCachedSpeaker(String bookName, String paraText) {
-        String hash = paragraphHash(paraText);
+        return getMemCachedSpeakerWithContext(bookName, "", paraText);
+    }
+
+    public static String getMemCachedSpeakerWithContext(String bookName, String prevText, String paraText) {
+        String hash = contextParagraphHash(prevText, paraText);
         if (hash.isEmpty()) return "";
         String key = cacheKey(bookName, hash);
         synchronized (MEM_CACHE) {
@@ -113,7 +148,11 @@ public final class SlidingWindowSpeakerCache {
     }
 
     public static String getCachedSpeaker(Context ctx, String bookName, String paraText) {
-        String hash = paragraphHash(paraText);
+        return getCachedSpeaker(ctx, bookName, "", paraText);
+    }
+
+    public static String getCachedSpeaker(Context ctx, String bookName, String prevText, String paraText) {
+        String hash = contextParagraphHash(prevText, paraText);
         if (hash.isEmpty()) return "";
         String key = cacheKey(bookName, hash);
         synchronized (MEM_CACHE) {
@@ -175,7 +214,7 @@ public final class SlidingWindowSpeakerCache {
      * 只接受已知角色名、"我"、"旁白"、"不确定"，丢弃一切幻觉角色名。
      */
     public static Map<Integer, String> parseAttributionJson(String rawResponse, Set<String> knownRoles) {
-        Map<Integer, String> out = new HashMap<>();
+        Map<Integer, String> out = new java.util.TreeMap<>();
         if (rawResponse == null || rawResponse.trim().isEmpty()) return out;
         String text = rawResponse.trim();
         int l = text.indexOf('{');
@@ -212,28 +251,39 @@ public final class SlidingWindowSpeakerCache {
      */
     public static void scheduleWindowAnalysis(final Context ctx, final String bookName,
                                               final List<String> paragraphs, final Set<String> knownRoles) {
+        scheduleWindowAnalysis(ctx, bookName, paragraphs, knownRoles, false);
+    }
+
+    public static void scheduleWindowAnalysis(final Context ctx, final String bookName,
+                                              final List<String> paragraphs, final Set<String> knownRoles,
+                                              final boolean isFirstPerson) {
         if (ctx == null || paragraphs == null || paragraphs.isEmpty()) return;
         if (!isEnabled(ctx) || !AiConfigHelper.isConfigured(ctx)) return;
 
         final List<String> window = new ArrayList<>();
+        final List<String> prevTexts = new ArrayList<>();
         final List<String> hashes = new ArrayList<>();
         int totalChars = 0;
         boolean hasUncached = false;
+        String runningPrev = "";
         for (int i = 0; i < paragraphs.size() && window.size() < MAX_WINDOW_PARAS && totalChars < MAX_WINDOW_CHARS; i++) {
             String p = paragraphs.get(i);
             if (p == null) continue;
             String t = p.trim();
             if (t.isEmpty()) continue;
-            String h = paragraphHash(t);
+            String h = contextParagraphHash(runningPrev, t);
             if (h.isEmpty()) continue;
-            if (getMemCachedSpeaker(bookName, t).isEmpty()) hasUncached = true;
+            if (getMemCachedSpeakerWithContext(bookName, runningPrev, t).isEmpty()) hasUncached = true;
             window.add(t);
+            prevTexts.add(runningPrev);
             hashes.add(h);
+            runningPrev = t;
             totalChars += t.length();
         }
         if (!hasUncached || window.isEmpty()) return;
 
-        final String flightKey = (bookName == null ? "" : bookName) + ":" + hashes.get(0) + ":" + window.size();
+        final String bookKey = bookName == null ? "" : bookName.trim();
+        final String flightKey = bookKey + ":" + hashes.get(0) + ":" + window.size();
         if (!IN_FLIGHT.add(flightKey)) return;
 
         final Context appCtx = ctx.getApplicationContext();
@@ -242,7 +292,7 @@ public final class SlidingWindowSpeakerCache {
             try {
                 boolean dbHasUncached = false;
                 for (int i = 0; i < window.size(); i++) {
-                    if (getCachedSpeaker(appCtx, bookName, window.get(i)).isEmpty()) {
+                    if (getCachedSpeaker(appCtx, bookKey, prevTexts.get(i), window.get(i)).isEmpty()) {
                         dbHasUncached = true;
                         break;
                     }
@@ -258,17 +308,35 @@ public final class SlidingWindowSpeakerCache {
                     }
                     prompt.append("\n");
                 }
-                prompt.append("请仅对下列有引号的对白句判断说话人，返回极短 JSON（键为行号，值只能取已知角色名、我、旁白、不确定）。不要解释，不要复述原文：\n");
+                List<String> overlap = LAST_WINDOW_OVERLAP.get(bookKey);
+                if (overlap != null && !overlap.isEmpty()) {
+                    prompt.append("[前情参考，不要输出行号]\n");
+                    synchronized (LAST_WINDOW_OVERLAP) {
+                        for (String ol : overlap) {
+                            prompt.append(ol).append("\n");
+                        }
+                    }
+                }
+                prompt.append("请仅对下列编号行中有引号的对白句判断说话人，返回极短 JSON（键为行号，值只能取已知角色名、我、旁白、不确定）。不要解释，不要复述原文：\n");
                 for (int i = 0; i < window.size(); i++) {
                     prompt.append(i).append(": ").append(window.get(i)).append("\n");
                 }
-                String sys = "你是小说对白说话人归因助手，只输出严格 JSON 对象，如 {\"1\":\"张三\",\"3\":\"我\",\"5\":\"不确定\"}。";
+                String sys = buildSystemPrompt(isFirstPerson);
                 String resp = AiConfigHelper.chatCompletion(appCtx, sys, prompt.toString(), 256);
                 Map<Integer, String> parsed = parseAttributionJson(resp, rolesCopy);
-                for (Map.Entry<Integer, String> e : parsed.entrySet()) {
-                    int idx = e.getKey();
-                    if (idx >= 0 && idx < hashes.size()) {
-                        putCachedSpeaker(appCtx, bookName, hashes.get(idx), e.getValue());
+                List<String> nextOverlap = new ArrayList<>();
+                for (int idx = 0; idx < hashes.size(); idx++) {
+                    String spk = parsed.get(idx);
+                    if (spk == null || spk.isEmpty()) continue;
+                    putCachedSpeaker(appCtx, bookKey, hashes.get(idx), spk);
+                    String snip = window.get(idx);
+                    if (snip.length() > 36) snip = snip.substring(0, 36) + "…";
+                    nextOverlap.add(spk + ": " + snip);
+                }
+                if (!nextOverlap.isEmpty()) {
+                    int from = Math.max(0, nextOverlap.size() - MAX_OVERLAP_LINES);
+                    synchronized (LAST_WINDOW_OVERLAP) {
+                        LAST_WINDOW_OVERLAP.put(bookKey, new ArrayList<>(nextOverlap.subList(from, nextOverlap.size())));
                     }
                 }
             } catch (Throwable t) {
@@ -283,6 +351,9 @@ public final class SlidingWindowSpeakerCache {
     public static void clearAll(Context ctx) {
         synchronized (MEM_CACHE) {
             MEM_CACHE.clear();
+        }
+        synchronized (LAST_WINDOW_OVERLAP) {
+            LAST_WINDOW_OVERLAP.clear();
         }
         if (ctx == null) return;
         try {
