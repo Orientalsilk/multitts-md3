@@ -1658,7 +1658,11 @@ public class CloudTtsCoreTest {
         prefetchEngine.cancelWithoutReset();
         assertEquals(beforeCancel, DialogueContextTracker.getTrackerSummary());
 
+        // 翻页/停播 cancelAll() 保留跨页对话记忆；显式 reset() 才清空。
         DirectTtsPipeline.cancelAll();
+        assertEquals(beforeCancel, DialogueContextTracker.getTrackerSummary());
+
+        DialogueContextTracker.reset();
         assertTrue(DialogueContextTracker.getTrackerSummary().startsWith("当前无活跃对话记忆"));
     }
 
