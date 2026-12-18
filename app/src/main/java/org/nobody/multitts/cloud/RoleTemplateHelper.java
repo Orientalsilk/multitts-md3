@@ -160,14 +160,15 @@ public final class RoleTemplateHelper {
                 }
             }
             if (!sp.isOnline) score += 20;
-            if (preferredExclude == null || !preferredExclude.contains(sp.id)) score += 15;
-            if (score > bestScore) {
-                bestScore = score;
+            int minScore = ("young".equals(ageBucket)) ? 200 : 280;
+            if (score < minScore) continue;
+            int rankScore = score + ((preferredExclude == null || !preferredExclude.contains(sp.id)) ? 15 : 0);
+            if (rankScore > bestScore) {
+                bestScore = rankScore;
                 best = sp;
             }
         }
-        int minScore = ("young".equals(ageBucket)) ? 200 : 280;
-        return bestScore >= minScore ? best : null;
+        return best;
     }
 
     public static TemplateResult completeTemplates(Context ctx) {
@@ -553,7 +554,7 @@ public final class RoleTemplateHelper {
             }
             if (!bucket.isEmpty()) continue;
             SpeakerInfo fallback = pickSpeakerForCategory(speakers, def.gender, def.ageBucket, existingIds);
-            if (fallback == null) continue;
+            if (fallback == null || existingIds.contains(fallback.id)) continue;
             String disp = !fallback.name.isEmpty() ? fallback.name : fallback.id;
             bucket.add(new String[]{def.coreKey, disp, fallback.id, "1"});
             existingIds.add(fallback.id);

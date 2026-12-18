@@ -1152,11 +1152,8 @@ public class AiRoleAnalyzerActivity extends Activity {
             info.addView(tvName);
 
             final TextView tvSub = new TextView(this);
-            String prefix = !TextUtils.isEmpty(r.existingVoice) ? "[保留已有] " : "";
-            String tag = prefix + ("female".equals(r.gender) ? "女" : ("male".equals(r.gender) ? "男" : "未知"))
-                    + "·" + r.age + " → 音色: " + (TextUtils.isEmpty(r.assignedVoice) ? "未匹配(请先在声音池或引擎启用音色)" : r.assignedVoice);
-            tvSub.setText(tag);
-            tvSub.setTextSize(12f);
+            tvSub.setText(buildRoleSubtitle(r));
+            tvSub.setTextSize(11.5f);
             tvSub.setTextColor(CloudThemeHelper.primary(this));
             info.addView(tvSub);
 
@@ -1187,6 +1184,41 @@ public class AiRoleAnalyzerActivity extends Activity {
     }
 
 
+    private static String localizeAgeLabel(String age) {
+        if (age == null) return "通用";
+        String a = age.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("child".equals(a)) return "儿童";
+        if ("teen".equals(a)) return "少年";
+        if ("young".equals(a)) return "青年";
+        if ("middle".equals(a)) return "中年";
+        if ("elder".equals(a) || "old".equals(a)) return "老年";
+        return age.trim().isEmpty() ? "通用" : age.trim();
+    }
+
+    private PoolVoice findPoolVoiceById(String id) {
+        if (TextUtils.isEmpty(id) || poolVoices == null) return null;
+        for (PoolVoice pv : poolVoices) {
+            if (pv != null && id.equals(pv.id)) return pv;
+        }
+        return null;
+    }
+
+    private String buildRoleSubtitle(AnalyzedRole r) {
+        String prefix = !TextUtils.isEmpty(r.existingVoice) ? "[保留已有] " : "";
+        String gLabel = "female".equals(r.gender) ? "女" : ("male".equals(r.gender) ? "男" : "未知");
+        String head = prefix + gLabel + " · " + localizeAgeLabel(r.age);
+        if (TextUtils.isEmpty(r.assignedVoice)) {
+            return head + " → 未匹配(请先在声音池或引擎启用音色)";
+        }
+        PoolVoice pv = findPoolVoiceById(r.assignedVoice);
+        if (pv != null) {
+            String grp = org.nobody.multitts.cloud.CloudBackupManager.normalizePoolGroupKey(pv.group);
+            String title = !TextUtils.isEmpty(pv.displayName) ? pv.displayName : pv.id;
+            return head + " → [" + grp + "] " + title + "\n" + pv.id;
+        }
+        return head + " → " + r.assignedVoice;
+    }
+
     private void cycleSameGroupVoice(AnalyzedRole r, TextView tvSub) {
         String targetGroup = normalizePoolGroupKey(mapGroup(r.gender, r.age));
         List<PoolVoice> cands = new ArrayList<>();
@@ -1215,10 +1247,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         PoolVoice next = cands.get((curIdx + 1) % cands.size());
         r.assignedVoice = next.id;
         r.selected = true;
-        String prefix = !TextUtils.isEmpty(r.existingVoice) ? "[保留已有] " : "";
-        String tag = prefix + ("female".equals(r.gender) ? "女" : ("male".equals(r.gender) ? "男" : "未知"))
-                + "·" + r.age + " → 音色: " + r.assignedVoice;
-        if (tvSub != null) tvSub.setText(tag);
+        if (tvSub != null) tvSub.setText(buildRoleSubtitle(r));
         String preview = !TextUtils.isEmpty(r.sampleLine) ? ("（样句：" + r.sampleLine + "）") : "";
         Toast.makeText(this, "已切换为 " + next.displayName + preview, Toast.LENGTH_SHORT).show();
     }
