@@ -210,6 +210,7 @@ public final class TtsDiagnostics {
         sb.append(EngineHealthMonitor.buildSummaryReport()).append("\n\n");
         sb.append("【跨句对话记忆状态】\n");
         sb.append(DialogueContextTracker.getTrackerSummary()).append("\n");
+        sb.append("• ").append(SlidingWindowSpeakerCache.getStatsSummary()).append("\n");
         if (!ROLE_HIT_SOURCES.isEmpty()) {
             sb.append("• 命中来源分布: ");
             boolean first = true;

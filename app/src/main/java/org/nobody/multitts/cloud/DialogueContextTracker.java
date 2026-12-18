@@ -1709,6 +1709,23 @@ public final class DialogueContextTracker {
                     continue;
                 }
 
+                // 1.2) 第一人称规则兜底：若本书已绑定「我」专属音色且前句为第一人称引导句，
+                //      不依赖 AI 滑窗即时回包也直接切到「我」，避免掉回通用对话音色。
+                if (ctx != null && !isEmptyStr(swBook)) {
+                    String selfVoiceRule = AudioPostProcessCallback.getBookSelfVoice(ctx, swBook);
+                    if (!isEmptyStr(selfVoiceRule) && matchesFirstPersonSpeechCue(prevText)) {
+                        TtsDiagnostics.recordRoleHitSource("规则-第一人称");
+                        fB.setBoolean(seg, true);
+                        fC.setBoolean(seg, false);
+                        fE.set(seg, selfVoiceRule);
+                        SEG_ROLE_HINTS.put(seg, SlidingWindowSpeakerCache.LABEL_SELF);
+                        recordActiveSpeaker(selfVoiceRule);
+                        updateQuoteCarryAfterDialogue(segText, selfVoiceRule, SlidingWindowSpeakerCache.LABEL_SELF);
+                        sLastDialogueText = segText;
+                        continue;
+                    }
+                }
+
                 // 1.5) 借鉴 Legado LocalCastGuesser：从紧邻引导语提取说话人，先查分配表再按性别/年龄动态挑池
                 if (ignoreExplicit || isEmptyStr(explicitSpk)) {
                     String transientRole = guessTransientSpeakerName(prevText, nextText);
@@ -2010,6 +2027,36 @@ public final class DialogueContextTracker {
         if (spk.contains("旁白")) return true;
         String disp = formatSpeakerDisplay(spk);
         return disp != null && disp.contains("旁白");
+    }
+
+    /**
+     * 结构化检测前句是否为第一人称「我」发声引导句（排除「对我/向我/看着我/我的」等受话或定语用法）。
+     */
+    public static boolean matchesFirstPersonSpeechCue(String prevText) {
+        if (isEmptyStr(prevText)) return false;
+        String t = prevText.trim();
+        if (!PREV_SPEECH_CUE.matcher(t).matches() && !t.endsWith("：") && !t.endsWith(":")) {
+            return false;
+        }
+        int sentStart = 0;
+        for (int idx = t.length() - 1; idx >= 0; idx--) {
+            char ch = t.charAt(idx);
+            if (ch == '。' || ch == '！' || ch == '？' || ch == '；' || ch == '\n') {
+                sentStart = idx + 1;
+                break;
+            }
+        }
+        String sent = t.substring(sentStart).trim();
+        int pos = -1;
+        while ((pos = sent.indexOf('我', pos + 1)) >= 0) {
+            if (pos + 1 < sent.length()) {
+                char next = sent.charAt(pos + 1);
+                if (next == '的' || next == '们') continue;
+            }
+            if (hasObjectMarkerBefore(sent, pos)) continue;
+            return true;
+        }
+        return false;
     }
 
     private static String resolveRoleVoiceFromCache(Context ctx, String bookName, String roleName) {

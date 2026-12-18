@@ -52,6 +52,17 @@ public final class SlidingWindowSpeakerCache {
     private static final Map<String, List<String>> LAST_WINDOW_OVERLAP =
             Collections.synchronizedMap(new HashMap<String, List<String>>());
     private static volatile CacheDb sDb;
+    private static final java.util.concurrent.atomic.AtomicLong sReqCount = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong sHitCount = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong sErrCount = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static volatile String sLastStatus = "待触发";
+
+    public static String getStatsSummary() {
+        return "AI滑窗: 请求=" + sReqCount.get()
+                + " · 命中=" + sHitCount.get()
+                + " · 错误=" + sErrCount.get()
+                + " · 状态=" + sLastStatus;
+    }
 
     private SlidingWindowSpeakerCache() {}
 
@@ -157,7 +168,10 @@ public final class SlidingWindowSpeakerCache {
         String key = cacheKey(bookName, hash);
         synchronized (MEM_CACHE) {
             String mem = MEM_CACHE.get(key);
-            if (mem != null) return mem;
+            if (mem != null) {
+                if (!mem.isEmpty()) sHitCount.incrementAndGet();
+                return mem;
+            }
         }
         if (ctx == null) return "";
         try {
@@ -171,6 +185,7 @@ public final class SlidingWindowSpeakerCache {
                         synchronized (MEM_CACHE) {
                             MEM_CACHE.put(key, spk);
                         }
+                        sHitCount.incrementAndGet();
                         return spk;
                     }
                 }
@@ -322,6 +337,8 @@ public final class SlidingWindowSpeakerCache {
                     prompt.append(i).append(": ").append(window.get(i)).append("\n");
                 }
                 String sys = buildSystemPrompt(isFirstPerson);
+                sReqCount.incrementAndGet();
+                sLastStatus = "请求中";
                 String resp = AiConfigHelper.chatCompletion(appCtx, sys, prompt.toString(), 256);
                 Map<Integer, String> parsed = parseAttributionJson(resp, rolesCopy);
                 List<String> nextOverlap = new ArrayList<>();
@@ -333,6 +350,7 @@ public final class SlidingWindowSpeakerCache {
                     if (snip.length() > 36) snip = snip.substring(0, 36) + "…";
                     nextOverlap.add(spk + ": " + snip);
                 }
+                sLastStatus = parsed.isEmpty() ? "返回0条有效归因" : ("成功(+" + parsed.size() + "条)");
                 if (!nextOverlap.isEmpty()) {
                     int from = Math.max(0, nextOverlap.size() - MAX_OVERLAP_LINES);
                     synchronized (LAST_WINDOW_OVERLAP) {
@@ -340,6 +358,8 @@ public final class SlidingWindowSpeakerCache {
                     }
                 }
             } catch (Throwable t) {
+                sErrCount.incrementAndGet();
+                sLastStatus = "异常:" + t.getClass().getSimpleName();
                 TtsDiagnostics.recordRuntimeWarning("SlidingWindowSpeakerCache",
                         "llm:" + t.getClass().getSimpleName() + ":" + t.getMessage());
             } finally {

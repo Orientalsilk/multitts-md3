@@ -3281,4 +3281,14 @@ public class CloudTtsCoreTest {
         assertFalse(RoleTemplateHelper.shouldReplaceAllVoicePool(true, 3, 5, true));
         assertFalse(RoleTemplateHelper.shouldReplaceAllVoicePool(false, 0, 0, true));
     }
+
+    @Test
+    public void testFirstPersonSpeechCueDetection() {
+        assertTrue(DialogueContextTracker.matchesFirstPersonSpeechCue("我没有办法，只好再说："));
+        assertTrue(DialogueContextTracker.matchesFirstPersonSpeechCue("说着，我笑着问："));
+        assertFalse(DialogueContextTracker.matchesFirstPersonSpeechCue("张三看着我，冷冷道："));
+        assertFalse(DialogueContextTracker.matchesFirstPersonSpeechCue("他对我说："));
+        assertFalse(DialogueContextTracker.matchesFirstPersonSpeechCue("她笑着拍了拍我的肩："));
+        assertTrue(SlidingWindowSpeakerCache.getStatsSummary().contains("AI滑窗:"));
+    }
 }
