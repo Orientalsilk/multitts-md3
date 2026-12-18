@@ -691,6 +691,10 @@ public final class CloudBackupManager {
     }
 
     static int restoreVoicePoolIntoHostDb(Context ctx, String yaml, String[] outError) {
+        return restoreVoicePoolIntoHostDb(ctx, yaml, outError, false);
+    }
+
+    static int restoreVoicePoolIntoHostDb(Context ctx, String yaml, String[] outError, boolean replaceAll) {
         if (ctx == null || TextUtils.isEmpty(yaml)) return 0;
         java.util.LinkedHashMap<String, String[]> dedup = new java.util.LinkedHashMap<>();
         String curGroup = "";
@@ -756,9 +760,9 @@ public final class CloudBackupManager {
                 db.beginTransaction();
                 java.util.LinkedHashMap<String, String[]> mergedAll = new java.util.LinkedHashMap<>();
                 try {
-                    // 关键修复：先读出库里已有的全部记录（含旧的带 emoji 前缀分组如 "👨 男性青年"、"👩 女性青年"），
-                    // 统一按 normalizePoolGroupKey(group) + value 合并去重，再清空重写，彻底消除双份分组。
-                    try (android.database.Cursor ec = db.rawQuery(
+                    // 合并模式：先读出库里已有记录（含旧的带 emoji 前缀分组），按 normalizePoolGroupKey(group) + value 去重合并；
+                    // 替换模式（例如用户已在 UI 清空声音池后点一键补全）：跳过旧库残留行，避免把已删除音色复活。
+                    if (!replaceAll) try (android.database.Cursor ec = db.rawQuery(
                             "SELECT `group`, `name`, `value`, `activate` FROM `" + targetTbl + "`", null)) {
                         while (ec.moveToNext()) {
                             String eg = normalizePoolGroupKey(ec.getString(0));
@@ -823,7 +827,7 @@ public final class CloudBackupManager {
             }
         }
         if (restored > 0) {
-            mergeVoiceItemsIntoHostMemory(items);
+            mergeVoiceItemsIntoHostMemory(items, replaceAll);
         }
         if (restored == 0 && outError != null && (outError[0] == null || outError[0].isEmpty())) {
             outError[0] = "未找到宿主声音池数据表";
@@ -833,6 +837,10 @@ public final class CloudBackupManager {
 
     @SuppressWarnings("unchecked")
     private static void mergeVoiceItemsIntoHostMemory(java.util.List<String[]> items) {
+        mergeVoiceItemsIntoHostMemory(items, false);
+    }
+
+    private static void mergeVoiceItemsIntoHostMemory(java.util.List<String[]> items, boolean replaceAll) {
         if (items == null || items.isEmpty()) return;
         try {
             Class<?> o6j = Class.forName("O6.j");
@@ -850,6 +858,9 @@ public final class CloudBackupManager {
             java.lang.reflect.Field actField = viCls.getField("activate");
             java.lang.reflect.Field idField = viCls.getField("id");
             java.lang.reflect.Method fillId = viCls.getMethod("fillId");
+            if (replaceAll) {
+                map.clear();
+            }
             // 先全量规范化迁移 O6.j.f 中所有带 emoji/空白前缀的旧分组 key，彻底杜绝内存双份并存
             java.util.List<String> allKeysSnapshot = new java.util.ArrayList<>(map.keySet());
             for (String ek : allKeysSnapshot) {
@@ -978,7 +989,7 @@ public final class CloudBackupManager {
 
 
     @SuppressWarnings("unchecked")
-    private static String exportLiveVoicePoolYaml(int[] outCount, String[] outErr) {
+    static String exportLiveVoicePoolYaml(int[] outCount, String[] outErr) {
         try {
             Class<?> o6j = Class.forName("O6.j");
             Object mapObj = o6j.getField("f").get(null);

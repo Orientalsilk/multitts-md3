@@ -160,11 +160,29 @@ public final class RoleTemplateHelper {
         File poolFile = new File(filesDir, "voice_pool.yaml");
         res.addedRoles = completeRolesYaml(new File(filesDir, "roles.yaml"), speakers);
 
-        // 以宿主当前真实声音池为准：如果用户已清空宿主声音池，绝不从旧的 filesDir/voice_pool.yaml 复活陈年重复数据。
-        int[] hostPoolCount = new int[1];
-        String[] hostPoolErr = new String[1];
-        String livePoolYaml = CloudBackupManager.exportVoicePoolFromHostDb(ctx, hostPoolCount, hostPoolErr);
-        String seedPoolYaml = (hostPoolCount[0] > 0 && !TextUtils.isEmpty(livePoolYaml)) ? livePoolYaml : "";
+        // 以 UI 实时内存 O6.j.f 为最高优先级真源：用户若已在「声音池」页面逐个删空，
+        // 即使 SQLite 仍有未清理残留行，也按空池重新补全并替换写回，避免误报「已经完整，无需补全」。
+        int[] memPoolCount = new int[1];
+        String[] memPoolErr = new String[1];
+        String memPoolYaml = CloudBackupManager.exportLiveVoicePoolYaml(memPoolCount, memPoolErr);
+        boolean hasMemPool = TextUtils.isEmpty(memPoolErr[0]);
+
+        String livePoolYaml;
+        int livePoolCount;
+        boolean replaceAllDb = false;
+        if (hasMemPool) {
+            livePoolYaml = memPoolYaml;
+            livePoolCount = memPoolCount[0];
+            if (livePoolCount == 0) {
+                replaceAllDb = true;
+            }
+        } else {
+            int[] hostPoolCount = new int[1];
+            String[] hostPoolErr = new String[1];
+            livePoolYaml = CloudBackupManager.exportVoicePoolFromHostDb(ctx, hostPoolCount, hostPoolErr);
+            livePoolCount = hostPoolCount[0];
+        }
+        String seedPoolYaml = (livePoolCount > 0 && !TextUtils.isEmpty(livePoolYaml)) ? livePoolYaml : "";
 
         res.addedPoolVoices = completeVoicePoolYaml(poolFile, seedPoolYaml, speakers);
 
@@ -172,11 +190,13 @@ public final class RoleTemplateHelper {
         String[] poolErr = new String[1];
         boolean needMergeCleanup = false;
         if (!TextUtils.isEmpty(livePoolYaml)) {
+            Set<String> seenCanonicalGroups = new LinkedHashSet<>();
             for (String ln : livePoolYaml.split("\r?\n")) {
                 if (!ln.startsWith(" ") && !ln.startsWith("\t") && ln.trim().endsWith(":")) {
                     String rawG = ln.trim();
                     rawG = unquoteYaml(rawG.substring(0, rawG.length() - 1).trim());
-                    if (!rawG.equals(CloudBackupManager.normalizePoolGroupKey(rawG))) {
+                    String normG = CloudBackupManager.normalizePoolGroupKey(rawG);
+                    if (!rawG.equals(normG) || !seenCanonicalGroups.add(normG)) {
                         needMergeCleanup = true;
                         break;
                     }
@@ -186,7 +206,7 @@ public final class RoleTemplateHelper {
         if (res.addedPoolVoices > 0 || needMergeCleanup) {
             String syncYaml = (res.addedPoolVoices > 0) ? readTextFile(poolFile) : livePoolYaml;
             if (!TextUtils.isEmpty(syncYaml)) {
-                syncedPoolDb = CloudBackupManager.restoreVoicePoolIntoHostDb(ctx, syncYaml, poolErr);
+                syncedPoolDb = CloudBackupManager.restoreVoicePoolIntoHostDb(ctx, syncYaml, poolErr, replaceAllDb);
             }
             HostBridge.reloadHostCaches();
         } else {
