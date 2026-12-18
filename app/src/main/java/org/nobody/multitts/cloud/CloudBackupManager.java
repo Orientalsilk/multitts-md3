@@ -324,7 +324,7 @@ public final class CloudBackupManager {
                                 .setTitle("解密备份")
                                 .setView(etPass)
                                 .setNegativeButton("取消", null)
-                                .setPositiveButton("解密并恢复", (d, w) -> {
+                                .setPositiveButton("解密并恢复", (d2, w2) -> {
                                     final String pass = etPass.getText() == null ? "" : etPass.getText().toString().trim();
                                     if (!SynthesisLimiter.runCriticalBackground(() -> {
                                         try {
