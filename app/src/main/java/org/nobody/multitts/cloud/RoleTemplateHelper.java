@@ -236,11 +236,12 @@ public final class RoleTemplateHelper {
         }
 
         if (res.addedRoles == 0 && res.addedPoolVoices == 0 && !needMergeCleanup) {
-            res.message = "你的角色管理与声音池已经完整，无需补全（已有配置均未改动）";
+            res.message = "声音池已完整，无需补全（已有配置未改动；角色分配表保持按书管理）";
         } else if (poolErr[0] != null && !poolErr[0].isEmpty() && res.addedPoolVoices > 0 && syncedPoolDb <= 0) {
-            res.message = "补全已写入 YAML（角色 +" + res.addedRoles + "、声音池 +" + res.addedPoolVoices + "），但同步宿主声音池失败：" + poolErr[0];
+            res.message = "声音池模板已写入 YAML（+" + res.addedPoolVoices + " 条），但同步宿主声音池失败：" + poolErr[0];
         } else {
-            res.message = "一键补全完成：角色管理 +" + res.addedRoles + " 条、声音池 +" + res.addedPoolVoices + " 条（已同步宿主声音池 " + syncedPoolDb + " 条）";
+            String roleNote = res.addedRoles > 0 ? ("；本地模板文件已更新 +" + res.addedRoles + " 条，不写入分配表") : "";
+            res.message = "声音池补全完成：+" + res.addedPoolVoices + " 条（已同步宿主声音池 " + syncedPoolDb + " 条" + roleNote + "）";
         }
         return res;
     }
