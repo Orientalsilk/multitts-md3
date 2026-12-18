@@ -43,7 +43,18 @@ public final class DialogueContextTracker {
 
     private static String sSpeakerA = null;
     private static String sSpeakerB = null;
+    private static final java.util.Set<String> sSceneSpeakerSet = new java.util.LinkedHashSet<>();
+
+    /**
+     * 结构置信度 + 主动弃权：当同一场景出现 >= 3 位说话人，或前句没有高置信度主语时，
+     * 放弃强行 A <-> B 交替猜测，宁可少切一次音色也不张冠李戴。
+     */
+    public static boolean shouldAbstainAlternation(int sceneSpeakerCount, boolean hasHighConfidencePrev) {
+        return sceneSpeakerCount >= 3 || !hasHighConfidencePrev;
+    }
     private static String sLastDialogueSpeaker = null;
+    private static final long QUOTE_CARRY_STOP_TTL_MS = 60_000L;
+    private static volatile long sQuoteCarryStopMs = 0L;
     private static String sQuoteCarrySpeaker = null;
     private static String sQuoteCarryRole = null;
     private static String sLastNarrationText = null;
@@ -380,6 +391,7 @@ public final class DialogueContextTracker {
     private static void resetSceneAlternation() {
         sSpeakerA = null;
         sSpeakerB = null;
+        sSceneSpeakerSet.clear();
         sLastDialogueSpeaker = null;
         sQuoteCarrySpeaker = null;
         sQuoteCarryRole = null;
@@ -459,7 +471,30 @@ public final class DialogueContextTracker {
         return null;
     }
 
+    /**
+     * 翻页/手动切段触发停播时调用：保留当前对话上下文，仅给未闭合引号承接音色记录短 TTL 起点。
+     */
+    public static synchronized void onPlaybackStopped() {
+        if (sQuoteCarrySpeaker != null && sQuoteCarryStopMs == 0L) {
+            sQuoteCarryStopMs = System.currentTimeMillis();
+        }
+    }
+
+    private static boolean isSubstantiveNarration(String s) {
+        if (s == null || s.isEmpty()) return false;
+        int meaningful = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= '\u4e00' && c <= '\u9fff') || Character.isLetter(c)) {
+                meaningful++;
+                if (meaningful >= 2) return true;
+            }
+        }
+        return false;
+    }
+
     public static synchronized void reset() {
+        sQuoteCarryStopMs = 0L;
         sSpeakerA = null;
         sSpeakerB = null;
         sLastDialogueSpeaker = null;
@@ -932,7 +967,7 @@ public final class DialogueContextTracker {
                     uniqueMatch = r;
                 }
             }
-            return uniqueMatch;
+            if (uniqueMatch != null) return uniqueMatch;
         }
         // 反向兜底：若先入库的是「清阳郡主」，后续出现短名「清阳」，仅当「known = cand + 已知称谓」且唯一时才归一
         if (cand.length() >= 2 && cand.length() <= 3) {
@@ -947,7 +982,21 @@ public final class DialogueContextTracker {
                     uniqueTitled = r;
                 }
             }
-            return uniqueTitled;
+            if (uniqueTitled != null) return uniqueTitled;
+        }
+        // 唯一去姓留名后缀兜底（如「大可」->「陈大可」），存在两个以上候选则放弃避免误合
+        if (cand.length() == 2) {
+            String uniqueSuffix = null;
+            for (String r : knownRoles) {
+                if (r == null || r.equals(cand)) continue;
+                if (r.length() == cand.length() + 1 && r.endsWith(cand)) {
+                    if (uniqueSuffix != null && !uniqueSuffix.equals(r)) {
+                        return null;
+                    }
+                    uniqueSuffix = r;
+                }
+            }
+            if (uniqueSuffix != null) return uniqueSuffix;
         }
         return null;
     }
@@ -1378,7 +1427,31 @@ public final class DialogueContextTracker {
         if (!filterEmphasis && !trackDialogue) return;
         ensureVoicePairCache(ctx);
 
+        String swBook = ctx != null ? AudioPostProcessCallback.getActiveBookName(ctx) : "";
+        if (ctx != null && SlidingWindowSpeakerCache.isEnabled(ctx) && AiConfigHelper.isConfigured(ctx)) {
+            java.util.List<String> swBatch = new java.util.ArrayList<>();
+            for (Object o : segments) {
+                if (o == null) continue;
+                try {
+                    CharSequence cs = (CharSequence) o.getClass().getField("d").get(o);
+                    if (cs != null && cs.length() > 0) swBatch.add(cs.toString());
+                } catch (Throwable ignored) {}
+            }
+            if (!swBatch.isEmpty()) {
+                java.util.Set<String> swRoles = new java.util.HashSet<>(sVoicePairByPureName.keySet());
+                boolean swFirstPerson = !isEmptyStr(AudioPostProcessCallback.getBookSelfVoice(ctx, swBook));
+                SlidingWindowSpeakerCache.scheduleWindowAnalysis(ctx, swBook, swBatch, swRoles, swFirstPerson);
+            }
+        }
+
         long now = System.currentTimeMillis();
+        if (sQuoteCarryStopMs > 0L) {
+            if (now - sQuoteCarryStopMs > QUOTE_CARRY_STOP_TTL_MS) {
+                sQuoteCarrySpeaker = null;
+                sQuoteCarryRole = null;
+            }
+            sQuoteCarryStopMs = 0L;
+        }
         if (sLastTimeMs > 0L && (now - sLastTimeMs) > SESSION_TIMEOUT_MS) {
             reset();
         }
@@ -1422,8 +1495,11 @@ public final class DialogueContextTracker {
                         resetSceneAlternation();
                         sLastTimeMs = now;
                     }
-                    sQuoteCarrySpeaker = null;
-                    sQuoteCarryRole = null;
+                    if (isChapterBreak(trimmed) || isSubstantiveNarration(trimmed)) {
+                        sQuoteCarrySpeaker = null;
+                        sQuoteCarryRole = null;
+                        sQuoteCarryStopMs = 0L;
+                    }
                     if (!trimmed.isEmpty()) {
                         sLastNarrationText = trimmed;
                     }
@@ -1581,6 +1657,41 @@ public final class DialogueContextTracker {
                     continue;
                 }
 
+                // 0.5) 后台滑动窗口 AI 归因优先权：当并非高置信度行尾冒号引导（如「张三：」）时，
+                //      允许已缓存的 AI 结果直接覆盖正则，纠偏受话人误抓与第一人称「我」。
+                if (ctx != null && SlidingWindowSpeakerCache.isEnabled(ctx)
+                        && (isEmptyStr(prevText) || !(prevText.endsWith("：") || prevText.endsWith(":")))) {
+                    String swRawPrev = "";
+                    for (int ri = i - 1; ri >= 0; ri--) {
+                        String rt = getSegText(segments, ri);
+                        if (rt != null && !rt.trim().isEmpty()) { swRawPrev = rt.trim(); break; }
+                    }
+                    String swPreRole = SlidingWindowSpeakerCache.getCachedSpeaker(ctx, swBook, swRawPrev, segText);
+                    if (SlidingWindowSpeakerCache.LABEL_NARRATOR.equals(swPreRole)) {
+                        TtsDiagnostics.recordRoleHitSource("AI窗口-旁白");
+                        fB.setBoolean(seg, false);
+                        fC.setBoolean(seg, true);
+                        fE.set(seg, null);
+                        sLastDialogueText = segText;
+                        continue;
+                    } else if (!isEmptyStr(swPreRole)
+                            && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(swPreRole)) {
+                        String swPreVoice = resolveRoleVoiceFromCache(ctx, swBook, swPreRole);
+                        if (!isEmptyStr(swPreVoice)) {
+                            TtsDiagnostics.recordRoleHitSource(
+                                    SlidingWindowSpeakerCache.LABEL_SELF.equals(swPreRole) ? "AI窗口-第一人称" : "AI窗口-角色");
+                            fB.setBoolean(seg, true);
+                            fC.setBoolean(seg, false);
+                            fE.set(seg, swPreVoice);
+                            SEG_ROLE_HINTS.put(seg, swPreRole);
+                            recordActiveSpeaker(swPreVoice);
+                            updateQuoteCarryAfterDialogue(segText, swPreVoice, swPreRole);
+                            sLastDialogueText = segText;
+                            continue;
+                        }
+                    }
+                }
+
                 // 1) 按 Legado MD3 双向核对前文+后文，唯一命中分配表角色则强行覆盖
                 String matchedRole = resolveSingleSpeakerFromContext(prevText, nextText);
                 String mappedVoice = resolveMappedVoiceForRole(ctx, matchedRole);
@@ -1610,6 +1721,23 @@ public final class DialogueContextTracker {
                     updateQuoteCarryAfterDialogue(segText, mappedVoice, matchedRole);
                     sLastDialogueText = segText;
                     continue;
+                }
+
+                // 1.2) 第一人称规则兜底：若本书已绑定「我」专属音色且前句为第一人称引导句，
+                //      不依赖 AI 滑窗即时回包也直接切到「我」，避免掉回通用对话音色。
+                if (ctx != null && !isEmptyStr(swBook)) {
+                    String selfVoiceRule = AudioPostProcessCallback.getBookSelfVoice(ctx, swBook);
+                    if (!isEmptyStr(selfVoiceRule) && matchesFirstPersonSpeechCue(prevText)) {
+                        TtsDiagnostics.recordRoleHitSource("规则-第一人称");
+                        fB.setBoolean(seg, true);
+                        fC.setBoolean(seg, false);
+                        fE.set(seg, selfVoiceRule);
+                        SEG_ROLE_HINTS.put(seg, SlidingWindowSpeakerCache.LABEL_SELF);
+                        recordActiveSpeaker(selfVoiceRule);
+                        updateQuoteCarryAfterDialogue(segText, selfVoiceRule, SlidingWindowSpeakerCache.LABEL_SELF);
+                        sLastDialogueText = segText;
+                        continue;
+                    }
                 }
 
                 // 1.5) 借鉴 Legado LocalCastGuesser：从紧邻引导语提取说话人，先查分配表再按性别/年龄动态挑池
@@ -1678,7 +1806,35 @@ public final class DialogueContextTracker {
                             continue;
                         }
                     }
-                    if (sSpeakerA != null && sSpeakerB != null && sLastDialogueSpeaker != null) {
+                    if (ctx != null && SlidingWindowSpeakerCache.isEnabled(ctx)) {
+                        String swRawPrev2 = "";
+                        for (int ri = i - 1; ri >= 0; ri--) {
+                            String rt = getSegText(segments, ri);
+                            if (rt != null && !rt.trim().isEmpty()) { swRawPrev2 = rt.trim(); break; }
+                        }
+                        String cachedRole = SlidingWindowSpeakerCache.getCachedSpeaker(ctx, swBook, swRawPrev2, segText);
+                        if (SlidingWindowSpeakerCache.LABEL_NARRATOR.equals(cachedRole)) {
+                            fB.setBoolean(seg, false);
+                            fC.setBoolean(seg, true);
+                            fE.set(seg, null);
+                            sLastDialogueText = segText;
+                            continue;
+                        } else if (!isEmptyStr(cachedRole)
+                                && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(cachedRole)) {
+                            String cachedVoice = resolveRoleVoiceFromCache(ctx, swBook, cachedRole);
+                            if (!isEmptyStr(cachedVoice)) {
+                                fB.setBoolean(seg, true);
+                                fC.setBoolean(seg, false);
+                                fE.set(seg, cachedVoice);
+                                SEG_ROLE_HINTS.put(seg, cachedRole);
+                                recordActiveSpeaker(cachedVoice);
+                                updateQuoteCarryAfterDialogue(segText, cachedVoice, cachedRole);
+                                sLastDialogueText = segText;
+                                continue;
+                            }
+                        }
+                    }
+                    if (sSpeakerA != null && sSpeakerB != null && !shouldAbstainAlternation(sSceneSpeakerSet.size(), sLastDialogueSpeaker != null)) {
                         String altVoice = sLastDialogueSpeaker.equals(sSpeakerA) ? sSpeakerB : sSpeakerA;
                         fB.setBoolean(seg, true);
                         fE.set(seg, altVoice);
@@ -1887,8 +2043,72 @@ public final class DialogueContextTracker {
         return disp != null && disp.contains("旁白");
     }
 
+    /**
+     * 结构化检测前句是否为第一人称「我」发声引导句（排除「对我/向我/看着我/我的」等受话或定语用法）。
+     */
+    public static boolean matchesFirstPersonSpeechCue(String prevText) {
+        if (isEmptyStr(prevText)) return false;
+        String t = prevText.trim();
+        if (!PREV_SPEECH_CUE.matcher(t).matches() && !t.endsWith("：") && !t.endsWith(":")) {
+            return false;
+        }
+        int sentStart = 0;
+        for (int idx = t.length() - 1; idx >= 0; idx--) {
+            char ch = t.charAt(idx);
+            if (ch == '。' || ch == '！' || ch == '？' || ch == '；' || ch == '\n') {
+                sentStart = idx + 1;
+                break;
+            }
+        }
+        String sent = t.substring(sentStart).trim();
+        String lastClause = sent;
+        int lastComma = Math.max(sent.lastIndexOf('，'), sent.lastIndexOf(','));
+        if (lastComma >= 0 && lastComma + 1 < sent.length()) {
+            String tail = sent.substring(lastComma + 1).trim();
+            if (!tail.isEmpty()) lastClause = tail;
+        } else if (lastComma >= 0) {
+            String before = sent.substring(0, lastComma).trim();
+            int prevComma = Math.max(before.lastIndexOf('，'), before.lastIndexOf(','));
+            lastClause = prevComma >= 0 ? before.substring(prevComma + 1).trim() : before;
+        }
+        // 若最后一个引导分句的主语是「他/她」（且同分句没有更靠前的主语「我」），视为第三方发声
+        int thirdPos = -1;
+        for (int k = 0; k < lastClause.length(); k++) {
+            char ch = lastClause.charAt(k);
+            if (ch == '他' || ch == '她') { thirdPos = k; break; }
+        }
+        if (thirdPos >= 0) {
+            int selfInTail = lastClause.indexOf('我');
+            if (selfInTail < 0 || selfInTail > thirdPos) {
+                return false;
+            }
+        }
+        int pos = -1;
+        while ((pos = sent.indexOf('我', pos + 1)) >= 0) {
+            if (pos + 1 < sent.length()) {
+                char next = sent.charAt(pos + 1);
+                if (next == '的' || next == '们') continue;
+            }
+            if (hasObjectMarkerBefore(sent, pos)) continue;
+            return true;
+        }
+        return false;
+    }
+
+    private static String resolveRoleVoiceFromCache(Context ctx, String bookName, String roleName) {
+        if (isEmptyStr(roleName)) return null;
+        if (SlidingWindowSpeakerCache.LABEL_SELF.equals(roleName) && ctx != null) {
+            String selfVoice = AudioPostProcessCallback.getBookSelfVoice(ctx, bookName);
+            if (!isEmptyStr(selfVoice)) return selfVoice;
+        }
+        String v = sVoicePairByPureName.get(roleName);
+        if (!isEmptyStr(v)) return v;
+        return TRANSIENT_ROLE_VOICES.get(roleName);
+    }
+
     private static void recordActiveSpeaker(String spk) {
         if (isEmptyStr(spk) || isNarrationVoiceIdOrName(spk)) return;
+        sSceneSpeakerSet.add(spk);
         RECENT_SPEAKERS.remove(spk);
         RECENT_SPEAKERS.add(0, spk);
         while (RECENT_SPEAKERS.size() > MAX_RECENT_SPEAKERS) {

@@ -65,10 +65,9 @@ public final class HostBridge {
                     java.util.Arrays.fill((boolean[]) dirty, true);
                 }
             } catch (Throwable ignored) {}
-            try {
-                Object cache = o6j.getField("d").get(null);
-                if (cache != null) cache.getClass().getMethod("invalidateAll").invoke(cache);
-            } catch (Throwable ignored) {}
+            // 绝不调用 O6.j.d.invalidateAll()：会清空内存分配表（并在未修补宿主上触发 O6.h 删库），
+            // 仅安全刷新本地 DialogueContextTracker 缓存。
+            invalidateRoleMemoryCache();
         } catch (ReflectiveOperationException | RuntimeException ignored) {
         }
     }
@@ -273,6 +272,12 @@ public final class HostBridge {
                         }
                         if (removedAny) {
                             vpCls.getMethod("save", List.class).invoke(null, kept);
+                            try {
+                                Object dirty = Class.forName("O6.j").getField("c").get(null);
+                                if (dirty instanceof boolean[]) {
+                                    java.util.Arrays.fill((boolean[]) dirty, true);
+                                }
+                            } catch (Throwable ignored) {}
                             invoked = true;
                         }
                     }

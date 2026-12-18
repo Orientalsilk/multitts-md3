@@ -210,6 +210,7 @@ public final class TtsDiagnostics {
         sb.append(EngineHealthMonitor.buildSummaryReport()).append("\n\n");
         sb.append("【跨句对话记忆状态】\n");
         sb.append(DialogueContextTracker.getTrackerSummary()).append("\n");
+        sb.append("• ").append(SlidingWindowSpeakerCache.getStatsSummary()).append("\n");
         if (!ROLE_HIT_SOURCES.isEmpty()) {
             sb.append("• 命中来源分布: ");
             boolean first = true;
@@ -472,6 +473,47 @@ public final class TtsDiagnostics {
         btnCopy.setPadding(padH, padV, padH, padV);
         btnRow.addView(btnCopy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f));
         outer.addView(btnRow);
+
+        String healthSummary = EngineHealthMonitor.buildSummaryReport();
+        if (healthSummary != null && (healthSummary.contains("最近错误") || healthSummary.contains("异常") || healthSummary.contains("熔断"))) {
+            final CloudErrorActionHelper.Advice advice = CloudErrorActionHelper.classify(healthSummary);
+            LinearLayout advRow = new LinearLayout(activity);
+            advRow.setOrientation(LinearLayout.HORIZONTAL);
+            advRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams advLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            advLp.topMargin = gap;
+            advRow.setLayoutParams(advLp);
+
+            TextView tvAdv = new TextView(activity);
+            tvAdv.setText("建议：" + advice.summary);
+            tvAdv.setTextSize(11.5f);
+            tvAdv.setTextColor(0xFFD97706);
+            advRow.addView(tvAdv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button btnAdv = CloudThemeHelper.createPillButton(activity, advice.actionLabel, false);
+            btnAdv.setTextSize(11f);
+            btnAdv.setSingleLine(true);
+            btnAdv.setOnClickListener(v -> {
+                if (CloudErrorActionHelper.ACTION_EDIT_KEY.equals(advice.actionId)
+                        || CloudErrorActionHelper.ACTION_LOWER_CONCURRENCY.equals(advice.actionId)) {
+                    try {
+                        activity.startActivity(new android.content.Intent(activity,
+                                org.nobody.multitts.cloud.ui.CloudEngineActivity.class));
+                    } catch (Throwable ignored) {}
+                } else if (CloudErrorActionHelper.ACTION_COMPLETE_POOL.equals(advice.actionId)) {
+                    SynthesisLimiter.runBackground(() -> {
+                        RoleTemplateHelper.TemplateResult tr = RoleTemplateHelper.completeTemplates(activity);
+                        CloudThemeHelper.safeRunOnUi(activity, () ->
+                                Toast.makeText(activity, tr.message, Toast.LENGTH_LONG).show());
+                    });
+                } else {
+                    Toast.makeText(activity, advice.summary, Toast.LENGTH_LONG).show();
+                }
+            });
+            advRow.addView(btnAdv);
+            outer.addView(advRow);
+        }
 
         final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
         btnRefresh.setOnClickListener(v -> {

@@ -29,6 +29,16 @@ public final class CloudPcmCache {
     private static final Object DISK_LOCK = new Object();
     private static int sMemBytes = 0;
     private static long sCacheGeneration = 0L;
+    private static final java.util.concurrent.atomic.AtomicLong sSessionHits = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong sSessionMisses = new java.util.concurrent.atomic.AtomicLong(0L);
+
+    public static long getSessionHits() { return sSessionHits.get(); }
+    public static long getSessionMisses() { return sSessionMisses.get(); }
+    public static int getSessionHitRatePercent() {
+        long h = sSessionHits.get();
+        long total = h + sSessionMisses.get();
+        return total <= 0L ? -1 : (int) Math.round((h * 100.0) / total);
+    }
 
     private CloudPcmCache() {}
 
@@ -207,11 +217,17 @@ public final class CloudPcmCache {
         synchronized (MEM_LRU) {
             if (generation != sCacheGeneration) return null;
             byte[] hit = MEM_LRU.get(key);
-            if (hit != null && hit.length > 0) return java.util.Arrays.copyOf(hit, hit.length);
+            if (hit != null && hit.length > 0) {
+                sSessionHits.incrementAndGet();
+                return java.util.Arrays.copyOf(hit, hit.length);
+            }
         }
         if (ctx == null) return null;
         File f = new File(getCacheDir(ctx), key + ".pcm");
-        if (!f.exists() || f.length() <= 0 || f.length() > MAX_ENTRY_BYTES) return null;
+        if (!f.exists() || f.length() <= 0 || f.length() > MAX_ENTRY_BYTES) {
+            sSessionMisses.incrementAndGet();
+            return null;
+        }
         try (FileInputStream fis = new FileInputStream(f);
              ByteArrayOutputStream bos = new ByteArrayOutputStream((int) f.length())) {
             byte[] buf = new byte[8192];
@@ -225,10 +241,12 @@ public final class CloudPcmCache {
                 synchronized (MEM_LRU) {
                     if (generation != sCacheGeneration) return null;
                     putMemoryLocked(key, data);
+                    sSessionHits.incrementAndGet();
                     return data;
                 }
             }
         } catch (Exception ignored) {}
+        sSessionMisses.incrementAndGet();
         return null;
     }
 

@@ -155,30 +155,102 @@ public final class CloudBackupManager {
         CloudThemeHelper.safeShowDialog(activity, dlg);
     }
 
-    private static void exportToLocalFile(Activity activity) {
-        try {
-            String json = exportFullBackupJson(activity, false);
-            String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-            String fileName = "MultiTTS_Backup_" + ts + ".json";
-            if (Build.VERSION.SDK_INT >= 29) {
-                ContentValues cv = new ContentValues();
-                cv.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
-                cv.put(MediaStore.Downloads.MIME_TYPE, "application/json");
-                cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/MultiTTS");
-                Uri uri = activity.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
-                if (uri == null) throw new IllegalStateException("无法创建下载目录文件");
-                try (OutputStream os = activity.getContentResolver().openOutputStream(uri)) {
-                    if (os == null) throw new IllegalStateException("无法打开输出流");
-                    os.write(json.getBytes(StandardCharsets.UTF_8));
-                }
+    private static void exportToLocalFile(final Activity activity) {
+        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "本地导出", null);
+        final EditText etPass = CloudThemeHelper.createInput(activity, "可选：设置备份口令（留空则脱敏导出）", "", 1);
+        etPass.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        outer.addView(etPass);
+        LinearLayout btnRow = new LinearLayout(activity);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brLp.topMargin = CloudThemeHelper.dp(activity, 12);
+        btnRow.setLayoutParams(brLp);
+        Button btnCancel = CloudThemeHelper.createPillButton(activity, "取消", false);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cLp.rightMargin = CloudThemeHelper.dp(activity, 8);
+        btnRow.addView(btnCancel, cLp);
+        Button btnOk = CloudThemeHelper.createPillButton(activity, "导出", true);
+        btnRow.addView(btnOk, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f));
+        outer.addView(btnRow);
+        final Dialog dlg = CloudThemeHelper.createMd3Dialog(activity, outer);
+        btnCancel.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dlg));
+        btnOk.setOnClickListener(v -> {
+            String pass = etPass.getText() == null ? "" : etPass.getText().toString().trim();
+            CloudThemeHelper.safeDismissDialog(dlg);
+            doExportToLocalFile(activity, pass);
+        });
+        CloudThemeHelper.safeShowDialog(activity, dlg);
+    }
+
+    private static void doLocalBackupImportSync(final Activity activity, final String finalRaw,
+                                                final Dialog parentDlg, final Runnable onRestored) {
+        final boolean ok = importFullBackupJson(activity, finalRaw);
+        final boolean hasVoicePool = finalRaw.contains("\"voicePoolYaml\"") && !finalRaw.contains("\"voicePoolYaml\": \"\"");
+        final int vpRestored = lastVoicePoolRestoreCount;
+        final String vpErr = lastVoicePoolRestoreError;
+        CloudThemeHelper.safeRunOnUi(activity, () -> {
+            String msg;
+            if (!ok) {
+                msg = "备份格式无效";
+            } else if (!hasVoicePool) {
+                msg = "本地备份已恢复（注意：该备份不含声音池）";
+            } else if (vpRestored > 0) {
+                msg = "本地备份已恢复（声音池 " + vpRestored + " 条）";
+            } else if (vpErr != null && !vpErr.isEmpty()) {
+                msg = "本地备份已恢复，但声音池写入失败：" + vpErr;
             } else {
-                File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "MultiTTS");
-                if (!dir.exists()) dir.mkdirs();
-                writeUtf8(new File(dir, fileName), json);
+                msg = "本地备份已恢复（声音池解析 0 条）";
             }
-            Toast.makeText(activity, "已备份至 Download/MultiTTS/" + fileName, Toast.LENGTH_LONG).show();
-        } catch (Throwable t) {
-            Toast.makeText(activity, "本地备份失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
+            CloudThemeHelper.safeToast(activity, msg, Toast.LENGTH_SHORT);
+            if (ok) showUndecryptableKeysDialogIfNeeded(activity);
+            if (ok) {
+                CloudThemeHelper.safeDismissDialog(parentDlg);
+                if (onRestored != null) onRestored.run();
+            }
+        });
+    }
+
+    private static void runLocalBackupImportAsync(final Activity activity, final String finalRaw,
+                                                  final Dialog parentDlg, final Runnable onRestored) {
+        if (!SynthesisLimiter.runCriticalBackground(() ->
+                doLocalBackupImportSync(activity, finalRaw, parentDlg, onRestored))) {
+            CloudThemeHelper.safeToast(activity, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT);
+        }
+    }
+
+    private static void doExportToLocalFile(final Activity activity, final String passphrase) {
+        if (!SynthesisLimiter.runCriticalBackground(() -> {
+            try {
+                String json = exportFullBackupJson(activity, !TextUtils.isEmpty(passphrase));
+                if (!TextUtils.isEmpty(passphrase)) {
+                    json = encryptBackupWithPassphrase(json, passphrase);
+                }
+                String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+                final String fileName = "MultiTTS_Backup_" + ts + ".json";
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ContentValues cv = new ContentValues();
+                    cv.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                    cv.put(MediaStore.Downloads.MIME_TYPE, "application/json");
+                    cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/MultiTTS");
+                    Uri uri = activity.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                    if (uri == null) throw new IllegalStateException("无法创建下载目录文件");
+                    try (OutputStream os = activity.getContentResolver().openOutputStream(uri)) {
+                        if (os == null) throw new IllegalStateException("无法打开输出流");
+                        os.write(json.getBytes(StandardCharsets.UTF_8));
+                    }
+                } else {
+                    File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "MultiTTS");
+                    if (!dir.exists()) dir.mkdirs();
+                    writeUtf8(new File(dir, fileName), json);
+                }
+                CloudThemeHelper.safeToast(activity, "已备份至 Download/MultiTTS/" + fileName, Toast.LENGTH_LONG);
+            } catch (Throwable t) {
+                CloudThemeHelper.safeToast(activity, "本地备份失败: " + t.getMessage(), Toast.LENGTH_LONG);
+            }
+        })) {
+            CloudThemeHelper.safeToast(activity, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT);
         }
     }
 
@@ -225,9 +297,7 @@ public final class CloudBackupManager {
         for (int i = 0; i < found.size(); i++) labels[i] = found.get(i).label;
         labels[found.size()] = "从剪贴板恢复备份 JSON";
 
-        new AlertDialog.Builder(activity)
-                .setTitle("选择要恢复的本地备份")
-                .setItems(labels, (d, idx) -> {
+        final android.content.DialogInterface.OnClickListener handlePick = (d, idx) -> {
                     String raw = null;
                     try {
                         if (idx < found.size()) {
@@ -237,7 +307,12 @@ public final class CloudBackupManager {
                                      ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
                                     byte[] buf = new byte[4096];
                                     int n;
-                                    while (is != null && (n = is.read(buf)) != -1) bos.write(buf, 0, n);
+                                    while (is != null && (n = is.read(buf)) != -1) {
+                                        if (bos.size() + n > 16 * 1024 * 1024) {
+                                            throw new IllegalStateException("备份文件超过 16 MB 上限");
+                                        }
+                                        bos.write(buf, 0, n);
+                                    }
                                     raw = new String(bos.toByteArray(), StandardCharsets.UTF_8);
                                 }
                             } else if (item.file != null) {
@@ -259,35 +334,76 @@ public final class CloudBackupManager {
                         return;
                     }
                     final String finalRaw = raw;
-                    if (!SynthesisLimiter.runCriticalBackground(() -> {
-                        final boolean ok = importFullBackupJson(activity, finalRaw);
-                        final boolean hasVoicePool = finalRaw.contains("\"voicePoolYaml\"") && !finalRaw.contains("\"voicePoolYaml\": \"\"");
-                        final int vpRestored = lastVoicePoolRestoreCount;
-                        final String vpErr = lastVoicePoolRestoreError;
-                        CloudThemeHelper.safeRunOnUi(activity, () -> {
-                            String msg;
-                            if (!ok) {
-                                msg = "备份格式无效";
-                            } else if (!hasVoicePool) {
-                                msg = "本地备份已恢复（注意：该备份不含声音池）";
-                            } else if (vpRestored > 0) {
-                                msg = "本地备份已恢复（声音池 " + vpRestored + " 条）";
-                            } else if (vpErr != null && !vpErr.isEmpty()) {
-                                msg = "本地备份已恢复，但声音池写入失败：" + vpErr;
-                            } else {
-                                msg = "本地备份已恢复（声音池解析 0 条）";
-                            }
-                            CloudThemeHelper.safeToast(activity, msg, Toast.LENGTH_SHORT);
-                            if (ok) {
-                                CloudThemeHelper.safeDismissDialog(parentDlg);
-                                if (onRestored != null) onRestored.run();
+                    if (finalRaw.contains("multitts-encrypted-backup-v1")) {
+                        LinearLayout dOuter = CloudThemeHelper.createDialogShell(activity, "解密备份", null);
+                        final EditText etPass = CloudThemeHelper.createInput(activity, "请输入该备份的解密口令", "", 1);
+                        etPass.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                        dOuter.addView(etPass);
+                        LinearLayout dBtnRow = new LinearLayout(activity);
+                        dBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+                        LinearLayout.LayoutParams dbrLp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        dbrLp.topMargin = CloudThemeHelper.dp(activity, 12);
+                        dBtnRow.setLayoutParams(dbrLp);
+                        Button dCancel = CloudThemeHelper.createPillButton(activity, "取消", false);
+                        LinearLayout.LayoutParams dcLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                        dcLp.rightMargin = CloudThemeHelper.dp(activity, 8);
+                        dBtnRow.addView(dCancel, dcLp);
+                        Button dOk = CloudThemeHelper.createPillButton(activity, "解密并恢复", true);
+                        dBtnRow.addView(dOk, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
+                        dOuter.addView(dBtnRow);
+                        final Dialog decDlg = CloudThemeHelper.createMd3Dialog(activity, dOuter);
+                        dCancel.setOnClickListener(dv -> CloudThemeHelper.safeDismissDialog(decDlg));
+                        dOk.setOnClickListener(dv -> {
+                            final String pass = etPass.getText() == null ? "" : etPass.getText().toString().trim();
+                            CloudThemeHelper.safeDismissDialog(decDlg);
+                            if (!SynthesisLimiter.runCriticalBackground(() -> {
+                                try {
+                                    String plain = decryptBackupWithPassphrase(finalRaw, pass);
+                                    doLocalBackupImportSync(activity, plain, parentDlg, onRestored);
+                                } catch (Throwable ex) {
+                                    CloudThemeHelper.safeToast(activity, "解密失败：" + ex.getMessage(), Toast.LENGTH_LONG);
+                                }
+                            })) {
+                                CloudThemeHelper.safeToast(activity, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT);
                             }
                         });
-                    })) {
-                        CloudThemeHelper.safeToast(activity, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT);
+                        CloudThemeHelper.safeShowDialog(activity, decDlg);
+                        return;
                     }
-                })
-                .show();
+                    runLocalBackupImportAsync(activity, finalRaw, parentDlg, onRestored);
+                };
+
+        LinearLayout pOuter = CloudThemeHelper.createDialogShell(activity, "选择要恢复的本地备份", null);
+        android.widget.ScrollView pSv = new android.widget.ScrollView(activity);
+        LinearLayout pList = new LinearLayout(activity);
+        pList.setOrientation(LinearLayout.VERTICAL);
+        pSv.addView(pList);
+        pOuter.addView(pSv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        Button pCancel = CloudThemeHelper.createPillButton(activity, "取消", false);
+        LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pcLp.topMargin = CloudThemeHelper.dp(activity, 8);
+        pOuter.addView(pCancel, pcLp);
+        final Dialog pickDlg = CloudThemeHelper.createMd3Dialog(activity, pOuter);
+        pCancel.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(pickDlg));
+        for (int i = 0; i < labels.length; i++) {
+            final int chosenIdx = i;
+            Button rowBtn = CloudThemeHelper.createPillButton(activity, labels[i], false);
+            rowBtn.setTextSize(12f);
+            rowBtn.setAllCaps(false);
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.topMargin = CloudThemeHelper.dp(activity, 6);
+            rowBtn.setOnClickListener(v -> {
+                CloudThemeHelper.safeDismissDialog(pickDlg);
+                handlePick.onClick(null, chosenIdx);
+            });
+            pList.addView(rowBtn, rLp);
+        }
+        CloudThemeHelper.safeShowDialog(activity, pickDlg);
     }
 
     private static void saveWebDavPrefs(Context ctx, EditText url, EditText user, EditText pass) {
@@ -509,6 +625,7 @@ public final class CloudBackupManager {
                     if (v instanceof Boolean) ced.putBoolean(k, (Boolean) v);
                     else if (v instanceof Integer) ced.putInt(k, (Integer) v);
                     else if (v instanceof Long) ced.putLong(k, (Long) v);
+                    else if (v instanceof Double) ced.putFloat(k, ((Double) v).floatValue());
                     else if (v instanceof String) ced.putString(k, (String) v);
                 }
                 ced.apply();
@@ -577,9 +694,41 @@ public final class CloudBackupManager {
         return restoreVoicePoolIntoHostDb(ctx, yaml, null);
     }
 
+    /**
+     * 规范化声音池分组名：去除前导 emoji / 符号 / 不可见字符与多余空白，
+     * 并统一别名（男主角 -> 男性主角，女主角 -> 女性主角），防止同一分组拆分成多份。
+     */
+    public static String normalizePoolGroupKey(String raw) {
+        if (raw == null) return "通用";
+        String s = raw.replace("\u200B", "")
+                .replace("\u200C", "")
+                .replace("\u200D", "")
+                .replace("\uFE0E", "")
+                .replace("\uFE0F", "")
+                .replace("\u00A0", " ")
+                .trim();
+        int idx = 0;
+        while (idx < s.length()) {
+            int cp = s.codePointAt(idx);
+            int type = Character.getType(cp);
+            if (Character.isLetterOrDigit(cp) || type == Character.OTHER_LETTER) {
+                break;
+            }
+            idx += Character.charCount(cp);
+        }
+        s = s.substring(idx).replaceAll("\\s+", " ").trim();
+        if ("男主角".equals(s)) return "男性主角";
+        if ("女主角".equals(s)) return "女性主角";
+        return s.isEmpty() ? "通用" : s;
+    }
+
     static int restoreVoicePoolIntoHostDb(Context ctx, String yaml, String[] outError) {
+        return restoreVoicePoolIntoHostDb(ctx, yaml, outError, false);
+    }
+
+    static int restoreVoicePoolIntoHostDb(Context ctx, String yaml, String[] outError, boolean replaceAll) {
         if (ctx == null || TextUtils.isEmpty(yaml)) return 0;
-        java.util.List<String[]> items = new java.util.ArrayList<>();
+        java.util.LinkedHashMap<String, String[]> dedup = new java.util.LinkedHashMap<>();
         String curGroup = "";
         String curName = "";
         String curValue = "";
@@ -590,16 +739,18 @@ public final class CloudBackupManager {
             if (t.isEmpty() || t.startsWith("#")) continue;
             if (!rawLine.startsWith(" ") && !rawLine.startsWith("\t") && !t.startsWith("-") && t.endsWith(":")) {
                 if (inItem && !curGroup.isEmpty() && !curValue.isEmpty()) {
-                    items.add(new String[]{curGroup, curName, curValue, curActive ? "1" : "0"});
+                    String ng = normalizePoolGroupKey(curGroup);
+                    dedup.put(ng + "\u0000" + curValue, new String[]{ng, curName, curValue, curActive ? "1" : "0"});
                 }
-                curGroup = stripYamlQuotes(t.substring(0, t.length() - 1).trim());
+                curGroup = normalizePoolGroupKey(stripYamlQuotes(t.substring(0, t.length() - 1).trim()));
                 inItem = false;
                 curName = ""; curValue = ""; curActive = true;
                 continue;
             }
             if (t.startsWith("-")) {
                 if (inItem && !curGroup.isEmpty() && !curValue.isEmpty()) {
-                    items.add(new String[]{curGroup, curName, curValue, curActive ? "1" : "0"});
+                    String ng = normalizePoolGroupKey(curGroup);
+                    dedup.put(ng + "\u0000" + curValue, new String[]{ng, curName, curValue, curActive ? "1" : "0"});
                 }
                 inItem = true;
                 curName = ""; curValue = ""; curActive = true;
@@ -610,15 +761,17 @@ public final class CloudBackupManager {
             if (inItem && colon > 0) {
                 String k = t.substring(0, colon).trim();
                 String v = stripYamlQuotes(t.substring(colon + 1).trim());
-                if ("group".equals(k) && !v.isEmpty()) curGroup = v;
+                if ("group".equals(k) && !v.isEmpty()) curGroup = normalizePoolGroupKey(v);
                 else if ("name".equals(k)) curName = v;
                 else if ("value".equals(k)) curValue = v;
                 else if ("activate".equals(k)) curActive = !"false".equalsIgnoreCase(v) && !"0".equals(v);
             }
         }
         if (inItem && !curGroup.isEmpty() && !curValue.isEmpty()) {
-            items.add(new String[]{curGroup, curName, curValue, curActive ? "1" : "0"});
+            String ng = normalizePoolGroupKey(curGroup);
+            dedup.put(ng + "\u0000" + curValue, new String[]{ng, curName, curValue, curActive ? "1" : "0"});
         }
+        java.util.List<String[]> items = new java.util.ArrayList<>(dedup.values());
         if (items.isEmpty()) return 0;
 
         int restored = 0;
@@ -637,8 +790,34 @@ public final class CloudBackupManager {
                 String targetTbl = findVoiceItemTable(db);
                 if (targetTbl == null) continue;
                 db.beginTransaction();
+                java.util.LinkedHashMap<String, String[]> mergedAll = new java.util.LinkedHashMap<>();
                 try {
+                    // 合并模式：先读出库里已有记录（含旧的带 emoji 前缀分组），按 normalizePoolGroupKey(group) + value 去重合并；
+                    // 替换模式（例如用户已在 UI 清空声音池后点一键补全）：跳过旧库残留行，避免把已删除音色复活。
+                    if (!replaceAll) try (android.database.Cursor ec = db.rawQuery(
+                            "SELECT `group`, `name`, `value`, `activate` FROM `" + targetTbl + "`", null)) {
+                        while (ec.moveToNext()) {
+                            String eg = normalizePoolGroupKey(ec.getString(0));
+                            String en = ec.getString(1) == null ? "" : ec.getString(1);
+                            String ev = ec.getString(2) == null ? "" : ec.getString(2);
+                            String ea = ec.getInt(3) != 0 ? "1" : "0";
+                            if (!ev.isEmpty()) {
+                                mergedAll.put(eg + "\u0000" + ev, new String[]{eg, en, ev, ea});
+                            }
+                        }
+                    } catch (Throwable rt) {
+                        TtsDiagnostics.recordRuntimeWarning("CloudBackupManager", "poolMergeRead:" + rt.getClass().getSimpleName());
+                    }
                     for (String[] row : items) {
+                        String ng = normalizePoolGroupKey(row[0]);
+                        String mKey = ng + "\u0000" + row[2];
+                        String[] existing = mergedAll.get(mKey);
+                        String mergedAct = existing != null ? mergeActivateFlag(existing[3], row[3]) : mergeActivateFlag("0", row[3]);
+                        String mergedName = (row[1] != null && !row[1].isEmpty()) ? row[1] : (existing != null ? existing[1] : "");
+                        mergedAll.put(mKey, new String[]{ng, mergedName, row[2], mergedAct});
+                    }
+                    db.execSQL("DELETE FROM `" + targetTbl + "`");
+                    for (String[] row : mergedAll.values()) {
                         String grp = row[0];
                         String nm = row[1];
                         String val = row[2];
@@ -680,7 +859,7 @@ public final class CloudBackupManager {
             }
         }
         if (restored > 0) {
-            mergeVoiceItemsIntoHostMemory(items);
+            mergeVoiceItemsIntoHostMemory(items, replaceAll);
         }
         if (restored == 0 && outError != null && (outError[0] == null || outError[0].isEmpty())) {
             outError[0] = "未找到宿主声音池数据表";
@@ -688,8 +867,12 @@ public final class CloudBackupManager {
         return restored;
     }
 
-    @SuppressWarnings("unchecked")
     private static void mergeVoiceItemsIntoHostMemory(java.util.List<String[]> items) {
+        mergeVoiceItemsIntoHostMemory(items, false);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void mergeVoiceItemsIntoHostMemory(java.util.List<String[]> items, boolean replaceAll) {
         if (items == null || items.isEmpty()) return;
         try {
             Class<?> o6j = Class.forName("O6.j");
@@ -707,8 +890,44 @@ public final class CloudBackupManager {
             java.lang.reflect.Field actField = viCls.getField("activate");
             java.lang.reflect.Field idField = viCls.getField("id");
             java.lang.reflect.Method fillId = viCls.getMethod("fillId");
+            if (replaceAll) {
+                map.clear();
+            }
+            // 先全量规范化迁移 O6.j.f 中所有带 emoji/空白前缀的旧分组 key，彻底杜绝内存双份并存
+            java.util.List<String> allKeysSnapshot = new java.util.ArrayList<>(map.keySet());
+            for (String ek : allKeysSnapshot) {
+                if (ek == null) continue;
+                String nk = normalizePoolGroupKey(ek);
+                if (nk.equals(ek)) continue;
+                java.util.List<Object> oldList = map.remove(ek);
+                if (oldList == null) continue;
+                java.util.List<Object> targetList = map.get(nk);
+                if (targetList == null) {
+                    targetList = new java.util.ArrayList<>();
+                    map.put(nk, targetList);
+                }
+                java.lang.reflect.Field vf = null;
+                try { vf = viCls.getField("value"); } catch (Throwable ignored) {}
+                java.lang.reflect.Field gf = null;
+                try { gf = viCls.getField("group"); } catch (Throwable ignored) {}
+                for (Object oldObj : oldList) {
+                    if (oldObj == null) continue;
+                    Object oldVal = vf != null ? vf.get(oldObj) : null;
+                    boolean dup = false;
+                    for (Object cur : targetList) {
+                        if (cur == null) continue;
+                        Object curVal = vf != null ? vf.get(cur) : null;
+                        if (oldVal != null && oldVal.equals(curVal)) { dup = true; break; }
+                    }
+                    if (!dup) {
+                        if (gf != null) try { gf.set(oldObj, nk); } catch (Throwable ignored) {}
+                        try { fillId.invoke(oldObj); } catch (Throwable ignored) {}
+                        targetList.add(oldObj);
+                    }
+                }
+            }
             for (String[] row : items) {
-                String grp = row[0];
+                String grp = normalizePoolGroupKey(row[0]);
                 String nm = row[1];
                 String val = row[2];
                 boolean act = "1".equals(row[3]);
@@ -718,17 +937,46 @@ public final class CloudBackupManager {
                 Object newIdObj = idField.get(vi);
                 String newId = (newIdObj instanceof String) ? (String) newIdObj : (grp + "_" + val);
 
+                // 迁移并移除内存 O6.j.f 中旧的带 emoji/空白前缀的同名分组（例如 "👨 男性青年"），防止运行时双份并存
+                java.lang.reflect.Field valField = null;
+                try { valField = viCls.getField("value"); } catch (Throwable ignored) {}
                 java.util.List<Object> list = map.get(grp);
                 if (list == null) {
                     list = new java.util.ArrayList<>();
                     map.put(grp, list);
+                }
+                java.util.List<String> staleKeys = new java.util.ArrayList<>();
+                for (String existingKey : new java.util.ArrayList<>(map.keySet())) {
+                    if (existingKey == null || existingKey.equals(grp)) continue;
+                    if (grp.equals(normalizePoolGroupKey(existingKey))) {
+                        staleKeys.add(existingKey);
+                    }
+                }
+                for (String sk : staleKeys) {
+                    java.util.List<Object> oldList = map.remove(sk);
+                    if (oldList == null) continue;
+                    for (Object oldObj : oldList) {
+                        if (oldObj == null) continue;
+                        Object oldValObj = valField != null ? valField.get(oldObj) : null;
+                        boolean dup = false;
+                        for (Object cur : list) {
+                            if (cur == null) continue;
+                            Object curValObj = valField != null ? valField.get(cur) : null;
+                            if (oldValObj != null && oldValObj.equals(curValObj)) {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        if (!dup) list.add(oldObj);
+                    }
                 }
                 boolean replaced = false;
                 for (int i = 0; i < list.size(); i++) {
                     Object cur = list.get(i);
                     if (cur == null) continue;
                     Object curIdObj = idField.get(cur);
-                    if (newId.equals(curIdObj)) {
+                    Object curValObj = valField != null ? valField.get(cur) : null;
+                    if (newId.equals(curIdObj) || (val != null && val.equals(curValObj))) {
                         list.set(i, vi);
                         replaced = true;
                         break;
@@ -773,7 +1021,7 @@ public final class CloudBackupManager {
 
 
     @SuppressWarnings("unchecked")
-    private static String exportLiveVoicePoolYaml(int[] outCount, String[] outErr) {
+    static String exportLiveVoicePoolYaml(int[] outCount, String[] outErr) {
         try {
             Class<?> o6j = Class.forName("O6.j");
             Object mapObj = o6j.getField("f").get(null);
@@ -823,7 +1071,7 @@ public final class CloudBackupManager {
         }
     }
 
-    private static String exportVoicePoolFromHostDb(Context ctx, int[] outCount, String[] outErr) {
+    static String exportVoicePoolFromHostDb(Context ctx, int[] outCount, String[] outErr) {
         if (ctx == null) return "";
         String[] dbNames = ctx.databaseList();
         if (dbNames == null) return "";
@@ -881,6 +1129,171 @@ public final class CloudBackupManager {
         return "";
     }
 
+    /**
+     * 检查换机/重装恢复后是否有无法解密的 enc:v1: 密钥，并弹窗提示用户需要重填的字段。
+     */
+    public static java.util.List<String> collectUndecryptableKeys(Context ctx) {
+        java.util.LinkedHashSet<String> failed = new java.util.LinkedHashSet<>(CloudPrefs.getAndClearFailedDecryptKeys());
+        if (ctx == null) return new java.util.ArrayList<>(failed);
+        String[] prefNames = {CloudPrefs.PREFS_CORE, CloudPrefs.PREFS_POLY, CloudPrefs.PREFS_WEBDAV};
+        for (String pn : prefNames) {
+            try {
+                SharedPreferences sp = ctx.getSharedPreferences(pn, Context.MODE_PRIVATE);
+                java.util.Map<String, ?> all = sp.getAll();
+                if (all == null) continue;
+                for (java.util.Map.Entry<String, ?> e : all.entrySet()) {
+                    if (e.getValue() instanceof String && CloudPrefs.isEncryptedV1((String) e.getValue())) {
+                        String dec = CloudPrefs.decryptSecret((String) e.getValue());
+                        if (dec.isEmpty()) failed.add(e.getKey());
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return new java.util.ArrayList<>(failed);
+    }
+
+    /**
+     * 合并重复音色记录时保留启用状态（任一条为 "1" 即保持启用）。
+     */
+    public static String mergeActivateFlag(String existingAct, String incomingAct) {
+        return ("1".equals(existingAct) || "1".equals(incomingAct)) ? "1" : "0";
+    }
+
+    public static void showUndecryptableKeysDialogIfNeeded(final Activity activity) {
+        if (activity == null || activity.isFinishing()) return;
+        final java.util.List<String> failed = collectUndecryptableKeys(activity);
+        if (failed.isEmpty()) return;
+        StringBuilder sb = new StringBuilder();
+        sb.append("检测到以下密钥来自另一台设备或旧签名，因系统 KeyStore 限制未能自动解密，请重新填写：\n\n");
+        for (String k : failed) {
+            sb.append("• ").append(k).append("\n");
+        }
+        LinearLayout outer = CloudThemeHelper.createDialogShell(
+                activity, "有 " + failed.size() + " 项密钥需要重新填写", null);
+        TextView tvMsg = new TextView(activity);
+        tvMsg.setText(sb.toString().trim());
+        tvMsg.setTextSize(12.5f);
+        tvMsg.setTextColor(CloudThemeHelper.textPrimary(activity));
+        outer.addView(tvMsg);
+        Button btnOk = CloudThemeHelper.createPillButton(activity, "我知道了", true);
+        LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        okLp.topMargin = CloudThemeHelper.dp(activity, 12);
+        outer.addView(btnOk, okLp);
+        final Dialog dlg = CloudThemeHelper.createMd3Dialog(activity, outer);
+        btnOk.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dlg));
+        CloudThemeHelper.safeShowDialog(activity, dlg);
+    }
+
+    /**
+     * 按单本书导出脱敏配角方案（仅包含《书名》+角色 → 音色，绝不包含任何 API Key / WebDAV 密码）。
+     */
+    public static String exportSingleBookSchemeJson(Context ctx, String bookName) {
+        String cleanBook = AudioPostProcessCallback.cleanBookName(bookName);
+        if (ctx == null || cleanBook.isEmpty()) return "";
+        try {
+            JSONObject root = new JSONObject();
+            root.put("format", "multitts-book-scheme-v1");
+            root.put("bookName", cleanBook);
+            root.put("exportedAt", System.currentTimeMillis());
+            JSONArray pairs = new JSONArray();
+            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+            Object res = vpCls.getMethod("load").invoke(null);
+            if (res instanceof java.util.List) {
+                for (Object item : (java.util.List<?>) res) {
+                    if (item == null) continue;
+                    String p = (String) vpCls.getField("person").get(item);
+                    String v = (String) vpCls.getField("voice").get(item);
+                    if (cleanBook.equals(AudioPostProcessCallback.extractBookNameFromPersonKey(p))
+                            && !TextUtils.isEmpty(v)) {
+                        JSONObject o = new JSONObject();
+                        o.put("person", p);
+                        o.put("voice", v);
+                        pairs.put(o);
+                    }
+                }
+            }
+            root.put("voicePairs", pairs);
+            return root.toString(2);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    public static int importSingleBookSchemeJson(Context ctx, String rawJson) {
+        if (ctx == null || TextUtils.isEmpty(rawJson)) return 0;
+        int imported = 0;
+        try {
+            JSONObject root = new JSONObject(rawJson);
+            JSONArray arr = root.optJSONArray("voicePairs");
+            if (arr == null || arr.length() == 0) return 0;
+            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+            java.lang.reflect.Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
+            java.lang.reflect.Method addMethod = vpCls.getMethod("add", vpCls);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String p = o.optString("person", "");
+                String v = o.optString("voice", "");
+                if (!TextUtils.isEmpty(p) && !TextUtils.isEmpty(v)) {
+                    addMethod.invoke(null, ctor.newInstance(p, v));
+                    imported++;
+                }
+            }
+            if (imported > 0) {
+                HostBridge.ensureRoleCacheCapacity(ctx, 500);
+                DialogueContextTracker.invalidateVoicePairCache();
+            }
+        } catch (Throwable ignored) {}
+        return imported;
+    }
+
+    /**
+     * 使用用户口令（PBKDF2WithHmacSHA256 + AES-256-GCM）加密备份 JSON，用于安全换机。
+     */
+    public static String encryptBackupWithPassphrase(String rawJson, String passphrase) throws Exception {
+        if (TextUtils.isEmpty(rawJson) || TextUtils.isEmpty(passphrase)) return rawJson;
+        byte[] salt = new byte[16];
+        byte[] iv = new byte[12];
+        java.security.SecureRandom rng = new java.security.SecureRandom();
+        rng.nextBytes(salt);
+        rng.nextBytes(iv);
+        javax.crypto.SecretKeyFactory skf = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+        javax.crypto.spec.PBEKeySpec spec = new javax.crypto.spec.PBEKeySpec(passphrase.toCharArray(), salt, 65536, 256);
+        byte[] keyBytes = skf.generateSecret(spec).getEncoded();
+        javax.crypto.spec.SecretKeySpec sk = new javax.crypto.spec.SecretKeySpec(keyBytes, "AES");
+        javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, sk, new javax.crypto.spec.GCMParameterSpec(128, iv));
+        byte[] ct = cipher.doFinal(rawJson.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        JSONObject env = new JSONObject();
+        env.put("format", "multitts-encrypted-backup-v1");
+        env.put("salt", android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP));
+        env.put("iv", android.util.Base64.encodeToString(iv, android.util.Base64.NO_WRAP));
+        env.put("data", android.util.Base64.encodeToString(ct, android.util.Base64.NO_WRAP));
+        return env.toString(2);
+    }
+
+    public static String decryptBackupWithPassphrase(String maybeEncryptedJson, String passphrase) throws Exception {
+        if (TextUtils.isEmpty(maybeEncryptedJson)) return "";
+        JSONObject env = new JSONObject(maybeEncryptedJson);
+        if (!"multitts-encrypted-backup-v1".equals(env.optString("format", ""))) {
+            return maybeEncryptedJson;
+        }
+        if (TextUtils.isEmpty(passphrase)) {
+            throw new IllegalArgumentException("该备份已加密，请输入备份口令");
+        }
+        byte[] salt = android.util.Base64.decode(env.getString("salt"), android.util.Base64.NO_WRAP);
+        byte[] iv = android.util.Base64.decode(env.getString("iv"), android.util.Base64.NO_WRAP);
+        byte[] ct = android.util.Base64.decode(env.getString("data"), android.util.Base64.NO_WRAP);
+        javax.crypto.SecretKeyFactory skf = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+        javax.crypto.spec.PBEKeySpec spec = new javax.crypto.spec.PBEKeySpec(passphrase.toCharArray(), salt, 65536, 256);
+        byte[] keyBytes = skf.generateSecret(spec).getEncoded();
+        javax.crypto.spec.SecretKeySpec sk = new javax.crypto.spec.SecretKeySpec(keyBytes, "AES");
+        javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(javax.crypto.Cipher.DECRYPT_MODE, sk, new javax.crypto.spec.GCMParameterSpec(128, iv));
+        return new String(cipher.doFinal(ct), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
     private static String quoteYamlKeyOrVal(String s) {
         if (s == null) return "''";
         if (s.isEmpty() || s.contains(":") || s.contains("#") || s.contains("'") || s.contains("\"")
@@ -936,10 +1349,10 @@ public final class CloudBackupManager {
             Toast.makeText(act, "请填写 WebDAV 地址", Toast.LENGTH_SHORT).show();
             return;
         }
-        final String payload = exportFullBackupJson(act);
         if (!SynthesisLimiter.runCriticalBackground(() -> {
             HttpURLConnection conn = null;
             try {
+                final String payload = exportFullBackupJson(act);
                 byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
                 conn = (HttpURLConnection) new URL(urlStr).openConnection();
                 conn.setRequestMethod("PUT");
@@ -1042,11 +1455,18 @@ public final class CloudBackupManager {
                 try (InputStream is = conn.getInputStream()) {
                     byte[] buf = new byte[8192];
                     int n;
-                    while ((n = is.read(buf)) != -1) bos.write(buf, 0, n);
+                    int total = 0;
+                    final int maxBytes = 16 * 1024 * 1024;
+                    while ((n = is.read(buf)) != -1) {
+                        total += n;
+                        if (total > maxBytes) throw new java.io.IOException("WebDAV 备份文件超过 16MB 上限");
+                        bos.write(buf, 0, n);
+                    }
                 }
                 final boolean ok = importFullBackupJson(act, new String(bos.toByteArray(), StandardCharsets.UTF_8));
                 CloudThemeHelper.safeRunOnUi(act, () -> {
                     CloudThemeHelper.safeToast(act, ok ? "WebDAV 备份已恢复" : "备份格式无效", Toast.LENGTH_SHORT);
+                    if (ok) showUndecryptableKeysDialogIfNeeded(act);
                     if (ok && onRestored != null) onRestored.run();
                 });
             } catch (final Throwable t) {

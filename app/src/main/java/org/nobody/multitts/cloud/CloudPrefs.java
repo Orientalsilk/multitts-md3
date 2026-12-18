@@ -37,6 +37,30 @@ public final class CloudPrefs {
     private static final int GCM_IV_BYTES = 12;
     private static final int GCM_TAG_BITS = 128;
     private static final byte[] OBF_MASK = "MultiTTS-Cloud-Mask-v1".getBytes(StandardCharsets.UTF_8);
+    private static final java.util.Set<String> FAILED_DECRYPT_KEYS =
+            java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<String>());
+
+    public static void recordFailedDecryptKey(String key) {
+        if (key != null && !key.isEmpty()) FAILED_DECRYPT_KEYS.add(key);
+    }
+
+    public static java.util.List<String> getFailedDecryptKeys() {
+        synchronized (FAILED_DECRYPT_KEYS) {
+            return new java.util.ArrayList<>(FAILED_DECRYPT_KEYS);
+        }
+    }
+
+    public static java.util.List<String> getAndClearFailedDecryptKeys() {
+        synchronized (FAILED_DECRYPT_KEYS) {
+            java.util.List<String> copy = new java.util.ArrayList<>(FAILED_DECRYPT_KEYS);
+            FAILED_DECRYPT_KEYS.clear();
+            return copy;
+        }
+    }
+
+    public static boolean isEncryptedV1(String stored) {
+        return stored != null && stored.startsWith(PREFIX_ENC_V1);
+    }
 
     private CloudPrefs() {
     }
@@ -67,7 +91,11 @@ public final class CloudPrefs {
         if (sp == null || key == null) return defaultValue;
         String stored = sp.getString(key, null);
         if (stored == null) return defaultValue;
-        return decryptSecret(stored);
+        String dec = decryptSecret(stored);
+        if (dec.isEmpty() && stored.startsWith(PREFIX_ENC_V1)) {
+            recordFailedDecryptKey(key);
+        }
+        return dec;
     }
 
     static String encryptSecret(String plainValue) {
@@ -108,7 +136,10 @@ public final class CloudPrefs {
                             return new String(plain, StandardCharsets.UTF_8);
                         }
                     }
-                } catch (Exception ignored) {
+                } catch (Exception e) {
+                    try {
+                        android.util.Log.w("CloudPrefs", "enc:v1 decrypt failed (device/key changed? please re-enter key): " + e.getMessage());
+                    } catch (Throwable ignored) {}
                     return "";
                 }
             }
@@ -122,7 +153,7 @@ public final class CloudPrefs {
         return stored;
     }
 
-    private static SecretKey getOrCreateAesKey() throws Exception {
+    private static synchronized SecretKey getOrCreateAesKey() throws Exception {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null;
         KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
         ks.load(null);

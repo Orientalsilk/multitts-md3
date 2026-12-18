@@ -352,7 +352,7 @@ public class CloudAiTtsEngine implements h {
 
     @Override
     public void cancel() {
-        cancelInternal(true);
+        cancelInternal(false);
     }
 
     void cancelWithoutReset() {
@@ -746,7 +746,13 @@ public class CloudAiTtsEngine implements h {
                             started = true;
                             startIdx = 1;
                         } else if (!isCancelled(myEpoch)) {
-                            byte[] c0Bytes = synthesizeInternal(speed, pitch, chunks.get(0), myEpoch);
+                            byte[] c0Bytes;
+                            SynthesisLimiter.PermitPool c0Pool = SynthesisLimiter.acquirePool(engineKey, effConcurrency);
+                            try {
+                                c0Bytes = synthesizeInternal(speed, pitch, chunks.get(0), myEpoch);
+                            } finally {
+                                if (c0Pool != null) c0Pool.release();
+                            }
                             if (c0Bytes != null && c0Bytes.length > 0) {
                                 boolean ok = deliverAudioChunkToSink(sink, c0Bytes, true, false, myEpoch, true);
                                 if (!ok) {
@@ -805,7 +811,13 @@ public class CloudAiTtsEngine implements h {
                         if (audioBytes != null && audioBytes.length > 0) {
                             boolean ok = deliverAudioChunkToSink(sink, audioBytes, !started, i == chunks.size() - 1, myEpoch, false);
                             if (!ok && !isCancelled(myEpoch)) {
-                                byte[] retryBytes = synthesizeDirect(speed, pitch, chunks.get(i), myEpoch);
+                                byte[] retryBytes;
+                                SynthesisLimiter.PermitPool retryPool = SynthesisLimiter.acquirePool(engineKey, effConcurrency);
+                                try {
+                                    retryBytes = synthesizeDirect(speed, pitch, chunks.get(i), myEpoch);
+                                } finally {
+                                    if (retryPool != null) retryPool.release();
+                                }
                                 if (retryBytes != null && retryBytes.length > 0) {
                                     ok = deliverAudioChunkToSink(sink, retryBytes, !started, i == chunks.size() - 1, myEpoch, true);
                                 } else {

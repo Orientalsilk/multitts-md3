@@ -29,7 +29,13 @@ public final class RoleTemplateHelper {
         public int addedRoles;
         public int addedPoolVoices;
         public String message;
+        public boolean needsDbChoice = false;
+        public int staleDbCount = 0;
     }
+
+    public static final int POOL_MODE_AUTO = 0;
+    public static final int POOL_MODE_KEEP_DB = 1;
+    public static final int POOL_MODE_REPLACE_EMPTY = 2;
 
     static final class SpeakerInfo {
         String id;
@@ -66,7 +72,7 @@ public final class RoleTemplateHelper {
     static final RoleTemplateDef[] DEFAULT_ROLE_TEMPLATES = new RoleTemplateDef[]{
             new RoleTemplateDef("女性主角", "女性主角", "female", "young",
                     OBJ_LOOKBEHIND + "(?:女主角|女主)" + LEAD_SPEECH_LOOKAHEAD),
-            new RoleTemplateDef("男主角", "男性主角", "male", "young",
+            new RoleTemplateDef("男性主角", "男性主角", "male", "young",
                     OBJ_LOOKBEHIND + "(?:男主角|男主)" + LEAD_SPEECH_LOOKAHEAD),
             new RoleTemplateDef("女童", "女童", "female", "child",
                     OBJ_LOOKBEHIND + PREV_SPEECH_LOOKBEHIND + "(?:小女孩|女童|幼女|小女娃|女娃|小丫头|小萝莉|小闺女|小孙女|小妹妹)(?![弟夫家])"),
@@ -145,6 +151,10 @@ public final class RoleTemplateHelper {
     }
 
     public static TemplateResult completeTemplates(Context ctx) {
+        return completeTemplates(ctx, POOL_MODE_AUTO);
+    }
+
+    public static TemplateResult completeTemplates(Context ctx, int poolMode) {
         TemplateResult res = new TemplateResult();
         if (ctx == null) {
             res.message = "上下文无效";
@@ -158,26 +168,192 @@ public final class RoleTemplateHelper {
 
         File filesDir = ctx.getFilesDir();
         File poolFile = new File(filesDir, "voice_pool.yaml");
-        res.addedRoles = completeRolesYaml(new File(filesDir, "roles.yaml"), speakers);
-        res.addedPoolVoices = completeVoicePoolYaml(poolFile, speakers);
+        completeRolesYaml(new File(filesDir, "roles.yaml"), speakers);
+        String[] roleErr = new String[1];
+        res.addedRoles = syncMissingRolesToHost(speakers, roleErr);
 
-        String poolYaml = readTextFile(poolFile);
+        // 以 UI 实时内存 O6.j.f 为最高优先级真源：用户若已在「声音池」页面逐个删空，
+        // 即使 SQLite 仍有未清理残留行，也按空池重新补全并替换写回，避免误报「已经完整，无需补全」。
+        int[] memPoolCount = new int[1];
+        String[] memPoolErr = new String[1];
+        String memPoolYaml = CloudBackupManager.exportLiveVoicePoolYaml(memPoolCount, memPoolErr);
+        boolean hasMemPool = TextUtils.isEmpty(memPoolErr[0]);
+
+        int[] hostPoolCount = new int[1];
+        String[] hostPoolErr = new String[1];
+        String dbPoolYaml = CloudBackupManager.exportVoicePoolFromHostDb(ctx, hostPoolCount, hostPoolErr);
+        int dbPoolCount = hostPoolCount[0];
+
+        String livePoolYaml;
+        int livePoolCount;
+        boolean userConfirmedReplace = (poolMode == POOL_MODE_REPLACE_EMPTY);
+        boolean replaceAllDb = shouldReplaceAllVoicePool(hasMemPool, memPoolCount[0], dbPoolCount, userConfirmedReplace);
+        if (hasMemPool && memPoolCount[0] == 0 && dbPoolCount > 0 && poolMode == POOL_MODE_AUTO) {
+            // 无法仅凭数据区分「冷启动未加载 O6.j.f」和「UI 已删空但 DB 仍有残留」，交由用户弹窗选择
+            TtsDiagnostics.recordRuntimeWarning("RoleTemplateHelper", "memPoolEmptyButDbHas=" + dbPoolCount);
+            res.needsDbChoice = true;
+            res.staleDbCount = dbPoolCount;
+            res.message = "检测到界面声音池为空，但本地数据库仍有 " + dbPoolCount + " 条记录，请选择保留旧库或清空重建";
+            return res;
+        }
+        if (replaceAllDb) {
+            livePoolYaml = "";
+            livePoolCount = 0;
+        } else if (hasMemPool && memPoolCount[0] > 0) {
+            livePoolYaml = memPoolYaml;
+            livePoolCount = memPoolCount[0];
+        } else {
+            livePoolYaml = dbPoolYaml;
+            livePoolCount = dbPoolCount;
+        }
+        String seedPoolYaml = (livePoolCount > 0 && !TextUtils.isEmpty(livePoolYaml)) ? livePoolYaml : "";
+
+        res.addedPoolVoices = completeVoicePoolYaml(poolFile, seedPoolYaml, speakers);
+
         int syncedPoolDb = 0;
         String[] poolErr = new String[1];
-        if (!TextUtils.isEmpty(poolYaml)) {
-            syncedPoolDb = CloudBackupManager.restoreVoicePoolIntoHostDb(ctx, poolYaml, poolErr);
+        boolean needMergeCleanup = false;
+        if (!TextUtils.isEmpty(livePoolYaml)) {
+            Set<String> seenCanonicalGroups = new LinkedHashSet<>();
+            for (String ln : livePoolYaml.split("\r?\n")) {
+                if (!ln.startsWith(" ") && !ln.startsWith("\t") && ln.trim().endsWith(":")) {
+                    String rawG = ln.trim();
+                    rawG = unquoteYaml(rawG.substring(0, rawG.length() - 1).trim());
+                    String normG = CloudBackupManager.normalizePoolGroupKey(rawG);
+                    if (!rawG.equals(normG) || !seenCanonicalGroups.add(normG)) {
+                        needMergeCleanup = true;
+                        break;
+                    }
+                }
+            }
         }
-        HostBridge.reloadHostCaches();
-        DialogueContextTracker.invalidateVoicePairCache();
+        if (res.addedPoolVoices > 0 || needMergeCleanup) {
+            String syncYaml = (res.addedPoolVoices > 0) ? readTextFile(poolFile) : livePoolYaml;
+            if (!TextUtils.isEmpty(syncYaml)) {
+                syncedPoolDb = CloudBackupManager.restoreVoicePoolIntoHostDb(ctx, syncYaml, poolErr, replaceAllDb);
+            }
+            HostBridge.reloadHostCaches();
+        } else {
+            DialogueContextTracker.invalidateVoicePairCache();
+        }
 
-        if (res.addedRoles == 0 && res.addedPoolVoices == 0 && syncedPoolDb <= 0) {
-            res.message = "你的角色管理与声音池已经完整，无需补全（已有配置均未改动）";
-        } else if (poolErr[0] != null && !poolErr[0].isEmpty() && syncedPoolDb <= 0) {
-            res.message = "补全已写入 YAML（角色 +" + res.addedRoles + "、声音池 +" + res.addedPoolVoices + "），但同步宿主声音池失败：" + poolErr[0];
+        if (res.addedRoles == 0 && res.addedPoolVoices == 0 && !needMergeCleanup && TextUtils.isEmpty(roleErr[0])) {
+            res.message = "角色管理与声音池已经完整，无需补全（已有配置均未改动）";
+        } else if (!TextUtils.isEmpty(roleErr[0]) && res.addedRoles == 0 && res.addedPoolVoices == 0) {
+            res.message = "同步宿主角色管理失败：" + roleErr[0];
+        } else if (poolErr[0] != null && !poolErr[0].isEmpty() && res.addedPoolVoices > 0 && syncedPoolDb <= 0) {
+            res.message = "角色管理 +" + res.addedRoles + " 条；声音池已写入 YAML（+" + res.addedPoolVoices + "），但同步宿主声音池失败：" + poolErr[0];
         } else {
             res.message = "一键补全完成：角色管理 +" + res.addedRoles + " 条、声音池 +" + res.addedPoolVoices + " 条（已同步宿主声音池 " + syncedPoolDb + " 条）";
         }
         return res;
+    }
+
+    /**
+     * 将缺失的通用角色模板直接写入宿主「角色管理」内存表 O6.d.k，
+     * 并调用宿主 O6.d.c(RoleRule) 编译正则、O6.d.k() 触发持久化。
+     */
+    @SuppressWarnings("unchecked")
+    static int syncMissingRolesToHost(List<SpeakerInfo> speakers, String[] outErr) {
+        if (speakers == null || speakers.isEmpty()) return 0;
+        try {
+            Class<?> o6d = Class.forName("O6.d");
+            Class<?> rrCls = Class.forName("org.nobody.multitts.tts.role.RoleRule");
+            java.lang.reflect.Field kField = o6d.getField("k");
+            java.lang.reflect.Method compileMethod = o6d.getMethod("c", rrCls);
+            java.lang.reflect.Method saveMethod = o6d.getMethod("k");
+            java.lang.reflect.Constructor<?> ctor = rrCls.getConstructor();
+            java.lang.reflect.Field fActivate = rrCls.getField("activate");
+            java.lang.reflect.Field fGroup = rrCls.getField("group");
+            java.lang.reflect.Field fIsAbstract = rrCls.getField("isAbstract");
+            java.lang.reflect.Field fMatchAfter = rrCls.getField("matchAfter");
+            java.lang.reflect.Field fMatchBefore = rrCls.getField("matchBefore");
+            java.lang.reflect.Field fMode = rrCls.getField("mode");
+            java.lang.reflect.Field fName = rrCls.getField("name");
+            java.lang.reflect.Field fRegex = rrCls.getField("regex");
+            java.lang.reflect.Field fSpeakerId = rrCls.getField("speakerId");
+            java.lang.reflect.Field fSpeakerName = rrCls.getField("speakerName");
+
+            int added = 0;
+            synchronized (o6d) {
+                Object listObj = kField.get(null);
+                List<Object> roleList;
+                if (listObj instanceof List) {
+                    roleList = (List<Object>) listObj;
+                } else {
+                    roleList = new ArrayList<>();
+                    kField.set(null, roleList);
+                }
+
+                Set<String> existingKeys = new LinkedHashSet<>();
+                Set<String> usedIds = new LinkedHashSet<>();
+                String targetRoleGroup = "离线语音";
+                for (Object item : roleList) {
+                    if (item != null) {
+                        try {
+                            Object gObj = fGroup.get(item);
+                            if (gObj instanceof String && !((String) gObj).trim().isEmpty()) {
+                                targetRoleGroup = ((String) gObj).trim();
+                                break;
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                for (Object item : roleList) {
+                    if (item == null) continue;
+                    try {
+                        Object nm = fName.get(item);
+                        if (nm instanceof String) {
+                            String key = normalizeCategoryKey((String) nm);
+                            if (!key.isEmpty()) existingKeys.add(key);
+                        }
+                        Object sid = fSpeakerId.get(item);
+                        if (sid instanceof String && !((String) sid).isEmpty()) {
+                            usedIds.add((String) sid);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+
+                for (RoleTemplateDef def : DEFAULT_ROLE_TEMPLATES) {
+                    if (existingKeys.contains(def.coreKey)
+                            || existingKeys.contains(normalizeCategoryKey(def.displayName))) {
+                        continue;
+                    }
+                    SpeakerInfo picked = pickSpeakerForCategory(speakers, def.gender, def.ageBucket, usedIds);
+                    if (picked == null) continue;
+                    usedIds.add(picked.id);
+                    String spkDisplay = (!picked.name.isEmpty() ? picked.name : picked.id);
+
+                    Object rr = ctor.newInstance();
+                    fActivate.setBoolean(rr, true);
+                    fGroup.set(rr, targetRoleGroup);
+                    fIsAbstract.setBoolean(rr, true);
+                    fMatchAfter.setBoolean(rr, true);
+                    fMatchBefore.setBoolean(rr, true);
+                    fMode.setInt(rr, 2);
+                    fName.set(rr, def.displayName);
+                    fRegex.set(rr, def.regex);
+                    fSpeakerId.set(rr, picked.id);
+                    fSpeakerName.set(rr, spkDisplay);
+
+                    roleList.add(rr);
+                    try { compileMethod.invoke(null, rr); } catch (Throwable ignored) {}
+                    existingKeys.add(def.coreKey);
+                    added++;
+                }
+
+                if (added > 0) {
+                    saveMethod.invoke(null);
+                }
+            }
+            return added;
+        } catch (Throwable t) {
+            if (outErr != null) {
+                String msg = t.getMessage();
+                outErr[0] = t.getClass().getSimpleName() + (msg == null ? "" : ": " + msg);
+            }
+            return 0;
+        }
     }
 
     static int completeRolesYaml(File rolesFile, List<SpeakerInfo> speakers) {
@@ -206,7 +382,7 @@ public final class RoleTemplateHelper {
             usedIds.add(picked.id);
             String spkDisplay = (!picked.name.isEmpty() ? picked.name : picked.id);
             appendBuf.append("- activate: true\n")
-                    .append("  group: 通用模板\n")
+                    .append("  group: 离线语音\n")
                     .append("  isAbstract: true\n")
                     .append("  matchAfter: true\n")
                     .append("  matchBefore: true\n")
@@ -235,62 +411,89 @@ public final class RoleTemplateHelper {
     }
 
     static int completeVoicePoolYaml(File poolFile, List<SpeakerInfo> speakers) {
-        String existingText = readTextFile(poolFile);
-        Set<String> existingIds = new LinkedHashSet<>();
-        if (!existingText.isEmpty()) {
-            for (String line : existingText.split("\\r?\\n")) {
-                String t = line.trim();
-                if (t.startsWith("- ")) t = t.substring(2).trim();
-                if (t.startsWith("value:") || t.startsWith("id:")) {
-                    int colon = t.indexOf(':');
-                    if (colon > 0) {
-                        String val = unquoteYaml(t.substring(colon + 1).trim());
-                        if (!val.isEmpty()) existingIds.add(val);
-                    }
-                }
-            }
-        }
+        return completeVoicePoolYaml(poolFile, readTextFile(poolFile), speakers);
+    }
 
-        final int maxPerBucket = 3;
-        Map<String, Integer> existingBucketCounts = new LinkedHashMap<>();
-        if (!existingText.isEmpty()) {
-            String currentGroup = "";
-            boolean inItem = false;
-            boolean itemDisabled = false;
-            for (String line : existingText.split("\\r?\\n")) {
-                String t = line.trim();
-                if (t.isEmpty() || t.startsWith("#")) continue;
-                if (t.endsWith(":") && !t.startsWith("-") && !line.startsWith(" ")) {
-                    if (inItem && !itemDisabled && !currentGroup.isEmpty()) {
-                        existingBucketCounts.put(currentGroup, existingBucketCounts.getOrDefault(currentGroup, 0) + 1);
-                    }
-                    inItem = false;
-                    itemDisabled = false;
-                    currentGroup = t.substring(0, t.length() - 1).trim();
-                } else if (t.startsWith("- ")) {
-                    if (inItem && !itemDisabled && !currentGroup.isEmpty()) {
-                        existingBucketCounts.put(currentGroup, existingBucketCounts.getOrDefault(currentGroup, 0) + 1);
-                    }
-                    inItem = true;
-                    itemDisabled = t.matches("^-\\s*activate:\\s*false\\b.*");
-                } else if (inItem && t.matches("^activate:\\s*false\\b.*")) {
-                    itemDisabled = true;
-                }
-            }
-            if (inItem && !itemDisabled && !currentGroup.isEmpty()) {
-                existingBucketCounts.put(currentGroup, existingBucketCounts.getOrDefault(currentGroup, 0) + 1);
-            }
-        }
-        Map<String, List<SpeakerInfo>> grouped = new LinkedHashMap<>();
+    static int completeVoicePoolYaml(File poolFile, String existingText, List<SpeakerInfo> speakers) {
+        String seed = existingText == null ? "" : existingText;
         String[] groupOrder = {
                 "女性主角", "男性主角", "女童", "男童",
                 "女性少年", "男性少年", "女性青年", "男性青年",
                 "女性中年", "男性中年", "女性老年", "男性老年", "通用"
         };
-        for (String g : groupOrder) grouped.put(g, new ArrayList<SpeakerInfo>());
+        Map<String, List<String[]>> merged = new LinkedHashMap<>();
+        for (String g : groupOrder) merged.put(g, new ArrayList<String[]>());
+        Set<String> seenPairs = new LinkedHashSet<>();
+        Set<String> existingIds = new LinkedHashSet<>();
+        Map<String, Integer> activeCounts = new LinkedHashMap<>();
 
-        boolean hasLeadF = existingText.contains("女性主角");
-        boolean hasLeadM = existingText.contains("男性主角") || existingText.contains("男主角");
+        if (!seed.isEmpty()) {
+            String curGroup = "";
+            String curName = "";
+            String curValue = "";
+            boolean curActive = true;
+            boolean inItem = false;
+            for (String rawLine : seed.split("\\r?\\n")) {
+                String t = rawLine.trim();
+                if (t.isEmpty() || t.startsWith("#")) continue;
+                if (!rawLine.startsWith(" ") && !rawLine.startsWith("\t") && !t.startsWith("-") && t.endsWith(":")) {
+                    if (inItem && !curValue.isEmpty()) {
+                        String ng = CloudBackupManager.normalizePoolGroupKey(curGroup);
+                        String pairKey = ng + "\u0000" + curValue;
+                        if (seenPairs.add(pairKey)) {
+                            List<String[]> list = merged.get(ng);
+                            if (list == null) { list = new ArrayList<>(); merged.put(ng, list); }
+                            list.add(new String[]{ng, curName, curValue, curActive ? "1" : "0"});
+                            existingIds.add(curValue);
+                            if (curActive) activeCounts.put(ng, activeCounts.getOrDefault(ng, 0) + 1);
+                        }
+                    }
+                    curGroup = CloudBackupManager.normalizePoolGroupKey(unquoteYaml(t.substring(0, t.length() - 1).trim()));
+                    inItem = false; curName = ""; curValue = ""; curActive = true;
+                    continue;
+                }
+                if (t.startsWith("-")) {
+                    if (inItem && !curValue.isEmpty()) {
+                        String ng = CloudBackupManager.normalizePoolGroupKey(curGroup);
+                        String pairKey = ng + "\u0000" + curValue;
+                        if (seenPairs.add(pairKey)) {
+                            List<String[]> list = merged.get(ng);
+                            if (list == null) { list = new ArrayList<>(); merged.put(ng, list); }
+                            list.add(new String[]{ng, curName, curValue, curActive ? "1" : "0"});
+                            existingIds.add(curValue);
+                            if (curActive) activeCounts.put(ng, activeCounts.getOrDefault(ng, 0) + 1);
+                        }
+                    }
+                    inItem = true; curName = ""; curValue = ""; curActive = true;
+                    t = t.substring(1).trim();
+                    if (t.isEmpty()) continue;
+                }
+                int colon = t.indexOf(':');
+                if (inItem && colon > 0) {
+                    String k = t.substring(0, colon).trim();
+                    String v = unquoteYaml(t.substring(colon + 1).trim());
+                    if ("group".equals(k) && !v.isEmpty()) curGroup = CloudBackupManager.normalizePoolGroupKey(v);
+                    else if ("name".equals(k)) curName = v;
+                    else if ("value".equals(k) || ("id".equals(k) && curValue.isEmpty())) curValue = v;
+                    else if ("activate".equals(k)) curActive = !"false".equalsIgnoreCase(v) && !"0".equals(v);
+                }
+            }
+            if (inItem && !curValue.isEmpty()) {
+                String ng = CloudBackupManager.normalizePoolGroupKey(curGroup);
+                String pairKey = ng + "\u0000" + curValue;
+                if (seenPairs.add(pairKey)) {
+                    List<String[]> list = merged.get(ng);
+                    if (list == null) { list = new ArrayList<>(); merged.put(ng, list); }
+                    list.add(new String[]{ng, curName, curValue, curActive ? "1" : "0"});
+                    existingIds.add(curValue);
+                    if (curActive) activeCounts.put(ng, activeCounts.getOrDefault(ng, 0) + 1);
+                }
+            }
+        }
+
+        final int maxPerBucket = 3;
+        boolean hasLeadF = activeCounts.getOrDefault("女性主角", 0) > 0;
+        boolean hasLeadM = activeCounts.getOrDefault("男性主角", 0) > 0;
 
         int added = 0;
         for (SpeakerInfo sp : speakers) {
@@ -305,32 +508,34 @@ public final class RoleTemplateHelper {
                 targetGroup = "男性主角";
                 hasLeadM = true;
             }
-            List<SpeakerInfo> bucket = grouped.get(targetGroup);
-            if (bucket != null) {
-                int cap = ("女性主角".equals(targetGroup) || "男性主角".equals(targetGroup)) ? 1 : maxPerBucket;
-                int alreadyPresent = existingBucketCounts.getOrDefault(targetGroup, 0);
-                if (alreadyPresent + bucket.size() < cap) {
-                    bucket.add(sp);
-                    added++;
-                }
+            List<String[]> bucket = merged.get(targetGroup);
+            if (bucket == null) {
+                bucket = new ArrayList<>();
+                merged.put(targetGroup, bucket);
+            }
+            int cap = ("女性主角".equals(targetGroup) || "男性主角".equals(targetGroup)) ? 1 : maxPerBucket;
+            int alreadyActive = activeCounts.getOrDefault(targetGroup, 0);
+            if (alreadyActive < cap) {
+                String disp = !sp.name.isEmpty() ? sp.name : sp.id;
+                bucket.add(new String[]{targetGroup, disp, sp.id, "1"});
+                existingIds.add(sp.id);
+                seenPairs.add(targetGroup + "\u0000" + sp.id);
+                activeCounts.put(targetGroup, alreadyActive + 1);
+                added++;
             }
         }
         if (added == 0) return 0;
 
         StringBuilder sb = new StringBuilder();
-        if (!existingText.trim().isEmpty()) {
-            sb.append(existingText.endsWith("\n") ? existingText : (existingText + "\n"));
-        }
-        for (Map.Entry<String, List<SpeakerInfo>> entry : grouped.entrySet()) {
-            List<SpeakerInfo> items = entry.getValue();
+        for (Map.Entry<String, List<String[]>> entry : merged.entrySet()) {
+            List<String[]> items = entry.getValue();
             if (items.isEmpty()) continue;
-            sb.append(entry.getKey()).append(":\n");
-            for (SpeakerInfo sp : items) {
-                String disp = !sp.name.isEmpty() ? sp.name : sp.id;
-                sb.append("  - activate: true\n")
-                        .append("    group: ").append(entry.getKey()).append("\n")
-                        .append("    name: ").append(quoteYamlIfNeeded(disp)).append("\n")
-                        .append("    value: ").append(quoteYamlIfNeeded(sp.id)).append("\n");
+            sb.append(quoteYamlIfNeeded(entry.getKey())).append(":\n");
+            for (String[] row : items) {
+                sb.append("  - activate: ").append("1".equals(row[3]) ? "true" : "false").append("\n")
+                        .append("    group: ").append(quoteYamlIfNeeded(row[0])).append("\n")
+                        .append("    name: ").append(quoteYamlIfNeeded(row[1])).append("\n")
+                        .append("    value: ").append(quoteYamlIfNeeded(row[2])).append("\n");
             }
         }
         writeTextFile(poolFile, sb.toString());
@@ -445,11 +650,19 @@ public final class RoleTemplateHelper {
                 }
             }
         } catch (Throwable ignored) {}
-        // Break empty-VoicePool deadlock: if user cleared VoicePool (O6.j empty), rebuild from live Speaker rows.
-        if (list.isEmpty() && !dbNamesMap.isEmpty()) {
+        // 当声音池全空，或用户单独删掉了某些标准分组（如「男童」「男性老年」）导致对应桶无候选时，
+        // 从 Speaker 表补回缺失分组的候选音色（已有分组不覆盖、不复活手动禁用的音色）。
+        if (!dbNamesMap.isEmpty()) {
+            boolean fillAll = list.isEmpty();
+            Set<String> coveredGroups = new LinkedHashSet<>();
+            for (SpeakerInfo existingSp : list) {
+                if (existingSp != null && !existingSp.isNarration) {
+                    coveredGroups.add(mapSpeakerToPoolGroup(existingSp));
+                }
+            }
             for (Map.Entry<String, String> e : dbNamesMap.entrySet()) {
                 String id = e.getKey();
-                if (id == null || id.isEmpty() || !seen.add(id)) continue;
+                if (id == null || id.isEmpty() || seen.contains(id)) continue;
                 String name = e.getValue() != null ? e.getValue() : "";
                 String group = dbGroupMap.containsKey(id) ? dbGroupMap.get(id) : "";
                 int dbg = dbGenderMap.containsKey(id) ? dbGenderMap.get(id) : 0;
@@ -464,6 +677,9 @@ public final class RoleTemplateHelper {
                         || id.startsWith("xfpeiyin_") || id.startsWith("bytedance_"));
                 String narSrc = name + " " + group + " " + id;
                 sp.isNarration = narSrc.contains("旁白") || narSrc.contains("解说") || narSrc.contains("叙述");
+                String bucket = mapSpeakerToPoolGroup(sp);
+                if (!fillAll && (sp.isNarration || coveredGroups.contains(bucket))) continue;
+                seen.add(id);
                 list.add(sp);
             }
         }
@@ -491,6 +707,19 @@ public final class RoleTemplateHelper {
             if (!set.contains(col)) return false;
         }
         return true;
+    }
+
+    /**
+     * 仅当内存池与数据库都为空时才启用全量替换模式，防止冷启动未加载内存时误清空已有声音池。
+     */
+    public static boolean shouldReplaceAllVoicePool(boolean hasMemPool, int memCount, int dbCount) {
+        return shouldReplaceAllVoicePool(hasMemPool, memCount, dbCount, false);
+    }
+
+    public static boolean shouldReplaceAllVoicePool(boolean hasMemPool, int memCount, int dbCount,
+                                                    boolean userConfirmedReplace) {
+        if (!hasMemPool || memCount != 0) return false;
+        return dbCount == 0 || userConfirmedReplace;
     }
 
     private static String unquoteYaml(String v) {

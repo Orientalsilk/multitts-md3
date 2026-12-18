@@ -1658,7 +1658,11 @@ public class CloudTtsCoreTest {
         prefetchEngine.cancelWithoutReset();
         assertEquals(beforeCancel, DialogueContextTracker.getTrackerSummary());
 
+        // 翻页/停播 cancelAll() 保留跨页对话记忆；显式 reset() 才清空。
         DirectTtsPipeline.cancelAll();
+        assertEquals(beforeCancel, DialogueContextTracker.getTrackerSummary());
+
+        DialogueContextTracker.reset();
         assertTrue(DialogueContextTracker.getTrackerSummary().startsWith("当前无活跃对话记忆"));
     }
 
@@ -3154,5 +3158,154 @@ public class CloudTtsCoreTest {
                 "com.tencent.qqmusic", "《青花瓷》", "周杰伦", "", ""));
         assertEquals("", ReaderBookDetector.extractCleanBookTitle(
                 "io.legado.app", "正在朗读", "第1章", "开源阅读", ""));
+    }
+
+    @Test
+    public void testNormalizePoolGroupKeyMergesEmojiAndAliases() {
+        assertEquals("男性青年", CloudBackupManager.normalizePoolGroupKey("👨 男性青年"));
+        assertEquals("女性青年", CloudBackupManager.normalizePoolGroupKey("👩 女性青年"));
+        assertEquals("女性老年", CloudBackupManager.normalizePoolGroupKey("♀️ 女性老年"));
+        assertEquals("男性主角", CloudBackupManager.normalizePoolGroupKey("男主角"));
+        assertEquals("女性主角", CloudBackupManager.normalizePoolGroupKey("女主角"));
+        assertEquals("男童", CloudBackupManager.normalizePoolGroupKey("  男童 "));
+        assertEquals("通用", CloudBackupManager.normalizePoolGroupKey("   "));
+        assertEquals("通用", CloudBackupManager.normalizePoolGroupKey(null));
+    }
+
+    @Test
+    public void testCloudErrorActionHelperClassification() {
+        assertEquals(CloudErrorActionHelper.ACTION_EDIT_KEY,
+                CloudErrorActionHelper.classify("HTTP 401 Unauthorized: invalid api key").actionId);
+        assertEquals(CloudErrorActionHelper.ACTION_LOWER_CONCURRENCY,
+                CloudErrorActionHelper.classify("HTTP 429 Too Many Requests").actionId);
+        assertEquals(CloudErrorActionHelper.ACTION_COMPLETE_POOL,
+                CloudErrorActionHelper.classify("原生声音池为空，请先添加音色").actionId);
+        assertEquals(CloudErrorActionHelper.ACTION_OPEN_DIAG,
+                CloudErrorActionHelper.classify("socket timeout").actionId);
+    }
+
+    @Test
+    public void testEngineHealthMonitorFallbackBanner() {
+        EngineHealthMonitor.resetAll();
+        assertEquals("", EngineHealthMonitor.buildActiveFallbackBanner());
+        EngineHealthMonitor.recordFailure("test_eng", "HTTP 429 rate limit");
+        EngineHealthMonitor.recordFailure("test_eng", "HTTP 429 rate limit");
+        String banner = EngineHealthMonitor.buildActiveFallbackBanner();
+        assertTrue(banner.contains("离线兜底"));
+        assertTrue(banner.contains("test_eng"));
+        EngineHealthMonitor.resetAll();
+    }
+
+    @Test
+    public void testCloudPrefsFailedDecryptKeyTracking() {
+        CloudPrefs.getAndClearFailedDecryptKeys();
+        CloudPrefs.recordFailedDecryptKey("openai_api_key");
+        CloudPrefs.recordFailedDecryptKey("webdav_password");
+        java.util.List<String> keys = CloudPrefs.getAndClearFailedDecryptKeys();
+        assertEquals(2, keys.size());
+        assertTrue(keys.contains("openai_api_key"));
+        assertTrue(CloudPrefs.getAndClearFailedDecryptKeys().isEmpty());
+    }
+
+    @Test
+    public void testSlidingWindowSpeakerCacheWhitelistAndHash() {
+        String h1 = SlidingWindowSpeakerCache.paragraphHash("“你来了。”");
+        String h2 = SlidingWindowSpeakerCache.paragraphHash("  “你来了。”  \n");
+        assertEquals(h1, h2);
+        assertFalse(h1.isEmpty());
+
+        java.util.Set<String> known = new java.util.HashSet<>();
+        known.add("张三");
+        known.add("李四");
+        String llmOut = "```json\n{\"1\":\"张三\",\"2\":\"我\",\"3\":\"旁白\",\"4\":\"不确定\",\"5\":\"幻觉角色XYZ\"}\n```";
+        java.util.Map<Integer, String> parsed = SlidingWindowSpeakerCache.parseAttributionJson(llmOut, known);
+        assertEquals("张三", parsed.get(1));
+        assertEquals("我", parsed.get(2));
+        assertEquals("旁白", parsed.get(3));
+        assertEquals("不确定", parsed.get(4));
+        assertFalse(parsed.containsKey(5));
+    }
+
+    @Test
+    public void testDialogueAbstainAlternationRule() {
+        assertTrue(DialogueContextTracker.shouldAbstainAlternation(3, true));
+        assertTrue(DialogueContextTracker.shouldAbstainAlternation(4, true));
+        assertTrue(DialogueContextTracker.shouldAbstainAlternation(2, false));
+        assertFalse(DialogueContextTracker.shouldAbstainAlternation(2, true));
+    }
+
+    @Test
+    public void testCloudBackupMergeActivateFlagPreservesEnabled() {
+        assertEquals("1", CloudBackupManager.mergeActivateFlag("1", "0"));
+        assertEquals("1", CloudBackupManager.mergeActivateFlag("0", "1"));
+        assertEquals("1", CloudBackupManager.mergeActivateFlag("1", "1"));
+        assertEquals("0", CloudBackupManager.mergeActivateFlag("0", "0"));
+        assertEquals("0", CloudBackupManager.mergeActivateFlag(null, "0"));
+    }
+
+    @Test
+    public void testSlidingWindowMemCachedSpeakerLookup() {
+        String h = SlidingWindowSpeakerCache.contextParagraphHash("", "“这事交给我吧。”");
+        SlidingWindowSpeakerCache.putCachedSpeaker(null, "测试书", h, "我");
+        assertEquals("我", SlidingWindowSpeakerCache.getMemCachedSpeaker("测试书", "“这事交给我吧。”"));
+        assertEquals("", SlidingWindowSpeakerCache.getMemCachedSpeaker("另一本书", "“这事交给我吧。”"));
+        SlidingWindowSpeakerCache.clearAll(null);
+        assertEquals("", SlidingWindowSpeakerCache.getMemCachedSpeaker("测试书", "“这事交给我吧。”"));
+    }
+
+    @Test
+    public void testContextParagraphHashAvoidsShortLineCollision() {
+        String hZhang = SlidingWindowSpeakerCache.contextParagraphHash("张三点了点头：", "“嗯。”");
+        String hLi = SlidingWindowSpeakerCache.contextParagraphHash("李四叹了口气：", "“嗯。”");
+        String hZhangSame = SlidingWindowSpeakerCache.contextParagraphHash("  张三点了点头： ", " “嗯。” ");
+        assertEquals(hZhang, hZhangSame);
+        assertFalse(hZhang.equals(hLi));
+    }
+
+    @Test
+    public void testSlidingWindowUniversalSystemPrompt() {
+        String p3 = SlidingWindowSpeakerCache.buildSystemPrompt(false);
+        assertTrue(p3.contains("受话人"));
+        assertTrue(p3.contains("旁白"));
+        assertTrue(p3.contains("不确定"));
+        assertFalse(p3.contains("第一人称视角"));
+        String p1 = SlidingWindowSpeakerCache.buildSystemPrompt(true);
+        assertTrue(p1.contains("第一人称视角"));
+    }
+
+    @Test
+    public void testRoleTemplateColdStartDoesNotWipeDb() {
+        assertTrue(RoleTemplateHelper.shouldReplaceAllVoicePool(true, 0, 0));
+        assertFalse(RoleTemplateHelper.shouldReplaceAllVoicePool(true, 0, 5));
+        assertTrue(RoleTemplateHelper.shouldReplaceAllVoicePool(true, 0, 5, true));
+        assertFalse(RoleTemplateHelper.shouldReplaceAllVoicePool(true, 3, 5, true));
+        assertFalse(RoleTemplateHelper.shouldReplaceAllVoicePool(false, 0, 0, true));
+    }
+
+    @Test
+    public void testFirstPersonSpeechCueDetection() {
+        assertTrue(DialogueContextTracker.matchesFirstPersonSpeechCue("我没有办法，只好再说："));
+        assertTrue(DialogueContextTracker.matchesFirstPersonSpeechCue("说着，我笑着问："));
+        assertFalse(DialogueContextTracker.matchesFirstPersonSpeechCue("张三看着我，冷冷道："));
+        assertFalse(DialogueContextTracker.matchesFirstPersonSpeechCue("他对我说："));
+        assertFalse(DialogueContextTracker.matchesFirstPersonSpeechCue("她笑着拍了拍我的肩："));
+        assertFalse(DialogueContextTracker.matchesFirstPersonSpeechCue("我答硬着，跟胡哥道别，他又叮嘱道，"));
+        assertTrue(DialogueContextTracker.matchesFirstPersonSpeechCue("我看着他说："));
+        assertTrue(SlidingWindowSpeakerCache.getStatsSummary().contains("AI滑窗:"));
+    }
+
+    @Test
+    public void testUniqueSurnameDroppedSuffixAlias() {
+        java.util.List<String> roles = java.util.Arrays.asList("陈大可", "祁晨", "张小明", "李小明");
+        assertEquals("陈大可", DialogueContextTracker.resolveTitleAliasRole("大可", roles));
+        assertNull(DialogueContextTracker.resolveTitleAliasRole("小明", roles));
+    }
+
+    @Test
+    public void testSlidingWindowShortErrorFormat() {
+        IllegalStateException ex = new IllegalStateException("Key#1 HTTP 429:\nrate limit exceeded");
+        String s = SlidingWindowSpeakerCache.formatShortError(ex);
+        assertTrue(s.contains("HTTP 429"));
+        assertFalse(s.contains("\n"));
     }
 }
