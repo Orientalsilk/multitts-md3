@@ -352,7 +352,7 @@ public class CloudAiTtsEngine implements h {
 
     @Override
     public void cancel() {
-        cancelInternal(true);
+        cancelInternal(false);
     }
 
     void cancelWithoutReset() {

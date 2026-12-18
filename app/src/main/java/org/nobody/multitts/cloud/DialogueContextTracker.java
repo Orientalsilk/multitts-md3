@@ -44,6 +44,8 @@ public final class DialogueContextTracker {
     private static String sSpeakerA = null;
     private static String sSpeakerB = null;
     private static String sLastDialogueSpeaker = null;
+    private static final long QUOTE_CARRY_STOP_TTL_MS = 60_000L;
+    private static volatile long sQuoteCarryStopMs = 0L;
     private static String sQuoteCarrySpeaker = null;
     private static String sQuoteCarryRole = null;
     private static String sLastNarrationText = null;
@@ -459,7 +461,30 @@ public final class DialogueContextTracker {
         return null;
     }
 
+    /**
+     * 翻页/手动切段触发停播时调用：保留当前对话上下文，仅给未闭合引号承接音色记录短 TTL 起点。
+     */
+    public static synchronized void onPlaybackStopped() {
+        if (sQuoteCarrySpeaker != null && sQuoteCarryStopMs == 0L) {
+            sQuoteCarryStopMs = System.currentTimeMillis();
+        }
+    }
+
+    private static boolean isSubstantiveNarration(String s) {
+        if (s == null || s.isEmpty()) return false;
+        int meaningful = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= '\u4e00' && c <= '\u9fff') || Character.isLetter(c)) {
+                meaningful++;
+                if (meaningful >= 2) return true;
+            }
+        }
+        return false;
+    }
+
     public static synchronized void reset() {
+        sQuoteCarryStopMs = 0L;
         sSpeakerA = null;
         sSpeakerB = null;
         sLastDialogueSpeaker = null;
@@ -1379,6 +1404,13 @@ public final class DialogueContextTracker {
         ensureVoicePairCache(ctx);
 
         long now = System.currentTimeMillis();
+        if (sQuoteCarryStopMs > 0L) {
+            if (now - sQuoteCarryStopMs > QUOTE_CARRY_STOP_TTL_MS) {
+                sQuoteCarrySpeaker = null;
+                sQuoteCarryRole = null;
+            }
+            sQuoteCarryStopMs = 0L;
+        }
         if (sLastTimeMs > 0L && (now - sLastTimeMs) > SESSION_TIMEOUT_MS) {
             reset();
         }
@@ -1422,8 +1454,11 @@ public final class DialogueContextTracker {
                         resetSceneAlternation();
                         sLastTimeMs = now;
                     }
-                    sQuoteCarrySpeaker = null;
-                    sQuoteCarryRole = null;
+                    if (isChapterBreak(trimmed) || isSubstantiveNarration(trimmed)) {
+                        sQuoteCarrySpeaker = null;
+                        sQuoteCarryRole = null;
+                        sQuoteCarryStopMs = 0L;
+                    }
                     if (!trimmed.isEmpty()) {
                         sLastNarrationText = trimmed;
                     }

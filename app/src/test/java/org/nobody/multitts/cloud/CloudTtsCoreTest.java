@@ -3155,4 +3155,51 @@ public class CloudTtsCoreTest {
         assertEquals("", ReaderBookDetector.extractCleanBookTitle(
                 "io.legado.app", "正在朗读", "第1章", "开源阅读", ""));
     }
+
+    @Test
+    public void testNormalizePoolGroupKeyMergesEmojiAndAliases() {
+        assertEquals("男性青年", CloudBackupManager.normalizePoolGroupKey("👨 男性青年"));
+        assertEquals("女性青年", CloudBackupManager.normalizePoolGroupKey("👩 女性青年"));
+        assertEquals("女性老年", CloudBackupManager.normalizePoolGroupKey("♀️ 女性老年"));
+        assertEquals("男性主角", CloudBackupManager.normalizePoolGroupKey("男主角"));
+        assertEquals("女性主角", CloudBackupManager.normalizePoolGroupKey("女主角"));
+        assertEquals("男童", CloudBackupManager.normalizePoolGroupKey("  男童 "));
+        assertEquals("通用", CloudBackupManager.normalizePoolGroupKey("   "));
+        assertEquals("通用", CloudBackupManager.normalizePoolGroupKey(null));
+    }
+
+    @Test
+    public void testCloudErrorActionHelperClassification() {
+        assertEquals(CloudErrorActionHelper.ACTION_EDIT_KEY,
+                CloudErrorActionHelper.classify("HTTP 401 Unauthorized: invalid api key").actionId);
+        assertEquals(CloudErrorActionHelper.ACTION_LOWER_CONCURRENCY,
+                CloudErrorActionHelper.classify("HTTP 429 Too Many Requests").actionId);
+        assertEquals(CloudErrorActionHelper.ACTION_COMPLETE_POOL,
+                CloudErrorActionHelper.classify("原生声音池为空，请先添加音色").actionId);
+        assertEquals(CloudErrorActionHelper.ACTION_OPEN_DIAG,
+                CloudErrorActionHelper.classify("socket timeout").actionId);
+    }
+
+    @Test
+    public void testEngineHealthMonitorFallbackBanner() {
+        EngineHealthMonitor.resetAll();
+        assertEquals("", EngineHealthMonitor.buildActiveFallbackBanner());
+        EngineHealthMonitor.recordFailure("test_eng", "HTTP 429 rate limit");
+        EngineHealthMonitor.recordFailure("test_eng", "HTTP 429 rate limit");
+        String banner = EngineHealthMonitor.buildActiveFallbackBanner();
+        assertTrue(banner.contains("离线兜底"));
+        assertTrue(banner.contains("test_eng"));
+        EngineHealthMonitor.resetAll();
+    }
+
+    @Test
+    public void testCloudPrefsFailedDecryptKeyTracking() {
+        CloudPrefs.getAndClearFailedDecryptKeys();
+        CloudPrefs.recordFailedDecryptKey("openai_api_key");
+        CloudPrefs.recordFailedDecryptKey("webdav_password");
+        java.util.List<String> keys = CloudPrefs.getAndClearFailedDecryptKeys();
+        assertEquals(2, keys.size());
+        assertTrue(keys.contains("openai_api_key"));
+        assertTrue(CloudPrefs.getAndClearFailedDecryptKeys().isEmpty());
+    }
 }

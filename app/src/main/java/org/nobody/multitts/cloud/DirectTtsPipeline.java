@@ -141,7 +141,8 @@ public final class DirectTtsPipeline {
         }
         // Do not clear this set here: cancelled host calls may ignore interruption.
         // Their worker removes the entry only after the invocation really exits.
-        DialogueContextTracker.reset();
+        // 翻页/打断停播不清空对话上下文（否则未闭合引号的跨页对话会换音色）；仅标记停播时间用于短 TTL 保护。
+        DialogueContextTracker.onPlaybackStopped();
     }
 
     private static boolean isOfflineBuiltInEngine(Engine engine, Speaker speaker) {

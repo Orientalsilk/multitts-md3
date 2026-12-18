@@ -80,6 +80,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         String importance = "supporting"; // protagonist, supporting, minor
         String assignedVoice = "";
         String existingVoice = "";
+        String sampleLine = "";
         boolean selected = true;
     }
 
@@ -504,8 +505,9 @@ public class AiRoleAnalyzerActivity extends Activity {
         tvStatus.setText("正在读取并解析文件...");
         SynthesisLimiter.runBackground(() -> {
             try {
-                String name = uri.getLastPathSegment();
-                if (name == null) name = "unknown";
+                String name = queryDisplayName(uri);
+                if (TextUtils.isEmpty(name)) name = uri.getLastPathSegment();
+                if (TextUtils.isEmpty(name)) name = "unknown";
                 String extracted;
                 String lower = name.toLowerCase();
                 if (lower.endsWith(".epub") || isZipUri(uri)) {
@@ -531,6 +533,21 @@ public class AiRoleAnalyzerActivity extends Activity {
         });
     }
 
+    private String queryDisplayName(Uri uri) {
+        if (uri == null) return null;
+        try (android.database.Cursor c = getContentResolver().query(
+                uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String dn = c.getString(idx);
+                    if (!TextUtils.isEmpty(dn)) return dn;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     private boolean isZipUri(Uri uri) {
         try (InputStream is = getContentResolver().openInputStream(uri)) {
             if (is == null) return false;
@@ -541,8 +558,67 @@ public class AiRoleAnalyzerActivity extends Activity {
         }
     }
 
+    private static byte[] trimLeadingUtf8Partial(byte[] raw) {
+        if (raw == null || raw.length == 0) return raw;
+        int start = 0;
+        while (start < raw.length && start < 3 && (raw[start] & 0xC0) == 0x80) {
+            start++;
+        }
+        return start > 0 ? java.util.Arrays.copyOfRange(raw, start, raw.length) : raw;
+    }
+
+    private static byte[] trimTrailingUtf8Partial(byte[] raw) {
+        if (raw == null || raw.length == 0) return raw;
+        int trimEnd = raw.length;
+        int cont = 0;
+        while (trimEnd > 0 && cont < 3 && (raw[trimEnd - 1] & 0xC0) == 0x80) {
+            trimEnd--;
+            cont++;
+        }
+        if (trimEnd > 0 && (raw[trimEnd - 1] & 0xC0) == 0xC0) {
+            trimEnd--;
+        }
+        return (trimEnd > 0 && trimEnd < raw.length) ? java.util.Arrays.copyOf(raw, trimEnd) : raw;
+    }
+
     private String extractTextFromPlain(Uri uri, int maxChars) throws Exception {
         final int maxBytes = 512 * 1024;
+        long totalLen = -1L;
+        try (android.content.res.AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
+            if (afd != null) totalLen = afd.getLength();
+        } catch (Throwable ignored) {}
+
+        // 大文件（> 512KB）按头 / 中 / 尾三段采样，避免只读前 512KB 漏掉中后段登场的主要配角
+        if (totalLen > maxBytes) {
+            int headBytes = 256 * 1024;
+            int midBytes = 128 * 1024;
+            int tailBytes = 128 * 1024;
+            long midOffset = Math.max(0L, (totalLen / 2L) - (midBytes / 2L));
+            long tailOffset = Math.max(0L, totalLen - tailBytes);
+            byte[] headBuf;
+            byte[] midBuf;
+            byte[] tailBuf;
+            try (InputStream is = getContentResolver().openInputStream(uri)) {
+                if (is == null) throw new IllegalStateException("无法打开文件流");
+                headBuf = readChunkBytes(is, headBytes);
+                skipExact(is, Math.max(0L, midOffset - headBuf.length));
+                midBuf = readChunkBytes(is, midBytes);
+                skipExact(is, Math.max(0L, tailOffset - midOffset - midBuf.length));
+                tailBuf = readChunkBytes(is, tailBytes);
+            }
+            String h = decodeSmartCharset(trimTrailingUtf8Partial(headBuf));
+            String m = decodeSmartCharset(trimLeadingUtf8Partial(trimTrailingUtf8Partial(midBuf)));
+            String t = decodeSmartCharset(trimLeadingUtf8Partial(trimTrailingUtf8Partial(tailBuf)));
+            int hCap = Math.max(1000, maxChars / 2);
+            int mCap = Math.max(500, maxChars / 4);
+            int tCap = Math.max(500, maxChars - hCap - mCap);
+            StringBuilder sb = new StringBuilder();
+            sb.append(h.length() > hCap ? h.substring(0, hCap) : h);
+            if (!m.isEmpty()) sb.append("\n\n").append(m.length() > mCap ? m.substring(0, mCap) : m);
+            if (!t.isEmpty()) sb.append("\n\n").append(t.length() > tCap ? t.substring(Math.max(0, t.length() - tCap)) : t);
+            return sb.toString();
+        }
+
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         try (InputStream is = getContentResolver().openInputStream(uri)) {
             if (is == null) throw new IllegalStateException("无法打开文件流");
@@ -553,22 +629,37 @@ public class AiRoleAnalyzerActivity extends Activity {
             }
         }
         byte[] raw = bos.toByteArray();
-        if (raw.length >= maxBytes) {
-            int trimEnd = raw.length;
-            int cont = 0;
-            while (trimEnd > 0 && cont < 3 && (raw[trimEnd - 1] & 0xC0) == 0x80) {
-                trimEnd--;
-                cont++;
-            }
-            if (trimEnd > 0 && (raw[trimEnd - 1] & 0xC0) == 0xC0) {
-                trimEnd--;
-            }
-            if (trimEnd > 0 && trimEnd < raw.length) {
-                raw = java.util.Arrays.copyOf(raw, trimEnd);
-            }
-        }
+        if (raw.length >= maxBytes) raw = trimTrailingUtf8Partial(raw);
         String text = decodeSmartCharset(raw);
         return text.length() > maxChars ? text.substring(0, maxChars) : text;
+    }
+
+    private static byte[] readChunkBytes(InputStream is, int maxBytes) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int rem = maxBytes;
+        while (rem > 0) {
+            int n = is.read(buf, 0, Math.min(buf.length, rem));
+            if (n <= 0) break;
+            bos.write(buf, 0, n);
+            rem -= n;
+        }
+        return bos.toByteArray();
+    }
+
+    private static void skipExact(InputStream is, long toSkip) throws Exception {
+        long rem = toSkip;
+        byte[] dump = new byte[8192];
+        while (rem > 0) {
+            long s = is.skip(rem);
+            if (s > 0) {
+                rem -= s;
+            } else {
+                int r = is.read(dump, 0, (int) Math.min(dump.length, rem));
+                if (r <= 0) break;
+                rem -= r;
+            }
+        }
     }
 
     private static String decodeSmartCharset(byte[] raw) {
@@ -617,37 +708,169 @@ public class AiRoleAnalyzerActivity extends Activity {
     }
 
     private String extractTextFromEpub(Uri uri, int maxChars) throws Exception {
-        StringBuilder sb = new StringBuilder();
+        final int maxTotalBytes = 16 * 1024 * 1024;
+        int totalBytes = 0;
+        String containerXml = null;
+        java.util.LinkedHashMap<String, byte[]> files = new java.util.LinkedHashMap<>();
         try (InputStream is = getContentResolver().openInputStream(uri);
              ZipInputStream zis = new ZipInputStream(is)) {
             ZipEntry entry;
-            while ((entry = zis.getNextEntry()) != null && sb.length() < maxChars) {
-                String n = entry.getName().toLowerCase();
-                if (!entry.isDirectory() && (n.endsWith(".xhtml") || n.endsWith(".html") || n.endsWith(".htm"))
-                        && !n.contains("nav") && !n.contains("toc") && !n.contains("cover")) {
-                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                    byte[] buf = new byte[4096];
-                    int r;
-                    while ((r = zis.read(buf)) > 0) bos.write(buf, 0, r);
-                    String html = decodeSmartCharset(bos.toByteArray());
-                    String clean = html.replaceAll("(?is)<(script|style)[^>]*>.*?</\\1>", " ")
-                            .replaceAll("(?i)<br\\s*/?>|</p>|</div>|</h[1-6]>", "\n")
-                            .replaceAll("<[^>]+>", "")
-                            .replace("&nbsp;", " ")
-                            .replace("&ldquo;", "“")
-                            .replace("&rdquo;", "”")
-                            .replace("&amp;", "&")
-                            .replaceAll("[ \\t\\r]+", " ")
-                            .replaceAll("\\n{3,}", "\n\n")
-                            .trim();
-                    if (clean.length() > 30) {
-                        sb.append(clean).append("\n\n");
-                    }
+            while ((entry = zis.getNextEntry()) != null && totalBytes < maxTotalBytes) {
+                if (entry.isDirectory()) continue;
+                String rawName = entry.getName();
+                String n = rawName.toLowerCase();
+                boolean isMeta = n.endsWith("container.xml") || n.endsWith(".opf");
+                boolean isChapter = (n.endsWith(".xhtml") || n.endsWith(".html") || n.endsWith(".htm"))
+                        && !n.contains("nav") && !n.contains("toc") && !n.contains("cover");
+                if (!isMeta && !isChapter) continue;
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int r;
+                while ((r = zis.read(buf)) > 0 && totalBytes < maxTotalBytes) {
+                    bos.write(buf, 0, r);
+                    totalBytes += r;
                 }
+                byte[] data = bos.toByteArray();
+                if (n.endsWith("container.xml")) {
+                    containerXml = decodeSmartCharset(data);
+                } else {
+                    files.put(rawName, data);
+                }
+            }
+        }
+
+        // 按 META-INF/container.xml → content.opf <manifest>/<spine> 顺序读取章节；失败自动回退 ZIP 原序
+        List<String> orderedNames = resolveEpubSpineOrder(containerXml, files);
+        if (orderedNames.isEmpty()) {
+            orderedNames = new ArrayList<>(files.keySet());
+        }
+
+        StringBuilder sb = new StringBuilder();
+        for (String name : orderedNames) {
+            if (sb.length() >= maxChars) break;
+            String n = name.toLowerCase();
+            if (!n.endsWith(".xhtml") && !n.endsWith(".html") && !n.endsWith(".htm")) continue;
+            byte[] data = files.get(name);
+            if (data == null) continue;
+            String html = decodeSmartCharset(data);
+            String clean = decodeHtmlEntities(
+                    html.replaceAll("(?is)<(script|style)[^>]*>.*?</\\1>", " ")
+                            .replaceAll("(?i)<br\\s*/?>|</p>|</div>|</h[1-6]>", "\n")
+                            .replaceAll("<[^>]+>", ""))
+                    .replaceAll("[ \\t\\r]+", " ")
+                    .replaceAll("\\n{3,}", "\n\n")
+                    .trim();
+            if (clean.length() > 30) {
+                sb.append(clean).append("\n\n");
             }
         }
         String out = sb.toString().trim();
         return out.length() > maxChars ? out.substring(0, maxChars) : out;
+    }
+
+    private static List<String> resolveEpubSpineOrder(String containerXml, Map<String, byte[]> files) {
+        List<String> ordered = new ArrayList<>();
+        try {
+            String opfPath = null;
+            if (containerXml != null) {
+                java.util.regex.Matcher cm = java.util.regex.Pattern
+                        .compile("full-path\\s*=\\s*[\"']([^\"']+)[\"']").matcher(containerXml);
+                if (cm.find()) opfPath = cm.group(1).trim();
+            }
+            if (opfPath == null) {
+                for (String k : files.keySet()) {
+                    if (k.toLowerCase().endsWith(".opf")) { opfPath = k; break; }
+                }
+            }
+            if (opfPath == null || !files.containsKey(opfPath)) return ordered;
+            String opfDir = "";
+            int slash = opfPath.lastIndexOf('/');
+            if (slash >= 0) opfDir = opfPath.substring(0, slash + 1);
+            String opf = decodeSmartCharset(files.get(opfPath));
+
+            Map<String, String> manifest = new HashMap<>();
+            java.util.regex.Matcher im = java.util.regex.Pattern
+                    .compile("(?is)<item\\s+[^>]*id\\s*=\\s*[\"']([^\"']+)[\"'][^>]*href\\s*=\\s*[\"']([^\"']+)[\"']")
+                    .matcher(opf);
+            while (im.find()) {
+                manifest.put(im.group(1).trim(), normalizeEpubPath(opfDir, im.group(2).trim()));
+            }
+            java.util.regex.Matcher im2 = java.util.regex.Pattern
+                    .compile("(?is)<item\\s+[^>]*href\\s*=\\s*[\"']([^\"']+)[\"'][^>]*id\\s*=\\s*[\"']([^\"']+)[\"']")
+                    .matcher(opf);
+            while (im2.find()) {
+                manifest.putIfAbsent(im2.group(2).trim(), normalizeEpubPath(opfDir, im2.group(1).trim()));
+            }
+            java.util.regex.Matcher sm = java.util.regex.Pattern
+                    .compile("(?is)<itemref\\s+[^>]*idref\\s*=\\s*[\"']([^\"']+)[\"']")
+                    .matcher(opf);
+            while (sm.find()) {
+                String href = manifest.get(sm.group(1).trim());
+                if (href != null && files.containsKey(href)) {
+                    ordered.add(href);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return ordered;
+    }
+
+
+
+    private static String normalizeEpubPath(String opfDir, String rawHref) {
+        String href = rawHref;
+        try { href = java.net.URLDecoder.decode(rawHref, "UTF-8"); } catch (Throwable ignored) {}
+        String combined = (opfDir == null ? "" : opfDir) + href;
+        String[] parts = combined.split("/");
+        java.util.ArrayDeque<String> stack = new java.util.ArrayDeque<>();
+        for (String p : parts) {
+            if (p == null || p.isEmpty() || ".".equals(p)) continue;
+            if ("..".equals(p)) {
+                if (!stack.isEmpty()) stack.removeLast();
+            } else {
+                stack.addLast(p);
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String p : stack) {
+            if (sb.length() > 0) sb.append('/');
+            sb.append(p);
+        }
+        return sb.toString();
+    }
+
+    private static String decodeHtmlEntities(String s) {
+        if (s == null || s.indexOf('&') < 0) return s == null ? "" : s;
+        String out = s.replace("&nbsp;", " ")
+                .replace("&ldquo;", "“")
+                .replace("&rdquo;", "”")
+                .replace("&lsquo;", "‘")
+                .replace("&rsquo;", "’")
+                .replace("&hellip;", "…")
+                .replace("&mdash;", "—")
+                .replace("&ndash;", "–")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'");
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("&#(x?[0-9A-Fa-f]+);").matcher(out);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            String num = m.group(1);
+            try {
+                int cp = (num.startsWith("x") || num.startsWith("X"))
+                        ? Integer.parseInt(num.substring(1), 16)
+                        : Integer.parseInt(num, 10);
+                if (cp > 0 && cp <= 0x10FFFF) {
+                    m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(new String(Character.toChars(cp))));
+                } else {
+                    m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(m.group(0)));
+                }
+            } catch (Throwable ignored) {
+                m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(m.group(0)));
+            }
+        }
+        m.appendTail(sb);
+        return sb.toString().replace("&amp;", "&");
     }
 
     private void loadFromClipboard() {
@@ -682,7 +905,7 @@ public class AiRoleAnalyzerActivity extends Activity {
             AiConfigHelper.showConfigDialog(this, this::refreshStatus);
             return;
         }
-        tvStatus.setText(useAi ? "正在请求 AI 分析人物、别名与性别年龄..." : "正在使用本地增强规则分析...");
+        tvStatus.setText(useAi ? "① 正在请求 AI 识别角色与对话特征..." : "① 正在使用本地规则识别角色...");
         SynthesisLimiter.runBackground(() -> {
             try {
                 List<AnalyzedRole> roles;
@@ -691,7 +914,8 @@ public class AiRoleAnalyzerActivity extends Activity {
                 } else {
                     roles = analyzeLocally(text);
                 }
-                assignVoicesFromPool(roles);
+                CloudThemeHelper.safeRunOnUi(this, () -> tvStatus.setText("② 正在匹配声音池音色并提取台词样句..."));
+                assignVoicesFromPool(roles, text);
                 CloudThemeHelper.safeRunOnUi(this, () -> {
                     analyzedRoles.clear();
                     analyzedRoles.addAll(roles);
@@ -700,7 +924,7 @@ public class AiRoleAnalyzerActivity extends Activity {
                 });
             } catch (Throwable e) {
                 List<AnalyzedRole> fallback = analyzeLocally(text);
-                assignVoicesFromPool(fallback);
+                assignVoicesFromPool(fallback, text);
                 CloudThemeHelper.safeRunOnUi(this, () -> {
                     analyzedRoles.clear();
                     analyzedRoles.addAll(fallback);
@@ -763,8 +987,48 @@ public class AiRoleAnalyzerActivity extends Activity {
         return out;
     }
 
+    private void populateSampleLines(List<AnalyzedRole> roles, String sourceText) {
+        if (roles == null || roles.isEmpty() || TextUtils.isEmpty(sourceText)) return;
+        for (AnalyzedRole r : roles) {
+            if (r == null || !TextUtils.isEmpty(r.sampleLine) || TextUtils.isEmpty(r.name)) continue;
+            r.sampleLine = extractSampleLineForRole(sourceText, r.name);
+        }
+    }
+
+    private static String extractSampleLineForRole(String text, String roleName) {
+        if (TextUtils.isEmpty(text) || TextUtils.isEmpty(roleName)) return "";
+        int pos = 0;
+        while ((pos = text.indexOf(roleName, pos)) >= 0) {
+            int end = Math.min(text.length(), pos + roleName.length() + 80);
+            int q1 = text.indexOf('“', pos);
+            int q2 = q1 >= 0 ? text.indexOf('”', q1 + 1) : -1;
+            if (q1 >= 0 && q1 < end && q2 > q1 && (q2 - q1) <= 48) {
+                String line = text.substring(q1 + 1, q2).trim();
+                if (line.length() >= 2) {
+                    return line.length() > 24 ? line.substring(0, 24) + "…" : line;
+                }
+            }
+            pos += roleName.length();
+        }
+        return "";
+    }
+
     private void assignVoicesFromPool(List<AnalyzedRole> roles) {
-        if (poolVoices.isEmpty() || roles.isEmpty()) return;
+        String snap = (etPreviewText != null && etPreviewText.getText() != null)
+                ? etPreviewText.getText().toString() : "";
+        assignVoicesFromPool(roles, snap);
+    }
+
+    private void assignVoicesFromPool(List<AnalyzedRole> roles, String sourceText) {
+        if (roles.isEmpty()) return;
+        populateSampleLines(roles, sourceText);
+        if (poolVoices.isEmpty()) {
+            CloudThemeHelper.safeRunOnUi(this, () -> {
+                if (tvStatus != null) tvStatus.setText("原生声音池为空，请先在「声音池」添加音色或点击「补全模板」");
+                Toast.makeText(this, "原生声音池为空，无法自动分配音色", Toast.LENGTH_SHORT).show();
+            });
+            return;
+        }
         int strategy = spStrategy != null ? spStrategy.getSelectedItemPosition() : org.nobody.multitts.cloud.BackgroundRoleAnalyzer.getVoicePoolStrategy(this);
         org.nobody.multitts.cloud.BackgroundRoleAnalyzer.setVoicePoolStrategy(this, strategy);
         Map<String, Integer> usageCount = new HashMap<>();
@@ -806,8 +1070,10 @@ public class AiRoleAnalyzerActivity extends Activity {
         for (PoolVoice pv : poolVoices) {
             if (pv.isNarration) continue;
             if (targetGroup != null) {
-                boolean grpMatch = (pv.group != null && pv.group.contains(targetGroup))
-                        || (pv.ageGroup != null && pv.ageGroup.contains(targetGroup));
+                String normTarget = normalizePoolGroupKey(targetGroup);
+                String normPvGrp = normalizePoolGroupKey(pv.group);
+                String normPvAge = normalizePoolGroupKey(pv.ageGroup);
+                boolean grpMatch = normTarget.equals(normPvGrp) || normTarget.equals(normPvAge);
                 if (!grpMatch) continue;
             }
             // requiredGender == null/空：人物性别未知，不限制音色性别；
@@ -896,6 +1162,18 @@ public class AiRoleAnalyzerActivity extends Activity {
 
             row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+            TextView nextBtn = makePillBtn("同性换", v -> {
+                if (poolVoices.isEmpty()) {
+                    Toast.makeText(this, "原生声音池暂无已启用音色，请先补全模板", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                cycleSameGroupVoice(r, tvSub);
+            });
+            LinearLayout.LayoutParams nbLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            nbLp.rightMargin = dp(4);
+            row.addView(nextBtn, nbLp);
+
             TextView pick = makePillBtn("换音", v -> {
                 if (poolVoices.isEmpty()) {
                     Toast.makeText(this, "原生声音池暂无已启用音色，请先在「声音池」勾选音色", Toast.LENGTH_SHORT).show();
@@ -906,6 +1184,43 @@ public class AiRoleAnalyzerActivity extends Activity {
             row.addView(pick);
             listContainer.addView(row);
         }
+    }
+
+
+    private void cycleSameGroupVoice(AnalyzedRole r, TextView tvSub) {
+        String targetGroup = normalizePoolGroupKey(mapGroup(r.gender, r.age));
+        List<PoolVoice> cands = new ArrayList<>();
+        for (PoolVoice pv : poolVoices) {
+            if (pv == null || pv.isNarration || TextUtils.isEmpty(pv.id)) continue;
+            if (!TextUtils.isEmpty(r.gender) && !"unknown".equalsIgnoreCase(r.gender)
+                    && !r.gender.equalsIgnoreCase(pv.gender)) continue;
+            if (targetGroup.equals(normalizePoolGroupKey(pv.group))) cands.add(pv);
+        }
+        if (cands.isEmpty()) {
+            for (PoolVoice pv : poolVoices) {
+                if (pv == null || pv.isNarration || TextUtils.isEmpty(pv.id)) continue;
+                if (!TextUtils.isEmpty(r.gender) && !"unknown".equalsIgnoreCase(r.gender)
+                        && !r.gender.equalsIgnoreCase(pv.gender)) continue;
+                cands.add(pv);
+            }
+        }
+        if (cands.isEmpty()) {
+            Toast.makeText(this, "未找到同性别可用音色", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int curIdx = -1;
+        for (int i = 0; i < cands.size(); i++) {
+            if (cands.get(i).id.equals(r.assignedVoice)) { curIdx = i; break; }
+        }
+        PoolVoice next = cands.get((curIdx + 1) % cands.size());
+        r.assignedVoice = next.id;
+        r.selected = true;
+        String prefix = !TextUtils.isEmpty(r.existingVoice) ? "[保留已有] " : "";
+        String tag = prefix + ("female".equals(r.gender) ? "女" : ("male".equals(r.gender) ? "男" : "未知"))
+                + "·" + r.age + " → 音色: " + r.assignedVoice;
+        if (tvSub != null) tvSub.setText(tag);
+        String preview = !TextUtils.isEmpty(r.sampleLine) ? ("（样句：" + r.sampleLine + "）") : "";
+        Toast.makeText(this, "已切换为 " + next.displayName + preview, Toast.LENGTH_SHORT).show();
     }
 
     private static String normalizePoolGroupKey(String raw) {

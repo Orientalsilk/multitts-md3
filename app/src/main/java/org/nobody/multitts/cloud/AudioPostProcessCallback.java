@@ -41,6 +41,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     public static final String KEY_ACTIVE_BOOK = "active_role_book_name";
     public static final String KEY_GROUP_BY_BOOK = "group_role_by_book";
     public static final String KEY_AUTO_FOLLOW_READER_BOOK = "auto_follow_reader_book";
+    public static final String KEY_ONBOARDING_DONE = "cloud_onboarding_done_v1";
     public static final String KEY_ROLE_ASSIGN_MODE = "role_assign_mode";
     public static final String ROLE_ASSIGN_MODE_LEGACY = "legacy";
     public static final String ROLE_ASSIGN_MODE_AI = "ai";
@@ -268,11 +269,67 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         btnRow.addView(btnSave, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
         outer.addView(btnRow);
 
+        LinearLayout shareRow = new LinearLayout(activity);
+        shareRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        srLp.topMargin = CloudThemeHelper.dp(activity, 6);
+        shareRow.setLayoutParams(srLp);
+
+        Button btnShareBook = CloudThemeHelper.createPillButton(activity, "分享本书配角（脱敏）", false);
+        btnShareBook.setTextSize(11.5f);
+        btnShareBook.setSingleLine(true);
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        sbLp.rightMargin = CloudThemeHelper.dp(activity, 6);
+        shareRow.addView(btnShareBook, sbLp);
+
+        Button btnImportBook = CloudThemeHelper.createPillButton(activity, "粘贴导入", false);
+        btnImportBook.setTextSize(11.5f);
+        btnImportBook.setSingleLine(true);
+        shareRow.addView(btnImportBook, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f));
+        outer.addView(shareRow);
+
         final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
         final String[] selectedBook = new String[]{getActiveBookName(activity)};
         final java.util.List<RadioButton> allRadios = new java.util.ArrayList<>();
-
         final Runnable[] rebuildList = new Runnable[1];
+
+        btnShareBook.setOnClickListener(v -> {
+            String targetBook = selectedBook[0];
+            if (targetBook == null || targetBook.isEmpty()) targetBook = getActiveBookName(activity);
+            if (targetBook.isEmpty()) {
+                Toast.makeText(activity, "请先选择一本书籍再分享", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String json = CloudBackupManager.exportSingleBookSchemeJson(activity, targetBook);
+            if (json.isEmpty()) {
+                Toast.makeText(activity, "本书暂无可导出的角色分配", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                    activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("MultiTTS Book Scheme", json));
+                Toast.makeText(activity, "已复制《" + targetBook + "》脱敏配角方案（不含任何 API Key）", Toast.LENGTH_LONG).show();
+            }
+        });
+        btnImportBook.setOnClickListener(v -> {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                    activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip() || cm.getPrimaryClip() == null
+                    || cm.getPrimaryClip().getItemCount() == 0
+                    || cm.getPrimaryClip().getItemAt(0).getText() == null) {
+                Toast.makeText(activity, "剪贴板为空，请先复制书单 JSON", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String clip = cm.getPrimaryClip().getItemAt(0).getText().toString();
+            int n = CloudBackupManager.importSingleBookSchemeJson(activity, clip);
+            Toast.makeText(activity, n > 0 ? ("已导入 " + n + " 条角色音色映射") : "未识别到有效的书单方案 JSON", Toast.LENGTH_SHORT).show();
+            if (n > 0) {
+                if (rebuildList[0] != null) rebuildList[0].run();
+                if (onChanged != null) onChanged.run();
+            }
+        });
         rebuildList[0] = () -> {
             listContainer.removeAllViews();
             allRadios.clear();
@@ -1144,14 +1201,101 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         bookRow.addView(tvBookArrow);
         cardBook.addView(bookRow);
 
+        final TextView tvFallbackBanner = new TextView(activity);
+        tvFallbackBanner.setTextSize(11.5f);
+        tvFallbackBanner.setTextColor(0xFFD97706);
+        LinearLayout.LayoutParams fbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fbLp.topMargin = CloudThemeHelper.dp(activity, 6);
+        tvFallbackBanner.setLayoutParams(fbLp);
+        cardBook.addView(tvFallbackBanner);
+
         final Runnable refreshBookCard = () -> {
             String nb = getActiveBookName(activity);
             tvBookTitle.setText(nb.isEmpty() ? "当前模式：通用" : ("当前在听：《" + nb + "》"));
             boolean autoOn = isAutoFollowReaderBookEnabled(activity) && ReaderBookDetector.isNotificationListenerEnabled(activity);
-            tvBookSub.setText(autoOn ? "自动跟随阅读器 · 已开启" : "点击可切书或开启自动跟随");
+            StringBuilder sub = new StringBuilder();
+            sub.append(autoOn ? "自动跟随 · 已开启" : "点击可切书或开启自动跟随");
+            if (!nb.isEmpty()) {
+                java.util.Map<String, Integer> counts = listKnownBookCounts(activity);
+                int roleCnt = counts.containsKey(nb) ? counts.get(nb) : 0;
+                sub.append("  ·  已识别 ").append(roleCnt).append(" 位角色");
+            }
+            int hitPct = CloudPcmCache.getSessionHitRatePercent();
+            if (hitPct >= 0) {
+                sub.append("  ·  缓存命中 ").append(hitPct).append("%");
+            }
+            tvBookSub.setText(sub.toString());
+            String banner = EngineHealthMonitor.buildActiveFallbackBanner();
+            if (!banner.isEmpty()) {
+                tvFallbackBanner.setText(banner);
+                tvFallbackBanner.setVisibility(android.view.View.VISIBLE);
+            } else {
+                tvFallbackBanner.setVisibility(android.view.View.GONE);
+            }
         };
         refreshBookCard.run();
         body.addView(cardBook);
+
+        // 首次使用 3 步快速向导（可一键收起/跳过）
+        if (!sp.getBoolean(KEY_ONBOARDING_DONE, false)) {
+            final LinearLayout cardGuide = CloudThemeHelper.createCard(activity);
+            cardGuide.addView(CloudThemeHelper.createSectionTitle(activity, "快速开始（3 步）"));
+            TextView tvGuide = new TextView(activity);
+            tvGuide.setText("① 选主引擎并试听  →  ② 一键补全声音池  →  ③ 开启自动跟随书名");
+            tvGuide.setTextSize(12f);
+            tvGuide.setTextColor(CloudThemeHelper.textSecondary(activity));
+            cardGuide.addView(tvGuide);
+
+            LinearLayout gRow = new LinearLayout(activity);
+            gRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            gLp.topMargin = CloudThemeHelper.dp(activity, 8);
+            gRow.setLayoutParams(gLp);
+
+            Button btnStepEngine = CloudThemeHelper.createPillButton(activity, "① 配引擎", false);
+            btnStepEngine.setTextSize(11f);
+            btnStepEngine.setSingleLine(true);
+            Button btnStepPool = CloudThemeHelper.createPillButton(activity, "② 补声音池", false);
+            btnStepPool.setTextSize(11f);
+            btnStepPool.setSingleLine(true);
+            Button btnSkipGuide = CloudThemeHelper.createPillButton(activity, "完成", false);
+            btnSkipGuide.setTextSize(11f);
+            btnSkipGuide.setSingleLine(true);
+
+            LinearLayout.LayoutParams gl1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            gl1.rightMargin = CloudThemeHelper.dp(activity, 6);
+            LinearLayout.LayoutParams gl2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            gl2.rightMargin = CloudThemeHelper.dp(activity, 6);
+            gRow.addView(btnStepEngine, gl1);
+            gRow.addView(btnStepPool, gl2);
+            gRow.addView(btnSkipGuide, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f));
+            cardGuide.addView(gRow);
+
+            btnStepEngine.setOnClickListener(v -> {
+                try {
+                    activity.startActivity(new android.content.Intent(activity,
+                            org.nobody.multitts.cloud.ui.CloudEngineActivity.class));
+                } catch (Throwable ignored) {}
+            });
+            btnStepPool.setOnClickListener(v -> {
+                btnStepPool.setEnabled(false);
+                SynthesisLimiter.runBackground(() -> {
+                    RoleTemplateHelper.TemplateResult tr = RoleTemplateHelper.completeTemplates(activity);
+                    CloudThemeHelper.safeRunOnUi(activity, () -> {
+                        btnStepPool.setEnabled(true);
+                        Toast.makeText(activity, tr.message, Toast.LENGTH_LONG).show();
+                        refreshBookCard.run();
+                    });
+                });
+            });
+            btnSkipGuide.setOnClickListener(v -> {
+                sp.edit().putBoolean(KEY_ONBOARDING_DONE, true).apply();
+                cardGuide.setVisibility(android.view.View.GONE);
+            });
+            body.addView(cardGuide);
+        }
 
         // 卡片 1：智能合成设置（精简单行开关）
         LinearLayout cardRole = CloudThemeHelper.createCard(activity);

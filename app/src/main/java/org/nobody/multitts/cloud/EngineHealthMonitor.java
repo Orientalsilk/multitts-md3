@@ -254,6 +254,25 @@ public final class EngineHealthMonitor {
         return "正常";
     }
 
+    /**
+     * 当任意引擎处于熔断冷却或软冷却时，返回面向用户的可读降级提示；健康时返回空串。
+     */
+    public static String buildActiveFallbackBanner() {
+        String bestKey = null;
+        long bestRemain = 0L;
+        for (Map.Entry<String, Status> e : STATS.entrySet()) {
+            String k = e.getKey();
+            long cool = getRemainingCooldownSeconds(k);
+            if (cool <= 0L) cool = getRemainingSoftCooldownSeconds(k);
+            if (cool > bestRemain) {
+                bestRemain = cool;
+                bestKey = k;
+            }
+        }
+        if (bestKey == null || bestRemain <= 0L) return "";
+        return "当前暂用离线兜底 · " + bestKey + "（约 " + bestRemain + " 秒后自动探测恢复）";
+    }
+
     public static String buildSummaryReport() {
         if (STATS.isEmpty()) {
             return "暂无引擎运行记录（开始朗读或试听后自动统计耗时与健康状态）。";
