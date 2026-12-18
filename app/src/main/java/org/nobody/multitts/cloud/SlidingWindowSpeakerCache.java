@@ -55,13 +55,27 @@ public final class SlidingWindowSpeakerCache {
     private static final java.util.concurrent.atomic.AtomicLong sReqCount = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong sHitCount = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong sErrCount = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicInteger sConsecErrs = new java.util.concurrent.atomic.AtomicInteger(0);
+    private static volatile long sCooldownUntilMs = 0L;
     private static volatile String sLastStatus = "待触发";
 
     public static String getStatsSummary() {
+        long remSec = Math.max(0L, (sCooldownUntilMs - System.currentTimeMillis() + 999L) / 1000L);
+        String tail = remSec > 0 ? (" (冷却" + remSec + "s)") : "";
         return "AI滑窗: 请求=" + sReqCount.get()
                 + " · 命中=" + sHitCount.get()
                 + " · 错误=" + sErrCount.get()
-                + " · 状态=" + sLastStatus;
+                + " · 状态=" + sLastStatus + tail;
+    }
+
+    static String formatShortError(Throwable t) {
+        if (t == null) return "未知";
+        String msg = t.getMessage();
+        String cls = t.getClass().getSimpleName();
+        if (msg == null || msg.trim().isEmpty()) return cls;
+        String clean = msg.replace('\r', ' ').replace('\n', ' ').trim();
+        if (clean.length() > 48) clean = clean.substring(0, 48) + "…";
+        return cls + "(" + clean + ")";
     }
 
     private SlidingWindowSpeakerCache() {}
@@ -274,6 +288,7 @@ public final class SlidingWindowSpeakerCache {
                                               final boolean isFirstPerson) {
         if (ctx == null || paragraphs == null || paragraphs.isEmpty()) return;
         if (!isEnabled(ctx) || !AiConfigHelper.isConfigured(ctx)) return;
+        if (System.currentTimeMillis() < sCooldownUntilMs) return;
 
         final List<String> window = new ArrayList<>();
         final List<String> prevTexts = new ArrayList<>();
@@ -350,6 +365,8 @@ public final class SlidingWindowSpeakerCache {
                     if (snip.length() > 36) snip = snip.substring(0, 36) + "…";
                     nextOverlap.add(spk + ": " + snip);
                 }
+                sConsecErrs.set(0);
+                sCooldownUntilMs = 0L;
                 sLastStatus = parsed.isEmpty() ? "返回0条有效归因" : ("成功(+" + parsed.size() + "条)");
                 if (!nextOverlap.isEmpty()) {
                     int from = Math.max(0, nextOverlap.size() - MAX_OVERLAP_LINES);
@@ -359,9 +376,15 @@ public final class SlidingWindowSpeakerCache {
                 }
             } catch (Throwable t) {
                 sErrCount.incrementAndGet();
-                sLastStatus = "异常:" + t.getClass().getSimpleName();
-                TtsDiagnostics.recordRuntimeWarning("SlidingWindowSpeakerCache",
-                        "llm:" + t.getClass().getSimpleName() + ":" + t.getMessage());
+                String shortErr = formatShortError(t);
+                sLastStatus = "异常:" + shortErr;
+                String lower = shortErr.toLowerCase(java.util.Locale.ROOT);
+                if (lower.contains("http 429") || lower.contains("rate") || lower.contains("quota")) {
+                    sCooldownUntilMs = System.currentTimeMillis() + 60_000L;
+                } else if (sConsecErrs.incrementAndGet() >= 3) {
+                    sCooldownUntilMs = System.currentTimeMillis() + 30_000L;
+                }
+                TtsDiagnostics.recordRuntimeWarning("SlidingWindowSpeakerCache", "llm:" + shortErr);
             } finally {
                 IN_FLIGHT.remove(flightKey);
             }

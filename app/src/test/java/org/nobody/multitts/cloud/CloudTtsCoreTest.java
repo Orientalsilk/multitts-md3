@@ -3289,6 +3289,23 @@ public class CloudTtsCoreTest {
         assertFalse(DialogueContextTracker.matchesFirstPersonSpeechCue("张三看着我，冷冷道："));
         assertFalse(DialogueContextTracker.matchesFirstPersonSpeechCue("他对我说："));
         assertFalse(DialogueContextTracker.matchesFirstPersonSpeechCue("她笑着拍了拍我的肩："));
+        assertFalse(DialogueContextTracker.matchesFirstPersonSpeechCue("我答硬着，跟胡哥道别，他又叮嘱道，"));
+        assertTrue(DialogueContextTracker.matchesFirstPersonSpeechCue("我看着他说："));
         assertTrue(SlidingWindowSpeakerCache.getStatsSummary().contains("AI滑窗:"));
+    }
+
+    @Test
+    public void testUniqueSurnameDroppedSuffixAlias() {
+        java.util.List<String> roles = java.util.Arrays.asList("陈大可", "祁晨", "张小明", "李小明");
+        assertEquals("陈大可", DialogueContextTracker.resolveTitleAliasRole("大可", roles));
+        assertNull(DialogueContextTracker.resolveTitleAliasRole("小明", roles));
+    }
+
+    @Test
+    public void testSlidingWindowShortErrorFormat() {
+        IllegalStateException ex = new IllegalStateException("Key#1 HTTP 429:\nrate limit exceeded");
+        String s = SlidingWindowSpeakerCache.formatShortError(ex);
+        assertTrue(s.contains("HTTP 429"));
+        assertFalse(s.contains("\n"));
     }
 }

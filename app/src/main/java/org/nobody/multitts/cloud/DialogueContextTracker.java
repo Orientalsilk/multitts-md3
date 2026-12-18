@@ -984,6 +984,20 @@ public final class DialogueContextTracker {
             }
             return uniqueTitled;
         }
+        // 唯一去姓留名后缀兜底（如「大可」->「陈大可」），存在两个以上候选则放弃避免误合
+        if (cand.length() == 2) {
+            String uniqueSuffix = null;
+            for (String r : knownRoles) {
+                if (r == null || r.equals(cand)) continue;
+                if (r.length() == cand.length() + 1 && r.endsWith(cand)) {
+                    if (uniqueSuffix != null && !uniqueSuffix.equals(r)) {
+                        return null;
+                    }
+                    uniqueSuffix = r;
+                }
+            }
+            if (uniqueSuffix != null) return uniqueSuffix;
+        }
         return null;
     }
 
@@ -2047,6 +2061,28 @@ public final class DialogueContextTracker {
             }
         }
         String sent = t.substring(sentStart).trim();
+        String lastClause = sent;
+        int lastComma = Math.max(sent.lastIndexOf('，'), sent.lastIndexOf(','));
+        if (lastComma >= 0 && lastComma + 1 < sent.length()) {
+            String tail = sent.substring(lastComma + 1).trim();
+            if (!tail.isEmpty()) lastClause = tail;
+        } else if (lastComma >= 0) {
+            String before = sent.substring(0, lastComma).trim();
+            int prevComma = Math.max(before.lastIndexOf('，'), before.lastIndexOf(','));
+            lastClause = prevComma >= 0 ? before.substring(prevComma + 1).trim() : before;
+        }
+        // 若最后一个引导分句的主语是「他/她」（且同分句没有更靠前的主语「我」），视为第三方发声
+        int thirdPos = -1;
+        for (int k = 0; k < lastClause.length(); k++) {
+            char ch = lastClause.charAt(k);
+            if (ch == '他' || ch == '她') { thirdPos = k; break; }
+        }
+        if (thirdPos >= 0) {
+            int selfInTail = lastClause.indexOf('我');
+            if (selfInTail < 0 || selfInTail > thirdPos) {
+                return false;
+            }
+        }
         int pos = -1;
         while ((pos = sent.indexOf('我', pos + 1)) >= 0) {
             if (pos + 1 < sent.length()) {
