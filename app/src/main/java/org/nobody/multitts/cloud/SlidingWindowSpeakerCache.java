@@ -271,7 +271,9 @@ public final class SlidingWindowSpeakerCache {
                         putCachedSpeaker(appCtx, bookName, hashes.get(idx), e.getValue());
                     }
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                TtsDiagnostics.recordRuntimeWarning("SlidingWindowSpeakerCache",
+                        "llm:" + t.getClass().getSimpleName() + ":" + t.getMessage());
             } finally {
                 IN_FLIGHT.remove(flightKey);
             }

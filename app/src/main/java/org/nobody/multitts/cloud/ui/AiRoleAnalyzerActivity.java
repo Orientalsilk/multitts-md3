@@ -818,7 +818,7 @@ public class AiRoleAnalyzerActivity extends Activity {
 
     private static String normalizeEpubPath(String opfDir, String rawHref) {
         String href = rawHref;
-        try { href = java.net.URLDecoder.decode(rawHref, "UTF-8"); } catch (Throwable ignored) {}
+        try { href = java.net.URLDecoder.decode(rawHref.replace("+", "%2B"), "UTF-8"); } catch (Throwable ignored) {}
         String combined = (opfDir == null ? "" : opfDir) + href;
         String[] parts = combined.split("/");
         java.util.ArrayDeque<String> stack = new java.util.ArrayDeque<>();

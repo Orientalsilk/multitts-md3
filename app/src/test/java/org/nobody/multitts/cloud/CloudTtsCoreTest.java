@@ -3252,4 +3252,13 @@ public class CloudTtsCoreTest {
         SlidingWindowSpeakerCache.clearAll(null);
         assertEquals("", SlidingWindowSpeakerCache.getMemCachedSpeaker("测试书", "“这事交给我吧。”"));
     }
+
+    @Test
+    public void testRoleTemplateColdStartDoesNotWipeDb() {
+        assertTrue(RoleTemplateHelper.shouldReplaceAllVoicePool(true, 0, 0));
+        assertFalse(RoleTemplateHelper.shouldReplaceAllVoicePool(true, 0, 5));
+        assertTrue(RoleTemplateHelper.shouldReplaceAllVoicePool(true, 0, 5, true));
+        assertFalse(RoleTemplateHelper.shouldReplaceAllVoicePool(true, 3, 5, true));
+        assertFalse(RoleTemplateHelper.shouldReplaceAllVoicePool(false, 0, 0, true));
+    }
 }

@@ -319,6 +319,82 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         CloudThemeHelper.safeShowDialog(activity, dlg);
     }
 
+    private static void runTemplateWithMode(final Activity activity, final Button triggerBtn,
+                                              final String restoreLabel, final int poolMode,
+                                              final Runnable onAfter) {
+        if (triggerBtn != null) {
+            triggerBtn.setEnabled(false);
+            if (restoreLabel != null) triggerBtn.setText("处理中...");
+        }
+        boolean accepted = SynthesisLimiter.runCriticalBackground(() -> {
+            final RoleTemplateHelper.TemplateResult res =
+                    RoleTemplateHelper.completeTemplates(activity.getApplicationContext(), poolMode);
+            CloudThemeHelper.safeRunOnUi(activity, () -> {
+                if (triggerBtn != null) {
+                    triggerBtn.setEnabled(true);
+                    if (restoreLabel != null) triggerBtn.setText(restoreLabel);
+                }
+                Toast.makeText(activity, res.message, Toast.LENGTH_LONG).show();
+                if (onAfter != null) onAfter.run();
+            });
+        });
+        if (!accepted && triggerBtn != null) {
+            triggerBtn.setEnabled(true);
+            if (restoreLabel != null) triggerBtn.setText(restoreLabel);
+            Toast.makeText(activity, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private static void showVoicePoolDbChoiceDialog(final Activity activity, int staleCount,
+                                                    final Runnable onKeepDb, final Runnable onRebuild) {
+        if (activity == null || activity.isFinishing()) return;
+        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "声音池状态确认", null);
+        TextView tvMsg = new TextView(activity);
+        tvMsg.setText("当前界面声音池为空，但本地数据库仍有 " + staleCount
+                + " 条记录（可能是刚启动尚未加载，也可能是你刚删空了分组但数据库有残留）。\n\n请选择处理方式：");
+        tvMsg.setTextSize(12.5f);
+        tvMsg.setTextColor(CloudThemeHelper.textPrimary(activity));
+        outer.addView(tvMsg);
+
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rLp.topMargin = CloudThemeHelper.dp(activity, 12);
+        row.setLayoutParams(rLp);
+
+        Button btnKeep = CloudThemeHelper.createPillButton(activity, "保留旧库", false);
+        btnKeep.setTextSize(12f);
+        btnKeep.setSingleLine(true);
+        LinearLayout.LayoutParams kLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        kLp.rightMargin = CloudThemeHelper.dp(activity, 8);
+        row.addView(btnKeep, kLp);
+
+        Button btnRebuild = CloudThemeHelper.createPillButton(activity, "清空残留并重建", true);
+        btnRebuild.setTextSize(12f);
+        btnRebuild.setSingleLine(true);
+        row.addView(btnRebuild, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
+        outer.addView(row);
+
+        Button btnCancel = CloudThemeHelper.createPillButton(activity, "取消", false);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cLp.topMargin = CloudThemeHelper.dp(activity, 6);
+        outer.addView(btnCancel, cLp);
+
+        final Dialog dlg = CloudThemeHelper.createMd3Dialog(activity, outer);
+        btnKeep.setOnClickListener(v -> {
+            CloudThemeHelper.safeDismissDialog(dlg);
+            if (onKeepDb != null) onKeepDb.run();
+        });
+        btnRebuild.setOnClickListener(v -> {
+            CloudThemeHelper.safeDismissDialog(dlg);
+            if (onRebuild != null) onRebuild.run();
+        });
+        btnCancel.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dlg));
+        CloudThemeHelper.safeShowDialog(activity, dlg);
+    }
+
     public static boolean isGroupByBookEnabled(Context ctx) {
         if (ctx == null) return true;
         return ctx.getApplicationContext()
@@ -1522,6 +1598,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                     RoleTemplateHelper.TemplateResult tr = RoleTemplateHelper.completeTemplates(activity);
                     CloudThemeHelper.safeRunOnUi(activity, () -> {
                         btnStepPool.setEnabled(true);
+                        if (tr.needsDbChoice) {
+                            showVoicePoolDbChoiceDialog(activity, tr.staleDbCount,
+                                    () -> runTemplateWithMode(activity, btnStepPool, null, RoleTemplateHelper.POOL_MODE_KEEP_DB, refreshBookCard),
+                                    () -> runTemplateWithMode(activity, btnStepPool, null, RoleTemplateHelper.POOL_MODE_REPLACE_EMPTY, refreshBookCard));
+                            return;
+                        }
                         Toast.makeText(activity, tr.message, Toast.LENGTH_LONG).show();
                         refreshBookCard.run();
                     });
@@ -1627,6 +1709,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                     CloudThemeHelper.safeRunOnUi(activity, () -> {
                         btnTemplate.setEnabled(true);
                         btnTemplate.setText("补全模板");
+                        if (res.needsDbChoice) {
+                            showVoicePoolDbChoiceDialog(activity, res.staleDbCount,
+                                    () -> runTemplateWithMode(activity, btnTemplate, "补全模板", RoleTemplateHelper.POOL_MODE_KEEP_DB, refreshBookCard),
+                                    () -> runTemplateWithMode(activity, btnTemplate, "补全模板", RoleTemplateHelper.POOL_MODE_REPLACE_EMPTY, refreshBookCard));
+                            return;
+                        }
                         Toast.makeText(activity, res.message, Toast.LENGTH_LONG).show();
                     });
                 } catch (Throwable t) {

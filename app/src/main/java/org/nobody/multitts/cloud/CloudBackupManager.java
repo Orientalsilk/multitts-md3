@@ -297,9 +297,7 @@ public final class CloudBackupManager {
         for (int i = 0; i < found.size(); i++) labels[i] = found.get(i).label;
         labels[found.size()] = "从剪贴板恢复备份 JSON";
 
-        new AlertDialog.Builder(activity)
-                .setTitle("选择要恢复的本地备份")
-                .setItems(labels, (d, idx) -> {
+        final android.content.DialogInterface.OnClickListener handlePick = (d, idx) -> {
                     String raw = null;
                     try {
                         if (idx < found.size()) {
@@ -309,7 +307,12 @@ public final class CloudBackupManager {
                                      ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
                                     byte[] buf = new byte[4096];
                                     int n;
-                                    while (is != null && (n = is.read(buf)) != -1) bos.write(buf, 0, n);
+                                    while (is != null && (n = is.read(buf)) != -1) {
+                                        if (bos.size() + n > 16 * 1024 * 1024) {
+                                            throw new IllegalStateException("备份文件超过 16 MB 上限");
+                                        }
+                                        bos.write(buf, 0, n);
+                                    }
                                     raw = new String(bos.toByteArray(), StandardCharsets.UTF_8);
                                 }
                             } else if (item.file != null) {
@@ -370,8 +373,37 @@ public final class CloudBackupManager {
                         return;
                     }
                     runLocalBackupImportAsync(activity, finalRaw, parentDlg, onRestored);
-                })
-                .show();
+                };
+
+        LinearLayout pOuter = CloudThemeHelper.createDialogShell(activity, "选择要恢复的本地备份", null);
+        android.widget.ScrollView pSv = new android.widget.ScrollView(activity);
+        LinearLayout pList = new LinearLayout(activity);
+        pList.setOrientation(LinearLayout.VERTICAL);
+        pSv.addView(pList);
+        pOuter.addView(pSv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        Button pCancel = CloudThemeHelper.createPillButton(activity, "取消", false);
+        LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pcLp.topMargin = CloudThemeHelper.dp(activity, 8);
+        pOuter.addView(pCancel, pcLp);
+        final Dialog pickDlg = CloudThemeHelper.createMd3Dialog(activity, pOuter);
+        pCancel.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(pickDlg));
+        for (int i = 0; i < labels.length; i++) {
+            final int chosenIdx = i;
+            Button rowBtn = CloudThemeHelper.createPillButton(activity, labels[i], false);
+            rowBtn.setTextSize(12f);
+            rowBtn.setAllCaps(false);
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.topMargin = CloudThemeHelper.dp(activity, 6);
+            rowBtn.setOnClickListener(v -> {
+                CloudThemeHelper.safeDismissDialog(pickDlg);
+                handlePick.onClick(null, chosenIdx);
+            });
+            pList.addView(rowBtn, rLp);
+        }
+        CloudThemeHelper.safeShowDialog(activity, pickDlg);
     }
 
     private static void saveWebDavPrefs(Context ctx, EditText url, EditText user, EditText pass) {
@@ -835,11 +867,11 @@ public final class CloudBackupManager {
         return restored;
     }
 
-    @SuppressWarnings("unchecked")
     private static void mergeVoiceItemsIntoHostMemory(java.util.List<String[]> items) {
         mergeVoiceItemsIntoHostMemory(items, false);
     }
 
+    @SuppressWarnings("unchecked")
     private static void mergeVoiceItemsIntoHostMemory(java.util.List<String[]> items, boolean replaceAll) {
         if (items == null || items.isEmpty()) return;
         try {

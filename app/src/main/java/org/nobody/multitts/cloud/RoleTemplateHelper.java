@@ -29,7 +29,13 @@ public final class RoleTemplateHelper {
         public int addedRoles;
         public int addedPoolVoices;
         public String message;
+        public boolean needsDbChoice = false;
+        public int staleDbCount = 0;
     }
+
+    public static final int POOL_MODE_AUTO = 0;
+    public static final int POOL_MODE_KEEP_DB = 1;
+    public static final int POOL_MODE_REPLACE_EMPTY = 2;
 
     static final class SpeakerInfo {
         String id;
@@ -145,6 +151,10 @@ public final class RoleTemplateHelper {
     }
 
     public static TemplateResult completeTemplates(Context ctx) {
+        return completeTemplates(ctx, POOL_MODE_AUTO);
+    }
+
+    public static TemplateResult completeTemplates(Context ctx, int poolMode) {
         TemplateResult res = new TemplateResult();
         if (ctx == null) {
             res.message = "上下文无效";
@@ -167,20 +177,32 @@ public final class RoleTemplateHelper {
         String memPoolYaml = CloudBackupManager.exportLiveVoicePoolYaml(memPoolCount, memPoolErr);
         boolean hasMemPool = TextUtils.isEmpty(memPoolErr[0]);
 
+        int[] hostPoolCount = new int[1];
+        String[] hostPoolErr = new String[1];
+        String dbPoolYaml = CloudBackupManager.exportVoicePoolFromHostDb(ctx, hostPoolCount, hostPoolErr);
+        int dbPoolCount = hostPoolCount[0];
+
         String livePoolYaml;
         int livePoolCount;
-        boolean replaceAllDb = false;
-        if (hasMemPool) {
+        boolean userConfirmedReplace = (poolMode == POOL_MODE_REPLACE_EMPTY);
+        boolean replaceAllDb = shouldReplaceAllVoicePool(hasMemPool, memPoolCount[0], dbPoolCount, userConfirmedReplace);
+        if (hasMemPool && memPoolCount[0] == 0 && dbPoolCount > 0 && poolMode == POOL_MODE_AUTO) {
+            // 无法仅凭数据区分「冷启动未加载 O6.j.f」和「UI 已删空但 DB 仍有残留」，交由用户弹窗选择
+            TtsDiagnostics.recordRuntimeWarning("RoleTemplateHelper", "memPoolEmptyButDbHas=" + dbPoolCount);
+            res.needsDbChoice = true;
+            res.staleDbCount = dbPoolCount;
+            res.message = "检测到界面声音池为空，但本地数据库仍有 " + dbPoolCount + " 条记录，请选择保留旧库或清空重建";
+            return res;
+        }
+        if (replaceAllDb) {
+            livePoolYaml = "";
+            livePoolCount = 0;
+        } else if (hasMemPool && memPoolCount[0] > 0) {
             livePoolYaml = memPoolYaml;
             livePoolCount = memPoolCount[0];
-            if (livePoolCount == 0) {
-                replaceAllDb = true;
-            }
         } else {
-            int[] hostPoolCount = new int[1];
-            String[] hostPoolErr = new String[1];
-            livePoolYaml = CloudBackupManager.exportVoicePoolFromHostDb(ctx, hostPoolCount, hostPoolErr);
-            livePoolCount = hostPoolCount[0];
+            livePoolYaml = dbPoolYaml;
+            livePoolCount = dbPoolCount;
         }
         String seedPoolYaml = (livePoolCount > 0 && !TextUtils.isEmpty(livePoolYaml)) ? livePoolYaml : "";
 
@@ -563,6 +585,19 @@ public final class RoleTemplateHelper {
             if (!set.contains(col)) return false;
         }
         return true;
+    }
+
+    /**
+     * 仅当内存池与数据库都为空时才启用全量替换模式，防止冷启动未加载内存时误清空已有声音池。
+     */
+    public static boolean shouldReplaceAllVoicePool(boolean hasMemPool, int memCount, int dbCount) {
+        return shouldReplaceAllVoicePool(hasMemPool, memCount, dbCount, false);
+    }
+
+    public static boolean shouldReplaceAllVoicePool(boolean hasMemPool, int memCount, int dbCount,
+                                                    boolean userConfirmedReplace) {
+        if (!hasMemPool || memCount != 0) return false;
+        return dbCount == 0 || userConfirmedReplace;
     }
 
     private static String unquoteYaml(String v) {
