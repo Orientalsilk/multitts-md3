@@ -133,17 +133,16 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             }
             return;
         }
-        final java.util.List<String> labels = new java.util.ArrayList<>();
-        final java.util.List<String> ids = new java.util.ArrayList<>();
-        labels.add("不单独指定（跟随角色表或默认逻辑）");
-        ids.add("");
+        final java.util.List<String[]> entries = new java.util.ArrayList<>(); // {group, displayName, id}
+        final java.util.LinkedHashMap<String, java.util.List<String[]>> byGroup = new java.util.LinkedHashMap<>();
+        final java.util.LinkedHashSet<String> seenInGroup = new java.util.LinkedHashSet<>();
+        final java.util.LinkedHashSet<String> seenUniqueIds = new java.util.LinkedHashSet<>();
         try {
             String poolYaml = CloudBackupManager.exportVoicePoolFromHostDb(activity, new int[1], new String[1]);
             if (!TextUtils.isEmpty(poolYaml)) {
-                java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
                 String curName = "";
-                String curGroup = "";
-                for (String ln : poolYaml.split("\r?\n")) {
+                String curGroup = "通用";
+                for (String ln : poolYaml.split("\\r?\\n")) {
                     String t = ln.trim();
                     if (!ln.startsWith(" ") && !ln.startsWith("\t") && t.endsWith(":")) {
                         curGroup = CloudBackupManager.normalizePoolGroupKey(t.substring(0, t.length() - 1).trim());
@@ -153,11 +152,17 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                         curName = t.substring(5).trim().replaceAll("^['\"]|['\"]$", "");
                     } else if (t.startsWith("value:")) {
                         String val = t.substring(6).trim().replaceAll("^['\"]|['\"]$", "");
-                        if (!val.isEmpty() && seen.add(val)) {
-                            String lbl = (curGroup.isEmpty() ? "" : "[" + curGroup + "] ")
-                                    + (curName.isEmpty() ? val : (curName + " (" + val + ")"));
-                            labels.add(lbl);
-                            ids.add(val);
+                        if (!val.isEmpty() && seenInGroup.add(curGroup + "|" + val)) {
+                            String disp = curName.isEmpty() ? val : curName;
+                            String[] row = new String[]{curGroup, disp, val};
+                            seenUniqueIds.add(val);
+                            entries.add(row);
+                            java.util.List<String[]> gList = byGroup.get(curGroup);
+                            if (gList == null) {
+                                gList = new java.util.ArrayList<>();
+                                byGroup.put(curGroup, gList);
+                            }
+                            gList.add(row);
                         }
                         curName = "";
                     }
@@ -166,42 +171,151 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         } catch (Throwable t) {
             TtsDiagnostics.recordRuntimeWarning("BookSelfVoicePicker", t.getClass().getSimpleName() + ":" + t.getMessage());
         }
+
+        final java.util.List<String> groupKeys = new java.util.ArrayList<>();
+        groupKeys.add("全部");
+        groupKeys.addAll(byGroup.keySet());
+        final String[] selectedGroup = new String[]{"全部"};
         final String curVoice = getBookSelfVoice(activity, clean);
-        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "「我」的专属音色 · 《" + clean + "》", null);
+
+        LinearLayout outer = CloudThemeHelper.createDialogShell(
+                activity, "「我」的专属音色 · 《" + clean + "》", null);
+
+        final android.widget.EditText etSearch = CloudThemeHelper.createInput(activity, "搜索音色名称或分组...", "", 1);
+        etSearch.setSingleLine(true);
+        outer.addView(etSearch);
+
+        android.widget.HorizontalScrollView hsv = new android.widget.HorizontalScrollView(activity);
+        hsv.setHorizontalScrollBarEnabled(false);
+        final LinearLayout groupBar = new LinearLayout(activity);
+        groupBar.setOrientation(LinearLayout.HORIZONTAL);
+        hsv.addView(groupBar);
+        LinearLayout.LayoutParams gbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gbLp.topMargin = CloudThemeHelper.dp(activity, 6);
+        gbLp.bottomMargin = CloudThemeHelper.dp(activity, 6);
+        outer.addView(hsv, gbLp);
+
         ScrollView sv = new ScrollView(activity);
-        LinearLayout list = new LinearLayout(activity);
+        final LinearLayout list = new LinearLayout(activity);
         list.setOrientation(LinearLayout.VERTICAL);
         sv.addView(list);
-        outer.addView(sv, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, CloudThemeHelper.dp(activity, 320)));
-        final Dialog dlg = CloudThemeHelper.createMd3Dialog(activity, outer);
-        for (int i = 0; i < labels.size(); i++) {
-            final String vid = ids.get(i);
-            final String lbl = labels.get(i);
-            RadioButton rb = new RadioButton(activity);
-            rb.setText(lbl);
-            rb.setTextSize(12.5f);
-            rb.setTextColor(CloudThemeHelper.textPrimary(activity));
-            rb.setChecked(vid.equals(curVoice));
-            rb.setPadding(CloudThemeHelper.dp(activity, 4), CloudThemeHelper.dp(activity, 8),
-                    CloudThemeHelper.dp(activity, 4), CloudThemeHelper.dp(activity, 8));
-            rb.setOnClickListener(v -> {
-                setBookSelfVoice(activity, clean, vid);
-                CloudThemeHelper.safeDismissDialog(dlg);
-                Toast.makeText(activity,
-                        vid.isEmpty() ? ("已清除《" + clean + "》的第一人称音色绑定")
-                                : ("已将《" + clean + "》的「我」绑定为：" + vid),
-                        Toast.LENGTH_SHORT).show();
-                if (onPicked != null) onPicked.run();
-            });
-            list.addView(rb);
-        }
+        int maxListH = Math.max(CloudThemeHelper.dp(activity, 260),
+                (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.45f));
+        outer.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxListH));
+
         Button btnClose = CloudThemeHelper.createPillButton(activity, "取消", false);
         LinearLayout.LayoutParams bcLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bcLp.topMargin = CloudThemeHelper.dp(activity, 8);
-        btnClose.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dlg));
         outer.addView(btnClose, bcLp);
+
+        final Dialog dlg = CloudThemeHelper.createMd3Dialog(activity, outer);
+        btnClose.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dlg));
+
+        final Runnable[] renderAll = new Runnable[1];
+        renderAll[0] = () -> {
+            // 重绘单行横向分组标签
+            groupBar.removeAllViews();
+            for (final String gk : groupKeys) {
+                int cnt = "全部".equals(gk) ? seenUniqueIds.size()
+                        : (byGroup.get(gk) != null ? byGroup.get(gk).size() : 0);
+                boolean sel = gk.equals(selectedGroup[0]);
+                Button chip = CloudThemeHelper.createPillButton(activity, gk + " (" + cnt + ")", sel);
+                chip.setTextSize(11.5f);
+                chip.setSingleLine(true);
+                chip.setPadding(CloudThemeHelper.dp(activity, 10), CloudThemeHelper.dp(activity, 6),
+                        CloudThemeHelper.dp(activity, 10), CloudThemeHelper.dp(activity, 6));
+                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                cLp.rightMargin = CloudThemeHelper.dp(activity, 6);
+                chip.setOnClickListener(v -> {
+                    selectedGroup[0] = gk;
+                    renderAll[0].run();
+                });
+                groupBar.addView(chip, cLp);
+            }
+
+            // 按当前分组 + 搜索词筛选列表
+            list.removeAllViews();
+            String q = etSearch.getText() == null ? "" : etSearch.getText().toString().trim().toLowerCase(java.util.Locale.US);
+
+            if (q.isEmpty() && "全部".equals(selectedGroup[0])) {
+                RadioButton rbClear = new RadioButton(activity);
+                rbClear.setText("不单独指定（跟随角色表或默认逻辑）");
+                rbClear.setTextSize(12.5f);
+                rbClear.setTextColor(CloudThemeHelper.textPrimary(activity));
+                rbClear.setChecked(curVoice.isEmpty());
+                rbClear.setPadding(CloudThemeHelper.dp(activity, 4), CloudThemeHelper.dp(activity, 8),
+                        CloudThemeHelper.dp(activity, 4), CloudThemeHelper.dp(activity, 8));
+                rbClear.setOnClickListener(v -> {
+                    setBookSelfVoice(activity, clean, "");
+                    CloudThemeHelper.safeDismissDialog(dlg);
+                    Toast.makeText(activity, "已清除《" + clean + "》的第一人称音色绑定", Toast.LENGTH_SHORT).show();
+                    if (onPicked != null) onPicked.run();
+                });
+                list.addView(rbClear);
+            }
+
+            java.util.List<String[]> source = "全部".equals(selectedGroup[0]) ? entries : byGroup.get(selectedGroup[0]);
+            java.util.Set<String> shownIds = new java.util.LinkedHashSet<>();
+            int shownCount = 0;
+            if (source != null) {
+                for (final String[] row : source) {
+                    String grp = row[0];
+                    String disp = row[1];
+                    final String vid = row[2];
+                    if ("全部".equals(selectedGroup[0]) && !shownIds.add(vid)) continue;
+                    if (!q.isEmpty()) {
+                        String hay = (grp + " " + disp + " " + vid).toLowerCase(java.util.Locale.US);
+                        if (!hay.contains(q)) continue;
+                    }
+                    shownCount++;
+                    boolean isCur = vid.equals(curVoice);
+                    LinearLayout item = new LinearLayout(activity);
+                    item.setOrientation(LinearLayout.VERTICAL);
+                    item.setPadding(CloudThemeHelper.dp(activity, 10), CloudThemeHelper.dp(activity, 8),
+                            CloudThemeHelper.dp(activity, 10), CloudThemeHelper.dp(activity, 8));
+
+                    TextView tvTop = new TextView(activity);
+                    tvTop.setText((isCur ? "✓ " : "") + disp);
+                    tvTop.setTextSize(13.5f);
+                    tvTop.setTextColor(isCur ? CloudThemeHelper.primary(activity) : CloudThemeHelper.textPrimary(activity));
+                    item.addView(tvTop);
+
+                    TextView tvBot = new TextView(activity);
+                    tvBot.setText("[" + grp + "] " + vid);
+                    tvBot.setTextSize(11f);
+                    tvBot.setTextColor(CloudThemeHelper.textSecondary(activity));
+                    item.addView(tvBot);
+
+                    item.setOnClickListener(v -> {
+                        setBookSelfVoice(activity, clean, vid);
+                        CloudThemeHelper.safeDismissDialog(dlg);
+                        Toast.makeText(activity, "已将《" + clean + "》的「我」绑定为：" + disp, Toast.LENGTH_SHORT).show();
+                        if (onPicked != null) onPicked.run();
+                    });
+                    list.addView(item);
+                }
+            }
+            if (shownCount == 0) {
+                TextView empty = new TextView(activity);
+                empty.setText("未匹配到音色，试试更换分组或搜索词");
+                empty.setTextSize(12.5f);
+                empty.setTextColor(CloudThemeHelper.textSecondary(activity));
+                empty.setPadding(CloudThemeHelper.dp(activity, 10), CloudThemeHelper.dp(activity, 16),
+                        CloudThemeHelper.dp(activity, 10), CloudThemeHelper.dp(activity, 16));
+                list.addView(empty);
+            }
+        };
+
+        etSearch.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) { renderAll[0].run(); }
+        });
+
+        renderAll[0].run();
         CloudThemeHelper.safeShowDialog(activity, dlg);
     }
 
