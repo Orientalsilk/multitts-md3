@@ -1642,6 +1642,36 @@ public final class DialogueContextTracker {
                     continue;
                 }
 
+                // 0.5) 后台滑动窗口 AI 归因优先权：当并非高置信度行尾冒号引导（如「张三：」）时，
+                //      允许已缓存的 AI 结果直接覆盖正则，纠偏受话人误抓与第一人称「我」。
+                if (ctx != null && SlidingWindowSpeakerCache.isEnabled(ctx)
+                        && (isEmptyStr(prevText) || !(prevText.endsWith("：") || prevText.endsWith(":")))) {
+                    String swPreRole = SlidingWindowSpeakerCache.getCachedSpeaker(ctx, swBook, segText);
+                    if (SlidingWindowSpeakerCache.LABEL_NARRATOR.equals(swPreRole)) {
+                        TtsDiagnostics.recordRoleHitSource("AI窗口-旁白");
+                        fB.setBoolean(seg, false);
+                        fC.setBoolean(seg, true);
+                        fE.set(seg, null);
+                        sLastDialogueText = segText;
+                        continue;
+                    } else if (!isEmptyStr(swPreRole)
+                            && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(swPreRole)) {
+                        String swPreVoice = resolveRoleVoiceFromCache(ctx, swBook, swPreRole);
+                        if (!isEmptyStr(swPreVoice)) {
+                            TtsDiagnostics.recordRoleHitSource(
+                                    SlidingWindowSpeakerCache.LABEL_SELF.equals(swPreRole) ? "AI窗口-第一人称" : "AI窗口-角色");
+                            fB.setBoolean(seg, true);
+                            fC.setBoolean(seg, false);
+                            fE.set(seg, swPreVoice);
+                            SEG_ROLE_HINTS.put(seg, swPreRole);
+                            recordActiveSpeaker(swPreVoice);
+                            updateQuoteCarryAfterDialogue(segText, swPreVoice, swPreRole);
+                            sLastDialogueText = segText;
+                            continue;
+                        }
+                    }
+                }
+
                 // 1) 按 Legado MD3 双向核对前文+后文，唯一命中分配表角色则强行覆盖
                 String matchedRole = resolveSingleSpeakerFromContext(prevText, nextText);
                 String mappedVoice = resolveMappedVoiceForRole(ctx, matchedRole);
@@ -1749,7 +1779,7 @@ public final class DialogueContextTracker {
                             continue;
                         } else if (!isEmptyStr(cachedRole)
                                 && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(cachedRole)) {
-                            String cachedVoice = resolveRoleVoiceFromCache(cachedRole);
+                            String cachedVoice = resolveRoleVoiceFromCache(ctx, swBook, cachedRole);
                             if (!isEmptyStr(cachedVoice)) {
                                 fB.setBoolean(seg, true);
                                 fC.setBoolean(seg, false);
@@ -1971,8 +2001,12 @@ public final class DialogueContextTracker {
         return disp != null && disp.contains("旁白");
     }
 
-    private static String resolveRoleVoiceFromCache(String roleName) {
+    private static String resolveRoleVoiceFromCache(Context ctx, String bookName, String roleName) {
         if (isEmptyStr(roleName)) return null;
+        if (SlidingWindowSpeakerCache.LABEL_SELF.equals(roleName) && ctx != null) {
+            String selfVoice = AudioPostProcessCallback.getBookSelfVoice(ctx, bookName);
+            if (!isEmptyStr(selfVoice)) return selfVoice;
+        }
         String v = sVoicePairByPureName.get(roleName);
         if (!isEmptyStr(v)) return v;
         return TRANSIENT_ROLE_VOICES.get(roleName);

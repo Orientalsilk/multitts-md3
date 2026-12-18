@@ -156,50 +156,66 @@ public final class CloudBackupManager {
     }
 
     private static void exportToLocalFile(final Activity activity) {
-        final android.widget.EditText etPass = new android.widget.EditText(activity);
-        etPass.setHint("可选：设置备份口令（留空则普通导出）");
+        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "本地导出", null);
+        final EditText etPass = CloudThemeHelper.createInput(activity, "可选：设置备份口令（留空则脱敏导出）", "", 1);
         etPass.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        new android.app.AlertDialog.Builder(activity)
-                .setTitle("本地导出")
-                .setView(etPass)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("导出", (d, w) -> {
-                    String pass = etPass.getText() == null ? "" : etPass.getText().toString().trim();
-                    doExportToLocalFile(activity, pass);
-                })
-                .show();
+        outer.addView(etPass);
+        LinearLayout btnRow = new LinearLayout(activity);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brLp.topMargin = CloudThemeHelper.dp(activity, 12);
+        btnRow.setLayoutParams(brLp);
+        Button btnCancel = CloudThemeHelper.createPillButton(activity, "取消", false);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cLp.rightMargin = CloudThemeHelper.dp(activity, 8);
+        btnRow.addView(btnCancel, cLp);
+        Button btnOk = CloudThemeHelper.createPillButton(activity, "导出", true);
+        btnRow.addView(btnOk, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f));
+        outer.addView(btnRow);
+        final Dialog dlg = CloudThemeHelper.createMd3Dialog(activity, outer);
+        btnCancel.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dlg));
+        btnOk.setOnClickListener(v -> {
+            String pass = etPass.getText() == null ? "" : etPass.getText().toString().trim();
+            CloudThemeHelper.safeDismissDialog(dlg);
+            doExportToLocalFile(activity, pass);
+        });
+        CloudThemeHelper.safeShowDialog(activity, dlg);
     }
 
+    private static void doLocalBackupImportSync(final Activity activity, final String finalRaw,
+                                                final Dialog parentDlg, final Runnable onRestored) {
+        final boolean ok = importFullBackupJson(activity, finalRaw);
+        final boolean hasVoicePool = finalRaw.contains("\"voicePoolYaml\"") && !finalRaw.contains("\"voicePoolYaml\": \"\"");
+        final int vpRestored = lastVoicePoolRestoreCount;
+        final String vpErr = lastVoicePoolRestoreError;
+        CloudThemeHelper.safeRunOnUi(activity, () -> {
+            String msg;
+            if (!ok) {
+                msg = "备份格式无效";
+            } else if (!hasVoicePool) {
+                msg = "本地备份已恢复（注意：该备份不含声音池）";
+            } else if (vpRestored > 0) {
+                msg = "本地备份已恢复（声音池 " + vpRestored + " 条）";
+            } else if (vpErr != null && !vpErr.isEmpty()) {
+                msg = "本地备份已恢复，但声音池写入失败：" + vpErr;
+            } else {
+                msg = "本地备份已恢复（声音池解析 0 条）";
+            }
+            CloudThemeHelper.safeToast(activity, msg, Toast.LENGTH_SHORT);
+            if (ok) showUndecryptableKeysDialogIfNeeded(activity);
+            if (ok) {
+                CloudThemeHelper.safeDismissDialog(parentDlg);
+                if (onRestored != null) onRestored.run();
+            }
+        });
+    }
 
     private static void runLocalBackupImportAsync(final Activity activity, final String finalRaw,
                                                   final Dialog parentDlg, final Runnable onRestored) {
-        if (!SynthesisLimiter.runCriticalBackground(() -> {
-            final boolean ok = importFullBackupJson(activity, finalRaw);
-            final boolean hasVoicePool = finalRaw.contains("\"voicePoolYaml\"") && !finalRaw.contains("\"voicePoolYaml\": \"\"");
-            final int vpRestored = lastVoicePoolRestoreCount;
-            final String vpErr = lastVoicePoolRestoreError;
-            CloudThemeHelper.safeRunOnUi(activity, () -> {
-                String msg;
-                if (!ok) {
-                    msg = "备份格式无效";
-                } else if (!hasVoicePool) {
-                    msg = "本地备份已恢复（注意：该备份不含声音池）";
-                } else if (vpRestored > 0) {
-                    msg = "本地备份已恢复（声音池 " + vpRestored + " 条）";
-                } else if (vpErr != null && !vpErr.isEmpty()) {
-                    msg = "本地备份已恢复，但声音池写入失败：" + vpErr;
-                } else {
-                    msg = "本地备份已恢复（声音池解析 0 条）";
-                }
-                CloudThemeHelper.safeToast(activity, msg, Toast.LENGTH_SHORT);
-                if (ok) showUndecryptableKeysDialogIfNeeded(activity);
-                if (ok) {
-                    CloudThemeHelper.safeDismissDialog(parentDlg);
-                    if (onRestored != null) onRestored.run();
-                }
-            });
-        })) {
+        if (!SynthesisLimiter.runCriticalBackground(() ->
+                doLocalBackupImportSync(activity, finalRaw, parentDlg, onRestored))) {
             CloudThemeHelper.safeToast(activity, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT);
         }
     }
@@ -316,28 +332,41 @@ public final class CloudBackupManager {
                     }
                     final String finalRaw = raw;
                     if (finalRaw.contains("multitts-encrypted-backup-v1")) {
-                        final android.widget.EditText etPass = new android.widget.EditText(activity);
-                        etPass.setHint("请输入该备份的解密口令");
+                        LinearLayout dOuter = CloudThemeHelper.createDialogShell(activity, "解密备份", null);
+                        final EditText etPass = CloudThemeHelper.createInput(activity, "请输入该备份的解密口令", "", 1);
                         etPass.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                                 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-                        new android.app.AlertDialog.Builder(activity)
-                                .setTitle("解密备份")
-                                .setView(etPass)
-                                .setNegativeButton("取消", null)
-                                .setPositiveButton("解密并恢复", (d2, w2) -> {
-                                    final String pass = etPass.getText() == null ? "" : etPass.getText().toString().trim();
-                                    if (!SynthesisLimiter.runCriticalBackground(() -> {
-                                        try {
-                                            String plain = decryptBackupWithPassphrase(finalRaw, pass);
-                                            runLocalBackupImportAsync(activity, plain, parentDlg, onRestored);
-                                        } catch (Throwable ex) {
-                                            CloudThemeHelper.safeToast(activity, "解密失败：" + ex.getMessage(), Toast.LENGTH_LONG);
-                                        }
-                                    })) {
-                                        CloudThemeHelper.safeToast(activity, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT);
-                                    }
-                                })
-                                .show();
+                        dOuter.addView(etPass);
+                        LinearLayout dBtnRow = new LinearLayout(activity);
+                        dBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+                        LinearLayout.LayoutParams dbrLp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        dbrLp.topMargin = CloudThemeHelper.dp(activity, 12);
+                        dBtnRow.setLayoutParams(dbrLp);
+                        Button dCancel = CloudThemeHelper.createPillButton(activity, "取消", false);
+                        LinearLayout.LayoutParams dcLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                        dcLp.rightMargin = CloudThemeHelper.dp(activity, 8);
+                        dBtnRow.addView(dCancel, dcLp);
+                        Button dOk = CloudThemeHelper.createPillButton(activity, "解密并恢复", true);
+                        dBtnRow.addView(dOk, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
+                        dOuter.addView(dBtnRow);
+                        final Dialog decDlg = CloudThemeHelper.createMd3Dialog(activity, dOuter);
+                        dCancel.setOnClickListener(dv -> CloudThemeHelper.safeDismissDialog(decDlg));
+                        dOk.setOnClickListener(dv -> {
+                            final String pass = etPass.getText() == null ? "" : etPass.getText().toString().trim();
+                            CloudThemeHelper.safeDismissDialog(decDlg);
+                            if (!SynthesisLimiter.runCriticalBackground(() -> {
+                                try {
+                                    String plain = decryptBackupWithPassphrase(finalRaw, pass);
+                                    doLocalBackupImportSync(activity, plain, parentDlg, onRestored);
+                                } catch (Throwable ex) {
+                                    CloudThemeHelper.safeToast(activity, "解密失败：" + ex.getMessage(), Toast.LENGTH_LONG);
+                                }
+                            })) {
+                                CloudThemeHelper.safeToast(activity, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT);
+                            }
+                        });
+                        CloudThemeHelper.safeShowDialog(activity, decDlg);
                         return;
                     }
                     runLocalBackupImportAsync(activity, finalRaw, parentDlg, onRestored);
@@ -740,10 +769,16 @@ public final class CloudBackupManager {
                                 mergedAll.put(eg + "\u0000" + ev, new String[]{eg, en, ev, ea});
                             }
                         }
-                    } catch (Throwable ignored) {}
+                    } catch (Throwable rt) {
+                        TtsDiagnostics.recordRuntimeWarning("CloudBackupManager", "poolMergeRead:" + rt.getClass().getSimpleName());
+                    }
                     for (String[] row : items) {
                         String ng = normalizePoolGroupKey(row[0]);
-                        mergedAll.put(ng + "\u0000" + row[2], new String[]{ng, row[1], row[2], row[3]});
+                        String mKey = ng + "\u0000" + row[2];
+                        String[] existing = mergedAll.get(mKey);
+                        String mergedAct = existing != null ? mergeActivateFlag(existing[3], row[3]) : mergeActivateFlag("0", row[3]);
+                        String mergedName = (row[1] != null && !row[1].isEmpty()) ? row[1] : (existing != null ? existing[1] : "");
+                        mergedAll.put(mKey, new String[]{ng, mergedName, row[2], mergedAct});
                     }
                     db.execSQL("DELETE FROM `" + targetTbl + "`");
                     for (String[] row : mergedAll.values()) {
@@ -1074,6 +1109,13 @@ public final class CloudBackupManager {
         return new java.util.ArrayList<>(failed);
     }
 
+    /**
+     * 合并重复音色记录时保留启用状态（任一条为 "1" 即保持启用）。
+     */
+    public static String mergeActivateFlag(String existingAct, String incomingAct) {
+        return ("1".equals(existingAct) || "1".equals(incomingAct)) ? "1" : "0";
+    }
+
     public static void showUndecryptableKeysDialogIfNeeded(final Activity activity) {
         if (activity == null || activity.isFinishing()) return;
         final java.util.List<String> failed = collectUndecryptableKeys(activity);
@@ -1083,11 +1125,21 @@ public final class CloudBackupManager {
         for (String k : failed) {
             sb.append("• ").append(k).append("\n");
         }
-        new android.app.AlertDialog.Builder(activity)
-                .setTitle("有 " + failed.size() + " 项密钥需要重新填写")
-                .setMessage(sb.toString().trim())
-                .setPositiveButton("我知道了", null)
-                .show();
+        LinearLayout outer = CloudThemeHelper.createDialogShell(
+                activity, "有 " + failed.size() + " 项密钥需要重新填写", null);
+        TextView tvMsg = new TextView(activity);
+        tvMsg.setText(sb.toString().trim());
+        tvMsg.setTextSize(12.5f);
+        tvMsg.setTextColor(CloudThemeHelper.textPrimary(activity));
+        outer.addView(tvMsg);
+        Button btnOk = CloudThemeHelper.createPillButton(activity, "我知道了", true);
+        LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        okLp.topMargin = CloudThemeHelper.dp(activity, 12);
+        outer.addView(btnOk, okLp);
+        final Dialog dlg = CloudThemeHelper.createMd3Dialog(activity, outer);
+        btnOk.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dlg));
+        CloudThemeHelper.safeShowDialog(activity, dlg);
     }
 
     /**

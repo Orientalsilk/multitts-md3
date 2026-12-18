@@ -7,6 +7,7 @@ import android.widget.Button;
 import android.widget.ScrollView;
 import org.nobody.multitts.cloud.ui.CloudThemeHelper;
 import android.content.Context;
+import android.text.TextUtils;
 import android.content.SharedPreferences;
 import android.media.AudioFormat;
 import android.speech.tts.SynthesisCallback;
@@ -39,6 +40,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     public static final String KEY_CONTEXT_EMOTION = "context_emotion_prosody";
     public static final String KEY_CLOUD_PREFETCH_CACHE = "cloud_prefetch_cache";
     public static final String KEY_ACTIVE_BOOK = "active_role_book_name";
+    public static final String KEY_BOOK_SELF_VOICE_PREFIX = "book_self_voice_";
     public static final String KEY_GROUP_BY_BOOK = "group_role_by_book";
     public static final String KEY_AUTO_FOLLOW_READER_BOOK = "auto_follow_reader_book";
     public static final String KEY_ONBOARDING_DONE = "cloud_onboarding_done_v1";
@@ -94,6 +96,113 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         } else {
             DialogueContextTracker.invalidateVoicePairCache();
         }
+    }
+
+    public static String getBookSelfVoice(Context ctx, String bookName) {
+        if (ctx == null) return "";
+        String clean = cleanBookName(bookName);
+        if (clean.isEmpty()) return "";
+        String v = ctx.getApplicationContext()
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_BOOK_SELF_VOICE_PREFIX + clean, "");
+        return v == null ? "" : v.trim();
+    }
+
+    public static void setBookSelfVoice(Context ctx, String bookName, String voiceId) {
+        if (ctx == null) return;
+        String clean = cleanBookName(bookName);
+        if (clean.isEmpty()) return;
+        String v = voiceId == null ? "" : voiceId.trim();
+        android.content.SharedPreferences.Editor ed = ctx.getApplicationContext()
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit();
+        if (v.isEmpty()) {
+            ed.remove(KEY_BOOK_SELF_VOICE_PREFIX + clean);
+        } else {
+            ed.putString(KEY_BOOK_SELF_VOICE_PREFIX + clean, v);
+        }
+        ed.apply();
+        DialogueContextTracker.invalidateVoicePairCache();
+    }
+
+    public static void showBookSelfVoicePicker(final Activity activity, final String bookName, final Runnable onPicked) {
+        final String clean = cleanBookName(bookName);
+        if (activity == null || clean.isEmpty()) {
+            if (activity != null) {
+                Toast.makeText(activity, "请先选择一本书籍再绑定「我」的音色", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        final java.util.List<String> labels = new java.util.ArrayList<>();
+        final java.util.List<String> ids = new java.util.ArrayList<>();
+        labels.add("不单独指定（跟随角色表或默认逻辑）");
+        ids.add("");
+        try {
+            String poolYaml = CloudBackupManager.exportVoicePoolFromHostDb(activity, new int[1], new String[1]);
+            if (!TextUtils.isEmpty(poolYaml)) {
+                java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+                String curName = "";
+                String curGroup = "";
+                for (String ln : poolYaml.split("\r?\n")) {
+                    String t = ln.trim();
+                    if (!ln.startsWith(" ") && !ln.startsWith("\t") && t.endsWith(":")) {
+                        curGroup = CloudBackupManager.normalizePoolGroupKey(t.substring(0, t.length() - 1).trim());
+                        continue;
+                    }
+                    if (t.startsWith("name:")) {
+                        curName = t.substring(5).trim().replaceAll("^['\"]|['\"]$", "");
+                    } else if (t.startsWith("value:")) {
+                        String val = t.substring(6).trim().replaceAll("^['\"]|['\"]$", "");
+                        if (!val.isEmpty() && seen.add(val)) {
+                            String lbl = (curGroup.isEmpty() ? "" : "[" + curGroup + "] ")
+                                    + (curName.isEmpty() ? val : (curName + " (" + val + ")"));
+                            labels.add(lbl);
+                            ids.add(val);
+                        }
+                        curName = "";
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            TtsDiagnostics.recordRuntimeWarning("BookSelfVoicePicker", t.getClass().getSimpleName() + ":" + t.getMessage());
+        }
+        final String curVoice = getBookSelfVoice(activity, clean);
+        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "「我」的专属音色 · 《" + clean + "》", null);
+        ScrollView sv = new ScrollView(activity);
+        LinearLayout list = new LinearLayout(activity);
+        list.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(list);
+        outer.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, CloudThemeHelper.dp(activity, 320)));
+        final Dialog dlg = CloudThemeHelper.createMd3Dialog(activity, outer);
+        for (int i = 0; i < labels.size(); i++) {
+            final String vid = ids.get(i);
+            final String lbl = labels.get(i);
+            RadioButton rb = new RadioButton(activity);
+            rb.setText(lbl);
+            rb.setTextSize(12.5f);
+            rb.setTextColor(CloudThemeHelper.textPrimary(activity));
+            rb.setChecked(vid.equals(curVoice));
+            rb.setPadding(CloudThemeHelper.dp(activity, 4), CloudThemeHelper.dp(activity, 8),
+                    CloudThemeHelper.dp(activity, 4), CloudThemeHelper.dp(activity, 8));
+            rb.setOnClickListener(v -> {
+                setBookSelfVoice(activity, clean, vid);
+                CloudThemeHelper.safeDismissDialog(dlg);
+                Toast.makeText(activity,
+                        vid.isEmpty() ? ("已清除《" + clean + "》的第一人称音色绑定")
+                                : ("已将《" + clean + "》的「我」绑定为：" + vid),
+                        Toast.LENGTH_SHORT).show();
+                if (onPicked != null) onPicked.run();
+            });
+            list.addView(rb);
+        }
+        Button btnClose = CloudThemeHelper.createPillButton(activity, "取消", false);
+        LinearLayout.LayoutParams bcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bcLp.topMargin = CloudThemeHelper.dp(activity, 8);
+        btnClose.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dlg));
+        outer.addView(btnClose, bcLp);
+        CloudThemeHelper.safeShowDialog(activity, dlg);
     }
 
     public static boolean isGroupByBookEnabled(Context ctx) {
@@ -289,8 +398,22 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         shareRow.addView(btnImportBook, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f));
         outer.addView(shareRow);
 
+        Button btnSelfVoice = CloudThemeHelper.createPillButton(activity, "第一人称「我」专属音色", false);
+        btnSelfVoice.setTextSize(11.5f);
+        btnSelfVoice.setSingleLine(true);
+        LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        svLp.topMargin = CloudThemeHelper.dp(activity, 6);
+        outer.addView(btnSelfVoice, svLp);
+
         final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
         final String[] selectedBook = new String[]{getActiveBookName(activity)};
+
+        btnSelfVoice.setOnClickListener(v -> {
+            String targetBook = selectedBook[0];
+            if (targetBook == null || targetBook.isEmpty()) targetBook = getActiveBookName(activity);
+            showBookSelfVoicePicker(activity, targetBook, onChanged);
+        });
         final java.util.List<RadioButton> allRadios = new java.util.ArrayList<>();
         final Runnable[] rebuildList = new Runnable[1];
 

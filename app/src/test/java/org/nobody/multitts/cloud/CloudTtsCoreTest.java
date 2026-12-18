@@ -3233,4 +3233,23 @@ public class CloudTtsCoreTest {
         assertTrue(DialogueContextTracker.shouldAbstainAlternation(2, false));
         assertFalse(DialogueContextTracker.shouldAbstainAlternation(2, true));
     }
+
+    @Test
+    public void testCloudBackupMergeActivateFlagPreservesEnabled() {
+        assertEquals("1", CloudBackupManager.mergeActivateFlag("1", "0"));
+        assertEquals("1", CloudBackupManager.mergeActivateFlag("0", "1"));
+        assertEquals("1", CloudBackupManager.mergeActivateFlag("1", "1"));
+        assertEquals("0", CloudBackupManager.mergeActivateFlag("0", "0"));
+        assertEquals("0", CloudBackupManager.mergeActivateFlag(null, "0"));
+    }
+
+    @Test
+    public void testSlidingWindowMemCachedSpeakerLookup() {
+        String h = SlidingWindowSpeakerCache.paragraphHash("“这事交给我吧。”");
+        SlidingWindowSpeakerCache.putCachedSpeaker(null, "测试书", h, "我");
+        assertEquals("我", SlidingWindowSpeakerCache.getMemCachedSpeaker("测试书", "“这事交给我吧。”"));
+        assertEquals("", SlidingWindowSpeakerCache.getMemCachedSpeaker("另一本书", "“这事交给我吧。”"));
+        SlidingWindowSpeakerCache.clearAll(null);
+        assertEquals("", SlidingWindowSpeakerCache.getMemCachedSpeaker("测试书", "“这事交给我吧。”"));
+    }
 }

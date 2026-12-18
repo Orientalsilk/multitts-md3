@@ -99,6 +99,19 @@ public final class SlidingWindowSpeakerCache {
         return b + "\u0000" + paraHash;
     }
 
+    /**
+     * 仅查内存 LRU，不做任何磁盘 SQLite I/O，可安全在触发/主链路高频调用。
+     */
+    public static String getMemCachedSpeaker(String bookName, String paraText) {
+        String hash = paragraphHash(paraText);
+        if (hash.isEmpty()) return "";
+        String key = cacheKey(bookName, hash);
+        synchronized (MEM_CACHE) {
+            String mem = MEM_CACHE.get(key);
+            return mem == null ? "" : mem;
+        }
+    }
+
     public static String getCachedSpeaker(Context ctx, String bookName, String paraText) {
         String hash = paragraphHash(paraText);
         if (hash.isEmpty()) return "";
@@ -123,7 +136,9 @@ public final class SlidingWindowSpeakerCache {
                     }
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            TtsDiagnostics.recordRuntimeWarning("SlidingWindowSpeakerCache", "dbRead:" + t.getClass().getSimpleName());
+        }
         return "";
     }
 
@@ -150,7 +165,9 @@ public final class SlidingWindowSpeakerCache {
                             + "SELECT rowid FROM speaker_attr_cache ORDER BY updated_at ASC LIMIT 400)");
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            TtsDiagnostics.recordRuntimeWarning("SlidingWindowSpeakerCache", "dbWrite:" + t.getClass().getSimpleName());
+        }
     }
 
     /**
@@ -209,7 +226,7 @@ public final class SlidingWindowSpeakerCache {
             if (t.isEmpty()) continue;
             String h = paragraphHash(t);
             if (h.isEmpty()) continue;
-            if (getCachedSpeaker(ctx, bookName, t).isEmpty()) hasUncached = true;
+            if (getMemCachedSpeaker(bookName, t).isEmpty()) hasUncached = true;
             window.add(t);
             hashes.add(h);
             totalChars += t.length();
@@ -223,6 +240,14 @@ public final class SlidingWindowSpeakerCache {
         final Set<String> rolesCopy = knownRoles == null ? new HashSet<String>() : new HashSet<>(knownRoles);
         SynthesisLimiter.runBackground(() -> {
             try {
+                boolean dbHasUncached = false;
+                for (int i = 0; i < window.size(); i++) {
+                    if (getCachedSpeaker(appCtx, bookName, window.get(i)).isEmpty()) {
+                        dbHasUncached = true;
+                        break;
+                    }
+                }
+                if (!dbHasUncached) return;
                 StringBuilder prompt = new StringBuilder();
                 if (!rolesCopy.isEmpty()) {
                     prompt.append("已知角色：");
