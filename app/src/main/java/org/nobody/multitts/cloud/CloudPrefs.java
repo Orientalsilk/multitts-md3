@@ -108,7 +108,10 @@ public final class CloudPrefs {
                             return new String(plain, StandardCharsets.UTF_8);
                         }
                     }
-                } catch (Exception ignored) {
+                } catch (Exception e) {
+                    try {
+                        android.util.Log.w("CloudPrefs", "enc:v1 decrypt failed (device/key changed? please re-enter key): " + e.getMessage());
+                    } catch (Throwable ignored) {}
                     return "";
                 }
             }
@@ -122,7 +125,7 @@ public final class CloudPrefs {
         return stored;
     }
 
-    private static SecretKey getOrCreateAesKey() throws Exception {
+    private static synchronized SecretKey getOrCreateAesKey() throws Exception {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null;
         KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
         ks.load(null);

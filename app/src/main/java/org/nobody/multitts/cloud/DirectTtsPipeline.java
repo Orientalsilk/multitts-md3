@@ -370,7 +370,7 @@ public final class DirectTtsPipeline {
                             File dbFile = ctx.getDatabasePath(dbName);
                             if (dbFile == null || !dbFile.exists()) continue;
                             try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE)) {
-                                String vpTbl = findTableWithColumns(db, "role", "voice", "book");
+                                String vpTbl = findTableWithColumns(db, "person", "voice");
                                 if (vpTbl != null) {
                                     if (!isEmptyStr(repKey)) {
                                         db.execSQL("UPDATE `" + vpTbl + "` SET `voice` = ? WHERE `voice` = ?", new Object[]{repKey, badKey});
@@ -2353,21 +2353,26 @@ public final class DirectTtsPipeline {
         return firstNarratorKey != null ? resolveSpeakerByName(firstNarratorKey) : null;
     }
 
-    private static String findTableWithColumns(SQLiteDatabase db, String c1, String c2, String c3) {
+    private static String findTableWithColumns(SQLiteDatabase db, String... targetCols) {
+        if (targetCols == null || targetCols.length == 0) return null;
         try (Cursor c = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null)) {
             while (c.moveToNext()) {
                 String t = c.getString(0);
                 if (t == null || t.startsWith("sqlite_") || t.startsWith("android_")) continue;
-                boolean h1 = false, h2 = false, h3 = false;
+                boolean[] matched = new boolean[targetCols.length];
+                int count = 0;
                 try (Cursor cols = db.rawQuery("PRAGMA table_info(`" + t + "`)", null)) {
                     while (cols.moveToNext()) {
                         String col = cols.getString(1);
-                        if (c1.equals(col)) h1 = true;
-                        else if (c2.equals(col)) h2 = true;
-                        else if (c3.equals(col)) h3 = true;
+                        for (int i = 0; i < targetCols.length; i++) {
+                            if (!matched[i] && targetCols[i].equals(col)) {
+                                matched[i] = true;
+                                count++;
+                            }
+                        }
                     }
                 } catch (Throwable ignored) {}
-                if (h1 && h2 && h3) return t;
+                if (count == targetCols.length) return t;
             }
         } catch (Throwable ignored) {}
         return null;

@@ -44,12 +44,22 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
     private static boolean isEmptyStr(String s) { return s == null || s.isEmpty(); }
 
 
-    private static final java.util.concurrent.ExecutorService CHUNK_POOL =
-            java.util.concurrent.Executors.newCachedThreadPool(r -> {
-                Thread t = new Thread(r, "bdotts-chunk");
-                t.setDaemon(true);
-                return t;
-            });
+    private static final java.util.concurrent.ExecutorService CHUNK_POOL = createChunkPool();
+
+    private static java.util.concurrent.ExecutorService createChunkPool() {
+        java.util.concurrent.ThreadPoolExecutor pool =
+                new java.util.concurrent.ThreadPoolExecutor(
+                        4, 4, 30L, java.util.concurrent.TimeUnit.SECONDS,
+                        new java.util.concurrent.LinkedBlockingQueue<>(32),
+                        r -> {
+                            Thread t = new Thread(r, "bdotts-chunk");
+                            t.setDaemon(true);
+                            return t;
+                        },
+                        new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
     private final java.util.Set<Socket> activeSockets =
             java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
@@ -287,7 +297,7 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
                             return;
                         }
                         try {
-                            mp3List[ci] = futures[ci].get();
+                            mp3List[ci] = futures[ci].get(45L, java.util.concurrent.TimeUnit.SECONDS);
                         } catch (java.util.concurrent.ExecutionException ee) {
                             Throwable cause = ee.getCause();
                             if (cause instanceof Exception) throw (Exception) cause;
@@ -405,7 +415,8 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
             out.flush();
 
             String respHeaders = readHttpHeaders(in);
-            if (!respHeaders.contains("101")) {
+            String statusLine = firstLine(respHeaders);
+            if (!(statusLine.startsWith("HTTP/1.1 101") || statusLine.startsWith("HTTP/1.0 101") || statusLine.contains(" 101 "))) {
                 throw new IOException("WebSocket 握手失败: " + firstLine(respHeaders));
             }
 

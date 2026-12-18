@@ -509,6 +509,7 @@ public final class CloudBackupManager {
                     if (v instanceof Boolean) ced.putBoolean(k, (Boolean) v);
                     else if (v instanceof Integer) ced.putInt(k, (Integer) v);
                     else if (v instanceof Long) ced.putLong(k, (Long) v);
+                    else if (v instanceof Double) ced.putFloat(k, ((Double) v).floatValue());
                     else if (v instanceof String) ced.putString(k, (String) v);
                 }
                 ced.apply();
@@ -936,10 +937,10 @@ public final class CloudBackupManager {
             Toast.makeText(act, "请填写 WebDAV 地址", Toast.LENGTH_SHORT).show();
             return;
         }
-        final String payload = exportFullBackupJson(act);
         if (!SynthesisLimiter.runCriticalBackground(() -> {
             HttpURLConnection conn = null;
             try {
+                final String payload = exportFullBackupJson(act);
                 byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
                 conn = (HttpURLConnection) new URL(urlStr).openConnection();
                 conn.setRequestMethod("PUT");
@@ -1042,7 +1043,13 @@ public final class CloudBackupManager {
                 try (InputStream is = conn.getInputStream()) {
                     byte[] buf = new byte[8192];
                     int n;
-                    while ((n = is.read(buf)) != -1) bos.write(buf, 0, n);
+                    int total = 0;
+                    final int maxBytes = 16 * 1024 * 1024;
+                    while ((n = is.read(buf)) != -1) {
+                        total += n;
+                        if (total > maxBytes) throw new java.io.IOException("WebDAV 备份文件超过 16MB 上限");
+                        bos.write(buf, 0, n);
+                    }
                 }
                 final boolean ok = importFullBackupJson(act, new String(bos.toByteArray(), StandardCharsets.UTF_8));
                 CloudThemeHelper.safeRunOnUi(act, () -> {
