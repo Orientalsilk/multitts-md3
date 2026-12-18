@@ -1306,12 +1306,14 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         final CheckBox cbEmp = makeStyledCheck(activity, "表强调双引号按旁白朗读", sp.getBoolean(KEY_FILTER_EMPHASIS_QUOTES, true));
         final CheckBox cbFallback = makeStyledCheck(activity, "弱网自动降级本地音色", sp.getBoolean(KEY_AUTO_FALLBACK, true));
         final CheckBox cbPrefetch = makeStyledCheck(activity, "云端预取与本地缓存", sp.getBoolean(KEY_CLOUD_PREFETCH_CACHE, true));
+        final CheckBox cbSlidingLlm = makeStyledCheck(activity, "后台滑动窗口 AI 逐句归因", SlidingWindowSpeakerCache.isEnabled(activity));
         cardRole.addView(cbAutoLoudness);
         cardRole.addView(cbEmotion);
         cardRole.addView(cbTracker);
         cardRole.addView(cbEmp);
         cardRole.addView(cbFallback);
         cardRole.addView(cbPrefetch);
+        cardRole.addView(cbSlidingLlm);
         body.addView(cardRole);
 
         // 卡片 2：诊断与维护（主次分离）
@@ -1417,6 +1419,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                     .putBoolean(KEY_FILTER_EMPHASIS_QUOTES, cbEmp.isChecked())
                     .putBoolean(KEY_AUTO_FALLBACK, cbFallback.isChecked())
                     .putBoolean(KEY_CLOUD_PREFETCH_CACHE, cbPrefetch.isChecked())
+                    .putBoolean(SlidingWindowSpeakerCache.PREF_ENABLED, cbSlidingLlm.isChecked())
                     .apply();
             SPEAKER_GAINS.clear();
             CloudThemeHelper.safeDismissDialog(dialog);

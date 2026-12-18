@@ -43,6 +43,15 @@ public final class DialogueContextTracker {
 
     private static String sSpeakerA = null;
     private static String sSpeakerB = null;
+    private static final java.util.Set<String> sSceneSpeakerSet = new java.util.LinkedHashSet<>();
+
+    /**
+     * 结构置信度 + 主动弃权：当同一场景出现 >= 3 位说话人，或前句没有高置信度主语时，
+     * 放弃强行 A <-> B 交替猜测，宁可少切一次音色也不张冠李戴。
+     */
+    public static boolean shouldAbstainAlternation(int sceneSpeakerCount, boolean hasHighConfidencePrev) {
+        return sceneSpeakerCount >= 3 || !hasHighConfidencePrev;
+    }
     private static String sLastDialogueSpeaker = null;
     private static final long QUOTE_CARRY_STOP_TTL_MS = 60_000L;
     private static volatile long sQuoteCarryStopMs = 0L;
@@ -382,6 +391,7 @@ public final class DialogueContextTracker {
     private static void resetSceneAlternation() {
         sSpeakerA = null;
         sSpeakerB = null;
+        sSceneSpeakerSet.clear();
         sLastDialogueSpeaker = null;
         sQuoteCarrySpeaker = null;
         sQuoteCarryRole = null;
@@ -1403,6 +1413,22 @@ public final class DialogueContextTracker {
         if (!filterEmphasis && !trackDialogue) return;
         ensureVoicePairCache(ctx);
 
+        String swBook = ctx != null ? AudioPostProcessCallback.getActiveBookName(ctx) : "";
+        if (ctx != null && SlidingWindowSpeakerCache.isEnabled(ctx) && AiConfigHelper.isConfigured(ctx)) {
+            java.util.List<String> swBatch = new java.util.ArrayList<>();
+            for (Object o : segments) {
+                if (o == null) continue;
+                try {
+                    CharSequence cs = (CharSequence) o.getClass().getField("d").get(o);
+                    if (cs != null && cs.length() > 0) swBatch.add(cs.toString());
+                } catch (Throwable ignored) {}
+            }
+            if (!swBatch.isEmpty()) {
+                java.util.Set<String> swRoles = new java.util.HashSet<>(sVoicePairByPureName.keySet());
+                SlidingWindowSpeakerCache.scheduleWindowAnalysis(ctx, swBook, swBatch, swRoles);
+            }
+        }
+
         long now = System.currentTimeMillis();
         if (sQuoteCarryStopMs > 0L) {
             if (now - sQuoteCarryStopMs > QUOTE_CARRY_STOP_TTL_MS) {
@@ -1713,7 +1739,30 @@ public final class DialogueContextTracker {
                             continue;
                         }
                     }
-                    if (sSpeakerA != null && sSpeakerB != null && sLastDialogueSpeaker != null) {
+                    if (ctx != null && SlidingWindowSpeakerCache.isEnabled(ctx)) {
+                        String cachedRole = SlidingWindowSpeakerCache.getCachedSpeaker(ctx, swBook, segText);
+                        if (SlidingWindowSpeakerCache.LABEL_NARRATOR.equals(cachedRole)) {
+                            fB.setBoolean(seg, false);
+                            fC.setBoolean(seg, true);
+                            fE.set(seg, null);
+                            sLastDialogueText = segText;
+                            continue;
+                        } else if (!isEmptyStr(cachedRole)
+                                && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(cachedRole)) {
+                            String cachedVoice = resolveRoleVoiceFromCache(cachedRole);
+                            if (!isEmptyStr(cachedVoice)) {
+                                fB.setBoolean(seg, true);
+                                fC.setBoolean(seg, false);
+                                fE.set(seg, cachedVoice);
+                                SEG_ROLE_HINTS.put(seg, cachedRole);
+                                recordActiveSpeaker(cachedVoice);
+                                updateQuoteCarryAfterDialogue(segText, cachedVoice, cachedRole);
+                                sLastDialogueText = segText;
+                                continue;
+                            }
+                        }
+                    }
+                    if (sSpeakerA != null && sSpeakerB != null && !shouldAbstainAlternation(sSceneSpeakerSet.size(), sLastDialogueSpeaker != null)) {
                         String altVoice = sLastDialogueSpeaker.equals(sSpeakerA) ? sSpeakerB : sSpeakerA;
                         fB.setBoolean(seg, true);
                         fE.set(seg, altVoice);
@@ -1922,8 +1971,16 @@ public final class DialogueContextTracker {
         return disp != null && disp.contains("旁白");
     }
 
+    private static String resolveRoleVoiceFromCache(String roleName) {
+        if (isEmptyStr(roleName)) return null;
+        String v = sVoicePairByPureName.get(roleName);
+        if (!isEmptyStr(v)) return v;
+        return TRANSIENT_ROLE_VOICES.get(roleName);
+    }
+
     private static void recordActiveSpeaker(String spk) {
         if (isEmptyStr(spk) || isNarrationVoiceIdOrName(spk)) return;
+        sSceneSpeakerSet.add(spk);
         RECENT_SPEAKERS.remove(spk);
         RECENT_SPEAKERS.add(0, spk);
         while (RECENT_SPEAKERS.size() > MAX_RECENT_SPEAKERS) {

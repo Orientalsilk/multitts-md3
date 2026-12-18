@@ -3206,4 +3206,31 @@ public class CloudTtsCoreTest {
         assertTrue(keys.contains("openai_api_key"));
         assertTrue(CloudPrefs.getAndClearFailedDecryptKeys().isEmpty());
     }
+
+    @Test
+    public void testSlidingWindowSpeakerCacheWhitelistAndHash() {
+        String h1 = SlidingWindowSpeakerCache.paragraphHash("“你来了。”");
+        String h2 = SlidingWindowSpeakerCache.paragraphHash("  “你来了。”  \n");
+        assertEquals(h1, h2);
+        assertFalse(h1.isEmpty());
+
+        java.util.Set<String> known = new java.util.HashSet<>();
+        known.add("张三");
+        known.add("李四");
+        String llmOut = "```json\n{\"1\":\"张三\",\"2\":\"我\",\"3\":\"旁白\",\"4\":\"不确定\",\"5\":\"幻觉角色XYZ\"}\n```";
+        java.util.Map<Integer, String> parsed = SlidingWindowSpeakerCache.parseAttributionJson(llmOut, known);
+        assertEquals("张三", parsed.get(1));
+        assertEquals("我", parsed.get(2));
+        assertEquals("旁白", parsed.get(3));
+        assertEquals("不确定", parsed.get(4));
+        assertFalse(parsed.containsKey(5));
+    }
+
+    @Test
+    public void testDialogueAbstainAlternationRule() {
+        assertTrue(DialogueContextTracker.shouldAbstainAlternation(3, true));
+        assertTrue(DialogueContextTracker.shouldAbstainAlternation(4, true));
+        assertTrue(DialogueContextTracker.shouldAbstainAlternation(2, false));
+        assertFalse(DialogueContextTracker.shouldAbstainAlternation(2, true));
+    }
 }
