@@ -229,7 +229,7 @@ public final class RoleTemplateHelper {
         }
         String seedPoolYaml = (livePoolCount > 0 && !TextUtils.isEmpty(livePoolYaml)) ? livePoolYaml : "";
 
-        res.addedPoolVoices = completeVoicePoolYaml(poolFile, seedPoolYaml, speakers);
+        res.addedPoolVoices = completeVoicePoolYaml(poolFile, seedPoolYaml, speakers, true);
 
         int syncedPoolDb = 0;
         String[] poolErr = new String[1];
@@ -436,6 +436,10 @@ public final class RoleTemplateHelper {
     }
 
     static int completeVoicePoolYaml(File poolFile, String existingText, List<SpeakerInfo> speakers) {
+        return completeVoicePoolYaml(poolFile, existingText, speakers, false);
+    }
+
+    static int completeVoicePoolYaml(File poolFile, String existingText, List<SpeakerInfo> speakers, boolean allowCrossBucketFallback) {
         String seed = existingText == null ? "" : existingText;
         String[] groupOrder = {
                 "女性主角", "男性主角", "女童", "男童",
@@ -554,11 +558,12 @@ public final class RoleTemplateHelper {
             }
             if (!bucket.isEmpty()) continue;
             SpeakerInfo fallback = pickSpeakerForCategory(speakers, def.gender, def.ageBucket, existingIds);
-            if (fallback == null || existingIds.contains(fallback.id)) continue;
+            if (fallback == null) continue;
+            if (!allowCrossBucketFallback && existingIds.contains(fallback.id)) continue;
+            if (!seenPairs.add(def.coreKey + "\u0000" + fallback.id)) continue;
             String disp = !fallback.name.isEmpty() ? fallback.name : fallback.id;
             bucket.add(new String[]{def.coreKey, disp, fallback.id, "1"});
             existingIds.add(fallback.id);
-            seenPairs.add(def.coreKey + "\u0000" + fallback.id);
             activeCounts.put(def.coreKey, activeCounts.getOrDefault(def.coreKey, 0) + 1);
             added++;
         }
