@@ -967,7 +967,7 @@ public final class DialogueContextTracker {
                     uniqueMatch = r;
                 }
             }
-            return uniqueMatch;
+            if (uniqueMatch != null) return uniqueMatch;
         }
         // 反向兜底：若先入库的是「清阳郡主」，后续出现短名「清阳」，仅当「known = cand + 已知称谓」且唯一时才归一
         if (cand.length() >= 2 && cand.length() <= 3) {
@@ -982,7 +982,7 @@ public final class DialogueContextTracker {
                     uniqueTitled = r;
                 }
             }
-            return uniqueTitled;
+            if (uniqueTitled != null) return uniqueTitled;
         }
         // 唯一去姓留名后缀兜底（如「大可」->「陈大可」），存在两个以上候选则放弃避免误合
         if (cand.length() == 2) {

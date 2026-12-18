@@ -539,11 +539,19 @@ public final class RoleTemplateHelper {
                 }
             }
         } catch (Throwable ignored) {}
-        // Break empty-VoicePool deadlock: if user cleared VoicePool (O6.j empty), rebuild from live Speaker rows.
-        if (list.isEmpty() && !dbNamesMap.isEmpty()) {
+        // 当声音池全空，或用户单独删掉了某些标准分组（如「男童」「男性老年」）导致对应桶无候选时，
+        // 从 Speaker 表补回缺失分组的候选音色（已有分组不覆盖、不复活手动禁用的音色）。
+        if (!dbNamesMap.isEmpty()) {
+            boolean fillAll = list.isEmpty();
+            Set<String> coveredGroups = new LinkedHashSet<>();
+            for (SpeakerInfo existingSp : list) {
+                if (existingSp != null && !existingSp.isNarration) {
+                    coveredGroups.add(mapSpeakerToPoolGroup(existingSp));
+                }
+            }
             for (Map.Entry<String, String> e : dbNamesMap.entrySet()) {
                 String id = e.getKey();
-                if (id == null || id.isEmpty() || !seen.add(id)) continue;
+                if (id == null || id.isEmpty() || seen.contains(id)) continue;
                 String name = e.getValue() != null ? e.getValue() : "";
                 String group = dbGroupMap.containsKey(id) ? dbGroupMap.get(id) : "";
                 int dbg = dbGenderMap.containsKey(id) ? dbGenderMap.get(id) : 0;
@@ -558,6 +566,9 @@ public final class RoleTemplateHelper {
                         || id.startsWith("xfpeiyin_") || id.startsWith("bytedance_"));
                 String narSrc = name + " " + group + " " + id;
                 sp.isNarration = narSrc.contains("旁白") || narSrc.contains("解说") || narSrc.contains("叙述");
+                String bucket = mapSpeakerToPoolGroup(sp);
+                if (!fillAll && (sp.isNarration || coveredGroups.contains(bucket))) continue;
+                seen.add(id);
                 list.add(sp);
             }
         }
