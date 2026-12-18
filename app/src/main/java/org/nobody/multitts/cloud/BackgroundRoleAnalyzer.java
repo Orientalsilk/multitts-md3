@@ -1434,17 +1434,34 @@ public final class BackgroundRoleAnalyzer {
 
     public static String inferAgeGroupLabel(String name, String rawGroup, String gender) {
         String s = ((rawGroup != null ? rawGroup : "") + " " + (name != null ? name : "")).trim();
+        String sl = s.toLowerCase(java.util.Locale.ROOT);
         boolean fem = "female".equalsIgnoreCase(gender);
         boolean male = "male".equalsIgnoreCase(gender);
-        if (s.contains("女童") || s.contains("little-girl") || s.contains("girl-")) return "女童";
-        if (s.contains("男童") || s.contains("boy-")) return "男童";
-        if (s.contains("老年") || s.contains("大爷") || s.contains("老太") || s.contains("老者") || s.contains("婆婆")) {
+        if (s.contains("女童") || s.contains("小女孩") || s.contains("萝莉") || s.contains("萌娃女")
+                || sl.contains("little-girl") || sl.contains("girl-") || sl.contains("girl68") || sl.contains("girl_")) {
+            return "女童";
+        }
+        if (s.contains("男童") || s.contains("小男孩") || s.contains("正太") || s.contains("萌娃男")
+                || sl.contains("little-boy") || sl.contains("boy-") || sl.contains("boy68") || sl.contains("boy_")) {
+            return "男童";
+        }
+        if (s.contains("童声") || s.contains("童音") || s.contains("儿童") || s.contains("小孩")
+                || s.contains("幼童") || s.contains("萌娃") || s.contains("宝宝")
+                || sl.contains("child") || sl.contains("kid")) {
+            return fem ? "女童" : (male ? "男童" : "通用");
+        }
+        if (s.contains("老年") || s.contains("老人") || s.contains("大爷") || s.contains("老太")
+                || s.contains("老者") || s.contains("婆婆") || s.contains("爷爷") || s.contains("奶奶")
+                || s.contains("外公") || s.contains("外婆") || sl.contains("elder") || sl.contains("senior")) {
             return fem ? "女性老年" : (male ? "男性老年" : "老年");
         }
-        if (s.contains("中年") || s.contains("大叔") || s.contains("大妈")) {
+        if (s.contains("中年") || s.contains("大叔") || s.contains("大妈") || s.contains("熟男")
+                || s.contains("熟女") || s.contains("沉稳男") || s.contains("沉稳女")
+                || sl.contains("middle")) {
             return fem ? "女性中年" : (male ? "男性中年" : "中年");
         }
-        if (s.contains("少年") || s.contains("少女")) {
+        if (s.contains("少年") || s.contains("少女") || s.contains("学生") || s.contains("学弟")
+                || s.contains("学妹") || s.contains("小伙") || sl.contains("teen") || sl.contains("youth")) {
             return fem ? "女性少年" : (male ? "男性少年" : "少年");
         }
         if (fem) return "女性青年";

@@ -121,22 +121,42 @@ public final class RoleTemplateHelper {
                 if ("male".equals(sp.gender)) score += 200;
                 else if ("female".equals(sp.gender)) score -= 300;
             }
-            boolean isChild = "女童".equals(sp.ageGroup) || "男童".equals(sp.ageGroup);
+            if (("female".equals(gender) && "male".equals(sp.gender))
+                    || ("male".equals(gender) && "female".equals(sp.gender))) {
+                continue;
+            }
+            String ageLabel = sp.ageGroup != null ? sp.ageGroup : "";
+            String idAge = BackgroundRoleAnalyzer.inferAgeGroupLabel(
+                    (sp.name != null ? sp.name : "") + " " + sp.id, sp.group, sp.gender);
+            if ("女童".equals(idAge) || "男童".equals(idAge)) {
+                ageLabel = idAge;
+            }
+            boolean isChild = "女童".equals(ageLabel) || "男童".equals(ageLabel);
             if ("child".equals(ageBucket)) {
-                if (isChild) score += 160;
-                else score -= 120;
+                if (isChild) score += 180;
+                else score -= 220;
             } else {
-                if (isChild) score -= 500;
+                // 非儿童角色（主角/少年/青年/中年/老年）严禁选到童音
+                if (isChild) continue;
                 if ("elder".equals(ageBucket)) {
-                    if (sp.ageGroup.contains("老年")) score += 140;
-                    else if (sp.ageGroup.contains("中年")) score += 60;
+                    if (ageLabel.contains("老年")) score += 160;
+                    else if (ageLabel.contains("中年")) score += 70;
+                    else if (ageLabel.contains("少年")) score -= 60;
                 } else if ("middle".equals(ageBucket)) {
-                    if (sp.ageGroup.contains("中年")) score += 140;
+                    if (ageLabel.contains("中年")) score += 160;
+                    else if (ageLabel.contains("青年")) score += 50;
+                    else if (ageLabel.contains("老年")) score += 30;
+                    else if (ageLabel.contains("少年")) score -= 60;
                 } else if ("teen".equals(ageBucket)) {
-                    if (sp.ageGroup.contains("少年")) score += 140;
-                    else if (sp.ageGroup.contains("青年")) score += 70;
+                    if (ageLabel.contains("少年")) score += 160;
+                    else if (ageLabel.contains("青年")) score += 80;
+                    else if (ageLabel.contains("中年")) score -= 80;
+                    else if (ageLabel.contains("老年")) score -= 180;
                 } else {
-                    if (sp.ageGroup.contains("青年")) score += 120;
+                    if (ageLabel.contains("青年")) score += 160;
+                    else if (ageLabel.contains("少年")) score += 40;
+                    else if (ageLabel.contains("中年")) score -= 20;
+                    else if (ageLabel.contains("老年")) score -= 160;
                 }
             }
             if (!sp.isOnline) score += 20;
@@ -524,6 +544,23 @@ public final class RoleTemplateHelper {
                 added++;
             }
         }
+        // 空桶兜底：确保 12 个标准声音池分类与角色管理 1:1 对齐（例如无字面“少年”音色时，男性少年仍可用同性别最接近音色补齐 1 条）
+        for (RoleTemplateDef def : DEFAULT_ROLE_TEMPLATES) {
+            List<String[]> bucket = merged.get(def.coreKey);
+            if (bucket == null) {
+                bucket = new ArrayList<>();
+                merged.put(def.coreKey, bucket);
+            }
+            if (!bucket.isEmpty()) continue;
+            SpeakerInfo fallback = pickSpeakerForCategory(speakers, def.gender, def.ageBucket, existingIds);
+            if (fallback == null) continue;
+            String disp = !fallback.name.isEmpty() ? fallback.name : fallback.id;
+            bucket.add(new String[]{def.coreKey, disp, fallback.id, "1"});
+            existingIds.add(fallback.id);
+            seenPairs.add(def.coreKey + "\u0000" + fallback.id);
+            activeCounts.put(def.coreKey, activeCounts.getOrDefault(def.coreKey, 0) + 1);
+            added++;
+        }
         if (added == 0) return 0;
 
         StringBuilder sb = new StringBuilder();
@@ -640,7 +677,7 @@ public final class RoleTemplateHelper {
                         sp.name = name;
                         sp.group = group;
                         sp.gender = BackgroundRoleAnalyzer.inferVoiceGender(name.isEmpty() ? id : name, group, dbg);
-                        sp.ageGroup = BackgroundRoleAnalyzer.inferAgeGroupLabel(name.isEmpty() ? id : name, group, sp.gender);
+                        sp.ageGroup = BackgroundRoleAnalyzer.inferAgeGroupLabel((name.isEmpty() ? "" : name + " ") + id, group, sp.gender);
                         sp.isOnline = on != null ? on : (id.startsWith("cloud_") || id.startsWith("edgetts_")
                                 || id.startsWith("xfpeiyin_") || id.startsWith("bytedance_"));
                         String narSrc = name + " " + group + " " + id;
@@ -672,7 +709,7 @@ public final class RoleTemplateHelper {
                 sp.name = name;
                 sp.group = group;
                 sp.gender = BackgroundRoleAnalyzer.inferVoiceGender(name.isEmpty() ? id : name, group, dbg);
-                sp.ageGroup = BackgroundRoleAnalyzer.inferAgeGroupLabel(name.isEmpty() ? id : name, group, sp.gender);
+                sp.ageGroup = BackgroundRoleAnalyzer.inferAgeGroupLabel((name.isEmpty() ? "" : name + " ") + id, group, sp.gender);
                 sp.isOnline = on != null ? on : (id.startsWith("cloud_") || id.startsWith("edgetts_")
                         || id.startsWith("xfpeiyin_") || id.startsWith("bytedance_"));
                 String narSrc = name + " " + group + " " + id;

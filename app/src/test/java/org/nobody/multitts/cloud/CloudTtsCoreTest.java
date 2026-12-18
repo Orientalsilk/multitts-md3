@@ -3308,4 +3308,30 @@ public class CloudTtsCoreTest {
         assertTrue(s.contains("HTTP 429"));
         assertFalse(s.contains("\n"));
     }
+
+    @Test
+    public void testChildVoiceAgeInferenceAndLeadProtection() {
+        assertEquals("男童", BackgroundRoleAnalyzer.inferAgeGroupLabel(
+                "Alibaba Cloud Model Studio boy68", "通用", "male"));
+        assertEquals("女童", BackgroundRoleAnalyzer.inferAgeGroupLabel(
+                "girl-6-8", "通用", "female"));
+        RoleTemplateHelper.SpeakerInfo boy = new RoleTemplateHelper.SpeakerInfo();
+        boy.id = "cloud_qwen_boy68_1";
+        boy.name = "boy-6-8";
+        boy.group = "通用";
+        boy.gender = "male";
+        boy.ageGroup = "男童";
+        RoleTemplateHelper.SpeakerInfo youngMan = new RoleTemplateHelper.SpeakerInfo();
+        youngMan.id = "xiaomi_xinghe";
+        youngMan.name = "青年男小爱星河";
+        youngMan.group = "男性青年";
+        youngMan.gender = "male";
+        youngMan.ageGroup = "男性青年";
+        java.util.List<RoleTemplateHelper.SpeakerInfo> list = java.util.Arrays.asList(boy, youngMan);
+        RoleTemplateHelper.SpeakerInfo leadM = RoleTemplateHelper.pickSpeakerForCategory(list, "male", "young", null);
+        assertNotNull(leadM);
+        assertEquals("xiaomi_xinghe", leadM.id);
+        assertNull(RoleTemplateHelper.pickSpeakerForCategory(
+                java.util.Collections.singletonList(boy), "male", "young", null));
+    }
 }
