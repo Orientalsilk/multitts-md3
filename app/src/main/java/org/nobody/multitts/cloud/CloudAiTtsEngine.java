@@ -1215,6 +1215,48 @@ public class CloudAiTtsEngine implements h {
         return testConnection(null, testConfig);
     }
 
+    /**
+     * 逐条检测多 Key 引擎的每一条 API Key（单 Key 直接走原 testConnection）。
+     */
+    public static String testConnectionPerKey(Context ctx, CloudTtsConfig testConfig) {
+        if (testConfig == null) return "连接失败：配置为空";
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        if (testConfig.apiKey != null && !testConfig.apiKey.trim().isEmpty()) {
+            for (String line : testConfig.apiKey.split("\\r?\\n")) {
+                String k = line == null ? "" : line.trim();
+                if (!k.isEmpty()) keys.add(k);
+            }
+        }
+        if (keys.size() <= 1) {
+            return testConnection(ctx, testConfig);
+        }
+        String rawParam = testConfig.toParamJson();
+        int okCount = 0;
+        StringBuilder details = new StringBuilder();
+        for (int i = 0; i < keys.size(); i++) {
+            String key = keys.get(i);
+            Engine dummy = new Engine();
+            dummy.type = testConfig.providerType.engineType;
+            dummy.url = testConfig.baseUrl;
+            dummy.param = rawParam;
+            CloudTtsConfig single = CloudTtsConfig.fromEngine(dummy);
+            single.apiKey = key;
+            String oneRes = testConnection(ctx, single);
+            if (oneRes.startsWith("连接成功")) {
+                okCount++;
+                details.append("\n• Key#").append(i + 1).append(": ").append(oneRes.replace("连接成功", "可用"));
+            } else {
+                String em = oneRes.replace("连接失败：", "").replace('\n', ' ').trim();
+                if (em.length() > 70) em = em.substring(0, 70) + "…";
+                details.append("\n• Key#").append(i + 1).append(": 失败 — ").append(em);
+            }
+        }
+        int failCount = keys.size() - okCount;
+        String head = (okCount > 0 ? "连接成功" : "连接失败")
+                + "（可用 " + okCount + " / 失败 " + failCount + "，共 " + keys.size() + " 条）";
+        return head + details;
+    }
+
     public static String testConnection(Context ctx, CloudTtsConfig testConfig) {
         long start = System.currentTimeMillis();
         try {

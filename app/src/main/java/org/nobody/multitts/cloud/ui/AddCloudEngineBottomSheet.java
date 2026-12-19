@@ -877,10 +877,10 @@ public class AddCloudEngineBottomSheet {
             } catch (Throwable ignored) {}
             statusTv.setVisibility(View.VISIBLE);
             statusTv.setTextColor(Color.parseColor("#5C6057"));
-            statusTv.setText("正在测试连接...");
+            statusTv.setText("正在逐条检测连接与密钥...");
             testBtn.setEnabled(false);
             SynthesisLimiter.runBackground(() -> {
-                String res = CloudAiTtsEngine.testConnection(activity, config);
+                String res = CloudAiTtsEngine.testConnectionPerKey(activity, config);
                 CloudThemeHelper.safeRunOnUi(activity, () -> {
                     if (activity.isFinishing() || activity.isDestroyed() || !dialog.isShowing()) return;
                     testBtn.setEnabled(true);
