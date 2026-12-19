@@ -977,8 +977,7 @@ public final class RoleTemplateHelper {
         try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
             String line;
             while ((line = br.readLine()) != null) {
-                if (sb.length() > 0) sb.append('
-');
+                if (sb.length() > 0) sb.append('\n');
                 sb.append(line);
             }
         }
