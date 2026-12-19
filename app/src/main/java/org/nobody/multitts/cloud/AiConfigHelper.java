@@ -310,6 +310,7 @@ public final class AiConfigHelper {
 
         int startIdx = Math.abs(KEY_CURSOR.getAndIncrement()) % keys.size();
         Throwable lastErr = null;
+        StringBuilder failSummary = new StringBuilder();
         for (int attempt = 0; attempt < keys.size(); attempt++) {
             String key = keys.get((startIdx + attempt) % keys.size());
             HttpURLConnection conn = null;
@@ -350,14 +351,23 @@ public final class AiConfigHelper {
                     return resp.getJSONArray("choices").getJSONObject(0)
                             .getJSONObject("message").getString("content");
                 }
-                lastErr = new IllegalStateException("Key#" + ((startIdx + attempt) % keys.size() + 1) + " HTTP " + code + ": " + sb.toString().trim());
+                int keyNum = (startIdx + attempt) % keys.size() + 1;
+                if (failSummary.length() > 0) failSummary.append(" | ");
+                failSummary.append("Key#").append(keyNum).append(":HTTP ").append(code);
+                lastErr = new IllegalStateException("Key#" + keyNum + " HTTP " + code + ": " + sb.toString().trim());
             } catch (Throwable t) {
+                int keyNum = (startIdx + attempt) % keys.size() + 1;
+                if (failSummary.length() > 0) failSummary.append(" | ");
+                failSummary.append("Key#").append(keyNum).append(":").append(t.getClass().getSimpleName());
                 lastErr = t;
             } finally {
                 if (conn != null && !transportOk) {
                     try { conn.disconnect(); } catch (Throwable ignored) {}
                 }
             }
+        }
+        if (keys.size() > 1 && failSummary.length() > 0) {
+            throw new IllegalStateException("全部 " + keys.size() + " 条 Key 均失败 [" + failSummary + "]");
         }
         throw (lastErr instanceof Exception) ? (Exception) lastErr : new RuntimeException(lastErr);
     }
@@ -576,22 +586,32 @@ public final class AiConfigHelper {
                 return;
             }
             tvStatus.setTextColor(CloudThemeHelper.primary(activity));
-            tvStatus.setText("正在测试连接（不覆盖当前已保存配置）...");
+            tvStatus.setText("正在逐条检测 " + tmpKeys.size() + " 条 Key（不覆盖已保存配置）...");
             SynthesisLimiter.runBackground(() -> {
-                long t0 = System.currentTimeMillis();
-                try {
-                    String out = chatCompletionDirect(tmpUrl, tmpKeys, tmpModel, "Reply OK only.", "ping", 16);
-                    long ms = System.currentTimeMillis() - t0;
-                    CloudThemeHelper.safeRunOnUi(activity, () -> {
-                        tvStatus.setTextColor(CloudThemeHelper.primary(activity));
-                        tvStatus.setText("连接成功 (" + ms + "ms): " + out.trim());
-                    });
-                } catch (Throwable e) {
-                    CloudThemeHelper.safeRunOnUi(activity, () -> {
-                        tvStatus.setTextColor(CloudThemeHelper.onErrorContainer(activity));
-                        tvStatus.setText("连接失败: " + e.getMessage());
-                    });
+                int okCount = 0;
+                StringBuilder report = new StringBuilder();
+                for (int i = 0; i < tmpKeys.size(); i++) {
+                    long kt0 = System.currentTimeMillis();
+                    try {
+                        chatCompletionDirect(tmpUrl, java.util.Collections.singletonList(tmpKeys.get(i)),
+                                tmpModel, "Reply OK only.", "ping", 16);
+                        long ms = System.currentTimeMillis() - kt0;
+                        okCount++;
+                        report.append("\n• Key#").append(i + 1).append(": 可用 (").append(ms).append("ms)");
+                    } catch (Throwable e) {
+                        String em = e.getMessage() != null ? e.getMessage().replace('\n', ' ').trim() : e.getClass().getSimpleName();
+                        if (em.length() > 60) em = em.substring(0, 60) + "…";
+                        report.append("\n• Key#").append(i + 1).append(": 失败 — ").append(em);
+                    }
                 }
+                final int fOk = okCount;
+                final int fFail = tmpKeys.size() - okCount;
+                final String finalMsg = "检测完成：可用 " + fOk + " / 失败 " + fFail
+                        + "（共 " + tmpKeys.size() + " 条）" + report;
+                CloudThemeHelper.safeRunOnUi(activity, () -> {
+                    tvStatus.setTextColor(fOk > 0 ? CloudThemeHelper.primary(activity) : CloudThemeHelper.onErrorContainer(activity));
+                    tvStatus.setText(finalMsg);
+                });
             });
         });
         btnCancel.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dialog));
