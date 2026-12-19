@@ -1492,7 +1492,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             String key = normalizeSpeakerKey(activeSpeakerKey);
             Float cached = SPEAKER_GAINS.get(key);
             float targetGain = cached != null ? cached : 1.0f;
-            if (rms >= 900.0f) {
+            if (rms >= 650.0f) {
                 float rawDesired = TARGET_RMS / rms;
                 if (rawDesired < 0.65f) rawDesired = 0.65f;
                 if (rawDesired > 1.30f) rawDesired = 1.30f;

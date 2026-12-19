@@ -1948,7 +1948,8 @@ public class CloudTtsCoreTest {
                         android.speech.tts.SynthesisCallback.class);
         ctor.setAccessible(true);
         AudioPostProcessCallback cb = ctor.newInstance(null, null, delegate);
-        cb.setVolumeScale(2.0f);
+        // 1) Auto-loudness OFF + volumeScale=1.0f => bit-exact bypass
+        cb.setVolumeScale(1.0f);
         cb.start(24000, android.media.AudioFormat.ENCODING_PCM_16BIT, 1);
 
         byte[] input = new byte[64];
@@ -1959,8 +1960,22 @@ public class CloudTtsCoreTest {
         }
         cb.audioAvailable(input, 0, input.length);
         cb.done();
-        byte[] actual = out.toByteArray();
-        assertArrayEquals(input, actual);
+        assertArrayEquals(input, out.toByteArray());
+
+        // 2) Auto-loudness OFF + volumeScale=2.0f => still scales & soft-limits without hard clip
+        out.reset();
+        AudioPostProcessCallback cbScaled = ctor.newInstance(null, null, delegate);
+        cbScaled.setVolumeScale(2.0f);
+        cbScaled.start(24000, android.media.AudioFormat.ENCODING_PCM_16BIT, 1);
+        cbScaled.audioAvailable(input, 0, input.length);
+        cbScaled.done();
+        byte[] scaled = out.toByteArray();
+        assertEquals(input.length, scaled.length);
+        for (int i = 0; i < scaled.length; i += 2) {
+            short s = (short) ((scaled[i] & 0xFF) | ((scaled[i + 1] & 0xFF) << 8));
+            assertTrue("Should boost & soft-limit without hard clip: " + s,
+                    Math.abs((int) s) > 26000 && Math.abs((int) s) < 32767);
+        }
     }
     @Test
     public void testFix42OnlineAndCloudAudioIntegrity() {
