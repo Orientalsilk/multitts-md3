@@ -267,6 +267,67 @@ public final class BackgroundRoleAnalyzer {
     }
 
     public static final String PREF_VOICE_POOL_STRATEGY = "voice_pool_strategy";
+    private static final String PREF_USAGE_PER_BOOK = "voice_usage_per_book_v1";
+
+    private static final class PoolSnapshot {
+        final long version;
+        final List<PoolVoice> voices;
+        final long createdAtMs;
+        PoolSnapshot(long version, List<PoolVoice> voices) {
+            this.version = version;
+            this.voices = voices;
+            this.createdAtMs = System.currentTimeMillis();
+        }
+    }
+
+    private static final java.util.concurrent.atomic.AtomicLong POOL_VERSION =
+            new java.util.concurrent.atomic.AtomicLong(1L);
+    private static volatile PoolSnapshot sPoolSnapshot = null;
+
+    /**
+     * 声音池变更/清空后调用：先置空快照再递增版本号，杜绝异步写回竞态。
+     */
+    public static void invalidatePoolSnapshot() {
+        sPoolSnapshot = null;
+        POOL_VERSION.incrementAndGet();
+    }
+
+    private static Map<String, Integer> loadPerBookUsage(Context ctx, String bookKey) {
+        Map<String, Integer> out = new HashMap<>();
+        if (ctx == null || isEmptyStr(bookKey)) return out;
+        try {
+            String raw = ctx.getSharedPreferences("cloud_tts_prefs", Context.MODE_PRIVATE)
+                    .getString(PREF_USAGE_PER_BOOK, "");
+            if (isEmptyStr(raw)) return out;
+            org.json.JSONObject root = new org.json.JSONObject(raw);
+            org.json.JSONObject bk = root.optJSONObject(bookKey);
+            if (bk == null) return out;
+            java.util.Iterator<String> it = bk.keys();
+            while (it.hasNext()) {
+                String vid = it.next();
+                int cnt = bk.optInt(vid, 0);
+                if (!isEmptyStr(vid) && cnt > 0) out.put(vid, cnt);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private static void savePerBookUsage(Context ctx, String bookKey, Map<String, Integer> usage) {
+        if (ctx == null || isEmptyStr(bookKey) || usage == null || usage.isEmpty()) return;
+        try {
+            android.content.SharedPreferences sp = ctx.getSharedPreferences("cloud_tts_prefs", Context.MODE_PRIVATE);
+            String raw = sp.getString(PREF_USAGE_PER_BOOK, "");
+            org.json.JSONObject root = isEmptyStr(raw) ? new org.json.JSONObject() : new org.json.JSONObject(raw);
+            org.json.JSONObject bk = new org.json.JSONObject();
+            for (Map.Entry<String, Integer> e : usage.entrySet()) {
+                if (!isEmptyStr(e.getKey()) && e.getValue() != null && e.getValue() > 0) {
+                    bk.put(e.getKey(), e.getValue().intValue());
+                }
+            }
+            root.put(bookKey, bk);
+            sp.edit().putString(PREF_USAGE_PER_BOOK, root.toString()).apply();
+        } catch (Throwable ignored) {}
+    }
 
     public static final class FoundRole {
         public String name;
@@ -384,9 +445,12 @@ public final class BackgroundRoleAnalyzer {
         if (candidates == null || candidates.isEmpty()) return;
 
         int strategy = getVoicePoolStrategy(ctx);
-        Map<String, Integer> usageCount = new HashMap<>();
+        Map<String, Integer> usageCount = loadPerBookUsage(ctx, effectiveBook);
         for (String v : existing.values()) {
-            if (!isEmptyStr(v)) usageCount.put(v, usageCount.getOrDefault(v, 0) + 1);
+            if (!isEmptyStr(v)) {
+                int cur = usageCount.getOrDefault(v, 0);
+                usageCount.put(v, cur + 1);
+            }
         }
         boolean hasFemaleProt = false;
         boolean hasMaleProt = false;
@@ -447,6 +511,9 @@ public final class BackgroundRoleAnalyzer {
             prefixMap.put(r.name, lockedPrefix);
         }
         if (toSave.isEmpty() && aliasOnly.isEmpty()) return;
+        if (!isEmptyStr(effectiveBook)) {
+            savePerBookUsage(ctx, effectiveBook, usageCount);
+        }
 
         try {
             Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
@@ -1733,8 +1800,13 @@ public final class BackgroundRoleAnalyzer {
     }
 
     private static List<PoolVoice> loadPoolVoices(Context ctx) {
+        if (ctx == null) return new ArrayList<>();
+        long curVer = POOL_VERSION.get();
+        PoolSnapshot snap = sPoolSnapshot;
+        if (snap != null && snap.version == curVer && !snap.voices.isEmpty()) {
+            return new ArrayList<>(snap.voices);
+        }
         List<PoolVoice> list = new ArrayList<>();
-        if (ctx == null) return list;
 
         Map<String, String> spkNameMap = new HashMap<>();
         Map<String, String> spkGender = new HashMap<>();
@@ -1759,7 +1831,10 @@ public final class BackgroundRoleAnalyzer {
                                 if (!isEmptyStr(sid)) {
                                     if (!isEmptyStr(sname)) spkNameMap.put(sid, sname);
                                     dbGenderMap.put(sid, g);
-                                    spkGender.put(sid, inferVoiceGender(!isEmptyStr(sname) ? sname : sid, grp, g));
+                                    String nativeG = g == 2 ? "female" : (g == 1 ? "male" : "");
+                                    String inferredG = inferVoiceGender(!isEmptyStr(sname) ? sname : sid, grp, g);
+                                    VoiceMetaStore.Meta meta = VoiceMetaStore.getOrRecord(ctx, sid, nativeG, inferredG, "");
+                                    spkGender.put(sid, !isEmptyStr(meta.gender) ? meta.gender : inferredG);
                                     spkOnline.put(sid, cs.getInt(4) != 0);
                                 }
                             }
@@ -1903,6 +1978,11 @@ public final class BackgroundRoleAnalyzer {
             }
         }
 
+        VoiceMetaStore.flushIfDirty(ctx);
+        if (!list.isEmpty()) {
+            sPoolSnapshot = new PoolSnapshot(curVer, new ArrayList<>(list));
+            VoicePoolConsistencyChecker.checkAsync(ctx);
+        }
         return list;
     }
     public static boolean isNarrationVoice(String name, String group) {

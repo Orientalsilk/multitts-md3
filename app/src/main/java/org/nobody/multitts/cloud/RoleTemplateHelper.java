@@ -776,6 +776,7 @@ public final class RoleTemplateHelper {
      * 一键彻底清空声音池（SQLite VoiceItem 表 + 内存 O6.j.f + filesDir/voice_pool.yaml）。
      */
     public static int clearVoicePoolCompletely(Context ctx, String[] outErr) {
+        BackgroundRoleAnalyzer.invalidatePoolSnapshot();
         if (ctx == null) return 0;
         int removed = 0;
         try {
@@ -1027,13 +1028,15 @@ public final class RoleTemplateHelper {
                 Object listObj = o6d.getField("k").get(null);
                 if (!(listObj instanceof List) || ((List<?>) listObj).isEmpty()) return false;
                 Class<?> rrCls = Class.forName("org.nobody.multitts.tts.role.RoleRule");
-                String[] strFields = {"group", "matchAfter", "matchBefore", "name", "regex", "speakerId", "speakerName"};
+                String[] strFields = {"group", "name", "regex", "speakerId", "speakerName"};
                 org.json.JSONArray arr = new org.json.JSONArray();
                 for (Object item : new ArrayList<>((List<?>) listObj)) {
                     if (item == null) continue;
                     org.json.JSONObject obj = new org.json.JSONObject();
                     obj.put("activate", rrCls.getField("activate").getBoolean(item));
                     obj.put("isAbstract", rrCls.getField("isAbstract").getBoolean(item));
+                    obj.put("matchAfter", rrCls.getField("matchAfter").getBoolean(item));
+                    obj.put("matchBefore", rrCls.getField("matchBefore").getBoolean(item));
                     obj.put("mode", rrCls.getField("mode").getInt(item));
                     for (String fn : strFields) {
                         Object val = rrCls.getField(fn).get(item);
@@ -1115,7 +1118,7 @@ public final class RoleTemplateHelper {
                 java.lang.reflect.Field kField = o6d.getField("k");
                 java.lang.reflect.Method compileMethod = o6d.getMethod("c", rrCls);
                 java.lang.reflect.Method saveMethod = o6d.getMethod("k");
-                String[] strFields = {"group", "matchAfter", "matchBefore", "name", "regex", "speakerId", "speakerName"};
+                String[] strFields = {"group", "name", "regex", "speakerId", "speakerName"};
                 int n = 0;
                 synchronized (o6d) {
                     Object listObj = kField.get(null);
@@ -1139,6 +1142,8 @@ public final class RoleTemplateHelper {
                             Object rr = rrCtor.newInstance();
                             rrCls.getField("activate").setBoolean(rr, obj.optBoolean("activate", true));
                             rrCls.getField("isAbstract").setBoolean(rr, obj.optBoolean("isAbstract", false));
+                            rrCls.getField("matchAfter").setBoolean(rr, obj.has("matchAfter") ? Boolean.parseBoolean(String.valueOf(obj.opt("matchAfter"))) : true);
+                            rrCls.getField("matchBefore").setBoolean(rr, obj.has("matchBefore") ? Boolean.parseBoolean(String.valueOf(obj.opt("matchBefore"))) : true);
                             rrCls.getField("mode").setInt(rr, obj.optInt("mode", 2));
                             for (String fn : strFields) {
                                 rrCls.getField(fn).set(rr, obj.optString(fn, ""));

@@ -634,11 +634,20 @@ public class CloudAiTtsEngine implements h {
                     || config.providerType == CloudTtsProviderType.GEMINI
                     || config.providerType == CloudTtsProviderType.OPENAI
                     || config.providerType == CloudTtsProviderType.OPENAI_COMPAT;
+            boolean isMimoNonStream = false;
+            if (config.providerType == CloudTtsProviderType.MIMO) {
+                String spkP = (speaker != null && !TextUtils.isEmpty(speaker.param)) ? speaker.param.trim() : "";
+                String effM = resolveMimoEffectiveModel(config.model, spkP, config.referenceAudioBase64);
+                isMimoNonStream = "mimo-v2.5-tts-voiceclone".equalsIgnoreCase(effM)
+                        || "mimo-v2.5-tts-voicedesign".equalsIgnoreCase(effM);
+            }
             java.util.List<String> chunks;
             if (isLocal) {
                 chunks = splitBySentence(speakable, 250, true, 250);
             } else if (canStreamChunk0) {
                 chunks = splitBySentence(speakable, 350, false, 350);
+            } else if (isMimoNonStream) {
+                chunks = splitBySentence(speakable, 60, true, 80);
             } else {
                 chunks = splitBySentence(speakable, 150, true, 150);
             }

@@ -63,6 +63,13 @@ public final class DirectTtsPipeline {
             });
     private static final int PREFETCH_AHEAD = 2;
     private static final int MAX_CACHEABLE_PCM_BYTES = 8 * 1024 * 1024;
+    private static final long FIRST_PCM_FALLBACK_TIMEOUT_MS = 12_000L;
+    private static final java.util.concurrent.ScheduledExecutorService FIRST_PCM_WATCHDOG =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "multitts-first-pcm-wd");
+                t.setDaemon(true);
+                return t;
+            });
     private static final java.util.regex.Pattern NON_SPEAKABLE_CHARS = java.util.regex.Pattern.compile("[\\s\\p{P}\\p{S}]");
     private static final long HOST_JS_FIRST_AUDIO_TIMEOUT_MS = 10_000L;
     private static final long CUSTOM_REMOTE_JS_FIRST_AUDIO_TIMEOUT_MS = 20_000L;
@@ -1743,10 +1750,37 @@ public final class DirectTtsPipeline {
                             writeSilencePause(callback, bRate, 120, myEpoch, errored, clientStopped);
                             segAudioWritten.set(true);
                             sink.onDone();
-                        } else if (directClient != null) {
-                            directClient.synthesizeToSink(host.ctx, plan.speaker, prep.cloudSpeed, prep.cloudPitch, prep.effVolume, plan.text, sink);
                         } else {
-                            ttsEngine.synthesizeToSink(prep.cloudSpeed, prep.cloudPitch, plan.text, sink);
+                            final java.util.concurrent.ScheduledFuture<?>[] firstPcmWd = new java.util.concurrent.ScheduledFuture<?>[1];
+                            final CloudAiTtsEngine wdEngine = ttsEngine;
+                            final DirectBuiltInTtsClient wdClient = directClient;
+                            if (AudioPostProcessCallback.isAutoFallbackEnabled(host.ctx)) {
+                                firstPcmWd[0] = FIRST_PCM_WATCHDOG.schedule(() -> {
+                                    if (PIPELINE_EPOCH.get() == myEpoch
+                                            && !clientStopped.get()
+                                            && !errored.get()
+                                            && !segAudioWritten.get()
+                                            && segTerminal.compareAndSet(false, true)) {
+                                        segFailed.set(true);
+                                        segErrMsg.set("首包超时(>12s)");
+                                        try {
+                                            if (wdEngine != null) wdEngine.cancelWithoutReset();
+                                            if (wdClient != null) wdClient.cancel();
+                                        } catch (Throwable ignored) {}
+                                    }
+                                }, FIRST_PCM_FALLBACK_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+                            }
+                            try {
+                                if (directClient != null) {
+                                    directClient.synthesizeToSink(host.ctx, plan.speaker, prep.cloudSpeed, prep.cloudPitch, prep.effVolume, plan.text, sink);
+                                } else {
+                                    ttsEngine.synthesizeToSink(prep.cloudSpeed, prep.cloudPitch, plan.text, sink);
+                                }
+                            } finally {
+                                if (firstPcmWd[0] != null) {
+                                    firstPcmWd[0].cancel(false);
+                                }
+                            }
                         }
                     }
                 } finally {
