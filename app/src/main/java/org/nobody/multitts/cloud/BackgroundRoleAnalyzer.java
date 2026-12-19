@@ -1810,6 +1810,7 @@ public final class BackgroundRoleAnalyzer {
 
         Map<String, String> spkNameMap = new HashMap<>();
         Map<String, String> spkGender = new HashMap<>();
+        Map<String, String> spkManualAge = new HashMap<>();
         Map<String, Boolean> spkOnline = new HashMap<>();
         Map<String, Integer> dbGenderMap = new HashMap<>();
 
@@ -1833,8 +1834,13 @@ public final class BackgroundRoleAnalyzer {
                                     dbGenderMap.put(sid, g);
                                     String nativeG = g == 2 ? "female" : (g == 1 ? "male" : "");
                                     String inferredG = inferVoiceGender(!isEmptyStr(sname) ? sname : sid, grp, g);
-                                    VoiceMetaStore.Meta meta = VoiceMetaStore.getOrRecord(ctx, sid, !isEmptyStr(sname) ? sname : "", nativeG, inferredG, "");
+                                    String inferredAgeLbl = inferAgeGroupLabel(!isEmptyStr(sname) ? (sname + " " + sid) : sid, grp, inferredG);
+                                    String inferredAgeKey = VoiceMetaStore.ageLabelToKey(inferredAgeLbl);
+                                    VoiceMetaStore.Meta meta = VoiceMetaStore.getOrRecord(ctx, sid, !isEmptyStr(sname) ? sname : "", nativeG, inferredG, inferredAgeKey);
                                     spkGender.put(sid, !isEmptyStr(meta.gender) ? meta.gender : inferredG);
+                                    if (VoiceMetaStore.SRC_MANUAL.equals(meta.source) && !isEmptyStr(meta.ageGroup)) {
+                                        spkManualAge.put(sid, meta.ageGroup);
+                                    }
                                     spkOnline.put(sid, cs.getInt(4) != 0);
                                 }
                             }
@@ -1887,7 +1893,9 @@ public final class BackgroundRoleAnalyzer {
                         pv.group = !isEmptyStr(vGrp) ? vGrp : "";
                         int dbg = dbGenderMap.containsKey(val) ? dbGenderMap.get(val) : 0;
                         pv.gender = spkGender.containsKey(val) ? spkGender.get(val) : inferVoiceGender(!isEmptyStr(dispName) ? dispName : val, pv.group, dbg);
-                        pv.ageGroup = inferAgeGroupLabel(!isEmptyStr(dispName) ? dispName : val, pv.group, pv.gender);
+                        String ma1 = spkManualAge.get(val);
+                        pv.ageGroup = !isEmptyStr(ma1) ? VoiceMetaStore.ageGroupKeyToLabel(ma1, pv.gender)
+                                : inferAgeGroupLabel(!isEmptyStr(dispName) ? dispName : val, pv.group, pv.gender);
                         Boolean on = spkOnline.get(val);
                         pv.isOnline = on != null ? on : (val.startsWith("cloud_") || val.startsWith("edgetts_") || val.startsWith("xfpeiyin_") || val.startsWith("bytedance_"));
                         pv.isNarration = isNarrationVoice(pv.name + " " + val, pv.group);
@@ -1944,7 +1952,9 @@ public final class BackgroundRoleAnalyzer {
                                 pv.name = !isEmptyStr(dispName) ? dispName : "";
                                 pv.group = grp != null ? grp : "";
                                 pv.gender = spkGender.containsKey(val) ? spkGender.get(val) : inferVoiceGender(!isEmptyStr(dispName) ? dispName : val, grp, 0);
-                                pv.ageGroup = inferAgeGroupLabel(!isEmptyStr(dispName) ? dispName : val, grp, pv.gender);
+                                String ma2 = spkManualAge.get(val);
+                                pv.ageGroup = !isEmptyStr(ma2) ? VoiceMetaStore.ageGroupKeyToLabel(ma2, pv.gender)
+                                        : inferAgeGroupLabel(!isEmptyStr(dispName) ? dispName : val, grp, pv.gender);
                                 Boolean on = spkOnline.get(val);
                                 pv.isOnline = on != null && on;
                                 pv.isNarration = isNarrationVoice(pv.name + " " + val, pv.group);
@@ -1969,7 +1979,9 @@ public final class BackgroundRoleAnalyzer {
                 pv.group = yi.group != null ? yi.group : "";
                 int dbg = dbGenderMap.containsKey(yi.id) ? dbGenderMap.get(yi.id) : 0;
                 pv.gender = inferVoiceGender(yi.name, yi.group, dbg);
-                pv.ageGroup = inferAgeGroupLabel(yi.name, yi.group, pv.gender);
+                String ma3 = spkManualAge.get(pv.id);
+                pv.ageGroup = !isEmptyStr(ma3) ? VoiceMetaStore.ageGroupKeyToLabel(ma3, pv.gender)
+                        : inferAgeGroupLabel(yi.name, yi.group, pv.gender);
                 Boolean on = spkOnline.get(yi.id);
                 pv.isOnline = on != null ? on : (yi.id.startsWith("cloud_") || yi.id.startsWith("edgetts_") || yi.id.startsWith("xfpeiyin_") || yi.id.startsWith("bytedance_"));
                 pv.isNarration = isNarrationVoice(pv.name, pv.group);

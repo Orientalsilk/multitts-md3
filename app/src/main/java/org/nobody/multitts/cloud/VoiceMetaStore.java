@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import java.io.File;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
@@ -15,11 +18,15 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import org.json.JSONObject;
@@ -205,6 +212,251 @@ public final class VoiceMetaStore {
         return cnt;
     }
 
+    public static synchronized Meta getManualOverride(Context ctx, String voiceId) {
+        if (TextUtils.isEmpty(voiceId)) return null;
+        ensureLoaded(ctx);
+        Meta m = MEM.get(voiceId);
+        return (m != null && SRC_MANUAL.equals(m.source)) ? m : null;
+    }
+
+    public static String ageGroupKeyToLabel(String ageGroup, String gender) {
+        if (TextUtils.isEmpty(ageGroup)) return "";
+        boolean fem = "female".equals(gender);
+        boolean male = "male".equals(gender);
+        if ("child".equals(ageGroup)) return fem ? "女童" : (male ? "男童" : "儿童");
+        if ("teen".equals(ageGroup)) return fem ? "女性少年" : (male ? "男性少年" : "少年");
+        if ("young".equals(ageGroup)) return fem ? "女性青年" : (male ? "男性青年" : "青年");
+        if ("middle".equals(ageGroup)) return fem ? "女性中年" : (male ? "男性中年" : "中年");
+        if ("elder".equals(ageGroup)) return fem ? "女性老年" : (male ? "男性老年" : "老年");
+        return "";
+    }
+
+    public static String ageLabelToKey(String label) {
+        if (TextUtils.isEmpty(label)) return "";
+        if (label.contains("童")) return "child";
+        if (label.contains("少年")) return "teen";
+        if (label.contains("老年")) return "elder";
+        if (label.contains("中年")) return "middle";
+        if (label.contains("青年")) return "young";
+        return "";
+    }
+
+    public static String mapToStandardPoolGroup(String gender, String ageGroup) {
+        if (TextUtils.isEmpty(ageGroup)) return "";
+        if (!"male".equals(gender) && !"female".equals(gender)) return "";
+        String lbl = ageGroupKeyToLabel(ageGroup, gender);
+        return isStandardAgeBucket(lbl) ? lbl : "";
+    }
+
+    public static boolean isStandardAgeBucket(String group) {
+        if (group == null) return false;
+        String g = CloudBackupManager.normalizePoolGroupKey(group);
+        return "女童".equals(g) || "男童".equals(g)
+                || "女性少年".equals(g) || "男性少年".equals(g)
+                || "女性青年".equals(g) || "男性青年".equals(g)
+                || "女性中年".equals(g) || "男性中年".equals(g)
+                || "女性老年".equals(g) || "男性老年".equals(g);
+    }
+
+    private static Map<String, Set<String>> snapshotVoiceGroups() {
+        Map<String, Set<String>> res = new HashMap<>();
+        try {
+            Class<?> o6j = Class.forName("O6.j");
+            Class<?> viCls = Class.forName("org.nobody.multitts.tts.role.VoiceItem");
+            java.lang.reflect.Field valField = viCls.getField("value");
+            synchronized (o6j) {
+                Object fObj = o6j.getField("f").get(null);
+                if (!(fObj instanceof Map)) return res;
+                for (Map.Entry<?, ?> entry : ((Map<?, ?>) fObj).entrySet()) {
+                    if (!(entry.getValue() instanceof List)) continue;
+                    String rawG = entry.getKey() == null ? "" : String.valueOf(entry.getKey());
+                    String normG = CloudBackupManager.normalizePoolGroupKey(rawG);
+                    for (Object item : (List<?>) entry.getValue()) {
+                        if (item == null) continue;
+                        Object vObj = valField.get(item);
+                        if (!(vObj instanceof String) || ((String) vObj).isEmpty()) continue;
+                        String id = (String) vObj;
+                        Set<String> gs = res.get(id);
+                        if (gs == null) { gs = new LinkedHashSet<>(); res.put(id, gs); }
+                        gs.add(normG);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return res;
+    }
+
+    private static String pickMismatchCurrentGroup(Set<String> curGroups, String targetGroup) {
+        if (curGroups == null || curGroups.isEmpty() || TextUtils.isEmpty(targetGroup)) return "";
+        if (curGroups.contains(targetGroup)) return "";
+        for (String g : curGroups) {
+            if (isStandardAgeBucket(g) && !g.equals(targetGroup)) return g;
+        }
+        return "";
+    }
+
+    public static int moveVoiceInPool(Context ctx, String voiceId, String targetGroup) {
+        if (ctx == null || TextUtils.isEmpty(voiceId) || !isStandardAgeBucket(targetGroup)) return 0;
+        Map<String, String> single = new LinkedHashMap<>();
+        single.put(voiceId, targetGroup);
+        return moveVoicesInPool(ctx, single);
+    }
+
+    /**
+     * 将一批音色从旧的标准年龄/性别桶移动到目标标准桶（同步更新 O6.j.f 与 SQLite VoiceItem 表）。
+     * 保留原 activate 状态与显示名，不动「女性主角/男性主角/通用」及自定义分组（如「旁白」）。
+     */
+    @SuppressWarnings("unchecked")
+    public static int moveVoicesInPool(Context ctx, Map<String, String> moves) {
+        if (ctx == null || moves == null || moves.isEmpty()) return 0;
+        int movedCount = 0;
+        try {
+            Class<?> o6j = Class.forName("O6.j");
+            Class<?> viCls = Class.forName("org.nobody.multitts.tts.role.VoiceItem");
+            java.lang.reflect.Field valField = viCls.getField("value");
+            java.lang.reflect.Field grpField = viCls.getField("group");
+            java.lang.reflect.Field nameField = viCls.getField("name");
+            java.lang.reflect.Field actField = viCls.getField("activate");
+            java.lang.reflect.Field idField = viCls.getField("id");
+            java.lang.reflect.Method fillId = viCls.getMethod("fillId");
+
+            Map<String, String[]> dbTargetRows = new LinkedHashMap<>();
+            synchronized (o6j) {
+                Object mapObj = o6j.getField("f").get(null);
+                if (mapObj instanceof Map) {
+                    Map<String, List<Object>> map = (Map<String, List<Object>>) mapObj;
+                    for (Map.Entry<String, String> mv : moves.entrySet()) {
+                        String voiceId = mv.getKey();
+                        String targetG = CloudBackupManager.normalizePoolGroupKey(mv.getValue());
+                        if (TextUtils.isEmpty(voiceId) || !isStandardAgeBucket(targetG)) continue;
+                        List<Object> collected = new ArrayList<>();
+                        List<String> keysSnap = new ArrayList<>(map.keySet());
+                        for (String rawK : keysSnap) {
+                            String normK = CloudBackupManager.normalizePoolGroupKey(rawK);
+                            if (!isStandardAgeBucket(normK) || targetG.equals(normK)) continue;
+                            List<Object> bucket = map.get(rawK);
+                            if (bucket == null) continue;
+                            Iterator<Object> it = bucket.iterator();
+                            while (it.hasNext()) {
+                                Object item = it.next();
+                                if (item == null) continue;
+                                Object vObj = valField.get(item);
+                                if (voiceId.equals(vObj)) {
+                                    collected.add(item);
+                                    it.remove();
+                                }
+                            }
+                            if (bucket.isEmpty()) map.remove(rawK);
+                        }
+                        if (collected.isEmpty()) continue;
+                        List<Object> targetList = map.get(targetG);
+                        if (targetList == null) {
+                            targetList = new ArrayList<>();
+                            map.put(targetG, targetList);
+                        }
+                        boolean existsInTarget = false;
+                        for (Object cur : targetList) {
+                            if (cur != null && voiceId.equals(valField.get(cur))) {
+                                existsInTarget = true;
+                                break;
+                            }
+                        }
+                        Object primary = collected.get(0);
+                        String nm = (String) nameField.get(primary);
+                        boolean act = false;
+                        for (Object cObj : collected) {
+                            if (actField.getBoolean(cObj)) { act = true; break; }
+                        }
+                        if (!existsInTarget) {
+                            grpField.set(primary, targetG);
+                            actField.setBoolean(primary, act);
+                            fillId.invoke(primary);
+                            targetList.add(primary);
+                        }
+                        String newId = (String) idField.get(primary);
+                        if (TextUtils.isEmpty(newId)) newId = targetG + "_" + voiceId;
+                        dbTargetRows.put(voiceId, new String[]{targetG, nm == null ? "" : nm, act ? "1" : "0", newId});
+                        movedCount++;
+                    }
+                }
+            }
+
+            if (!dbTargetRows.isEmpty()) {
+                String[] dbNames = ctx.databaseList();
+                if (dbNames != null) {
+                    for (String dbName : dbNames) {
+                        if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
+                        File dbFile = ctx.getDatabasePath(dbName);
+                        if (dbFile == null || !dbFile.exists()) continue;
+                        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(
+                                dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE)) {
+                            String tbl = findVoiceItemTableByCols(db);
+                            if (tbl == null) continue;
+                            String qt = "`" + tbl.replace("`", "``") + "`";
+                            db.beginTransaction();
+                            try {
+                                List<String[]> existingRows = new ArrayList<>();
+                                try (Cursor c = db.rawQuery("SELECT `id`, `group`, `name`, `value`, `activate` FROM " + qt, null)) {
+                                    while (c.moveToNext()) {
+                                        existingRows.add(new String[]{
+                                                c.getString(0), c.getString(1), c.getString(2),
+                                                c.getString(3), c.getInt(4) != 0 ? "1" : "0"
+                                        });
+                                    }
+                                }
+                                for (Map.Entry<String, String[]> mv : dbTargetRows.entrySet()) {
+                                    String voiceId = mv.getKey();
+                                    String[] info = mv.getValue();
+                                    String targetG = info[0];
+                                    for (String[] row : existingRows) {
+                                        if (!voiceId.equals(row[3])) continue;
+                                        String normG = CloudBackupManager.normalizePoolGroupKey(row[1]);
+                                        if (isStandardAgeBucket(normG) && !targetG.equals(normG)) {
+                                            db.execSQL("DELETE FROM " + qt + " WHERE `id` = ?", new Object[]{row[0]});
+                                        }
+                                    }
+                                    db.execSQL("INSERT OR REPLACE INTO " + qt + " (`id`,`group`,`activate`,`name`,`value`) VALUES (?,?,?,?,?)",
+                                            new Object[]{info[3], targetG, "1".equals(info[2]) ? 1 : 0, info[1], voiceId});
+                                }
+                                db.setTransactionSuccessful();
+                            } finally {
+                                db.endTransaction();
+                            }
+                            try (Cursor wc = db.rawQuery("PRAGMA wal_checkpoint(PASSIVE)", null)) {
+                                if (wc != null) wc.close();
+                            } catch (Throwable ignored) {}
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                HostBridge.reloadHostCaches();
+                BackgroundRoleAnalyzer.invalidatePoolSnapshot();
+            }
+        } catch (Throwable ignored) {}
+        return movedCount;
+    }
+
+    private static String findVoiceItemTableByCols(SQLiteDatabase db) {
+        try (Cursor c = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%'", null)) {
+            while (c.moveToNext()) {
+                String tbl = c.getString(0);
+                if (tbl == null) continue;
+                boolean hasId = false, hasGroup = false, hasName = false, hasValue = false, hasAct = false;
+                try (Cursor pc = db.rawQuery("PRAGMA table_info(`" + tbl.replace("`", "``") + "`)", null)) {
+                    while (pc.moveToNext()) {
+                        String col = pc.getString(1);
+                        if ("id".equalsIgnoreCase(col)) hasId = true;
+                        else if ("group".equalsIgnoreCase(col)) hasGroup = true;
+                        else if ("name".equalsIgnoreCase(col)) hasName = true;
+                        else if ("value".equalsIgnoreCase(col)) hasValue = true;
+                        else if ("activate".equalsIgnoreCase(col)) hasAct = true;
+                    }
+                } catch (Throwable ignored) {}
+                if (hasId && hasGroup && hasName && hasValue && hasAct) return tbl;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     private static String genderLabel(String g) {
         if ("female".equals(g)) return "女";
         if ("male".equals(g)) return "男";
@@ -286,10 +538,16 @@ public final class VoiceMetaStore {
         headerRow.addView(summary, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        final Button fixAllBtn = CloudThemeHelper.createPillButton(context, "一键归位", true);
+        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fLp.leftMargin = CloudThemeHelper.dp(context, 6);
+        headerRow.addView(fixAllBtn, fLp);
+
         final Button refreshBtn = CloudThemeHelper.createPillButton(context, "刷新", false);
         LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rLp.leftMargin = CloudThemeHelper.dp(context, 8);
+        rLp.leftMargin = CloudThemeHelper.dp(context, 6);
         headerRow.addView(refreshBtn, rLp);
 
         final ScrollView sv = new ScrollView(context);
@@ -300,16 +558,36 @@ public final class VoiceMetaStore {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         final Runnable[] renderRef = new Runnable[1];
+        final Map<String, String> pendingMoves = new LinkedHashMap<>();
         renderRef[0] = () -> {
             List<Map.Entry<String, Meta>> entries = getSortedEntries(context);
+            final Map<String, Set<String>> curGroupMap = snapshotVoiceGroups();
+            pendingMoves.clear();
             int cManual = 0, cNative = 0, cGuess = 0;
             for (Map.Entry<String, Meta> e : entries) {
-                String s = e.getValue().source;
+                Meta m = e.getValue();
+                String s = m.source;
                 if (SRC_MANUAL.equals(s)) cManual++;
                 else if (SRC_NATIVE.equals(s)) cNative++;
                 else cGuess++;
+                String targetG = mapToStandardPoolGroup(m.gender, m.ageGroup);
+                String curMismatch = pickMismatchCurrentGroup(curGroupMap.get(e.getKey()), targetG);
+                if (!curMismatch.isEmpty() && !targetG.isEmpty()) {
+                    pendingMoves.put(e.getKey(), targetG);
+                }
             }
-            summary.setText("待确认 " + cGuess + " · 人工已校 " + cManual + " · 原生字段 " + cNative + "\n点击任意条目即可修正性别/年龄");
+            Collections.sort(entries, (a, b) -> {
+                boolean am = pendingMoves.containsKey(a.getKey());
+                boolean bm = pendingMoves.containsKey(b.getKey());
+                if (am != bm) return am ? -1 : 1;
+                return 0;
+            });
+            int mismatchCount = pendingMoves.size();
+            fixAllBtn.setText(mismatchCount > 0 ? ("一键归位(" + mismatchCount + ")") : "已对齐");
+            fixAllBtn.setEnabled(mismatchCount > 0);
+            fixAllBtn.setAlpha(mismatchCount > 0 ? 1f : 0.45f);
+
+            summary.setText("错桶 " + mismatchCount + " · 待确认 " + cGuess + " · 已校 " + cManual + " · 原生 " + cNative + "\n点条目修正属性，点右侧按钮一键切换分组");
             body.removeAllViews();
             if (entries.isEmpty()) {
                 TextView empty = new TextView(context);
@@ -327,16 +605,26 @@ public final class VoiceMetaStore {
                 final String voiceId = e.getKey();
                 final Meta m = e.getValue();
                 final String shownName = !TextUtils.isEmpty(m.displayName) ? m.displayName : voiceId;
+                final Set<String> curGroups = curGroupMap.get(voiceId);
+                final String targetG = mapToStandardPoolGroup(m.gender, m.ageGroup);
+                final String curMismatch = pickMismatchCurrentGroup(curGroups, targetG);
+                final boolean hasMismatch = !curMismatch.isEmpty() && !targetG.isEmpty();
 
                 LinearLayout card = CloudThemeHelper.createCard(context);
+                LinearLayout row = new LinearLayout(context);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                LinearLayout left = new LinearLayout(context);
+                left.setOrientation(LinearLayout.VERTICAL);
+
                 TextView tvTitle = new TextView(context);
                 tvTitle.setText("[" + sourceLabel(m.source) + "] " + shownName);
                 tvTitle.setTextSize(14f);
                 tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                tvTitle.setTextColor(SRC_GUESS.equals(m.source)
+                tvTitle.setTextColor((hasMismatch || SRC_GUESS.equals(m.source))
                         ? CloudThemeHelper.primary(context)
                         : CloudThemeHelper.textPrimary(context));
-                card.addView(tvTitle);
+                left.addView(tvTitle);
 
                 String metaText = "性别: " + genderLabel(m.gender) + " · 年龄: " + ageLabel(m.ageGroup);
                 if (!shownName.equals(voiceId)) {
@@ -347,8 +635,46 @@ public final class VoiceMetaStore {
                 tvSub.setTextSize(11.5f);
                 tvSub.setTextColor(CloudThemeHelper.textSecondary(context));
                 tvSub.setPadding(0, CloudThemeHelper.dp(context, 2), 0, 0);
-                card.addView(tvSub);
+                left.addView(tvSub);
 
+                if (hasMismatch) {
+                    TextView tvMove = new TextView(context);
+                    tvMove.setText("当前: " + curMismatch + " → 目标: " + targetG);
+                    tvMove.setTextSize(11.5f);
+                    tvMove.setTextColor(CloudThemeHelper.primary(context));
+                    tvMove.setPadding(0, CloudThemeHelper.dp(context, 2), 0, 0);
+                    left.addView(tvMove);
+                } else if (curGroups != null && !curGroups.isEmpty()) {
+                    TextView tvGrp = new TextView(context);
+                    tvGrp.setText("当前分组: " + TextUtils.join(" / ", curGroups));
+                    tvGrp.setTextSize(11.5f);
+                    tvGrp.setTextColor(CloudThemeHelper.textSecondary(context));
+                    tvGrp.setPadding(0, CloudThemeHelper.dp(context, 2), 0, 0);
+                    left.addView(tvGrp);
+                }
+
+                row.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                if (hasMismatch) {
+                    final Button moveBtn = CloudThemeHelper.createPillButton(context, "移至" + targetG, true);
+                    LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    mLp.leftMargin = CloudThemeHelper.dp(context, 8);
+                    moveBtn.setOnClickListener(v -> {
+                        moveBtn.setEnabled(false);
+                        final Context appCtx = context.getApplicationContext();
+                        SynthesisLimiter.runBackground(() -> {
+                            final int n = moveVoiceInPool(appCtx, voiceId, targetG);
+                            root.post(() -> {
+                                Toast.makeText(context, n > 0 ? ("已移至「" + targetG + "」") : "未找到可移动的标准分组记录", Toast.LENGTH_SHORT).show();
+                                renderRef[0].run();
+                            });
+                        });
+                    });
+                    row.addView(moveBtn, mLp);
+                }
+
+                card.addView(row);
                 if (act != null) {
                     card.setOnClickListener(v ->
                             showEditSingleMetaDialog(act, voiceId, shownName, m, renderRef[0], false));
@@ -356,6 +682,19 @@ public final class VoiceMetaStore {
                 body.addView(card);
             }
         };
+        fixAllBtn.setOnClickListener(v -> {
+            if (pendingMoves.isEmpty()) return;
+            final Map<String, String> snapshot = new LinkedHashMap<>(pendingMoves);
+            fixAllBtn.setEnabled(false);
+            final Context appCtx = context.getApplicationContext();
+            SynthesisLimiter.runBackground(() -> {
+                final int n = moveVoicesInPool(appCtx, snapshot);
+                root.post(() -> {
+                    Toast.makeText(context, "已一键归位 " + n + " 条音色到目标分组", Toast.LENGTH_SHORT).show();
+                    renderRef[0].run();
+                });
+            });
+        });
         refreshBtn.setOnClickListener(v -> renderRef[0].run());
         renderRef[0].run();
         return root;
@@ -507,7 +846,7 @@ public final class VoiceMetaStore {
                                 if (onChanged != null) onChanged.run();
                                 if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged);
                             })
-                            .setNegativeButton("取消", (d2, w2) -> showVoiceMetaManagerDialog(activity, onChanged))
+                            .setNegativeButton("取消", (d2, w2) -> { if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged); })
                             .show();
                 })
                 .setNeutralButton("恢复自动", (d, w) -> {
@@ -516,7 +855,7 @@ public final class VoiceMetaStore {
                     if (onChanged != null) onChanged.run();
                     if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged);
                 })
-                .setNegativeButton("取消", (d, w) -> showVoiceMetaManagerDialog(activity, onChanged))
+                .setNegativeButton("取消", (d, w) -> { if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged); })
                 .show();
     }
 }

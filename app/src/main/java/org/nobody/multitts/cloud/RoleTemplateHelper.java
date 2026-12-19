@@ -684,6 +684,12 @@ public final class RoleTemplateHelper {
                         sp.group = group;
                         sp.gender = BackgroundRoleAnalyzer.inferVoiceGender(name.isEmpty() ? id : name, group, dbg);
                         sp.ageGroup = BackgroundRoleAnalyzer.inferAgeGroupLabel((name.isEmpty() ? "" : name + " ") + id, group, sp.gender);
+                        VoiceMetaStore.Meta mm = VoiceMetaStore.getManualOverride(ctx, id);
+                        if (mm != null) {
+                            if (!TextUtils.isEmpty(mm.gender)) sp.gender = mm.gender;
+                            String mAgeLbl = VoiceMetaStore.ageGroupKeyToLabel(mm.ageGroup, sp.gender);
+                            if (!TextUtils.isEmpty(mAgeLbl)) sp.ageGroup = mAgeLbl;
+                        }
                         sp.isOnline = on != null ? on : (id.startsWith("cloud_") || id.startsWith("edgetts_")
                                 || id.startsWith("xfpeiyin_") || id.startsWith("bytedance_"));
                         String narSrc = name + " " + group + " " + id;
@@ -716,6 +722,12 @@ public final class RoleTemplateHelper {
                 sp.group = group;
                 sp.gender = BackgroundRoleAnalyzer.inferVoiceGender(name.isEmpty() ? id : name, group, dbg);
                 sp.ageGroup = BackgroundRoleAnalyzer.inferAgeGroupLabel((name.isEmpty() ? "" : name + " ") + id, group, sp.gender);
+                VoiceMetaStore.Meta mm = VoiceMetaStore.getManualOverride(ctx, id);
+                if (mm != null) {
+                    if (!TextUtils.isEmpty(mm.gender)) sp.gender = mm.gender;
+                    String mAgeLbl = VoiceMetaStore.ageGroupKeyToLabel(mm.ageGroup, sp.gender);
+                    if (!TextUtils.isEmpty(mAgeLbl)) sp.ageGroup = mAgeLbl;
+                }
                 sp.isOnline = on != null ? on : (id.startsWith("cloud_") || id.startsWith("edgetts_")
                         || id.startsWith("xfpeiyin_") || id.startsWith("bytedance_"));
                 String narSrc = name + " " + group + " " + id;
