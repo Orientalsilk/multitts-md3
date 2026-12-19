@@ -1789,7 +1789,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             btnAutoSetup.setOnClickListener(v -> {
                 btnAutoSetup.setEnabled(false);
                 btnAutoSetup.setText("正在自动配置…");
-                boolean ok = SynthesisLimiter.runBackground(() -> {
+                boolean ok = SynthesisLimiter.runCriticalBackground(() -> {
                     RoleTemplateHelper.TemplateResult tr = RoleTemplateHelper.completeTemplates(activity.getApplicationContext());
                     CloudThemeHelper.safeRunOnUi(activity, () -> {
                         btnAutoSetup.setEnabled(true);
