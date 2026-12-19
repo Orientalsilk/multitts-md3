@@ -55,7 +55,7 @@ public final class VoiceTimbreAnalyzer {
             String t = p == null ? "" : p.trim();
             if (isStandardTag(t)) out.add(t);
         }
-        return TextUtils.join(",", out);
+        return joinStrings(",", out);
     }
 
     public static boolean isStandardTag(String tag) {
@@ -361,7 +361,7 @@ public final class VoiceTimbreAnalyzer {
                     String t = arr.optString(i, "").trim();
                     if (isStandardTag(t)) out.add(t);
                 }
-                return TextUtils.join(",", out);
+                return joinStrings(",", out);
             }
         } catch (Throwable ignored) {
         } finally {
@@ -485,7 +485,17 @@ public final class VoiceTimbreAnalyzer {
             out.add(t);
             if (out.size() >= max) break;
         }
-        return TextUtils.join(",", out);
+        return joinStrings(",", out);
+    }
+
+    static String joinStrings(String sep, Iterable<String> items) {
+        if (items == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String s : items) {
+            if (sb.length() > 0) sb.append(sep);
+            sb.append(s == null ? "" : s);
+        }
+        return sb.toString();
     }
 
     private static void writeLeInt(byte[] buf, int off, int val) {

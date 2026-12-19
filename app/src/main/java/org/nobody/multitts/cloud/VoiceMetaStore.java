@@ -401,7 +401,7 @@ public final class VoiceMetaStore {
             if (top.size() < 2) top.add(t);
         }
         if (top.isEmpty()) return base;
-        return base + " · " + TextUtils.join("·", top);
+        return base + " · " + VoiceTimbreAnalyzer.joinStrings("·", top);
     }
 
     /** 批量按特色标签生成可逆显示别名（只改 alias + 同步宿主显示名，不改 voiceId/Speaker 表）。 */
@@ -1026,7 +1026,7 @@ public final class VoiceMetaStore {
                     left.addView(tvMove);
                 } else if (curGroups != null && !curGroups.isEmpty()) {
                     TextView tvGrp = new TextView(context);
-                    tvGrp.setText("当前分组: " + TextUtils.join(" / ", curGroups));
+                    tvGrp.setText("当前分组: " + VoiceTimbreAnalyzer.joinStrings(" / ", curGroups));
                     tvGrp.setTextSize(11.5f);
                     tvGrp.setTextColor(CloudThemeHelper.textSecondary(context));
                     tvGrp.setPadding(0, CloudThemeHelper.dp(context, 2), 0, 0);
@@ -1317,7 +1317,7 @@ public final class VoiceMetaStore {
                                             for (int ti = 0; ti < tArr.length && chosen.size() < 3; ti++) {
                                                 if (checked[ti]) chosen.add(tArr[ti]);
                                             }
-                                            setManualTags(activity, voiceId, TextUtils.join(",", chosen));
+                                            setManualTags(activity, voiceId, VoiceTimbreAnalyzer.joinStrings(",", chosen));
                                             BackgroundRoleAnalyzer.invalidatePoolSnapshot();
                                             if (onChanged != null) onChanged.run();
                                             if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged);
