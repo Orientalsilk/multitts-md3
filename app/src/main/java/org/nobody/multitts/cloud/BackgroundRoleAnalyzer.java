@@ -170,6 +170,7 @@ public final class BackgroundRoleAnalyzer {
         String group = "";
         String gender = "unknown";
         String ageGroup = "通用";
+        String tags = "";
         boolean isOnline;
         boolean isNarration;
         boolean isProtagonist;
@@ -290,6 +291,14 @@ public final class BackgroundRoleAnalyzer {
     public static void invalidatePoolSnapshot() {
         sPoolSnapshot = null;
         POOL_VERSION.incrementAndGet();
+    }
+
+    public static Map<String, Integer> loadPerBookUsagePublic(Context ctx, String bookKey) {
+        return loadPerBookUsage(ctx, bookKey);
+    }
+
+    public static void savePerBookUsagePublic(Context ctx, String bookKey, Map<String, Integer> usage) {
+        savePerBookUsage(ctx, bookKey, usage);
     }
 
     private static Map<String, Integer> loadPerBookUsage(Context ctx, String bookKey) {
@@ -497,9 +506,11 @@ public final class BackgroundRoleAnalyzer {
                 }
                 upgradeOldKeys.put(r.name, upgradeKey);
             }
+            String rTraits = VoiceTimbreAnalyzer.extractRoleTraits(
+                    (r.name == null ? "" : r.name) + " " + (r.age == null ? "" : r.age));
             PoolVoice picked = canBeProt
-                    ? pickBalancedVoice(pool, r.gender, r.age, usageCount, strategy, true)
-                    : pickBalancedVoice(pool, r.gender, r.age, usageCount, strategy, false);
+                    ? pickBalancedVoice(pool, r.gender, r.age, usageCount, strategy, true, rTraits)
+                    : pickBalancedVoice(pool, r.gender, r.age, usageCount, strategy, false, rTraits);
             if (picked == null || isEmptyStr(picked.id)) continue;
             if (canBeProt) {
                 if ("female".equals(r.gender)) hasFemaleProt = true;
@@ -1209,6 +1220,12 @@ public final class BackgroundRoleAnalyzer {
 
     static PoolVoice pickBalancedVoice(List<PoolVoice> pool, String requiredGender, String requiredAge,
                                        Map<String, Integer> usageCount, int strategy, boolean preferProtagonist) {
+        return pickBalancedVoice(pool, requiredGender, requiredAge, usageCount, strategy, preferProtagonist, "");
+    }
+
+    static PoolVoice pickBalancedVoice(List<PoolVoice> pool, String requiredGender, String requiredAge,
+                                       Map<String, Integer> usageCount, int strategy, boolean preferProtagonist,
+                                       String requiredTraits) {
         if (pool == null || pool.isEmpty()) return null;
         // 1. 永远先排除旁白；已知人物性别才优先匹配同性别，未知人物不限制音色性别
         List<PoolVoice> nonNar = new ArrayList<>();
@@ -1267,15 +1284,27 @@ public final class BackgroundRoleAnalyzer {
         }
         PoolVoice best = finalMatch.get(0);
         int bestCnt = usageCount.getOrDefault(best.id, 0);
+        int bestTagScore = VoiceTimbreAnalyzer.computeTagMatchScore(best.tags, requiredTraits);
         for (PoolVoice pv : finalMatch) {
             int cnt = usageCount.getOrDefault(pv.id, 0);
-            if (cnt < bestCnt) {
+            int tagScore = VoiceTimbreAnalyzer.computeTagMatchScore(pv.tags, requiredTraits);
+            // 软标签加分：每命中 1 个特质标签相当于抵消 2 次使用频次，兼顾贴合与均衡
+            int effCur = cnt - tagScore * 2;
+            int effBest = bestCnt - bestTagScore * 2;
+            if (effCur < effBest) {
                 best = pv;
                 bestCnt = cnt;
-            } else if (cnt == bestCnt && strategy != 0) {
+                bestTagScore = tagScore;
+            } else if (effCur == effBest && cnt < bestCnt) {
+                best = pv;
+                bestCnt = cnt;
+                bestTagScore = tagScore;
+            } else if (effCur == effBest && strategy != 0) {
                 boolean wantOnline = (strategy == 2);
                 if (pv.isOnline == wantOnline && best.isOnline != wantOnline) {
                     best = pv;
+                    bestCnt = cnt;
+                    bestTagScore = tagScore;
                 }
             }
         }
@@ -1899,6 +1928,8 @@ public final class BackgroundRoleAnalyzer {
                         Boolean on = spkOnline.get(val);
                         pv.isOnline = on != null ? on : (val.startsWith("cloud_") || val.startsWith("edgetts_") || val.startsWith("xfpeiyin_") || val.startsWith("bytedance_"));
                         pv.isNarration = isNarrationVoice(pv.name + " " + val, pv.group);
+                        pv.tags = VoiceMetaStore.getCachedTags(ctx, pv.id);
+                        if (isEmptyStr(pv.tags)) pv.tags = VoiceTimbreAnalyzer.extractKeywordTags(pv.name, pv.group, pv.id);
                         pv.isProtagonist = pv.group.contains("主角") || pv.name.contains("主角");
                         list.add(pv);
                     }
@@ -1958,6 +1989,8 @@ public final class BackgroundRoleAnalyzer {
                                 Boolean on = spkOnline.get(val);
                                 pv.isOnline = on != null && on;
                                 pv.isNarration = isNarrationVoice(pv.name + " " + val, pv.group);
+                                pv.tags = VoiceMetaStore.getCachedTags(ctx, pv.id);
+                                if (isEmptyStr(pv.tags)) pv.tags = VoiceTimbreAnalyzer.extractKeywordTags(pv.name, pv.group, pv.id);
                                 pv.isProtagonist = pv.group.contains("主角") || pv.name.contains("主角");
                                 list.add(pv);
                             }
@@ -1978,13 +2011,15 @@ public final class BackgroundRoleAnalyzer {
                 pv.name = yi.name != null ? yi.name : "";
                 pv.group = yi.group != null ? yi.group : "";
                 int dbg = dbGenderMap.containsKey(yi.id) ? dbGenderMap.get(yi.id) : 0;
-                pv.gender = inferVoiceGender(yi.name, yi.group, dbg);
+                pv.gender = spkGender.containsKey(yi.id) ? spkGender.get(yi.id) : inferVoiceGender(yi.name, yi.group, dbg);
                 String ma3 = spkManualAge.get(pv.id);
                 pv.ageGroup = !isEmptyStr(ma3) ? VoiceMetaStore.ageGroupKeyToLabel(ma3, pv.gender)
                         : inferAgeGroupLabel(yi.name, yi.group, pv.gender);
                 Boolean on = spkOnline.get(yi.id);
                 pv.isOnline = on != null ? on : (yi.id.startsWith("cloud_") || yi.id.startsWith("edgetts_") || yi.id.startsWith("xfpeiyin_") || yi.id.startsWith("bytedance_"));
                 pv.isNarration = isNarrationVoice(pv.name, pv.group);
+                pv.tags = VoiceMetaStore.getCachedTags(ctx, pv.id);
+                if (isEmptyStr(pv.tags)) pv.tags = VoiceTimbreAnalyzer.extractKeywordTags(pv.name, pv.group, pv.id);
                 pv.isProtagonist = pv.group.contains("主角") || pv.name.contains("主角");
                 list.add(pv);
             }

@@ -497,8 +497,10 @@ public final class HostBridge {
                                 Object nameObj = nameF.get(vi);
                                 if (valObj instanceof String) {
                                     String liveName = liveMap.get(valObj);
-                                    if (liveName != null && !liveName.isEmpty() && !liveName.equals(nameObj)) {
-                                        nameF.set(vi, liveName);
+                                    String alias = VoiceMetaStore.getAliasIfPresent((String) valObj);
+                                    String targetName = (alias != null && !alias.isEmpty()) ? alias : liveName;
+                                    if (targetName != null && !targetName.isEmpty() && !targetName.equals(nameObj)) {
+                                        nameF.set(vi, targetName);
                                     }
                                 }
                             } catch (Throwable ignored) {}

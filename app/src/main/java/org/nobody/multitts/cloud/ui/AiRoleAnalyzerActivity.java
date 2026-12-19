@@ -90,6 +90,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         String group;
         String gender = "unknown"; // male, female, unknown
         String ageGroup;
+        String tags = "";
         boolean isNarration;
         boolean isOnline;
     }
@@ -1031,7 +1032,8 @@ public class AiRoleAnalyzerActivity extends Activity {
         }
         int strategy = spStrategy != null ? spStrategy.getSelectedItemPosition() : org.nobody.multitts.cloud.BackgroundRoleAnalyzer.getVoicePoolStrategy(this);
         org.nobody.multitts.cloud.BackgroundRoleAnalyzer.setVoicePoolStrategy(this, strategy);
-        Map<String, Integer> usageCount = new HashMap<>();
+        String bookKey = etBookName != null ? etBookName.getText().toString().trim() : "";
+        Map<String, Integer> usageCount = org.nobody.multitts.cloud.BackgroundRoleAnalyzer.loadPerBookUsagePublic(this, bookKey);
         for (String v : existingRoles.values()) {
             if (!TextUtils.isEmpty(v)) usageCount.put(v, usageCount.getOrDefault(v, 0) + 1);
         }
@@ -1050,12 +1052,14 @@ public class AiRoleAnalyzerActivity extends Activity {
             String targetGroup = genderKnown ? mapGroup(r.gender, r.age) : null;
             // 已知性别：先匹配同年龄/同性别，再放宽年龄但保留性别优先。
             // 未知性别：不寻找虚构的“中性声音”，直接在所有可用非旁白音色中均衡选择。
+            String rTraits = org.nobody.multitts.cloud.VoiceTimbreAnalyzer.extractRoleTraits(
+                    (r.name == null ? "" : r.name) + " " + (r.sampleLine == null ? "" : r.sampleLine));
             PoolVoice picked = pickBestVoice(targetGroup, genderKnown ? r.gender : null,
-                    strategy, used, usageCount);
+                    strategy, used, usageCount, rTraits);
             if (picked == null && genderKnown) {
-                picked = pickBestVoice(null, r.gender, strategy, used, usageCount);
+                picked = pickBestVoice(null, r.gender, strategy, used, usageCount, rTraits);
                 // 仅当没有同性别音色时，才允许使用性别元数据缺失的音色；这不代表“中性声音”。
-                if (picked == null) picked = pickBestVoice(null, "unknown", strategy, used, usageCount);
+                if (picked == null) picked = pickBestVoice(null, "unknown", strategy, used, usageCount, rTraits);
             }
             if (picked != null) {
                 r.assignedVoice = picked.id;
@@ -1063,9 +1067,12 @@ public class AiRoleAnalyzerActivity extends Activity {
                 usageCount.put(picked.id, usageCount.getOrDefault(picked.id, 0) + 1);
             }
         }
+        if (!TextUtils.isEmpty(bookKey)) {
+            org.nobody.multitts.cloud.BackgroundRoleAnalyzer.savePerBookUsagePublic(this, bookKey, usageCount);
+        }
     }
 
-    private PoolVoice pickBestVoice(String targetGroup, String requiredGender, int strategy, Set<String> used, Map<String, Integer> usageCount) {
+    private PoolVoice pickBestVoice(String targetGroup, String requiredGender, int strategy, Set<String> used, Map<String, Integer> usageCount, String requiredTraits) {
         List<PoolVoice> cands = new ArrayList<>();
         for (PoolVoice pv : poolVoices) {
             if (pv.isNarration) continue;
@@ -1097,6 +1104,11 @@ public class AiRoleAnalyzerActivity extends Activity {
             }
             int ca = usageCount != null ? usageCount.getOrDefault(a.id, 0) : 0;
             int cb = usageCount != null ? usageCount.getOrDefault(b.id, 0) : 0;
+            int ta = org.nobody.multitts.cloud.VoiceTimbreAnalyzer.computeTagMatchScore(a.tags, requiredTraits);
+            int tb = org.nobody.multitts.cloud.VoiceTimbreAnalyzer.computeTagMatchScore(b.tags, requiredTraits);
+            int ea = ca - ta * 2;
+            int eb = cb - tb * 2;
+            if (ea != eb) return Integer.compare(ea, eb);
             return Integer.compare(ca, cb);
         });
         for (PoolVoice pv : sorted) {
@@ -1576,6 +1588,16 @@ public class AiRoleAnalyzerActivity extends Activity {
                         pv.isNarration = org.nobody.multitts.cloud.BackgroundRoleAnalyzer.isNarrationVoice(pv.displayName + " " + val, pv.group);
                         Boolean on = spkOnline.get(val);
                         pv.isOnline = on != null ? on : (val.startsWith("cloud_") || val.startsWith("edgetts_") || val.startsWith("xfpeiyin_") || val.startsWith("bytedance_"));
+                        org.nobody.multitts.cloud.VoiceMetaStore.Meta _mm = org.nobody.multitts.cloud.VoiceMetaStore.getManualOverride(this, pv.id);
+                        if (_mm != null) {
+                            if (!TextUtils.isEmpty(_mm.gender)) pv.gender = _mm.gender;
+                            String _mAge = org.nobody.multitts.cloud.VoiceMetaStore.ageGroupKeyToLabel(_mm.ageGroup, pv.gender);
+                            if (!TextUtils.isEmpty(_mAge)) pv.ageGroup = _mAge;
+                        }
+                        pv.tags = org.nobody.multitts.cloud.VoiceMetaStore.getCachedTags(this, pv.id);
+                        if (TextUtils.isEmpty(pv.tags)) {
+                            pv.tags = org.nobody.multitts.cloud.VoiceTimbreAnalyzer.extractKeywordTags(pv.displayName, pv.group, pv.id);
+                        }
                         poolVoices.add(pv);
                     }
                 }
@@ -1627,7 +1649,17 @@ public class AiRoleAnalyzerActivity extends Activity {
                                     : inferVoiceGender(pv.displayName, pv.group, 0);
                             Boolean on = spkOnline.get(val);
                             pv.isOnline = on != null && on;
-                            poolVoices.add(pv);
+                            org.nobody.multitts.cloud.VoiceMetaStore.Meta _mm = org.nobody.multitts.cloud.VoiceMetaStore.getManualOverride(this, pv.id);
+                        if (_mm != null) {
+                            if (!TextUtils.isEmpty(_mm.gender)) pv.gender = _mm.gender;
+                            String _mAge = org.nobody.multitts.cloud.VoiceMetaStore.ageGroupKeyToLabel(_mm.ageGroup, pv.gender);
+                            if (!TextUtils.isEmpty(_mAge)) pv.ageGroup = _mAge;
+                        }
+                        pv.tags = org.nobody.multitts.cloud.VoiceMetaStore.getCachedTags(this, pv.id);
+                        if (TextUtils.isEmpty(pv.tags)) {
+                            pv.tags = org.nobody.multitts.cloud.VoiceTimbreAnalyzer.extractKeywordTags(pv.displayName, pv.group, pv.id);
+                        }
+                        poolVoices.add(pv);
                         }
                     } catch (Throwable ignored) {}
                 }
@@ -1649,7 +1681,17 @@ public class AiRoleAnalyzerActivity extends Activity {
                         : org.nobody.multitts.cloud.BackgroundRoleAnalyzer.inferAgeGroupLabel(pv.displayName, "", pv.gender);
                 Boolean on = spkOnline.get(pv.id);
                 pv.isOnline = on != null ? on : (pv.id.startsWith("cloud_") || pv.id.startsWith("edgetts_") || pv.id.startsWith("xfpeiyin_") || pv.id.startsWith("bytedance_"));
-                poolVoices.add(pv);
+                org.nobody.multitts.cloud.VoiceMetaStore.Meta _mm = org.nobody.multitts.cloud.VoiceMetaStore.getManualOverride(this, pv.id);
+                        if (_mm != null) {
+                            if (!TextUtils.isEmpty(_mm.gender)) pv.gender = _mm.gender;
+                            String _mAge = org.nobody.multitts.cloud.VoiceMetaStore.ageGroupKeyToLabel(_mm.ageGroup, pv.gender);
+                            if (!TextUtils.isEmpty(_mAge)) pv.ageGroup = _mAge;
+                        }
+                        pv.tags = org.nobody.multitts.cloud.VoiceMetaStore.getCachedTags(this, pv.id);
+                        if (TextUtils.isEmpty(pv.tags)) {
+                            pv.tags = org.nobody.multitts.cloud.VoiceTimbreAnalyzer.extractKeywordTags(pv.displayName, pv.group, pv.id);
+                        }
+                        poolVoices.add(pv);
             }
         }
 

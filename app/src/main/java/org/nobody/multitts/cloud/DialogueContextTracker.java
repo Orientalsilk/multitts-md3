@@ -163,14 +163,18 @@ public final class DialogueContextTracker {
     private static final Pattern ADVERB_TAIL_PHRASE = Pattern.compile(
             "(?:轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|继续|不确定|忍不住|不由|下意识的|下意识地|连忙|急忙|随即|接着|终于|立刻|忽然|突然|撇嘴|抿嘴|摇摇头|摇头|点点头|点头|皱眉|挑眉|咧嘴|瞪眼|叹了口气|叹气|低头|抬头|转身|起身|拱手|抱拳|笑着|微笑|轻笑|冷笑|苦笑|冷哼|大怒|大惊|大喜|大笑|狂笑|一笑|一愣|一怔|一叹|微怔|微愣|沉吟|谦然|淡然|默然|冷然|毅然|决然|陡然|骤然|欣然|惨然|惘然|黯然|愕然|茫然|骇然|凛然|肃然|傲然|泰然|安然|悠然|飘然|悄然|勃然|愤然|颓然|恍然|悚然|凄然|怅然|粲然|怡然|坦然|断然|幡然|哑然|木然|哂然|嫣然|莞尔|幽幽|禁不住|情不自禁|下意识|也不禁|却不禁|竟不禁|也不|却不|竟不|还不|都不|亦不|终不|也是|也就|也都|苦涩|悲凉|凄凉|沧桑|沙哑|干涩|嘶哑|沉重|凝重|严肃|正色|冷峻|阴沉|平静|淡定|从容|温和|温柔|欣慰|开心|高兴|兴奋|激动|惊恐|惊讶|诧异|疑惑|好奇|无奈|得意|尴尬|羞涩|羞恼|恼怒|委屈|愧疚|心虚|紧张|担忧|担心|害怕|恐惧|吃惊|震惊|纳闷|不解|困惑|迷茫|嘲讽|讥讽|戏谑|调侃|诚恳|恭敬|谦虚|客气|冷漠|淡漠|镇定|烦躁|郁闷|沮丧|失落|愤怒|气愤|生气|欢喜|惊喜|狂喜|哀伤|悲伤|忧伤|凄楚|幽怨|继续|颇为|甚为|极为|大为|尤为)$");
     private static final Pattern STATE_TAIL_CLAUSE = Pattern.compile(
-            "(?:[\u4e00-\u9fa5]然间|(?:脸色|面色|神色|神情|眼神|目光|声音|语气|嗓音|眉头|眉宇|嘴角)[\u4e00-\u9fa5]{0,3})$");
+            "(?:[\u4e00-\u9fa5]然间"
+            + "|(?:脸色|面色|神色|神情|眼神|目光|声音|语气|嗓音|眉头|眉宇|嘴角)[\u4e00-\u9fa5]{0,3}"
+            + "|(?:哀声|厉声|沉声|冷声|低声|轻声|高声|朗声|嘶声|哭声|怒声|柔声|干声|哑声|颤声|笑声)[\u4e00-\u9fa5]{0,2}"
+            + "|(?:站出来|走出来|退出来|走上前|走过来|走过去|冲过来|冲过去|扑过来|转过身|回过头|抬起头|低下头|跪下来|坐下来|站起身|退后|上前|跪下|坐下|蹲下)"
+            + "|(?:没有|并未|并没有|没再|不再|没法|不能|不敢|不肯|不愿|不想|不会|没能)[\u4e00-\u9fa5]{0,2})$");
     private static final String ADVERB_TAIL_CHARS = "又也却便就还都更忙大笑冷苦轻淡惊喜怒地没回慢";
     private static final Pattern LEADING_JUNK = Pattern.compile("^(?:只见|但见|却见|只听|听到|听见|这时|此时|然后|随后|接着|于是|而|但|便|又|可|却|就|那个|这个|另一个|另一名|那名|这名|一名|一位|那位|这位|那(?!拉)|这)+");
     private static final Pattern TRANSIENT_AFTER = Pattern.compile("^[，,。\\s]*([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS);
     private static final Pattern TRANSIENT_BEFORE = Pattern.compile("^([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS + "$");
     private static final Pattern SPEECH_VERBS_PATTERN = Pattern.compile(SPEECH_VERBS);
     private static final Pattern AFTER_HEAD_ZH_PATTERN = Pattern.compile("^([\\u4e00-\\u9fa5]{2,5})");
-    private static final String OBJECT_MARKERS = "对把将跟给向被让叫请令使找喊唤骂瞪盯拉推扶抱拍抓碰摸拦挡追随陪替从与和同朝冲问看望";
+    private static final String OBJECT_MARKERS = "对把将跟给向被让叫请令使找喊唤骂瞪盯拉推扶抱拍抓碰摸拦挡追随陪替从与和同朝冲问看望求劝等听信怕怪恨爱帮救带见谢打杀骗欺";
     private static final String[] OBJECT_PREFIXES_2 = {
             "对着", "向着", "朝着", "冲着", "看着", "盯着", "望着", "拉着", "扶着", "陪着", "跟着",
             "介绍", "告诉", "通知", "提醒", "询问", "提起", "想起", "问起", "说到", "谈到", "想到",
@@ -425,6 +429,10 @@ public final class DialogueContextTracker {
         while (changed && !s.isEmpty()) {
             changed = false;
             String sc = STATE_TAIL_CLAUSE.matcher(s).replaceFirst("");
+            if (!sc.equals(s)) {
+                String sc2 = STATE_TAIL_CLAUSE.matcher(sc).replaceFirst("");
+                if (!sc2.isEmpty()) sc = sc2;
+            }
             if (sc.length() >= 2 && !sc.equals(s)) { s = sc; continue; }
             Matcher phrase = ADVERB_TAIL_PHRASE.matcher(s);
             if (phrase.find()) {
@@ -1654,7 +1662,9 @@ public final class DialogueContextTracker {
                         SEG_ROLE_HINTS.put(seg, sQuoteCarryRole);
                     }
                     sLastDialogueSpeaker = sQuoteCarrySpeaker;
-                    if (countCloseQuotes(segText) > countOpenQuotes(segText)) {
+                    int _oq = countOpenQuotes(segText);
+                    int _cq = countCloseQuotes(segText);
+                    if (_cq > _oq || (segText.trim().endsWith("”") || segText.trim().endsWith("」") || segText.trim().endsWith("』")) && _cq >= _oq) {
                         sQuoteCarrySpeaker = null;
                         sQuoteCarryRole = null;
                     }
@@ -2087,14 +2097,31 @@ public final class DialogueContextTracker {
                 return false;
             }
         }
+        // 优先只检查最后一个发声分句（lastClause），避免前一个从句里的「我」抢走后半句说话人
         int pos = -1;
-        while ((pos = sent.indexOf('我', pos + 1)) >= 0) {
-            if (pos + 1 < sent.length()) {
-                char next = sent.charAt(pos + 1);
+        while ((pos = lastClause.indexOf('我', pos + 1)) >= 0) {
+            if (pos + 1 < lastClause.length()) {
+                char next = lastClause.charAt(pos + 1);
                 if (next == '的' || next == '们') continue;
             }
-            if (hasObjectMarkerBefore(sent, pos)) continue;
+            if (hasObjectMarkerBefore(lastClause, pos)) continue;
             return true;
+        }
+        // 若最后一个分句本身含「我」但都是宾语/定语（如「看着我冷笑：」），不再往前面从句硬捞
+        if (lastClause.indexOf('我') >= 0) {
+            return false;
+        }
+        // 仅当 lastClause 纯为动作/神态/引导词且不含第三人称代词时，才回退看整句主语「我」
+        if (lastClause.length() <= 6 && lastClause.indexOf('他') < 0 && lastClause.indexOf('她') < 0) {
+            pos = -1;
+            while ((pos = sent.indexOf('我', pos + 1)) >= 0) {
+                if (pos + 1 < sent.length()) {
+                    char next = sent.charAt(pos + 1);
+                    if (next == '的' || next == '们') continue;
+                }
+                if (hasObjectMarkerBefore(sent, pos)) continue;
+                return true;
+            }
         }
         return false;
     }

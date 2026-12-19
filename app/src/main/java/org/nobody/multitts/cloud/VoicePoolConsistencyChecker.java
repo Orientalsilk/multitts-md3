@@ -52,7 +52,7 @@ public final class VoicePoolConsistencyChecker {
                     String[] dbs = appCtx.databaseList();
                     if (dbs != null) {
                         for (String dbName : dbs) {
-                            if (dbName == null || !dbName.endsWith(".db") || dbName.contains("sliding_speaker")) continue;
+                            if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal") || dbName.contains("sliding_speaker")) continue;
                             File f = appCtx.getDatabasePath(dbName);
                             if (f == null || !f.exists()) continue;
                             SQLiteDatabase db = null;
