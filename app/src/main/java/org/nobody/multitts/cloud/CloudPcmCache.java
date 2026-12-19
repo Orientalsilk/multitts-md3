@@ -133,9 +133,30 @@ public final class CloudPcmCache {
         sb.append(v.length()).append(':').append(v).append('|');
     }
 
+    private static String normalizeTextForKey(String text) {
+        if (text == null) return "";
+        String t = text.replace('\u3000', ' ').trim();
+        if (t.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(t.length());
+        boolean prevSpace = false;
+        for (int i = 0; i < t.length(); i++) {
+            char ch = t.charAt(i);
+            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+                if (!prevSpace) {
+                    sb.append(' ');
+                    prevSpace = true;
+                }
+            } else {
+                sb.append(ch);
+                prevSpace = false;
+            }
+        }
+        return sb.toString();
+    }
+
     public static String buildKey(String speakerId, float speed, float pitch, int sampleRate,
                                   String styleHint, String instructionHint, String text) {
-        String normText = text != null ? text.trim() : "";
+        String normText = normalizeTextForKey(text);
         if (normText.isEmpty() || normText.length() > 2500) return null;
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");

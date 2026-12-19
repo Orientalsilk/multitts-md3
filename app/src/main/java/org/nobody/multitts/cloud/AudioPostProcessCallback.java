@@ -348,10 +348,10 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private static void showBatchClearDialog(final Activity activity, final Runnable onAfter) {
         if (activity == null || activity.isFinishing()) return;
         final int[] counts = new int[]{-1, -1, -1};
-        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "批量清空", null);
+        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "清理与重置", null);
 
         TextView tvWarn = new TextView(activity);
-        tvWarn.setText("操作不可撤销，请按需单独选择并二次确认");
+        tvWarn.setText("清空前会自动保存一份本地快照，可随时撤销恢复");
         tvWarn.setTextSize(12f);
         tvWarn.setTextColor(CloudThemeHelper.textSecondary(activity));
         LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(
@@ -381,13 +381,40 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         p3Lp.topMargin = CloudThemeHelper.dp(activity, 8);
         outer.addView(btnClearRoles, p3Lp);
 
+        Button btnUndo = null;
+        if (RoleTemplateHelper.hasClearSnapshot(activity)) {
+            String sum = RoleTemplateHelper.getClearSnapshotSummary(activity);
+            String undoLabel = TextUtils.isEmpty(sum) ? "撤销上次清空（恢复快照）" : ("撤销上次清空（" + sum + "）");
+            btnUndo = CloudThemeHelper.createPillButton(activity, undoLabel, true);
+            btnUndo.setTextSize(12f);
+            LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            uLp.topMargin = CloudThemeHelper.dp(activity, 10);
+            outer.addView(btnUndo, uLp);
+        }
+
         Button btnCancel = CloudThemeHelper.createPillButton(activity, "取消", false);
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cLp.topMargin = CloudThemeHelper.dp(activity, 10);
+        cLp.topMargin = CloudThemeHelper.dp(activity, 8);
         outer.addView(btnCancel, cLp);
 
         final Dialog dlg = CloudThemeHelper.createMd3Dialog(activity, outer);
+        if (btnUndo != null) {
+            btnUndo.setOnClickListener(v -> {
+                CloudThemeHelper.safeDismissDialog(dlg);
+                boolean ok = SynthesisLimiter.runCriticalBackground(() -> {
+                    final String msg = RoleTemplateHelper.restoreLastClearSnapshots(activity.getApplicationContext());
+                    CloudThemeHelper.safeRunOnUi(activity, () -> {
+                        Toast.makeText(activity, msg, Toast.LENGTH_LONG).show();
+                        if (onAfter != null) onAfter.run();
+                    });
+                });
+                if (!ok) {
+                    Toast.makeText(activity, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
         btnCancel.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dlg));
         btnClearPool.setOnClickListener(v -> {
             CloudThemeHelper.safeDismissDialog(dlg);
@@ -456,11 +483,13 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         btnYes.setOnClickListener(v -> {
             CloudThemeHelper.safeDismissDialog(dlg);
             boolean accepted = SynthesisLimiter.runCriticalBackground(() -> {
+                android.content.Context appCtx = activity.getApplicationContext();
+                final boolean snapSaved = RoleTemplateHelper.saveClearSnapshotForTarget(appCtx, targetType);
                 String[] err = new String[1];
                 final int removed;
                 final String label;
                 if (targetType == 0) {
-                    removed = RoleTemplateHelper.clearVoicePoolCompletely(activity.getApplicationContext(), err);
+                    removed = RoleTemplateHelper.clearVoicePoolCompletely(appCtx, err);
                     label = "声音池";
                 } else if (targetType == 1) {
                     removed = RoleTemplateHelper.clearVoicePairsCompletely(activity.getApplicationContext(), err);
@@ -471,9 +500,10 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                 }
                 final String errMsg = err[0];
                 CloudThemeHelper.safeRunOnUi(activity, () -> {
+                    String snapHint = snapSaved ? "，已自动快照" : "";
                     String toast = TextUtils.isEmpty(errMsg)
-                            ? ("已清空" + label + "（共 " + removed + " 条）")
-                            : ("清空" + label + "完成（" + removed + " 条），部分异常：" + errMsg);
+                            ? ("已清空" + label + "（共 " + removed + " 条" + snapHint + "）")
+                            : ("清空" + label + "完成（" + removed + " 条" + snapHint + "），部分异常：" + errMsg);
                     Toast.makeText(activity, toast, Toast.LENGTH_LONG).show();
                     if (onAfter != null) onAfter.run();
                 });
@@ -728,7 +758,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         shareRow.addView(btnImportBook, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f));
         outer.addView(shareRow);
 
-        Button btnSelfVoice = CloudThemeHelper.createPillButton(activity, "第一人称「我」专属音色", false);
+        Button btnSelfVoice = CloudThemeHelper.createPillButton(activity, "「我」的声音（第一人称）", false);
         btnSelfVoice.setTextSize(11.5f);
         btnSelfVoice.setSingleLine(true);
         LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
@@ -1455,12 +1485,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         if (rms >= 420.0f) {
             float rawDesired = TARGET_RMS / rms;
             if (rawDesired < 0.65f) rawDesired = 0.65f;
-            if (rawDesired > 1.65f) rawDesired = 1.65f;
+            if (rawDesired > 1.30f) rawDesired = 1.30f;
             targetGain = (cached == null)
                     ? (1.0f * 0.6f + rawDesired * 0.4f)
                     : (cached * 0.82f + rawDesired * 0.18f);
             if (targetGain < 0.65f) targetGain = 0.65f;
-            if (targetGain > 1.65f) targetGain = 1.65f;
+            if (targetGain > 1.30f) targetGain = 1.30f;
             SPEAKER_GAINS.put(key, targetGain);
         }
 
@@ -1695,10 +1725,17 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             final LinearLayout cardGuide = CloudThemeHelper.createCard(activity);
             cardGuide.addView(CloudThemeHelper.createSectionTitle(activity, "快速开始（3 步）"));
             TextView tvGuide = new TextView(activity);
-            tvGuide.setText("① 选主引擎并试听  →  ② 一键补全声音池  →  ③ 开启自动跟随书名");
+            tvGuide.setText("点下方按钮自动补全声音池和角色规则；如需先配云端引擎，点「① 配引擎」。");
             tvGuide.setTextSize(12f);
             tvGuide.setTextColor(CloudThemeHelper.textSecondary(activity));
             cardGuide.addView(tvGuide);
+
+            final Button btnAutoSetup = CloudThemeHelper.createPillButton(activity, "自动配置并开始", true);
+            btnAutoSetup.setTextSize(12.5f);
+            LinearLayout.LayoutParams autoLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            autoLp.topMargin = CloudThemeHelper.dp(activity, 8);
+            cardGuide.addView(btnAutoSetup, autoLp);
 
             LinearLayout gRow = new LinearLayout(activity);
             gRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1749,6 +1786,32 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                     });
                 });
             });
+            btnAutoSetup.setOnClickListener(v -> {
+                btnAutoSetup.setEnabled(false);
+                btnAutoSetup.setText("正在自动配置…");
+                boolean ok = SynthesisLimiter.runBackground(() -> {
+                    RoleTemplateHelper.TemplateResult tr = RoleTemplateHelper.completeTemplates(activity.getApplicationContext());
+                    CloudThemeHelper.safeRunOnUi(activity, () -> {
+                        btnAutoSetup.setEnabled(true);
+                        btnAutoSetup.setText("自动配置并开始");
+                        if (tr.needsDbChoice) {
+                            showVoicePoolDbChoiceDialog(activity, tr.staleDbCount,
+                                    () -> runTemplateWithMode(activity, btnAutoSetup, "自动配置并开始", RoleTemplateHelper.POOL_MODE_KEEP_DB, refreshBookCard),
+                                    () -> runTemplateWithMode(activity, btnAutoSetup, "自动配置并开始", RoleTemplateHelper.POOL_MODE_REPLACE_EMPTY, refreshBookCard));
+                            return;
+                        }
+                        sp.edit().putBoolean(KEY_ONBOARDING_DONE, true).apply();
+                        cardGuide.setVisibility(android.view.View.GONE);
+                        Toast.makeText(activity, "已就绪：" + tr.message, Toast.LENGTH_LONG).show();
+                        refreshBookCard.run();
+                    });
+                });
+                if (!ok) {
+                    btnAutoSetup.setEnabled(true);
+                    btnAutoSetup.setText("自动配置并开始");
+                    Toast.makeText(activity, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT).show();
+                }
+            });
             btnSkipGuide.setOnClickListener(v -> {
                 sp.edit().putBoolean(KEY_ONBOARDING_DONE, true).apply();
                 cardGuide.setVisibility(android.view.View.GONE);
@@ -1758,6 +1821,36 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
         // 卡片 1：智能合成设置（精简单行开关）
         LinearLayout cardRole = CloudThemeHelper.createCard(activity);
+        cardRole.addView(CloudThemeHelper.createSectionTitle(activity, "一键模式预设"));
+        LinearLayout presetRow = new LinearLayout(activity);
+        presetRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        prLp.bottomMargin = CloudThemeHelper.dp(activity, 8);
+        presetRow.setLayoutParams(prLp);
+        int pPadH = CloudThemeHelper.dp(activity, 4);
+        int pPadV = CloudThemeHelper.dp(activity, 7);
+        Button btnPresetFast = CloudThemeHelper.createPillButton(activity, "省流快读", false);
+        btnPresetFast.setTextSize(11.5f);
+        btnPresetFast.setSingleLine(true);
+        btnPresetFast.setPadding(pPadH, pPadV, pPadH, pPadV);
+        Button btnPresetBal = CloudThemeHelper.createPillButton(activity, "均衡推荐", true);
+        btnPresetBal.setTextSize(11.5f);
+        btnPresetBal.setSingleLine(true);
+        btnPresetBal.setPadding(pPadH, pPadV, pPadH, pPadV);
+        Button btnPresetQual = CloudThemeHelper.createPillButton(activity, "稳定高质", false);
+        btnPresetQual.setTextSize(11.5f);
+        btnPresetQual.setSingleLine(true);
+        btnPresetQual.setPadding(pPadH, pPadV, pPadH, pPadV);
+        LinearLayout.LayoutParams pl1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        pl1.rightMargin = CloudThemeHelper.dp(activity, 6);
+        LinearLayout.LayoutParams pl2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        pl2.rightMargin = CloudThemeHelper.dp(activity, 6);
+        presetRow.addView(btnPresetFast, pl1);
+        presetRow.addView(btnPresetBal, pl2);
+        presetRow.addView(btnPresetQual, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        cardRole.addView(presetRow);
+
         cardRole.addView(CloudThemeHelper.createSectionTitle(activity, "智能合成设置"));
         final CheckBox cbAutoLoudness = makeStyledCheck(activity, "自动平衡各音色音量", sp.getBoolean(KEY_AUTO_LOUDNESS, true));
         final CheckBox cbEmotion = makeStyledCheck(activity, "上下文情绪与语速自适应", sp.getBoolean(KEY_CONTEXT_EMOTION, true));
@@ -1773,15 +1866,86 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         cardRole.addView(cbFallback);
         cardRole.addView(cbPrefetch);
         cardRole.addView(cbSlidingLlm);
+        btnPresetFast.setOnClickListener(v -> {
+            cbAutoLoudness.setChecked(true);
+            cbEmotion.setChecked(false);
+            cbTracker.setChecked(true);
+            cbEmp.setChecked(true);
+            cbFallback.setChecked(true);
+            cbPrefetch.setChecked(true);
+            cbSlidingLlm.setChecked(false);
+            sp.edit()
+                    .putBoolean(KEY_AUTO_LOUDNESS, true)
+                    .putBoolean(KEY_CONTEXT_EMOTION, false)
+                    .putBoolean(KEY_DIALOGUE_TRACKER, true)
+                    .putBoolean(KEY_FILTER_EMPHASIS_QUOTES, true)
+                    .putBoolean(KEY_AUTO_FALLBACK, true)
+                    .putBoolean(KEY_CLOUD_PREFETCH_CACHE, true)
+                    .apply();
+            SlidingWindowSpeakerCache.setEnabled(activity, false);
+            Toast.makeText(activity, "已切到「省流快读」：关闭后台 AI 与情绪分析，响应更快", Toast.LENGTH_SHORT).show();
+        });
+        btnPresetBal.setOnClickListener(v -> {
+            cbAutoLoudness.setChecked(true);
+            cbEmotion.setChecked(true);
+            cbTracker.setChecked(true);
+            cbEmp.setChecked(true);
+            cbFallback.setChecked(true);
+            cbPrefetch.setChecked(true);
+            cbSlidingLlm.setChecked(true);
+            sp.edit()
+                    .putBoolean(KEY_AUTO_LOUDNESS, true)
+                    .putBoolean(KEY_CONTEXT_EMOTION, true)
+                    .putBoolean(KEY_DIALOGUE_TRACKER, true)
+                    .putBoolean(KEY_FILTER_EMPHASIS_QUOTES, true)
+                    .putBoolean(KEY_AUTO_FALLBACK, true)
+                    .putBoolean(KEY_CLOUD_PREFETCH_CACHE, true)
+                    .apply();
+            SlidingWindowSpeakerCache.setEnabled(activity, true);
+            Toast.makeText(activity, "已切到「均衡推荐」：兼顾音质、连贯度与弱网稳定性", Toast.LENGTH_SHORT).show();
+        });
+        btnPresetQual.setOnClickListener(v -> {
+            cbAutoLoudness.setChecked(true);
+            cbEmotion.setChecked(true);
+            cbTracker.setChecked(true);
+            cbEmp.setChecked(true);
+            cbFallback.setChecked(false);
+            cbPrefetch.setChecked(true);
+            cbSlidingLlm.setChecked(true);
+            sp.edit()
+                    .putBoolean(KEY_AUTO_LOUDNESS, true)
+                    .putBoolean(KEY_CONTEXT_EMOTION, true)
+                    .putBoolean(KEY_DIALOGUE_TRACKER, true)
+                    .putBoolean(KEY_FILTER_EMPHASIS_QUOTES, true)
+                    .putBoolean(KEY_AUTO_FALLBACK, false)
+                    .putBoolean(KEY_CLOUD_PREFETCH_CACHE, true)
+                    .apply();
+            SlidingWindowSpeakerCache.setEnabled(activity, true);
+            Toast.makeText(activity, "已切到「稳定高质」：优先保住云端音色，不轻易降级离线", Toast.LENGTH_SHORT).show();
+        });
         body.addView(cardRole);
 
-        // 卡片 2：诊断与维护（主次分离）
+        // 卡片 2：高级与维护（默认折叠，降低主界面复杂度）
         LinearLayout cardTools = CloudThemeHelper.createCard(activity);
         int gap = CloudThemeHelper.dp(activity, 6);
 
+        final Button btnToggleMaint = CloudThemeHelper.createPillButton(activity, "高级与维护（诊断 / 缓存 / 备份 / 重置）  ▸", false);
+        btnToggleMaint.setTextSize(12f);
+        btnToggleMaint.setSingleLine(true);
+        cardTools.addView(btnToggleMaint, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final LinearLayout maintBody = new LinearLayout(activity);
+        maintBody.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams mbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mbLp.topMargin = gap;
+        maintBody.setLayoutParams(mbLp);
+        maintBody.setVisibility(android.view.View.GONE);
+
         Button btnDiag = CloudThemeHelper.createPillButton(activity, "实时合成诊断", false);
-        btnDiag.setTextSize(13f);
-        cardTools.addView(btnDiag, new LinearLayout.LayoutParams(
+        btnDiag.setTextSize(12.5f);
+        maintBody.addView(btnDiag, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout maintRow = new LinearLayout(activity);
@@ -1798,7 +1962,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         btnTemplate.setSingleLine(true);
         btnTemplate.setPadding(padH, padV, padH, padV);
 
-        Button btnStats = CloudThemeHelper.createPillButton(activity, "统计与缓存", false);
+        Button btnStats = CloudThemeHelper.createPillButton(activity, "缓存清理", false);
         btnStats.setTextSize(11.5f);
         btnStats.setSingleLine(true);
         btnStats.setPadding(padH, padV, padH, padV);
@@ -1815,16 +1979,25 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         tLp2.rightMargin = gap;
         maintRow.addView(btnStats, tLp2);
         maintRow.addView(btnBackup, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        cardTools.addView(maintRow);
+        maintBody.addView(maintRow);
 
-        Button btnBatchClear = CloudThemeHelper.createPillButton(activity, "批量清空（声音池 / 分配表 / 角色管理）", false);
+        Button btnBatchClear = CloudThemeHelper.createPillButton(activity, "清理与重置", false);
         btnBatchClear.setTextSize(11.5f);
         btnBatchClear.setSingleLine(true);
         btnBatchClear.setTextColor(0xFFC62828);
         LinearLayout.LayoutParams bcLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bcLp.topMargin = gap;
-        cardTools.addView(btnBatchClear, bcLp);
+        maintBody.addView(btnBatchClear, bcLp);
+
+        cardTools.addView(maintBody);
+        btnToggleMaint.setOnClickListener(v -> {
+            boolean expanded = maintBody.getVisibility() == android.view.View.VISIBLE;
+            maintBody.setVisibility(expanded ? android.view.View.GONE : android.view.View.VISIBLE);
+            btnToggleMaint.setText(expanded
+                    ? "高级与维护（诊断 / 缓存 / 备份 / 重置）  ▸"
+                    : "高级与维护（收起）  ▾");
+        });
         body.addView(cardTools);
 
         // 底部按钮栏

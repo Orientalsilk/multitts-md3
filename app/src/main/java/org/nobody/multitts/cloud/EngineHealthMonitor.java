@@ -32,6 +32,7 @@ public final class EngineHealthMonitor {
 
     public static final class Status {
         public long lastLatencyMs = -1L;
+        public long ewmaLatencyMs = -1L;
         public long lastSuccessAtMs = 0L;
         public long lastFailAtMs = 0L;
         public long circuitOpenUntilMs = 0L;
@@ -155,7 +156,11 @@ public final class EngineHealthMonitor {
                 return;
             }
             if (s.halfOpenProbeInFlight && s.halfOpenProbeOwner != requestOwner) return;
-            s.lastLatencyMs = Math.max(1L, latencyMs);
+            long lat = Math.max(1L, latencyMs);
+            s.lastLatencyMs = lat;
+            s.ewmaLatencyMs = (s.ewmaLatencyMs <= 0L)
+                    ? lat
+                    : Math.round(s.ewmaLatencyMs * 0.7 + lat * 0.3);
             s.lastSuccessAtMs = System.currentTimeMillis();
             s.consecutiveFails = 0;
             s.circuitOpenUntilMs = 0L;
@@ -216,6 +221,20 @@ public final class EngineHealthMonitor {
         if (s == null) return false;
         synchronized (s) {
             return s.softCooldownUntilMs > System.currentTimeMillis();
+        }
+    }
+
+    /**
+     * 基于该引擎近期 EWMA 耗时的建议软超时阈值（至少 3 次成功样本才收紧，避免冷启动误杀）。
+     */
+    public static long getRecommendedSoftTimeoutMs(String key, long configuredTimeoutMs) {
+        long fallback = Math.max(6_000L, configuredTimeoutMs);
+        Status s = STATS.get(normKey(key));
+        if (s == null) return fallback;
+        synchronized (s) {
+            if (s.successCount < 3 || s.ewmaLatencyMs <= 0L) return fallback;
+            long adaptive = Math.max(10_000L, s.ewmaLatencyMs * 3L);
+            return Math.min(fallback, adaptive);
         }
     }
 
@@ -283,7 +302,11 @@ public final class EngineHealthMonitor {
             sb.append("• ").append(e.getKey()).append("：")
                     .append(formatBadge(e.getKey()))
                     .append("（成功 ").append(s.successCount)
-                    .append(" / 失败 ").append(s.failCount).append("）");
+                    .append(" / 失败 ").append(s.failCount);
+            if (s.ewmaLatencyMs > 0L) {
+                sb.append(" · 均值 ").append(s.ewmaLatencyMs).append("ms");
+            }
+            sb.append("）");
             if (!TextUtils.isEmpty(s.lastError) && s.consecutiveFails > 0) {
                 sb.append("\n  最近错误：").append(s.lastError);
             }

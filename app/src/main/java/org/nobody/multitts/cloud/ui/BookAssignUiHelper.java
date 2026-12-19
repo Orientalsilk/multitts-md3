@@ -295,7 +295,7 @@ public final class BookAssignUiHelper {
                     else if (t == double.class) args[i] = 0d;
                     else if (t == byte.class) args[i] = (byte) 0;
                     else if (t == short.class) args[i] = (short) 0;
-                    else if (t == char.class) args[i] = ' ';
+                    else if (t == char.class) args[i] = '\0';
                     else args[i] = null;
                 }
                 return bestCtor.newInstance(args);

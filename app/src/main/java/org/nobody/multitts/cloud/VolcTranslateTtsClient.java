@@ -275,6 +275,7 @@ public final class VolcTranslateTtsClient implements DirectBuiltInTtsClient {
 
         HttpURLConnection conn = null;
         try {
+            CloudHttpHelper.ensureHttpPoolTuned();
             conn = (HttpURLConnection) new URL(endpoint).openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);

@@ -428,6 +428,7 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
     private byte[] httpPostJson(String urlStr, String jsonBody, String fakeIp) throws IOException {
         HttpURLConnection conn = null;
         try {
+            CloudHttpHelper.ensureHttpPoolTuned();
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
@@ -458,6 +459,7 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
     private byte[] httpGetBytes(String urlStr, String fakeIp) throws IOException {
         HttpURLConnection conn = null;
         try {
+            CloudHttpHelper.ensureHttpPoolTuned();
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);

@@ -1214,7 +1214,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         if (pv != null) {
             String grp = org.nobody.multitts.cloud.CloudBackupManager.normalizePoolGroupKey(pv.group);
             String title = !TextUtils.isEmpty(pv.displayName) ? pv.displayName : pv.id;
-            return head + " → [" + grp + "] " + title + "\n" + pv.id;
+            return head + " → [" + grp + "] " + title;
         }
         return head + " → " + r.assignedVoice;
     }

@@ -1979,7 +1979,7 @@ public class CloudEngineActivity extends Activity {
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         cLp.rightMargin = CloudThemeHelper.dp(act, 8);
         row.addView(btnClose, cLp);
-        Button btnReset = CloudThemeHelper.createPillButton(act, "重置全部熔断", true);
+        Button btnReset = CloudThemeHelper.createPillButton(act, "恢复被停用的引擎", true);
         row.addView(btnReset, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
         outer.addView(row);
 

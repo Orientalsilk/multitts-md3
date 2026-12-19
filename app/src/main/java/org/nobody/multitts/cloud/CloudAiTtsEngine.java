@@ -773,6 +773,9 @@ public class CloudAiTtsEngine implements h {
                         }
                     }
 
+                    long configuredChunkMs = Math.max(45L, Math.min(200L, (config != null ? config.timeoutSeconds : 25) + 15L)) * 1000L;
+                    long chunkTimeoutMs = Math.max(20_000L, EngineHealthMonitor.getRecommendedSoftTimeoutMs(resolveLimiterKey(), configuredChunkMs));
+                    long chunkTimeoutSec = Math.max(1L, (chunkTimeoutMs + 999L) / 1000L);
                     for (int i = startIdx; i < chunks.size(); i++) {
                         if (isCancelled(myEpoch)) {
                             for (int j = i; j < futures.size(); j++) {
@@ -783,7 +786,7 @@ public class CloudAiTtsEngine implements h {
                         java.util.concurrent.Future<byte[]> chunkFut = futures.get(i);
                         byte[] audioBytes;
                         if (chunkFut != null) {
-                            audioBytes = chunkFut.get(45_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+                            audioBytes = chunkFut.get(chunkTimeoutSec * 1000L, java.util.concurrent.TimeUnit.MILLISECONDS);
                         } else {
                             if (isOnMainThread()) {
                                 throw new IllegalStateException("Refusing synchronous network synthesis on main thread");
@@ -847,7 +850,10 @@ public class CloudAiTtsEngine implements h {
                         SynthesisLimiter.cancelPreSynthesis(fut);
                     }
                     if (!isCancelled(myEpoch)) {
-                        sink.onError("云端分段合成超时 (45s)");
+                        long cfgMs = Math.max(45L, Math.min(200L, (config != null ? config.timeoutSeconds : 25) + 15L)) * 1000L;
+                        long effMs = Math.max(20_000L, EngineHealthMonitor.getRecommendedSoftTimeoutMs(resolveLimiterKey(), cfgMs));
+                        long dispSec = Math.max(1L, (effMs + 999L) / 1000L);
+                        sink.onError("云端分段合成超时 (" + dispSec + "s)");
                     }
                 } catch (Exception e) {
                     for (java.util.concurrent.Future<byte[]> fut : futures) {
@@ -1340,12 +1346,13 @@ public class CloudAiTtsEngine implements h {
             finalUrl += (finalUrl.contains("?") ? "&" : "?") + "voice=" + encodedVoice;
         }
         boolean isLocal = isLocalLoopbackUrl(finalUrl);
+        CloudHttpHelper.ensureHttpPoolTuned();
         HttpURLConnection conn = (HttpURLConnection) new URL(finalUrl).openConnection();
         if (!registerConnection(conn, requestEpoch)) throw new IOException("Cancelled");
         boolean completedCleanly = false;
         try {
             conn.setRequestMethod("GET");
-            conn.setConnectTimeout(isLocal ? 2000 : 10000);
+            conn.setConnectTimeout(isLocal ? 2000 : 5000);
             conn.setReadTimeout(readTimeoutMs);
             if (engine != null && !TextUtils.isEmpty(engine.header)) {
                 try {
@@ -1370,7 +1377,9 @@ public class CloudAiTtsEngine implements h {
             return resp;
         } finally {
             activeConns.remove(conn);
-            try { conn.disconnect(); } catch (Throwable ignored) {}
+            if (!completedCleanly || isCancelled(requestEpoch)) {
+                try { conn.disconnect(); } catch (Throwable ignored) {}
+            }
         }
     }
 
@@ -1434,12 +1443,13 @@ public class CloudAiTtsEngine implements h {
         PlainHttpSpec spec = buildPlainHttpSpec(speed, pitch, text);
         long t0 = System.currentTimeMillis();
         STAT_REQUESTS.incrementAndGet();
+        CloudHttpHelper.ensureHttpPoolTuned();
         HttpURLConnection conn = (HttpURLConnection) new URL(spec.url).openConnection();
         if (!registerConnection(conn, epoch)) return true;
         boolean completedCleanly = false;
         try {
             conn.setRequestMethod("GET");
-            conn.setConnectTimeout(spec.isLocal ? 2000 : 10000);
+            conn.setConnectTimeout(spec.isLocal ? 2000 : 5000);
             conn.setReadTimeout(spec.readTimeoutMs);
             if (engine != null && !TextUtils.isEmpty(engine.header)) {
                 try {
@@ -3093,11 +3103,13 @@ public class CloudAiTtsEngine implements h {
     }
 
     private HttpURLConnection openConnection(String method, String urlStr) throws IOException {
+        CloudHttpHelper.ensureHttpPoolTuned();
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod(method);
         int readMs = Math.max(10, Math.min(180, config != null ? config.timeoutSeconds : 25)) * 1000;
-        conn.setConnectTimeout(isLocalLoopbackUrl(urlStr) ? 2000 : 8000);
+        conn.setConnectTimeout(isLocalLoopbackUrl(urlStr) ? 2000 : 5000);
         conn.setReadTimeout(readMs);
+        conn.setRequestProperty("Connection", "keep-alive");
         if ("POST".equals(method)) {
             conn.setDoOutput(true);
         }

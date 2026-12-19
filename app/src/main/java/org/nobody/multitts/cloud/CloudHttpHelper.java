@@ -19,7 +19,47 @@ import javax.crypto.spec.SecretKeySpec;
  */
 public final class CloudHttpHelper {
 
+    private static volatile boolean sHttpPoolTuned = false;
+
     private CloudHttpHelper() {
+    }
+
+    /**
+     * 扩容 Android HttpURLConnection 默认连接池（默认仅 5 条空闲连接），
+     * 避免在火山/讯飞/Fish/MiMo/Gemini/Ali 多引擎混听时频繁挤掉热 TLS 连接重新握手。
+     */
+    public static void ensureHttpPoolTuned() {
+        if (sHttpPoolTuned) return;
+        sHttpPoolTuned = true;
+        try {
+            System.setProperty("http.keepAlive", "true");
+            System.setProperty("http.maxConnections", "16");
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * 安全排空并关闭响应流（上限 64KB），让底层 TLS socket 得以回到连接池复用，而非直接 disconnect 销毁。
+     */
+    public static void drainAndClose(HttpURLConnection conn) {
+        if (conn == null) return;
+        try {
+            InputStream is = null;
+            try {
+                is = conn.getInputStream();
+            } catch (Throwable ignored) {
+                is = conn.getErrorStream();
+            }
+            if (is != null) {
+                byte[] buf = new byte[4096];
+                int total = 0;
+                while (total < 65536) {
+                    int n = is.read(buf);
+                    if (n <= 0) break;
+                    total += n;
+                }
+                is.close();
+            }
+        } catch (Throwable ignored) {}
     }
 
     public static boolean isTimeoutException(Throwable t) {

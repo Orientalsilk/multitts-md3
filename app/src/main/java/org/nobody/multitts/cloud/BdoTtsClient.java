@@ -390,6 +390,7 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
         SSLSocket ssl = null;
         try {
             Socket raw = new Socket();
+            raw.setTcpNoDelay(true);
             raw.connect(new InetSocketAddress(HOST, PORT), CONNECT_TIMEOUT_MS);
             raw.setSoTimeout(READ_TIMEOUT_MS);
             ssl = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(raw, HOST, PORT, true);
@@ -399,7 +400,7 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
             ssl.startHandshake();
 
             OutputStream out = ssl.getOutputStream();
-            InputStream in = ssl.getInputStream();
+            InputStream in = new java.io.BufferedInputStream(ssl.getInputStream(), 16384);
 
             byte[] keyBytes = new byte[16];
             RNG.nextBytes(keyBytes);

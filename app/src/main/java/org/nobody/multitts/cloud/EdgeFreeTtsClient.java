@@ -86,6 +86,68 @@ public final class EdgeFreeTtsClient implements DirectBuiltInTtsClient {
         {0x35FA38C6, 0xBB04A2C1}, {0xCB49E3C6, 0xC5626167}
     };
 
+    private static final long WS_IDLE_TTL_MS = 45_000L;
+    private static final int WS_MAX_REUSES = 12;
+    private static final Object WS_POOL_LOCK = new Object();
+    private static PooledWsSession sPooledWs;
+
+    private static final class PooledWsSession {
+        final SSLSocket socket;
+        final OutputStream out;
+        final BufferedInputStream in;
+        final String edgeVersion;
+        long lastUsedMs;
+        int reuseCount;
+
+        PooledWsSession(SSLSocket socket, OutputStream out, BufferedInputStream in, String edgeVersion) {
+            this.socket = socket;
+            this.out = out;
+            this.in = in;
+            this.edgeVersion = edgeVersion;
+            this.lastUsedMs = System.currentTimeMillis();
+            this.reuseCount = 0;
+        }
+
+        boolean isReusable(String ver) {
+            if (socket == null || socket.isClosed() || !socket.isConnected()) return false;
+            if (reuseCount >= WS_MAX_REUSES) return false;
+            if (System.currentTimeMillis() - lastUsedMs > WS_IDLE_TTL_MS) return false;
+            return edgeVersion != null && edgeVersion.equals(ver);
+        }
+
+        void closeQuietly() {
+            if (socket != null) {
+                try { socket.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static PooledWsSession borrowPooledSession(String edgeVersion) {
+        synchronized (WS_POOL_LOCK) {
+            PooledWsSession p = sPooledWs;
+            sPooledWs = null;
+            if (p == null) return null;
+            if (p.isReusable(edgeVersion)) return p;
+            p.closeQuietly();
+            return null;
+        }
+    }
+
+    private static void returnPooledSession(PooledWsSession p) {
+        if (p == null) return;
+        p.reuseCount++;
+        p.lastUsedMs = System.currentTimeMillis();
+        PooledWsSession toClose = null;
+        synchronized (WS_POOL_LOCK) {
+            if (sPooledWs == null && p.reuseCount < WS_MAX_REUSES && !p.socket.isClosed()) {
+                sPooledWs = p;
+            } else {
+                toClose = p;
+            }
+        }
+        if (toClose != null) toClose.closeQuietly();
+    }
+
     private volatile Socket activeSocket;
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
 
@@ -119,6 +181,12 @@ public final class EdgeFreeTtsClient implements DirectBuiltInTtsClient {
         if (s != null) {
             try { s.close(); } catch (Throwable ignored) {}
         }
+        PooledWsSession p;
+        synchronized (WS_POOL_LOCK) {
+            p = sPooledWs;
+            sPooledWs = null;
+        }
+        if (p != null) p.closeQuietly();
     }
 
     static boolean shouldCountAsProviderFailure(boolean providerAudioReady, boolean benignFailure) {
@@ -390,8 +458,89 @@ public final class EdgeFreeTtsClient implements DirectBuiltInTtsClient {
         return "zh-CN";
     }
 
+    private byte[] synthesizeOnSession(PooledWsSession sess, String voice, String rate, String pitch, String volume, String text, String connId) throws Exception {
+        if (!registerActiveSocket(sess.socket)) return null;
+        try {
+            sess.socket.setSoTimeout(12000);
+            String ts = isoTimestamp();
+            String cfgFrame = "X-Timestamp:" + ts + "\r\n"
+                    + "Content-Type:application/json; charset=utf-8\r\n"
+                    + "Path:speech.config\r\n\r\n"
+                    + "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{\"sentenceBoundaryEnabled\":false,\"wordBoundaryEnabled\":false},\"outputFormat\":\"" + OUTPUT_FORMAT + "\"}}}}";
+            writeWsTextFrame(sess.out, cfgFrame);
+
+            String xmlLang = resolveXmlLang(voice);
+            String ssmlBody = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='" + escapeXml(xmlLang) + "'>"
+                    + "<voice name='" + escapeXml(voice) + "'>"
+                    + "<prosody pitch='" + pitch + "' rate='" + rate + "' volume='" + volume + "'>"
+                    + escapeXml(text)
+                    + "</prosody></voice></speak>";
+            String ssmlFrame = "X-RequestId:" + connId + "\r\n"
+                    + "Content-Type:application/ssml+xml\r\n"
+                    + "X-Timestamp:" + ts + "\r\n"
+                    + "Path:ssml\r\n\r\n"
+                    + ssmlBody;
+            writeWsTextFrame(sess.out, ssmlFrame);
+
+            ByteArrayOutputStream audioOut = new ByteArrayOutputStream(32768);
+            long startMs = System.currentTimeMillis();
+            long hardDeadlineMs = startMs + 45000L;
+            long firstAudioDeadlineMs = startMs + 18000L;
+            boolean sawTurnEnd = false;
+            while (!cancelled.get()) {
+                long nowMs = System.currentTimeMillis();
+                if (nowMs > hardDeadlineMs || (audioOut.size() == 0 && nowMs > firstAudioDeadlineMs)) {
+                    throw new IOException(audioOut.size() == 0
+                            ? "EdgeTTS first-audio timeout (18s)"
+                            : "EdgeTTS synthesis timeout (45s)");
+                }
+                WsFrame frame = readWsMessage(sess.in, sess.out);
+                if (frame == null || frame.opcode == 8) break;
+                if (frame.opcode == 1) {
+                    String txt = new String(frame.payload, StandardCharsets.UTF_8);
+                    if (txt.contains("Path:turn.end")) {
+                        sawTurnEnd = true;
+                        break;
+                    }
+                } else if (frame.opcode == 2 && frame.payload.length >= 2) {
+                    int hdrLen = ((frame.payload[0] & 0xFF) << 8) | (frame.payload[1] & 0xFF);
+                    if (2 + hdrLen <= frame.payload.length) {
+                        String binHdr = new String(frame.payload, 2, hdrLen, StandardCharsets.UTF_8);
+                        if (binHdr.contains("Path:audio")) {
+                            audioOut.write(frame.payload, 2 + hdrLen, frame.payload.length - 2 - hdrLen);
+                        }
+                    }
+                }
+            }
+            byte[] bytes = audioOut.toByteArray();
+            if (sawTurnEnd && !cancelled.get() && bytes.length > 0) {
+                returnPooledSession(sess);
+            } else {
+                sess.closeQuietly();
+            }
+            return bytes;
+        } catch (Throwable t) {
+            sess.closeQuietly();
+            throw t;
+        } finally {
+            activeSocket = null;
+        }
+    }
+
     private byte[] synthesizeOnce(String edgeVersion, String voice, String rate, String pitch, String volume, String text) throws Exception {
         String connId = UUID.randomUUID().toString().replace("-", "");
+        PooledWsSession reused = borrowPooledSession(edgeVersion);
+        if (reused != null) {
+            try {
+                byte[] res = synthesizeOnSession(reused, voice, rate, pitch, volume, text, connId);
+                if (res != null && res.length > 0) {
+                    return res;
+                }
+            } catch (Throwable ignored) {
+                // 复用连接失效时静默回退到全新 TLS WebSocket 握手
+            }
+            if (cancelled.get()) return null;
+        }
         long nowSec = (System.currentTimeMillis() / 1000L) + CLOCK_SKEW_SEC.get();
         String secMsGec = generateSecMsGecV2(nowSec);
         String query = "TrustedClientToken=" + TRUSTED_TOKEN
@@ -407,8 +556,10 @@ public final class EdgeFreeTtsClient implements DirectBuiltInTtsClient {
         Socket rawSocket = new Socket();
         if (!registerActiveSocket(rawSocket)) return null;
         SSLSocket socket = null;
+        boolean handedToPool = false;
         try {
-            rawSocket.connect(new InetSocketAddress(HOST, PORT), 6000);
+            rawSocket.setTcpNoDelay(true);
+            rawSocket.connect(new InetSocketAddress(HOST, PORT), 5000);
             if (cancelled.get()) return null;
             socket = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(rawSocket, HOST, PORT, true);
             if (!registerActiveSocket(socket)) return null;
@@ -471,6 +622,7 @@ public final class EdgeFreeTtsClient implements DirectBuiltInTtsClient {
             long startMs = System.currentTimeMillis();
             long hardDeadlineMs = startMs + 45000L;
             long firstAudioDeadlineMs = startMs + 18000L;
+            boolean sawTurnEnd = false;
             while (!cancelled.get()) {
                 long nowMs = System.currentTimeMillis();
                 if (nowMs > hardDeadlineMs || (audioOut.size() == 0 && nowMs > firstAudioDeadlineMs)) {
@@ -483,6 +635,7 @@ public final class EdgeFreeTtsClient implements DirectBuiltInTtsClient {
                 if (frame.opcode == 1) {
                     String txt = new String(frame.payload, StandardCharsets.UTF_8);
                     if (txt.contains("Path:turn.end")) {
+                        sawTurnEnd = true;
                         break;
                     }
                 } else if (frame.opcode == 2 && frame.payload.length >= 2) {
@@ -495,13 +648,20 @@ public final class EdgeFreeTtsClient implements DirectBuiltInTtsClient {
                     }
                 }
             }
-            return audioOut.toByteArray();
+            byte[] resBytes = audioOut.toByteArray();
+            if (sawTurnEnd && !cancelled.get() && resBytes.length > 0 && socket != null) {
+                returnPooledSession(new PooledWsSession(socket, out, in, edgeVersion));
+                handedToPool = true;
+            }
+            return resBytes;
         } finally {
             activeSocket = null;
-            if (socket != null) {
-                try { socket.close(); } catch (Throwable ignored) {}
+            if (!handedToPool) {
+                if (socket != null) {
+                    try { socket.close(); } catch (Throwable ignored) {}
+                }
+                try { rawSocket.close(); } catch (Throwable ignored) {}
             }
-            try { rawSocket.close(); } catch (Throwable ignored) {}
         }
     }
 

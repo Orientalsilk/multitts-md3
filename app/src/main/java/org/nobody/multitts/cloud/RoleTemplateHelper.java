@@ -790,7 +790,10 @@ public final class RoleTemplateHelper {
                         String tbl = findTableWithCols(db, "id", "group", "name", "value", "activate");
                         if (tbl == null) continue;
                         try (Cursor cc = db.rawQuery("SELECT COUNT(*) FROM `" + tbl + "`", null)) {
-                            if (cc.moveToFirst()) removed += cc.getInt(0);
+                            if (cc.moveToFirst()) {
+                                int cnt = cc.getInt(0);
+                                if (cnt > removed) removed = cnt;
+                            }
                         } catch (Throwable ignored) {}
                         db.execSQL("DELETE FROM `" + tbl + "`");
                         try (Cursor wc = db.rawQuery("PRAGMA wal_checkpoint(PASSIVE)", null)) {
@@ -806,14 +809,18 @@ public final class RoleTemplateHelper {
             try {
                 Class<?> o6j = Class.forName("O6.j");
                 synchronized (o6j) {
-                    Object fObj = o6j.getField("f").get(null);
-                    if (fObj instanceof Map) {
-                        int memCount = 0;
-                        for (Object v : ((Map<?, ?>) fObj).values()) {
-                            if (v instanceof List) memCount += ((List<?>) v).size();
-                        }
-                        if (memCount > removed) removed = memCount;
-                        ((Map<?, ?>) fObj).clear();
+                    for (String fieldName : new String[]{"f", "g"}) {
+                        try {
+                            Object mObj = o6j.getField(fieldName).get(null);
+                            if (mObj instanceof Map) {
+                                int memCount = 0;
+                                for (Object v : ((Map<?, ?>) mObj).values()) {
+                                    if (v instanceof List) memCount += ((List<?>) v).size();
+                                }
+                                if ("f".equals(fieldName) && memCount > removed) removed = memCount;
+                                ((Map<?, ?>) mObj).clear();
+                            }
+                        } catch (Throwable ignored) {}
                     }
                 }
             } catch (Throwable ignored) {}
@@ -927,6 +934,243 @@ public final class RoleTemplateHelper {
             }
         }
         return removed;
+    }
+
+
+    private static final String CLEAR_SNAPSHOT_DIR = "batch_clear_snapshots";
+    private static final String SNAPSHOT_POOL_FILE = "pool_last.yaml";
+    private static final String SNAPSHOT_PAIRS_FILE = "pairs_last.json";
+    private static final String SNAPSHOT_ROLES_FILE = "roles_last.json";
+
+    private static File getClearSnapshotDir(Context ctx) {
+        return new File(ctx.getFilesDir(), CLEAR_SNAPSHOT_DIR);
+    }
+
+    public static boolean hasClearSnapshot(Context ctx) {
+        if (ctx == null) return false;
+        File dir = getClearSnapshotDir(ctx);
+        return new File(dir, SNAPSHOT_POOL_FILE).exists()
+                || new File(dir, SNAPSHOT_PAIRS_FILE).exists()
+                || new File(dir, SNAPSHOT_ROLES_FILE).exists();
+    }
+
+    public static String getClearSnapshotSummary(Context ctx) {
+        if (ctx == null) return "";
+        File dir = getClearSnapshotDir(ctx);
+        List<String> parts = new ArrayList<>();
+        if (new File(dir, SNAPSHOT_POOL_FILE).exists()) parts.add("声音池");
+        if (new File(dir, SNAPSHOT_PAIRS_FILE).exists()) parts.add("分配表");
+        if (new File(dir, SNAPSHOT_ROLES_FILE).exists()) parts.add("角色管理");
+        return TextUtils.join(" / ", parts);
+    }
+
+    private static void writeTextFileUtf8(File file, String content) throws Exception {
+        File parent = file.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        try (FileOutputStream fos = new FileOutputStream(file, false)) {
+            fos.write(content.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private static String readTextFileUtf8(File file) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (sb.length() > 0) sb.append('
+');
+                sb.append(line);
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 清空前静默保存本地快照（targetType: 0=声音池, 1=分配表, 2=角色管理）。
+     */
+    public static boolean saveClearSnapshotForTarget(Context ctx, int targetType) {
+        if (ctx == null) return false;
+        File dir = getClearSnapshotDir(ctx);
+        try {
+            if (targetType == 0) {
+                int[] cnt = new int[1];
+                String yaml = CloudBackupManager.exportLiveVoicePoolYaml(cnt, null);
+                if (TextUtils.isEmpty(yaml) || cnt[0] <= 0) {
+                    yaml = CloudBackupManager.exportVoicePoolFromHostDb(ctx, cnt, null);
+                }
+                if (!TextUtils.isEmpty(yaml) && cnt[0] > 0) {
+                    writeTextFileUtf8(new File(dir, SNAPSHOT_POOL_FILE), yaml);
+                    return true;
+                }
+                return false;
+            } else if (targetType == 1) {
+                Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+                Object res = vpCls.getMethod("load").invoke(null);
+                if (!(res instanceof List) || ((List<?>) res).isEmpty()) return false;
+                org.json.JSONArray arr = new org.json.JSONArray();
+                java.lang.reflect.Field pField = vpCls.getField("person");
+                java.lang.reflect.Field vField = vpCls.getField("voice");
+                for (Object item : (List<?>) res) {
+                    if (item == null) continue;
+                    String p = (String) pField.get(item);
+                    String v = (String) vField.get(item);
+                    if (TextUtils.isEmpty(p)) continue;
+                    org.json.JSONObject obj = new org.json.JSONObject();
+                    obj.put("person", p);
+                    obj.put("voice", v != null ? v : "");
+                    arr.put(obj);
+                }
+                if (arr.length() == 0) return false;
+                writeTextFileUtf8(new File(dir, SNAPSHOT_PAIRS_FILE), arr.toString());
+                return true;
+            } else if (targetType == 2) {
+                Class<?> o6d = Class.forName("O6.d");
+                Object listObj = o6d.getField("k").get(null);
+                if (!(listObj instanceof List) || ((List<?>) listObj).isEmpty()) return false;
+                Class<?> rrCls = Class.forName("org.nobody.multitts.tts.role.RoleRule");
+                String[] strFields = {"group", "matchAfter", "matchBefore", "name", "regex", "speakerId", "speakerName"};
+                org.json.JSONArray arr = new org.json.JSONArray();
+                for (Object item : new ArrayList<>((List<?>) listObj)) {
+                    if (item == null) continue;
+                    org.json.JSONObject obj = new org.json.JSONObject();
+                    obj.put("activate", rrCls.getField("activate").getBoolean(item));
+                    obj.put("isAbstract", rrCls.getField("isAbstract").getBoolean(item));
+                    obj.put("mode", rrCls.getField("mode").getInt(item));
+                    for (String fn : strFields) {
+                        Object val = rrCls.getField(fn).get(item);
+                        obj.put(fn, val != null ? String.valueOf(val) : "");
+                    }
+                    arr.put(obj);
+                }
+                if (arr.length() == 0) return false;
+                writeTextFileUtf8(new File(dir, SNAPSHOT_ROLES_FILE), arr.toString());
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    /**
+     * 一键恢复最近一次清空前自动保存的快照。
+     */
+    public static String restoreLastClearSnapshots(Context ctx) {
+        if (ctx == null) return "未找到上下文";
+        File dir = getClearSnapshotDir(ctx);
+        List<String> restored = new ArrayList<>();
+        List<String> errors = new ArrayList<>();
+
+        File poolSnap = new File(dir, SNAPSHOT_POOL_FILE);
+        if (poolSnap.exists()) {
+            try {
+                String yaml = readTextFileUtf8(poolSnap);
+                String[] err = new String[1];
+                int n = CloudBackupManager.restoreVoicePoolIntoHostDb(ctx, yaml, err, false);
+                if (n > 0) {
+                    restored.add("声音池 +" + n + " 条");
+                    poolSnap.delete();
+                } else if (!TextUtils.isEmpty(err[0])) {
+                    errors.add("声音池：" + err[0]);
+                }
+            } catch (Throwable t) {
+                errors.add("声音池：" + t.getMessage());
+            }
+        }
+
+        File pairsSnap = new File(dir, SNAPSHOT_PAIRS_FILE);
+        if (pairsSnap.exists()) {
+            try {
+                String json = readTextFileUtf8(pairsSnap);
+                org.json.JSONArray arr = new org.json.JSONArray(json);
+                Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+                java.lang.reflect.Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
+                java.lang.reflect.Method addMethod = vpCls.getMethod("add", vpCls);
+                int n = 0;
+                for (int i = 0; i < arr.length(); i++) {
+                    org.json.JSONObject obj = arr.optJSONObject(i);
+                    if (obj == null) continue;
+                    String p = obj.optString("person", "");
+                    String v = obj.optString("voice", "");
+                    if (TextUtils.isEmpty(p)) continue;
+                    Object vp = ctor.newInstance(p, v);
+                    addMethod.invoke(null, vp);
+                    n++;
+                }
+                DialogueContextTracker.invalidateVoicePairCache();
+                if (n > 0) {
+                    restored.add("分配表 +" + n + " 条");
+                    pairsSnap.delete();
+                }
+            } catch (Throwable t) {
+                errors.add("分配表：" + t.getMessage());
+            }
+        }
+
+        File rolesSnap = new File(dir, SNAPSHOT_ROLES_FILE);
+        if (rolesSnap.exists()) {
+            try {
+                String json = readTextFileUtf8(rolesSnap);
+                org.json.JSONArray arr = new org.json.JSONArray(json);
+                Class<?> o6d = Class.forName("O6.d");
+                Class<?> rrCls = Class.forName("org.nobody.multitts.tts.role.RoleRule");
+                java.lang.reflect.Constructor<?> rrCtor = rrCls.getConstructor();
+                java.lang.reflect.Field kField = o6d.getField("k");
+                java.lang.reflect.Method compileMethod = o6d.getMethod("c", rrCls);
+                java.lang.reflect.Method saveMethod = o6d.getMethod("k");
+                String[] strFields = {"group", "matchAfter", "matchBefore", "name", "regex", "speakerId", "speakerName"};
+                int n = 0;
+                synchronized (o6d) {
+                    Object listObj = kField.get(null);
+                    if (listObj instanceof List) {
+                        @SuppressWarnings("unchecked")
+                        List<Object> target = (List<Object>) listObj;
+                        Set<String> existingNames = new LinkedHashSet<>();
+                        java.lang.reflect.Field nameField = rrCls.getField("name");
+                        for (Object cur : target) {
+                            if (cur == null) continue;
+                            Object nm = nameField.get(cur);
+                            if (nm != null) existingNames.add(normalizeCategoryKey(String.valueOf(nm)));
+                        }
+                        for (int i = 0; i < arr.length(); i++) {
+                            org.json.JSONObject obj = arr.optJSONObject(i);
+                            if (obj == null) continue;
+                            String nm = obj.optString("name", "");
+                            if (TextUtils.isEmpty(nm)) continue;
+                            String key = normalizeCategoryKey(nm);
+                            if (existingNames.contains(key)) continue;
+                            Object rr = rrCtor.newInstance();
+                            rrCls.getField("activate").setBoolean(rr, obj.optBoolean("activate", true));
+                            rrCls.getField("isAbstract").setBoolean(rr, obj.optBoolean("isAbstract", false));
+                            rrCls.getField("mode").setInt(rr, obj.optInt("mode", 2));
+                            for (String fn : strFields) {
+                                rrCls.getField(fn).set(rr, obj.optString(fn, ""));
+                            }
+                            target.add(rr);
+                            try { compileMethod.invoke(null, rr); } catch (Throwable ignored) {}
+                            existingNames.add(key);
+                            n++;
+                        }
+                        saveMethod.invoke(null);
+                    }
+                }
+                if (n > 0) {
+                    restored.add("角色管理 +" + n + " 条");
+                    rolesSnap.delete();
+                }
+            } catch (Throwable t) {
+                errors.add("角色管理：" + t.getMessage());
+            }
+        }
+
+        if (!restored.isEmpty()) {
+            HostBridge.reloadHostCaches();
+            String msg = "已恢复：" + TextUtils.join("，", restored);
+            if (!errors.isEmpty()) msg += "（部分异常：" + TextUtils.join("；", errors) + "）";
+            return msg;
+        }
+        if (!errors.isEmpty()) {
+            return "恢复失败：" + TextUtils.join("；", errors);
+        }
+        return "没有可恢复的快照";
     }
 
     private static String findSpeakerTable(SQLiteDatabase db) {
