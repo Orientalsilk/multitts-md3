@@ -4,10 +4,12 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -224,6 +226,141 @@ public final class VoiceMetaStore {
         return "待确认";
     }
 
+    private static Activity unwrapActivity(Context context) {
+        Context c = context;
+        while (c instanceof ContextWrapper) {
+            if (c instanceof Activity) return (Activity) c;
+            c = ((ContextWrapper) c).getBaseContext();
+        }
+        return null;
+    }
+
+    private static List<Map.Entry<String, Meta>> getSortedEntries(Context context) {
+        ensureLoaded(context);
+        final List<Map.Entry<String, Meta>> entries;
+        synchronized (VoiceMetaStore.class) {
+            entries = new ArrayList<>(MEM.entrySet());
+        }
+        Collections.sort(entries, new Comparator<Map.Entry<String, Meta>>() {
+            private int rank(String s) {
+                if (SRC_GUESS.equals(s)) return 0;
+                if (SRC_MANUAL.equals(s)) return 1;
+                return 2;
+            }
+            @Override
+            public int compare(Map.Entry<String, Meta> a, Map.Entry<String, Meta> b) {
+                int ra = rank(a.getValue().source);
+                int rb = rank(b.getValue().source);
+                if (ra != rb) return ra - rb;
+                String na = !TextUtils.isEmpty(a.getValue().displayName) ? a.getValue().displayName : a.getKey();
+                String nb = !TextUtils.isEmpty(b.getValue().displayName) ? b.getValue().displayName : b.getKey();
+                return na.compareTo(nb);
+            }
+        });
+        return entries;
+    }
+
+    /**
+     * 供宿主「声音池」第 3 Tab（VoiceMetaTabFragment）直接挂载的原生视图。
+     * 不依赖任何宿主混淆类，改完性别/年龄后原地刷新列表与计数。
+     */
+    public static View buildVoiceMetaTabView(final Context context) {
+        final LinearLayout root = new LinearLayout(context);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        int pad = CloudThemeHelper.dp(context, 12);
+        root.setPadding(pad, pad, pad, pad);
+
+        final LinearLayout headerRow = new LinearLayout(context);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hLp.bottomMargin = CloudThemeHelper.dp(context, 8);
+        root.addView(headerRow, hLp);
+
+        final TextView summary = new TextView(context);
+        summary.setTextSize(12.5f);
+        summary.setTextColor(CloudThemeHelper.textSecondary(context));
+        headerRow.addView(summary, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final Button refreshBtn = CloudThemeHelper.createPillButton(context, "刷新", false);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rLp.leftMargin = CloudThemeHelper.dp(context, 8);
+        headerRow.addView(refreshBtn, rLp);
+
+        final ScrollView sv = new ScrollView(context);
+        final LinearLayout body = new LinearLayout(context);
+        body.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(body);
+        root.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        final Runnable[] renderRef = new Runnable[1];
+        renderRef[0] = () -> {
+            List<Map.Entry<String, Meta>> entries = getSortedEntries(context);
+            int cManual = 0, cNative = 0, cGuess = 0;
+            for (Map.Entry<String, Meta> e : entries) {
+                String s = e.getValue().source;
+                if (SRC_MANUAL.equals(s)) cManual++;
+                else if (SRC_NATIVE.equals(s)) cNative++;
+                else cGuess++;
+            }
+            summary.setText("待确认 " + cGuess + " · 人工已校 " + cManual + " · 原生字段 " + cNative + "\n点击任意条目即可修正性别/年龄");
+            body.removeAllViews();
+            if (entries.isEmpty()) {
+                TextView empty = new TextView(context);
+                empty.setText("当前暂无已缓存的音色元数据。\n请先在「声音池」浏览音色或执行一次角色分析。");
+                empty.setTextSize(13f);
+                empty.setGravity(Gravity.CENTER);
+                empty.setTextColor(CloudThemeHelper.textSecondary(context));
+                empty.setPadding(CloudThemeHelper.dp(context, 12), CloudThemeHelper.dp(context, 36),
+                        CloudThemeHelper.dp(context, 12), CloudThemeHelper.dp(context, 36));
+                body.addView(empty);
+                return;
+            }
+            final Activity act = unwrapActivity(context);
+            for (final Map.Entry<String, Meta> e : entries) {
+                final String voiceId = e.getKey();
+                final Meta m = e.getValue();
+                final String shownName = !TextUtils.isEmpty(m.displayName) ? m.displayName : voiceId;
+
+                LinearLayout card = CloudThemeHelper.createCard(context);
+                TextView tvTitle = new TextView(context);
+                tvTitle.setText("[" + sourceLabel(m.source) + "] " + shownName);
+                tvTitle.setTextSize(14f);
+                tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                tvTitle.setTextColor(SRC_GUESS.equals(m.source)
+                        ? CloudThemeHelper.primary(context)
+                        : CloudThemeHelper.textPrimary(context));
+                card.addView(tvTitle);
+
+                String metaText = "性别: " + genderLabel(m.gender) + " · 年龄: " + ageLabel(m.ageGroup);
+                if (!shownName.equals(voiceId)) {
+                    metaText += " · " + voiceId;
+                }
+                TextView tvSub = new TextView(context);
+                tvSub.setText(metaText);
+                tvSub.setTextSize(11.5f);
+                tvSub.setTextColor(CloudThemeHelper.textSecondary(context));
+                tvSub.setPadding(0, CloudThemeHelper.dp(context, 2), 0, 0);
+                card.addView(tvSub);
+
+                if (act != null) {
+                    card.setOnClickListener(v ->
+                            showEditSingleMetaDialog(act, voiceId, shownName, m, renderRef[0], false));
+                }
+                body.addView(card);
+            }
+        };
+        refreshBtn.setOnClickListener(v -> renderRef[0].run());
+        renderRef[0].run();
+        return root;
+    }
+
     public static void showVoiceMetaManagerDialog(final Activity activity) {
         showVoiceMetaManagerDialog(activity, null);
     }
@@ -316,7 +453,7 @@ public final class VoiceMetaStore {
 
                 card.setOnClickListener(v -> {
                     CloudThemeHelper.safeDismissDialog(dialog);
-                    showEditSingleMetaDialog(activity, voiceId, shownName, m, onChanged);
+                    showEditSingleMetaDialog(activity, voiceId, shownName, m, onChanged, true);
                 });
                 body.addView(card);
             }
@@ -336,7 +473,7 @@ public final class VoiceMetaStore {
 
     private static void showEditSingleMetaDialog(final Activity activity, final String voiceId,
                                                  final String shownName, final Meta cur,
-                                                 final Runnable onChanged) {
+                                                 final Runnable onChanged, final boolean reopenDialog) {
         final String[] gLabels = {"男", "女", "未知"};
         final String[] gValues = {"male", "female", ""};
         final int[] gSel = {0};
@@ -362,13 +499,13 @@ public final class VoiceMetaStore {
                                 setManualOverride(activity, voiceId, chosenG, aValues[aSel[0]]);
                                 BackgroundRoleAnalyzer.invalidatePoolSnapshot();
                                 if (onChanged != null) onChanged.run();
-                                showVoiceMetaManagerDialog(activity, onChanged);
+                                if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged);
                             })
                             .setNeutralButton("恢复自动", (d2, w2) -> {
                                 clearManualOverride(activity, voiceId);
                                 BackgroundRoleAnalyzer.invalidatePoolSnapshot();
                                 if (onChanged != null) onChanged.run();
-                                showVoiceMetaManagerDialog(activity, onChanged);
+                                if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged);
                             })
                             .setNegativeButton("取消", (d2, w2) -> showVoiceMetaManagerDialog(activity, onChanged))
                             .show();
@@ -377,7 +514,7 @@ public final class VoiceMetaStore {
                     clearManualOverride(activity, voiceId);
                     BackgroundRoleAnalyzer.invalidatePoolSnapshot();
                     if (onChanged != null) onChanged.run();
-                    showVoiceMetaManagerDialog(activity, onChanged);
+                    if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged);
                 })
                 .setNegativeButton("取消", (d, w) -> showVoiceMetaManagerDialog(activity, onChanged))
                 .show();
