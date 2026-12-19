@@ -1437,7 +1437,9 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         hasAudioSinceReset = true;
         armIdleWatchdog();
         boolean pcm16 = (audioFormat == AudioFormat.ENCODING_PCM_16BIT || audioFormat == AudioFormat.ENCODING_DEFAULT);
-        if (!autoLoudnessRuntime || !pcm16 || (channelCount != 1 && channelCount != 2)) {
+        final float userVolScale = this.volumeScale;
+        final boolean needVolScale = Math.abs(userVolScale - 1.0f) > 0.001f;
+        if (!pcm16 || (channelCount != 1 && channelCount != 2) || (!autoLoudnessRuntime && !needVolScale)) {
             return delegate.audioAvailable(buffer, offset, length);
         }
 
@@ -1471,40 +1473,55 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
         int sampleValues = usable / 2;
         int frames = usable / frameBytes;
-        double sumSq = 0.0;
-        for (int i = 0; i < sampleValues; i++) {
-            int bi = workOff + (i * 2);
-            short s = (short) ((work[bi] & 0xFF) | ((work[bi + 1] & 0xFF) << 8));
-            sumSq += (double) s * (double) s;
-        }
-        float rms = (float) Math.sqrt(sumSq / Math.max(1, sampleValues));
+        final float limiterThresh = 28500.0f;
+        final float limiterHeadroom = 4260.0f; // 32760 - 28500
+        float startGain = 1.0f;
+        float endGain = 1.0f;
+        if (autoLoudnessRuntime) {
+            double sumSq = 0.0;
+            int peakAbs = 0;
+            for (int i = 0; i < sampleValues; i++) {
+                int bi = workOff + (i * 2);
+                short s = (short) ((work[bi] & 0xFF) | ((work[bi + 1] & 0xFF) << 8));
+                int a = s < 0 ? -s : s;
+                if (a > peakAbs) peakAbs = a;
+                sumSq += (double) s * (double) s;
+            }
+            float rms = (float) Math.sqrt(sumSq / Math.max(1, sampleValues));
 
-        String key = normalizeSpeakerKey(activeSpeakerKey);
-        Float cached = SPEAKER_GAINS.get(key);
-        float targetGain = cached != null ? cached : 1.0f;
-        if (rms >= 420.0f) {
-            float rawDesired = TARGET_RMS / rms;
-            if (rawDesired < 0.65f) rawDesired = 0.65f;
-            if (rawDesired > 1.30f) rawDesired = 1.30f;
-            targetGain = (cached == null)
-                    ? (1.0f * 0.6f + rawDesired * 0.4f)
-                    : (cached * 0.82f + rawDesired * 0.18f);
-            if (targetGain < 0.65f) targetGain = 0.65f;
-            if (targetGain > 1.30f) targetGain = 1.30f;
-            SPEAKER_GAINS.put(key, targetGain);
-        }
+            String key = normalizeSpeakerKey(activeSpeakerKey);
+            Float cached = SPEAKER_GAINS.get(key);
+            float targetGain = cached != null ? cached : 1.0f;
+            if (rms >= 900.0f) {
+                float rawDesired = TARGET_RMS / rms;
+                if (rawDesired < 0.65f) rawDesired = 0.65f;
+                if (rawDesired > 1.30f) rawDesired = 1.30f;
+                targetGain = (cached == null)
+                        ? (1.0f * 0.6f + rawDesired * 0.4f)
+                        : (cached * 0.82f + rawDesired * 0.18f);
+                if (targetGain < 0.65f) targetGain = 0.65f;
+                if (targetGain > 1.30f) targetGain = 1.30f;
+                SPEAKER_GAINS.put(key, targetGain);
+            }
 
-        float startGain = hasAppliedGain ? lastAppliedGain : targetGain;
-        float endGain = smoothRmsGain(startGain, targetGain, sampleValues, sampleRate, channelCount, hasAppliedGain);
-        lastAppliedGain = endGain;
-        hasAppliedGain = true;
+            startGain = hasAppliedGain ? lastAppliedGain : targetGain;
+            endGain = smoothRmsGain(startGain, targetGain, sampleValues, sampleRate, channelCount, hasAppliedGain);
+            if (peakAbs > 0 && userVolScale > 0.0f) {
+                float maxSafeGain = limiterThresh / (peakAbs * userVolScale);
+                if (maxSafeGain < endGain) {
+                    endGain = Math.max(0.50f, maxSafeGain);
+                }
+                if (maxSafeGain < startGain) {
+                    startGain = Math.max(0.50f, maxSafeGain);
+                }
+            }
+            lastAppliedGain = endGain;
+            hasAppliedGain = true;
+        }
 
         if (scratchBuf == null || scratchBuf.length < usable) {
             scratchBuf = new byte[usable];
         }
-        final float limiterThresh = 28500.0f;
-        final float limiterHeadroom = 4260.0f; // 32760 - 28500
-        final float userVolScale = this.volumeScale;
         for (int f = 0; f < frames; f++) {
             float t = frames > 1 ? ((float) f / (float) (frames - 1)) : 1.0f;
             float g = (startGain + (endGain - startGain) * t) * userVolScale;

@@ -37,6 +37,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import org.nobody.multitts.cloud.AiConfigHelper;
 import org.nobody.multitts.cloud.CloudAiTtsEngine;
 import org.nobody.multitts.cloud.CloudTtsConfig;
 import org.nobody.multitts.cloud.DialogueContextTracker;
@@ -49,8 +50,11 @@ public class CloudEngineActivity extends Activity {
     private LinearLayout listContainer;
     private TextView tabVoice;
     private TextView tabEngine;
+    private TextView tabAi;
+    private TextView sortBtn;
     private TextView fab;
     private boolean showingVoices = false;
+    private boolean showingAi = false;
     private final Object trackLock = new Object();
     private final java.util.concurrent.atomic.AtomicInteger trackSession = new java.util.concurrent.atomic.AtomicInteger(0);
     private AudioTrack activeTrack;
@@ -123,7 +127,7 @@ public class CloudEngineActivity extends Activity {
         moreBg.setColor(CloudThemeHelper.topBarActionBg(this));
         moreBtn.setBackground(moreBg);
         moreBtn.setElevation(dp(2));
-        TextView sortBtn = new TextView(this);
+        sortBtn = new TextView(this);
         sortBtn.setText("排序");
         sortBtn.setTextSize(12);
         sortBtn.setTextColor(CloudThemeHelper.onTopBar(this));
@@ -150,24 +154,36 @@ public class CloudEngineActivity extends Activity {
         tabWrap.setBackground(tabTrackBg);
 
         tabVoice = makeTab("音色", false);
-        tabEngine = makeTab("引擎", true);
+        tabEngine = makeTab("语音引擎", true);
+        tabAi = makeTab("文本分析 AI", false);
         tabVoice.setOnClickListener(v -> {
-            if (!showingVoices) {
+            if (!showingVoices || showingAi) {
                 showingVoices = true;
+                showingAi = false;
                 updateTabStyles();
                 reloadContent();
-        org.nobody.multitts.cloud.AppUpdateChecker.silentCheckIfNeeded(this);
+                org.nobody.multitts.cloud.AppUpdateChecker.silentCheckIfNeeded(this);
             }
         });
         tabEngine.setOnClickListener(v -> {
-            if (showingVoices) {
+            if (showingVoices || showingAi) {
                 showingVoices = false;
+                showingAi = false;
                 updateTabStyles();
                 reloadContent();
             }
         });
-        tabWrap.addView(tabVoice, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        tabWrap.addView(tabEngine, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        tabAi.setOnClickListener(v -> {
+            if (!showingAi) {
+                showingVoices = false;
+                showingAi = true;
+                updateTabStyles();
+                reloadContent();
+            }
+        });
+        tabWrap.addView(tabVoice, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f));
+        tabWrap.addView(tabEngine, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f));
+        tabWrap.addView(tabAi, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f));
 
         LinearLayout.LayoutParams tabWrapLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -204,6 +220,10 @@ public class CloudEngineActivity extends Activity {
             fab.setElevation(dp(4));
         }
         fab.setOnClickListener(v -> {
+            if (showingAi) {
+                AiConfigHelper.showAddPlatformPresetDialog(this, this::reloadContent);
+                return;
+            }
             PopupMenu menu = new PopupMenu(this, fab);
             CloudTtsProviderType[] values = CloudTtsProviderType.values();
             for (int i = 0; i < values.length; i++) {
@@ -591,10 +611,21 @@ public class CloudEngineActivity extends Activity {
     }
 
     private void updateTabStyles() {
-        applyTabStyle(tabVoice, showingVoices);
-        applyTabStyle(tabEngine, !showingVoices);
+        applyTabStyle(tabVoice, showingVoices && !showingAi);
+        applyTabStyle(tabEngine, !showingVoices && !showingAi);
+        if (tabAi != null) {
+            applyTabStyle(tabAi, showingAi);
+        }
+        if (sortBtn != null) {
+            sortBtn.setVisibility(showingAi ? View.GONE : View.VISIBLE);
+        }
         if (fab != null) {
-            fab.setVisibility(showingVoices ? View.GONE : View.VISIBLE);
+            if (showingVoices && !showingAi) {
+                fab.setVisibility(View.GONE);
+            } else {
+                fab.setVisibility(View.VISIBLE);
+                fab.setText(showingAi ? "+ 添加平台" : "+ 添加引擎");
+            }
         }
     }
 
@@ -618,6 +649,10 @@ public class CloudEngineActivity extends Activity {
     }
 
     private void reloadContent() {
+        if (showingAi) {
+            AiConfigHelper.renderAiManagerList(this, listContainer, this::reloadContent);
+            return;
+        }
         if (showingVoices) {
             reloadVoices();
         } else {

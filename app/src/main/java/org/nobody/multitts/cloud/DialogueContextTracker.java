@@ -33,10 +33,10 @@ public final class DialogueContextTracker {
     private static final int CONTEXT_LENGTH = 64;
 
     private static final String SPEECH_VERBS =
-            "(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|低声道|大声道|怒道|开口道|质问道|质疑道|反问道|追问道|冷笑道|苦笑道|微笑道|朗声道|高声道|低喝道|轻哼道|喃喃道|补充道|解释道|提醒道|感叹道|惊呼道|怒吼道|呼道|叱道|说导|问导|答导|笑导|喝导|叫导|喊导|叹导|低声到|冷声到|沉声到|轻声到|嘶吼大喊|冷哼了|说|问|答|喊|叫|叹|道)";
+            "(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|低声道|大声道|怒道|开口道|质问道|质疑道|反问道|追问道|冷笑道|苦笑道|微笑道|朗声道|高声道|低喝道|轻哼道|喃喃自语|喃喃道|补充道|解释道|提醒道|感叹道|惊呼道|怒吼道|呼道|叱道|说导|问导|答导|笑导|喝导|叫导|喊导|叹导|低声到|冷声到|沉声到|轻声到|嘶吼大喊|冷哼了|说|问|答|喊|叫|叹|道)";
     private static final Pattern END_SPEECH_PUNC = Pattern.compile(".*[。！？…?!~]$");
     private static final Pattern HAS_SENTENCE_PUNC = Pattern.compile(".*[。！？…!?].*");
-    private static final Pattern PREV_SPEECH_CUE = Pattern.compile(".*" + SPEECH_VERBS + "\\s*[：:，,]?$");
+    private static final Pattern PREV_SPEECH_CUE = Pattern.compile(".*" + SPEECH_VERBS + "\\s*[：:，,。]?$");
     private static final Pattern SPEECH_CUE_ONLY = Pattern.compile(".*(?:道|说|问|答|喊|叫|叹|叫起来|喊起来|笑起来|哭起来)$");
     private static final Pattern THOUGHT_CUE = Pattern.compile(".*(?:心想|暗想|暗道|暗忖|心道|思忖|默念|嘀咕|心下|心中|脑中|心头|暗自|不禁想|想道)(?:道)?\\s*[，,：:]?$");
     private static final Pattern CHAPTER_BREAK = Pattern.compile("^(?:第[一二三四五六七八九十百千万零0-9]+[章节回卷集篇].*|序章.*|楔子.*|尾声.*|番外.*|(?i)Chapter\\s*\\d+.*|[*=\\-—]{3,})$");

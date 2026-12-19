@@ -39,6 +39,7 @@ public final class SlidingWindowSpeakerCache {
     private static final int MAX_DB_ENTRIES = 5000;
     private static final int MAX_WINDOW_PARAS = 32;
     private static final int MAX_WINDOW_CHARS = 1800;
+    private static final long MIN_REQ_INTERVAL_MS = 8_000L;
 
     private static final LinkedHashMap<String, String> MEM_CACHE =
             new LinkedHashMap<String, String>(256, 0.75f, true) {
@@ -57,7 +58,19 @@ public final class SlidingWindowSpeakerCache {
     private static final java.util.concurrent.atomic.AtomicLong sErrCount = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicInteger sConsecErrs = new java.util.concurrent.atomic.AtomicInteger(0);
     private static volatile long sCooldownUntilMs = 0L;
+    private static volatile long sLastReqMs = 0L;
     private static volatile String sLastStatus = "待触发";
+
+    private static boolean hasDialogueQuote(String text) {
+        if (text == null || text.isEmpty()) return false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '“' || c == '”' || c == '「' || c == '」' || c == '『' || c == '』' || c == '"') {
+                return true;
+            }
+        }
+        return false;
+    }
 
     public static String getStatsSummary() {
         long remSec = Math.max(0L, (sCooldownUntilMs - System.currentTimeMillis() + 999L) / 1000L);
@@ -288,13 +301,15 @@ public final class SlidingWindowSpeakerCache {
                                               final boolean isFirstPerson) {
         if (ctx == null || paragraphs == null || paragraphs.isEmpty()) return;
         if (!isEnabled(ctx) || !AiConfigHelper.isConfigured(ctx)) return;
-        if (System.currentTimeMillis() < sCooldownUntilMs) return;
+        long nowMs = System.currentTimeMillis();
+        if (nowMs < sCooldownUntilMs) return;
+        if (nowMs - sLastReqMs < MIN_REQ_INTERVAL_MS) return;
 
         final List<String> window = new ArrayList<>();
         final List<String> prevTexts = new ArrayList<>();
         final List<String> hashes = new ArrayList<>();
         int totalChars = 0;
-        boolean hasUncached = false;
+        boolean hasUncachedDialogue = false;
         String runningPrev = "";
         for (int i = 0; i < paragraphs.size() && window.size() < MAX_WINDOW_PARAS && totalChars < MAX_WINDOW_CHARS; i++) {
             String p = paragraphs.get(i);
@@ -303,14 +318,16 @@ public final class SlidingWindowSpeakerCache {
             if (t.isEmpty()) continue;
             String h = contextParagraphHash(runningPrev, t);
             if (h.isEmpty()) continue;
-            if (getMemCachedSpeakerWithContext(bookName, runningPrev, t).isEmpty()) hasUncached = true;
+            if (hasDialogueQuote(t) && getMemCachedSpeakerWithContext(bookName, runningPrev, t).isEmpty()) {
+                hasUncachedDialogue = true;
+            }
             window.add(t);
             prevTexts.add(runningPrev);
             hashes.add(h);
             runningPrev = t;
             totalChars += t.length();
         }
-        if (!hasUncached || window.isEmpty()) return;
+        if (!hasUncachedDialogue || window.isEmpty()) return;
 
         final String bookKey = bookName == null ? "" : bookName.trim();
         final String flightKey = bookKey + ":" + hashes.get(0) + ":" + window.size();
@@ -320,19 +337,39 @@ public final class SlidingWindowSpeakerCache {
         final Set<String> rolesCopy = knownRoles == null ? new HashSet<String>() : new HashSet<>(knownRoles);
         SynthesisLimiter.runBackground(() -> {
             try {
-                boolean dbHasUncached = false;
+                long bgNow = System.currentTimeMillis();
+                if (bgNow < sCooldownUntilMs || bgNow - sLastReqMs < MIN_REQ_INTERVAL_MS) return;
+                boolean dbHasUncachedDialogue = false;
+                StringBuilder winTextSb = new StringBuilder();
                 for (int i = 0; i < window.size(); i++) {
-                    if (getCachedSpeaker(appCtx, bookKey, prevTexts.get(i), window.get(i)).isEmpty()) {
-                        dbHasUncached = true;
-                        break;
+                    String wt = window.get(i);
+                    winTextSb.append(wt).append('\n');
+                    if (!dbHasUncachedDialogue && hasDialogueQuote(wt)
+                            && getCachedSpeaker(appCtx, bookKey, prevTexts.get(i), wt).isEmpty()) {
+                        dbHasUncachedDialogue = true;
                     }
                 }
-                if (!dbHasUncached) return;
+                if (!dbHasUncachedDialogue) return;
+                String winText = winTextSb.toString();
                 StringBuilder prompt = new StringBuilder();
                 if (!rolesCopy.isEmpty()) {
+                    List<String> matchedRoles = new ArrayList<>();
+                    List<String> otherRoles = new ArrayList<>();
+                    for (String rn : rolesCopy) {
+                        if (rn == null || rn.isEmpty()) continue;
+                        if (winText.contains(rn)) {
+                            matchedRoles.add(rn);
+                        } else {
+                            otherRoles.add(rn);
+                        }
+                    }
                     prompt.append("已知角色：");
                     int rc = 0;
-                    for (String rn : rolesCopy) {
+                    for (String rn : matchedRoles) {
+                        if (rc++ >= 60) break;
+                        prompt.append(rn).append("、");
+                    }
+                    for (String rn : otherRoles) {
                         if (rc++ >= 60) break;
                         prompt.append(rn).append("、");
                     }
@@ -352,9 +389,10 @@ public final class SlidingWindowSpeakerCache {
                     prompt.append(i).append(": ").append(window.get(i)).append("\n");
                 }
                 String sys = buildSystemPrompt(isFirstPerson);
+                sLastReqMs = System.currentTimeMillis();
                 sReqCount.incrementAndGet();
                 sLastStatus = "请求中";
-                String resp = AiConfigHelper.chatCompletion(appCtx, sys, prompt.toString(), 256);
+                String resp = AiConfigHelper.chatCompletion(appCtx, sys, prompt.toString(), 384);
                 Map<Integer, String> parsed = parseAttributionJson(resp, rolesCopy);
                 List<String> nextOverlap = new ArrayList<>();
                 for (int idx = 0; idx < hashes.size(); idx++) {
