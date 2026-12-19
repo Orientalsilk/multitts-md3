@@ -1833,7 +1833,7 @@ public final class BackgroundRoleAnalyzer {
                                     dbGenderMap.put(sid, g);
                                     String nativeG = g == 2 ? "female" : (g == 1 ? "male" : "");
                                     String inferredG = inferVoiceGender(!isEmptyStr(sname) ? sname : sid, grp, g);
-                                    VoiceMetaStore.Meta meta = VoiceMetaStore.getOrRecord(ctx, sid, nativeG, inferredG, "");
+                                    VoiceMetaStore.Meta meta = VoiceMetaStore.getOrRecord(ctx, sid, !isEmptyStr(sname) ? sname : "", nativeG, inferredG, "");
                                     spkGender.put(sid, !isEmptyStr(meta.gender) ? meta.gender : inferredG);
                                     spkOnline.put(sid, cs.getInt(4) != 0);
                                 }

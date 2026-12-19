@@ -38,6 +38,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import org.nobody.multitts.cloud.AiConfigHelper;
+import org.nobody.multitts.cloud.VoiceMetaStore;
 import org.nobody.multitts.cloud.CloudAiTtsEngine;
 import org.nobody.multitts.cloud.CloudTtsConfig;
 import org.nobody.multitts.cloud.DialogueContextTracker;
@@ -678,6 +679,15 @@ public class CloudEngineActivity extends Activity {
                 if (!showingVoices || isFinishing()) return;
                 listContainer.removeAllViews();
                 addBannerHint("点引擎右侧「+ 添加音色」可挂载多个音色；回到主界面下拉列表或重启即可同步顶栏。");
+                int guessCnt = VoiceMetaStore.countBySource(this, VoiceMetaStore.SRC_GUESS);
+                int manualCnt = VoiceMetaStore.countBySource(this, VoiceMetaStore.SRC_MANUAL);
+                Button metaBtn = CloudThemeHelper.createPillButton(this,
+                        "音色元数据校对（待确认 " + guessCnt + " · 已校 " + manualCnt + "）", false);
+                LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                metaLp.bottomMargin = dp(8);
+                metaBtn.setOnClickListener(v -> VoiceMetaStore.showVoiceMetaManagerDialog(this, this::reloadVoices));
+                listContainer.addView(metaBtn, metaLp);
                 int totalSpeakers = 0;
                 for (int i = 0; i < cloudEngines.size(); i++) {
                     Engine e = cloudEngines.get(i);

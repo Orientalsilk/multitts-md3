@@ -226,7 +226,8 @@ public final class TtsDiagnostics {
         long misses = CACHE_MISSES.get();
         long totalCache = hits + misses;
         String hitRate = totalCache > 0 ? String.format(Locale.US, "%.0f%% (%d/%d)", (hits * 100.0) / totalCache, hits, totalCache) : "0/0";
-        sb.append("【宿主状态】\n").append("• ").append(HostBridge.verifyHostContract()).append("\n\n");
+        sb.append("【宿主状态】\n").append("• ").append(HostBridge.verifyHostContract()).append("\n")
+                .append("• ").append(VoicePoolConsistencyChecker.getLastSummary()).append("\n\n");
         long dlgTotal = DIALOGUE_TOTAL.get();
         long dlgFallback = DIALOGUE_FALLBACK_GENERIC.get();
         String dlgFallbackRate = dlgTotal > 0
