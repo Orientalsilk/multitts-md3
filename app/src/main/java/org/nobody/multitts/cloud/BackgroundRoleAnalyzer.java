@@ -1234,6 +1234,24 @@ public final class BackgroundRoleAnalyzer {
         }
         List<PoolVoice> sameGender = filterStrictSameGender(nonNar, requiredGender);
         if (sameGender.isEmpty()) return null;
+        // 没有同性别可用时，允许用「性别未知」的兜底，但名字里写明是异性的（如「女声-甜妹」）一律排除
+        if ("male".equalsIgnoreCase(requiredGender) || "female".equalsIgnoreCase(requiredGender)) {
+            boolean anyKnown = false;
+            for (PoolVoice pv : sameGender) {
+                if (pv != null && requiredGender.equalsIgnoreCase(pv.gender)) { anyKnown = true; break; }
+            }
+            if (!anyKnown) {
+                List<PoolVoice> safe = new ArrayList<>();
+                for (PoolVoice pv : sameGender) {
+                    if (pv == null) continue;
+                    VoiceAgeGender.Info vg = VoiceAgeGender.resolve(pv.name, pv.id, pv.group, pv.gender);
+                    if (vg.hasGender() && !requiredGender.equalsIgnoreCase(vg.gender)) continue;
+                    safe.add(pv);
+                }
+                if (safe.isEmpty()) return null;
+                sameGender = safe;
+            }
+        }
 
         // 2. 在同性别内优先按主角槽/配角槽分流（绝不因此切异性）
         List<PoolVoice> preferred = new ArrayList<>();
@@ -1272,7 +1290,18 @@ public final class BackgroundRoleAnalyzer {
             ageMatched = filterByAgeKeyword(searchPool, "青年");
         }
 
-        List<PoolVoice> finalMatch = ageMatched.isEmpty() ? searchPool : ageMatched;
+        List<PoolVoice> finalMatch = ageMatched;
+        if (finalMatch.isEmpty()) {
+            // 年龄没命中时只允许相邻档兜底（少年↔青年、青年↔中年、中年↔老年）；
+            // 隔档以上（少年→老年、童声→青年）宁可留空，也不给听感添堵。
+            int targetAge = VoiceAgeGender.fromBucket(ageBucket);
+            finalMatch = new ArrayList<>();
+            for (PoolVoice pv : searchPool) {
+                int pvAge = VoiceAgeGender.resolve(pv.name, pv.id, pv.group, pv.gender).age;
+                if (!VoiceAgeGender.tooFar(targetAge, pvAge)) finalMatch.add(pv);
+            }
+            if (finalMatch.isEmpty()) return null;
+        }
         // Online/offline strategy is a real preference, not merely a tie-breaker.
         if (strategy == 1 || strategy == 2) {
             boolean wantOnline = strategy == 2;
@@ -1533,6 +1562,12 @@ public final class BackgroundRoleAnalyzer {
         String sl = s.toLowerCase(java.util.Locale.ROOT);
         boolean fem = "female".equalsIgnoreCase(gender);
         boolean male = "male".equalsIgnoreCase(gender);
+        // 名称里的强信号（「青年男海洋老师」「女老年-沉稳」「男童」）优先，其次查发音人名称库
+        VoiceAgeGender.Info vg = VoiceAgeGender.resolve(name, "", rawGroup, gender);
+        if (vg.hasAge()) {
+            String effGender = vg.hasGender() ? vg.gender : gender;
+            return VoiceAgeGender.bucketToLabel(vg.age, effGender);
+        }
         if (s.contains("女童") || s.contains("小女孩") || s.contains("萝莉") || s.contains("萌娃女")
                 || sl.contains("little-girl") || sl.contains("girl-") || sl.contains("girl68") || sl.contains("girl_")) {
             return "女童";

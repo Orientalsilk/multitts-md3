@@ -1304,6 +1304,19 @@ public class CloudAiTtsEngine implements h {
         }
     }
 
+    /**
+     * 供 {@link VoiceProbeSampler} 使用的同步合成入口：返回原始音源字节
+     * （可能是 mp3 / wav，由 CloudAudioDecoder.decodeCompressedAudioToPcm 统一解码）。
+     * 失败静默返回 null，绝不影响主合成链路。
+     */
+    public byte[] synthesizeProbePcm(float speed, float pitch, String text) {
+        try {
+            return synthesizeInternal(speed, pitch, text);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     public static boolean shouldUseCloudEngine(Engine engine) {
         if (engine == null) return false;
         if (CloudTtsProviderType.isCloudType(engine.type)) return true;

@@ -34,6 +34,7 @@ public final class VoiceTimbreAnalyzer {
     public static final String SRC_GEMINI = "gemini";
     public static final String SRC_ACOUSTIC = "acoustic";
     public static final String SRC_KEYWORD = "keyword";
+    public static final String SRC_DICT = "dict";
 
     private static final String GEMINI_AUDIO_MODEL = "gemini-3.8-flash";
     private static final int CONNECT_TIMEOUT_MS = 10_000;
@@ -86,6 +87,15 @@ public final class VoiceTimbreAnalyzer {
                 + (group == null ? "" : group) + " "
                 + (voiceId == null ? "" : voiceId)).toLowerCase(java.util.Locale.ROOT);
         Set<String> tags = new LinkedHashSet<>();
+        // 名称库优先：代号能认出「音色」列时直接给标准标签，比子串猜测准
+        VoiceNameDict.Entry dictHit = VoiceNameDict.lookup(voiceId);
+        if (dictHit == null) dictHit = VoiceNameDict.lookup(displayName);
+        if (dictHit != null && !TextUtils.isEmpty(dictHit.tags)) {
+            for (String t : dictHit.tags.split(",")) {
+                String v = t == null ? "" : t.trim();
+                if (isStandardTag(v)) tags.add(v);
+            }
+        }
         if (containsAny(s, "低沉", "浑厚", "深沉", "厚重", "低音", "大叔", "老成", "雄浑")) tags.add("低沉");
         if (containsAny(s, "清亮", "明亮", "清脆", "清澈", "通透", "清越")) tags.add("清亮");
         if (containsAny(s, "沙哑", "苍老", "哑", "嘶哑", "评书", "沧桑", "烟嗓", "颗粒")) tags.add("沙哑");
@@ -200,13 +210,29 @@ public final class VoiceTimbreAnalyzer {
         double avgZcr = zcrSum / voicedFrames;
         Set<String> tags = new LinkedHashSet<>();
 
+        double meanF = 0.0;
+        double stdF = 0.0;
         if (!f0s.isEmpty()) {
+            // 抗八度错误：自相关在周期的整数倍上都会接近满分，单音会被 2x/0.5x 拉出巨大方差，
+            // 于是纯净人声/单音常被误判成「活泼」。先取中位数，再剔除偏离 >35% 的帧。
+            List<Double> clean = new ArrayList<>(f0s);
+            java.util.Collections.sort(clean);
+            double median = clean.get(clean.size() / 2);
             double sumF = 0.0;
-            for (double f : f0s) sumF += f;
-            double meanF = sumF / f0s.size();
+            int used = 0;
+            for (double f : f0s) {
+                if (median > 0 && (f < median * 0.65 || f > median * 1.35)) continue;
+                sumF += f;
+                used++;
+            }
+            if (used == 0) { used = f0s.size(); sumF = median * used; }
+            meanF = sumF / used;
             double var = 0.0;
-            for (double f : f0s) var += (f - meanF) * (f - meanF);
-            double stdF = Math.sqrt(var / f0s.size());
+            for (double f : f0s) {
+                if (median > 0 && (f < median * 0.65 || f > median * 1.35)) continue;
+                var += (f - meanF) * (f - meanF);
+            }
+            stdF = Math.sqrt(var / used);
 
             if (meanF < 130.0) tags.add("低沉");
             else if (meanF > 225.0) tags.add("清亮");
@@ -216,7 +242,8 @@ public final class VoiceTimbreAnalyzer {
             else if (stdF > 32.0) tags.add("轻快");
         }
         if (avgZcr > 0.14) tags.add("沙哑");
-        else if (avgZcr < 0.065) tags.add("温柔");
+        // 温柔要求「有气声（ZCR 略高于纯乐音）+ 有起伏」，否则单音/静音也会被误判成温柔
+        else if (avgZcr > 0.02 && avgZcr < 0.065 && stdF >= 18.0) tags.add("温柔");
 
         return limitTags(tags, 3);
     }
@@ -343,11 +370,37 @@ public final class VoiceTimbreAnalyzer {
         return "";
     }
 
-    /** 后台批量补齐尚未打标的音色（关键词 + 可用时 Gemini 音频 / 本地声学）。 */
+    /** 试听采样提供者：由调用方决定怎么拿到某条音色的 PCM（见 VoiceProbeSampler）。 */
+    public interface ProbeProvider {
+        VoiceProbeSampler.Sample probe(String voiceId);
+    }
+
+    /** 兼容旧调用：不做试听采样，等价于纯关键词打标。 */
     public static void analyzeMissingVoicesAsync(final Context ctx,
                                                  final List<String> voiceIds,
                                                  final Map<String, String> nameMap,
                                                  final Map<String, String> groupMap,
+                                                 final ProgressCallback cb) {
+        analyzeMissingVoicesAsync(ctx, voiceIds, nameMap, groupMap, null, 0, 0L, cb);
+    }
+
+    /**
+     * 后台批量补齐尚未打标的音色。三级降级，越靠前越准也越贵：
+     * 1) 名称库 + 名称关键词（零成本，秒级）；
+     * 2) 试听 PCM 声学分析（一次合成，零 API 费用）；
+     * 3) Gemini 原生音频理解（需 Key，按条计费，可用 maxProbe / budgetMs 卡预算）。
+     *
+     * @param probeProvider 试听采样器，null 表示不采样
+     * @param maxProbe      本次最多试听多少条（Gemini 计费上限也受它约束）
+     * @param budgetMs      本次试听总耗时预算，<=0 表示不限
+     */
+    public static void analyzeMissingVoicesAsync(final Context ctx,
+                                                 final List<String> voiceIds,
+                                                 final Map<String, String> nameMap,
+                                                 final Map<String, String> groupMap,
+                                                 final ProbeProvider probeProvider,
+                                                 final int maxProbe,
+                                                 final long budgetMs,
                                                  final ProgressCallback cb) {
         if (ctx == null || voiceIds == null || voiceIds.isEmpty()) {
             if (cb != null) cb.onFinished(0, 0, 0, 0);
@@ -355,23 +408,63 @@ public final class VoiceTimbreAnalyzer {
         }
         final Context appCtx = ctx.getApplicationContext();
         SynthesisLimiter.runBackground(() -> {
-            int total = voiceIds.size();
-            int updated = 0, kwHits = 0, gemHits = 0, acHits = 0;
+            final int total = voiceIds.size();
+            int updated = 0, kwHits = 0, gemHits = 0, acHits = 0, probes = 0;
+            final long startMs = System.currentTimeMillis();
             for (int i = 0; i < total; i++) {
-                String vid = voiceIds.get(i);
-                String name = nameMap != null ? nameMap.get(vid) : "";
-                String grp = groupMap != null ? groupMap.get(vid) : "";
+                final String vid = voiceIds.get(i);
+                final String name = nameMap != null ? nameMap.get(vid) : "";
+                final String grp = groupMap != null ? groupMap.get(vid) : "";
                 String srcUsed = SRC_KEYWORD;
                 String tags = extractKeywordTags(name, grp, vid);
-                if (!TextUtils.isEmpty(tags)) {
-                    kwHits++;
+
+                boolean hitKeyword = !TextUtils.isEmpty(tags);
+                boolean hitGemini = false;
+                boolean hitAcoustic = false;
+                if (!hitKeyword && probeProvider != null && probes < maxProbe
+                        && (budgetMs <= 0 || System.currentTimeMillis() - startMs < budgetMs)) {
+                    probes++;
+                    VoiceProbeSampler.Sample sample = null;
+                    try {
+                        sample = probeProvider.probe(vid);
+                    } catch (Throwable ignored) {}
+                    if (sample != null && sample.pcm != null) {
+                        String aiTags = analyzeWithGeminiAudio(appCtx,
+                                pcm16ToWav(sample.pcm, sample.sampleRate),
+                                !TextUtils.isEmpty(name) ? name : vid);
+                        if (!TextUtils.isEmpty(aiTags)) {
+                            tags = aiTags;
+                            srcUsed = SRC_GEMINI;
+                            hitGemini = true;
+                        } else {
+                            String acoustic = analyzePcmTags(sample.pcm, sample.sampleRate);
+                            if (!TextUtils.isEmpty(acoustic)) {
+                                tags = acoustic;
+                                srcUsed = SRC_ACOUSTIC;
+                                hitAcoustic = true;
+                            }
+                        }
+                    }
+                    if (TextUtils.isEmpty(tags)) {
+                        VoiceMetaStore.markProbedEmpty(appCtx, vid);
+                    } else {
+                        VoiceMetaStore.clearProbedEmpty(appCtx, vid);
+                    }
+                    VoiceMetaStore.setLastProbeCursor(appCtx, vid);
                 }
-                // 保存结果（绝不覆盖人工已校标签）
+
+                // 保存结果（仅在标签或来源实际变化时计入 updated，避免关键词条目每轮虚高）
                 if (!TextUtils.isEmpty(tags)) {
-                    VoiceMetaStore.setAutoTags(appCtx, vid, tags, srcUsed);
-                    updated++;
+                    if (VoiceMetaStore.setAutoTagsIfChanged(appCtx, vid, tags, srcUsed)) {
+                        updated++;
+                        if (hitGemini) gemHits++;
+                        else if (hitAcoustic) acHits++;
+                        else if (hitKeyword) kwHits++;
+                    }
                 }
-                if (cb != null) cb.onProgress(i + 1, total, !TextUtils.isEmpty(name) ? name : vid, srcUsed);
+                if (cb != null) {
+                    cb.onProgress(i + 1, total, !TextUtils.isEmpty(name) ? name : vid, srcUsed);
+                }
             }
             VoiceMetaStore.flushIfDirty(appCtx);
             BackgroundRoleAnalyzer.invalidatePoolSnapshot();

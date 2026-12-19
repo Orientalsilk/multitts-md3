@@ -43,6 +43,8 @@ public final class VoiceMetaStore {
 
     private static final String PREF_NAME = "cloud_tts_prefs";
     private static final String KEY_META_JSON = "voice_meta_store_v1";
+    private static final String KEY_PROBE_EMPTY_IDS = "voice_meta_probe_empty_ids_v1";
+    private static final String KEY_PROBE_CURSOR = "voice_meta_probe_cursor_v1";
 
     public static final String SRC_MANUAL = "manual";
     public static final String SRC_NATIVE = "native";
@@ -244,13 +246,111 @@ public final class VoiceMetaStore {
         return m != null ? m.tags : "";
     }
 
+    /**
+     * 标签来源优先级：manual(3) > gemini(2) > acoustic(1) > dict/keyword(0)。
+     * 低优先级结果不得覆盖高优先级结果，避免「试听声学」把人工校对过的标签冲掉。
+     */
+    private static int tagSourceRank(String src) {
+        if (VoiceTimbreAnalyzer.SRC_MANUAL.equals(src)) return 3;
+        if (VoiceTimbreAnalyzer.SRC_GEMINI.equals(src)) return 2;
+        if (VoiceTimbreAnalyzer.SRC_ACOUSTIC.equals(src)) return 1;
+        return 0;
+    }
+
+    private static boolean canOverwriteTag(String existingSrc, String incomingSrc) {
+        if (TextUtils.isEmpty(existingSrc)) return true;
+        return tagSourceRank(incomingSrc) >= tagSourceRank(existingSrc);
+    }
+
+    public static synchronized Set<String> getProbedEmptyIds(Context ctx) {
+        Set<String> out = new LinkedHashSet<>();
+        if (ctx == null) return out;
+        try {
+            SharedPreferences sp = ctx.getApplicationContext()
+                    .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+            String raw = sp.getString(KEY_PROBE_EMPTY_IDS, "");
+            if (!TextUtils.isEmpty(raw)) {
+                for (String s : raw.split("\n")) {
+                    String id = s == null ? "" : s.trim();
+                    if (!id.isEmpty()) out.add(id);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    public static synchronized void markProbedEmpty(Context ctx, String voiceId) {
+        if (ctx == null || TextUtils.isEmpty(voiceId)) return;
+        Set<String> set = getProbedEmptyIds(ctx);
+        if (set.add(voiceId.trim())) {
+            saveProbedEmptyIds(ctx, set);
+        }
+    }
+
+    public static synchronized void clearProbedEmpty(Context ctx, String voiceId) {
+        if (ctx == null || TextUtils.isEmpty(voiceId)) return;
+        Set<String> set = getProbedEmptyIds(ctx);
+        if (set.remove(voiceId.trim())) {
+            saveProbedEmptyIds(ctx, set);
+        }
+    }
+
+    public static synchronized void clearAllProbedEmpty(Context ctx) {
+        if (ctx == null) return;
+        try {
+            ctx.getApplicationContext()
+                    .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                    .edit().remove(KEY_PROBE_EMPTY_IDS).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    private static void saveProbedEmptyIds(Context ctx, Set<String> set) {
+        try {
+            StringBuilder sb = new StringBuilder();
+            for (String id : set) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(id);
+            }
+            ctx.getApplicationContext()
+                    .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                    .edit().putString(KEY_PROBE_EMPTY_IDS, sb.toString()).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    public static synchronized String getLastProbeCursor(Context ctx) {
+        if (ctx == null) return "";
+        try {
+            return ctx.getApplicationContext()
+                    .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                    .getString(KEY_PROBE_CURSOR, "");
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    public static synchronized void setLastProbeCursor(Context ctx, String voiceId) {
+        if (ctx == null) return;
+        try {
+            ctx.getApplicationContext()
+                    .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                    .edit().putString(KEY_PROBE_CURSOR, voiceId == null ? "" : voiceId).apply();
+        } catch (Throwable ignored) {}
+    }
+
     public static synchronized void setAutoTags(Context ctx, String voiceId, String tags, String tagSource) {
-        if (TextUtils.isEmpty(voiceId) || TextUtils.isEmpty(tags)) return;
+        setAutoTagsIfChanged(ctx, voiceId, tags, tagSource);
+    }
+
+    public static synchronized boolean setAutoTagsIfChanged(Context ctx, String voiceId, String tags, String tagSource) {
+        if (TextUtils.isEmpty(voiceId) || TextUtils.isEmpty(tags)) return false;
         ensureLoaded(ctx);
         Meta prev = MEM.get(voiceId);
-        if (prev != null && VoiceTimbreAnalyzer.SRC_MANUAL.equals(prev.tagSource)) return;
+        if (prev != null && !canOverwriteTag(prev.tagSource, tagSource)) return false;
         String clean = VoiceTimbreAnalyzer.normalizeTagList(tags);
-        if (TextUtils.isEmpty(clean)) return;
+        if (TextUtils.isEmpty(clean)) return false;
+        if (prev != null && clean.equals(prev.tags) && TextUtils.equals(tagSource, prev.tagSource)) {
+            return false;
+        }
         if (prev == null) {
             MEM.put(voiceId, new Meta("", "", SRC_GUESS, System.currentTimeMillis(), "", clean, tagSource));
         } else {
@@ -258,6 +358,7 @@ public final class VoiceMetaStore {
                     prev.displayName, clean, tagSource, prev.alias));
         }
         sDirty = true;
+        return true;
     }
 
     public static synchronized void setManualTags(Context ctx, String voiceId, String tags) {
@@ -290,10 +391,14 @@ public final class VoiceMetaStore {
         String base = origName.trim();
         int sep = base.indexOf(" · ");
         if (sep > 0) base = base.substring(0, sep).trim();
+        // 名称里已经写着的标签不再重复追加（「女老年-沉稳 · 沉稳」→「女老年-沉稳」）
+        String flat = base.replace(" ", "");
         List<String> top = new ArrayList<>();
         for (String p : tags.split(",")) {
             String t = p.trim();
-            if (!t.isEmpty() && top.size() < 2) top.add(t);
+            if (t.isEmpty()) continue;
+            if (flat.contains(t)) continue;
+            if (top.size() < 2) top.add(t);
         }
         if (top.isEmpty()) return base;
         return base + " · " + TextUtils.join("·", top);
@@ -309,6 +414,8 @@ public final class VoiceMetaStore {
             Meta m = MEM.get(vid);
             if (m == null || TextUtils.isEmpty(m.tags)) continue;
             String orig = !TextUtils.isEmpty(m.displayName) ? m.displayName : vid;
+            // 代号能认出中文名时用中文名做基底（zh-CN-XiaoxiaoNeural -> 晓晓），且只影响 alias，可还原
+            orig = VoiceNameDict.preferChineseName(vid, orig);
             String nextAlias = buildTaggedAlias(orig, m.tags);
             if (TextUtils.isEmpty(nextAlias) || nextAlias.equals(orig) || nextAlias.equals(m.alias)) continue;
             MEM.put(vid, new Meta(m.gender, m.ageGroup, m.source, System.currentTimeMillis(),
@@ -328,6 +435,8 @@ public final class VoiceMetaStore {
             syncNamesToHostSpeakerTable(ctx, updates);
         }
         HostBridge.syncVoiceItemDisplayNames();
+        // 立刻重建宿主引擎/音色池缓存，顶栏下拉即时生效（原实现要重进 App）
+        HostBridge.reloadHostCaches();
         return count;
     }
 
@@ -357,6 +466,7 @@ public final class VoiceMetaStore {
             syncNamesToHostSpeakerTable(ctx, restores);
         }
         HostBridge.syncVoiceItemDisplayNames();
+        HostBridge.reloadHostCaches();
         return count;
     }
 
@@ -454,6 +564,24 @@ public final class VoiceMetaStore {
         if (label.contains("中年")) return "middle";
         if (label.contains("青年")) return "young";
         return "";
+    }
+
+    /**
+     * 目标分组：元数据里年龄为空时，再从音色名/名称库补一次，
+     * 免得名字里明明写着「老年/青年」却因为没打标而归不了组。
+     */
+    private static String targetGroupFor(String voiceId, Meta m) {
+        if (m == null) return "";
+        String g = m.gender;
+        String ageKey = m.ageGroup;
+        if (TextUtils.isEmpty(ageKey)) {
+            VoiceAgeGender.Info vg = VoiceAgeGender.resolve(m.displayName, voiceId, "", g);
+            if (vg.hasAge()) {
+                if (vg.hasGender()) g = vg.gender;
+                ageKey = VoiceAgeGender.bucketKey(vg.age);
+            }
+        }
+        return mapToStandardPoolGroup(g, ageKey);
     }
 
     public static String mapToStandardPoolGroup(String gender, String ageGroup) {
@@ -810,7 +938,7 @@ public final class VoiceMetaStore {
                 if (SRC_MANUAL.equals(s)) cManual++;
                 else if (SRC_NATIVE.equals(s)) cNative++;
                 else cGuess++;
-                String targetG = mapToStandardPoolGroup(m.gender, m.ageGroup);
+                String targetG = targetGroupFor(e.getKey(), m);
                 String curMismatch = pickMismatchCurrentGroup(curGroupMap.get(e.getKey()), targetG);
                 if (!curMismatch.isEmpty() && !targetG.isEmpty()) {
                     pendingMoves.put(e.getKey(), targetG);
@@ -847,7 +975,7 @@ public final class VoiceMetaStore {
                 final String origName = !TextUtils.isEmpty(m.displayName) ? m.displayName : voiceId;
                 final String shownName = !TextUtils.isEmpty(m.alias) ? m.alias : origName;
                 final Set<String> curGroups = curGroupMap.get(voiceId);
-                final String targetG = mapToStandardPoolGroup(m.gender, m.ageGroup);
+                final String targetG = targetGroupFor(voiceId, m);
                 final String curMismatch = pickMismatchCurrentGroup(curGroups, targetG);
                 final boolean hasMismatch = !curMismatch.isEmpty() && !targetG.isEmpty();
 
@@ -950,25 +1078,53 @@ public final class VoiceMetaStore {
         tagBtn.setOnClickListener(v -> {
             List<Map.Entry<String, Meta>> all = getSortedEntries(context);
             final Map<String, Set<String>> curGroupMap = snapshotVoiceGroups();
+            final Set<String> probedEmpty = getProbedEmptyIds(context);
+            int skippedEmpty = 0;
             List<String> targetIds = new ArrayList<>();
             Map<String, String> nameMap = new HashMap<>();
             Map<String, String> grpMap = new HashMap<>();
             for (Map.Entry<String, Meta> e : all) {
                 Meta m = e.getValue();
-                if (!TextUtils.isEmpty(m.tags) && VoiceTimbreAnalyzer.SRC_MANUAL.equals(m.tagSource)) continue;
+                if (!TextUtils.isEmpty(m.tags)
+                        && (VoiceTimbreAnalyzer.SRC_MANUAL.equals(m.tagSource)
+                        || VoiceTimbreAnalyzer.SRC_GEMINI.equals(m.tagSource)
+                        || VoiceTimbreAnalyzer.SRC_ACOUSTIC.equals(m.tagSource))) {
+                    continue;
+                }
                 String vid = e.getKey();
+                if (probedEmpty.contains(vid)) {
+                    skippedEmpty++;
+                    continue;
+                }
                 targetIds.add(vid);
                 nameMap.put(vid, m.displayName);
                 Set<String> gs = curGroupMap.get(vid);
                 grpMap.put(vid, (gs != null && !gs.isEmpty()) ? gs.iterator().next() : "");
             }
             if (targetIds.isEmpty()) {
-                android.widget.Toast.makeText(context, "所有音色都已有人工标签，无需重复打标", android.widget.Toast.LENGTH_SHORT).show();
+                if (skippedEmpty > 0) {
+                    clearAllProbedEmpty(context);
+                    setLastProbeCursor(context, "");
+                    android.widget.Toast.makeText(context, "已完成一轮探测，已清空失败缓存，再点一次可重试失败音色", android.widget.Toast.LENGTH_LONG).show();
+                } else {
+                    android.widget.Toast.makeText(context, "所有音色都已有人工、Gemini 或声学标签，无需重复打标", android.widget.Toast.LENGTH_SHORT).show();
+                }
                 return;
+            }
+            String cursor = getLastProbeCursor(context);
+            if (!TextUtils.isEmpty(cursor)) {
+                int pos = targetIds.indexOf(cursor);
+                if (pos >= 0 && pos + 1 < targetIds.size()) {
+                    List<String> rotated = new ArrayList<>(targetIds.size());
+                    rotated.addAll(targetIds.subList(pos + 1, targetIds.size()));
+                    rotated.addAll(targetIds.subList(0, pos + 1));
+                    targetIds = rotated;
+                }
             }
             tagBtn.setEnabled(false);
             summary.setText("正在分析音色特点 0/" + targetIds.size() + "…");
             VoiceTimbreAnalyzer.analyzeMissingVoicesAsync(context, targetIds, nameMap, grpMap,
+                    vid -> VoiceProbeSampler.probe(context, vid), 12, 120_000L,
                     new VoiceTimbreAnalyzer.ProgressCallback() {
                         @Override
                         public void onProgress(int done, int total, String currentName, String sourceUsed) {
@@ -992,7 +1148,7 @@ public final class VoiceMetaStore {
             int n = applyTaggedAliasesAll(context);
             renderRef[0].run();
             android.widget.Toast.makeText(context,
-                    n > 0 ? ("已为 " + n + " 个音色同步特色别名（含顶栏引擎，重进或重启生效）")
+                    n > 0 ? ("已为 " + n + " 个音色同步特色别名，顶栏引擎已刷新")
                             : "暂无可命名的带标签音色，请先点「自动打标」",
                     android.widget.Toast.LENGTH_SHORT).show();
         });
@@ -1000,7 +1156,7 @@ public final class VoiceMetaStore {
             int n = clearAllAliases(context);
             renderRef[0].run();
             android.widget.Toast.makeText(context,
-                    n > 0 ? ("已还原 " + n + " 个音色的原始名称（含顶栏引擎，重进或重启生效）") : "当前没有已改名的特色别名",
+                    n > 0 ? ("已还原 " + n + " 个音色的原始名称，顶栏引擎已刷新") : "当前没有已改名的特色别名",
                     android.widget.Toast.LENGTH_SHORT).show();
         });
         refreshBtn.setOnClickListener(v -> renderRef[0].run());

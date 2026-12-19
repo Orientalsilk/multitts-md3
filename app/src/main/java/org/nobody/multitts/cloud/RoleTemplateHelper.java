@@ -106,62 +106,52 @@ public final class RoleTemplateHelper {
         return s;
     }
 
+    /**
+     * 为「性别 + 年龄段」挑一个音色。硬规则优先于分数：
+     * 1) 旁白永不进角色槽；
+     * 2) 性别必须同向，性别不明的不参与（宁可留空，也不男女乱配）；
+     * 3) 年龄隔档以上直接拒（少年↔老年、童声↔青年…），相邻档才允许回退。
+     */
     static SpeakerInfo pickSpeakerForCategory(List<SpeakerInfo> speakers, String gender, String ageBucket, Set<String> preferredExclude) {
         if (speakers == null || speakers.isEmpty()) return null;
         SpeakerInfo best = null;
         int bestScore = Integer.MIN_VALUE;
+        int roleAge = VoiceAgeGender.fromBucket(ageBucket);
         for (SpeakerInfo sp : speakers) {
             if (sp == null || sp.id == null || sp.id.isEmpty()) continue;
-            int score = 0;
-            if (sp.isNarration) score -= 500;
-            if ("female".equals(gender)) {
-                if ("female".equals(sp.gender)) score += 200;
-                else if ("male".equals(sp.gender)) score -= 300;
-            } else if ("male".equals(gender)) {
-                if ("male".equals(sp.gender)) score += 200;
-                else if ("female".equals(sp.gender)) score -= 300;
-            }
-            if (("female".equals(gender) && "male".equals(sp.gender))
-                    || ("male".equals(gender) && "female".equals(sp.gender))) {
-                continue;
-            }
-            String ageLabel = sp.ageGroup != null ? sp.ageGroup : "";
-            String idAge = BackgroundRoleAnalyzer.inferAgeGroupLabel(
-                    (sp.name != null ? sp.name : "") + " " + sp.id, sp.group, sp.gender);
-            if ("女童".equals(idAge) || "男童".equals(idAge)) {
-                ageLabel = idAge;
-            }
-            boolean isChild = "女童".equals(ageLabel) || "男童".equals(ageLabel);
+            if (sp.isNarration) continue;
+
+            VoiceAgeGender.Info vg = VoiceAgeGender.resolve(sp.name, sp.id, sp.group, sp.gender);
+            String dbGender = ("male".equals(sp.gender) || "female".equals(sp.gender)) ? sp.gender : "";
+            String effGender = vg.hasGender() ? vg.gender : dbGender;
+
+            if (effGender.isEmpty()) continue;
+            if (("female".equals(gender) || "male".equals(gender)) && !effGender.equals(gender)) continue;
+
+            int spAge = vg.age;
+            if (spAge < 0) spAge = VoiceAgeGender.ageFromLabel(sp.ageGroup);
+            if (VoiceAgeGender.tooFar(roleAge, spAge)) continue;
+
+            int score = 100;
+            // 名称与库里性别打架（手动选错的那批）：降权但仍可用，不静默当成对
+            if (!dbGender.isEmpty() && vg.hasGender() && !dbGender.equals(vg.gender)) score -= 60;
+
+            boolean isChild = spAge == VoiceAgeGender.AGE_CHILD;
             if ("child".equals(ageBucket)) {
-                if (isChild) score += 180;
-                else score -= 220;
+                if (!isChild) continue;
+                score += 180;
+            } else if (isChild) {
+                continue;
+            } else if (spAge == roleAge) {
+                score += 160;
+            } else if (spAge >= 0) {
+                score += 60;
             } else {
-                // 非儿童角色（主角/少年/青年/中年/老年）严禁选到童音
-                if (isChild) continue;
-                if ("elder".equals(ageBucket)) {
-                    if (ageLabel.contains("老年")) score += 160;
-                    else if (ageLabel.contains("中年")) score += 70;
-                    else if (ageLabel.contains("少年")) score -= 60;
-                } else if ("middle".equals(ageBucket)) {
-                    if (ageLabel.contains("中年")) score += 160;
-                    else if (ageLabel.contains("青年")) score += 50;
-                    else if (ageLabel.contains("老年")) score += 30;
-                    else if (ageLabel.contains("少年")) score -= 60;
-                } else if ("teen".equals(ageBucket)) {
-                    if (ageLabel.contains("少年")) score += 160;
-                    else if (ageLabel.contains("青年")) score += 80;
-                    else if (ageLabel.contains("中年")) score -= 80;
-                    else if (ageLabel.contains("老年")) score -= 180;
-                } else {
-                    if (ageLabel.contains("青年")) score += 160;
-                    else if (ageLabel.contains("少年")) score += 40;
-                    else if (ageLabel.contains("中年")) score -= 20;
-                    else if (ageLabel.contains("老年")) score -= 160;
-                }
+                score -= 40;
             }
             if (!sp.isOnline) score += 20;
-            int minScore = ("young".equals(ageBucket)) ? 200 : 280;
-            if (score < minScore) continue;
+            if (score < 120) continue;
+
             int rankScore = score + ((preferredExclude == null || !preferredExclude.contains(sp.id)) ? 15 : 0);
             if (rankScore > bestScore) {
                 bestScore = rankScore;
@@ -586,6 +576,11 @@ public final class RoleTemplateHelper {
     }
 
     private static String mapSpeakerToPoolGroup(SpeakerInfo sp) {
+        VoiceAgeGender.Info vg = VoiceAgeGender.resolve(sp.name, sp.id, sp.group, sp.gender);
+        if (vg.hasAge() && vg.hasGender()) {
+            String byName = VoiceAgeGender.bucketToLabel(vg.age, vg.gender);
+            if (!byName.isEmpty() && VoiceMetaStore.isStandardAgeBucket(byName)) return byName;
+        }
         String age = sp.ageGroup != null ? sp.ageGroup : "通用";
         boolean fem = "female".equals(sp.gender);
         boolean male = "male".equals(sp.gender);
