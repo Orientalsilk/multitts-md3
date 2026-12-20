@@ -1579,7 +1579,7 @@ public class CloudEngineActivity extends Activity {
         card.setPadding(pad, pad, pad, pad);
 
         TextView hint = new TextView(this);
-        hint.setText("已预置协议/模型/音色，点一下直接填 Key 启用（已配的带 ✓ 可点开编辑）");
+        hint.setText("点平台 → 填 Key；模型/音色可从预置下拉里选（已配置的带 ✓，点开可改）");
         hint.setTextSize(11.5f);
         hint.setTextColor(CloudThemeHelper.textSecondary(this));
         card.addView(hint);

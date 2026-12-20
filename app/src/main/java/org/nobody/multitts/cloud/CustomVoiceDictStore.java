@@ -77,15 +77,18 @@ public final class CustomVoiceDictStore {
 
     public static synchronized void ensureLoaded(Context ctx) {
         if (loaded || ctx == null) return;
-        loaded = true;
         File f = new File(ctx.getApplicationContext().getFilesDir(), FILE_NAME);
-        if (!f.isFile()) return;
+        if (!f.isFile()) {
+            loaded = true;
+            return;
+        }
         try (FileInputStream fis = new FileInputStream(f)) {
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             byte[] buf = new byte[4096];
             int n;
             while ((n = fis.read(buf)) >= 0) bos.write(buf, 0, n);
             applyParsed(parseYaml(bos.toString("UTF-8")));
+            loaded = true;   // 只有解析成功才算加载完成，坏文件下次还能重试
         } catch (Throwable ignored) {}
     }
 
@@ -129,33 +132,94 @@ public final class CustomVoiceDictStore {
             return new ImportResult(0, 0, "YAML 内容为空");
         }
         List<Map<String, String>> rawItems = parseYamlBlocks(rawYaml);
-        List<Entry> entries = new ArrayList<>();
+        List<Entry> incoming = new ArrayList<>();
         int skipped = 0;
         for (Map<String, String> m : rawItems) {
             Entry e = buildEntry(m);
             if (e != null) {
-                entries.add(e);
+                incoming.add(e);
             } else {
                 skipped++;
             }
         }
-        if (entries.isEmpty()) {
+        if (incoming.isEmpty()) {
             return new ImportResult(0, skipped, "未解析到有效条目（请检查是否包含 id 或 engine+code）");
         }
         try {
+            // 追加合并：同键（id / engine+code / platform:code）用新值覆盖，其余保留，避免第二批把第一批清掉
+            Map<String, Entry> merged = new LinkedHashMap<>();
             File f = new File(ctx.getApplicationContext().getFilesDir(), FILE_NAME);
+            if (f.isFile()) {
+                try (FileInputStream fis = new FileInputStream(f)) {
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = fis.read(buf)) >= 0) bos.write(buf, 0, n);
+                    for (Entry old : parseYaml(bos.toString("UTF-8"))) merged.put(keyOf(old), old);
+                } catch (Throwable ignored) {}
+            }
+            int added = 0, updated = 0;
+            for (Entry e : incoming) {
+                String k = keyOf(e);
+                if (merged.containsKey(k)) updated++;
+                else added++;
+                merged.put(k, e);
+            }
             try (FileOutputStream fos = new FileOutputStream(f)) {
-                fos.write(rawYaml.getBytes(StandardCharsets.UTF_8));
+                fos.write(serialize(new ArrayList<>(merged.values())).getBytes(StandardCharsets.UTF_8));
             }
             loaded = true;
-            applyParsed(entries);
+            applyParsed(new ArrayList<>(merged.values()));
             BackgroundRoleAnalyzer.invalidatePoolSnapshot();
-            return new ImportResult(entries.size(), skipped,
-                    "已导入 " + entries.size() + " 条自定义音色"
+            return new ImportResult(merged.size(), skipped,
+                    "已导入：新增 " + added + " / 更新 " + updated + "，当前共 " + merged.size() + " 条"
                             + (skipped > 0 ? "（跳过 " + skipped + " 条无效项）" : ""));
         } catch (Throwable t) {
             return new ImportResult(0, skipped, "保存失败：" + t.getMessage());
         }
+    }
+
+    private static String keyOf(Entry e) {
+        if (e == null) return "";
+        if (!e.id.isEmpty()) return "id:" + e.id.toLowerCase(Locale.ROOT);
+        if (!e.engine.isEmpty() && !e.code.isEmpty()) {
+            return "ec:" + (e.engine + "_" + e.code).toLowerCase(Locale.ROOT);
+        }
+        return "pc:" + (e.platform + ":" + e.code).toLowerCase(Locale.ROOT);
+    }
+
+    /** 把内存里的条目写成规范 YAML（导入后落盘用，字段顺序固定、可直接再导入）。 */
+    static String serialize(List<Entry> entries) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("# 自定义音色词典（由 MultiTTS 自动生成，可继续手工编辑再导入）\n");
+        for (Entry e : entries) {
+            if (e == null) continue;
+            sb.append("-");
+            if (!e.id.isEmpty()) sb.append(" id: ").append(quote(e.id));
+            sb.append("\n");
+            if (!e.engine.isEmpty()) sb.append("  engine: ").append(quote(e.engine)).append("\n");
+            if (!e.platform.isEmpty()) sb.append("  platform: ").append(quote(e.platform)).append("\n");
+            if (!e.code.isEmpty()) sb.append("  code: ").append(quote(e.code)).append("\n");
+            if (!e.name.isEmpty()) sb.append("  name: ").append(quote(e.name)).append("\n");
+            if (!e.gender.isEmpty()) sb.append("  gender: ").append(e.gender).append("\n");
+            if (!e.ageGroup.isEmpty()) sb.append("  age: ").append(e.ageGroup).append("\n");
+            if (!e.tags.isEmpty()) sb.append("  tags: [").append(e.tags.replace(",", ", ")).append("]\n");
+            if (!e.baseGroup.isEmpty()) sb.append("  base_group: ").append(quote(e.baseGroup)).append("\n");
+            if (e.confidence >= 0f) sb.append("  confidence: ").append(e.confidence).append("\n");
+            sb.append("  reviewed: ").append(e.reviewed).append("\n");
+            if (!e.hint.isEmpty()) sb.append("  hint: ").append(quote(e.hint)).append("\n");
+        }
+        return sb.toString();
+    }
+
+    private static String quote(String v) {
+        String s = v == null ? "" : v;
+        if (s.isEmpty()) return "''";
+        boolean need = s.contains(":") || s.contains("#") || s.startsWith(" ") || s.endsWith(" ")
+                || s.startsWith("-") || s.startsWith("[") || s.startsWith("{") || s.startsWith("'")
+                || s.startsWith("\"");
+        if (!need) return s;
+        return "'" + s.replace("'", "''") + "'";
     }
 
     public static synchronized void clear(Context ctx) {
@@ -198,11 +262,14 @@ public final class CustomVoiceDictStore {
                 + "  reviewed: false\n";
     }
 
-    private static void applyParsed(List<Entry> entries) {
-        Map<String, Entry> newById = new HashMap<>();
-        Map<String, Entry> newByEng = new HashMap<>();
-        Map<String, Entry> newByPlat = new HashMap<>();
+    static void applyParsed(List<Entry> entries) {
+        Map<String, Entry> newById = new LinkedHashMap<>();
+        Map<String, Entry> newByEng = new LinkedHashMap<>();
+        Map<String, Entry> newByPlat = new LinkedHashMap<>();
+        int count = 0;
         for (Entry e : entries) {
+            if (e == null) continue;
+            count++;
             if (!e.id.isEmpty()) {
                 newById.put(e.id.toLowerCase(Locale.ROOT), e);
             }
@@ -215,10 +282,10 @@ public final class CustomVoiceDictStore {
                 newByPlat.put(k, e);
             }
         }
-        byId = newById;
-        byEngineCode = newByEng;
-        byPlatformCode = newByPlat;
-        totalCount = entries.size();
+        byId = new HashMap<>(newById);
+        byEngineCode = new HashMap<>(newByEng);
+        byPlatformCode = new HashMap<>(newByPlat);
+        totalCount = count;
     }
 
     private static List<Entry> parseYaml(String raw) {
@@ -230,28 +297,70 @@ public final class CustomVoiceDictStore {
         return out;
     }
 
-    private static List<Map<String, String>> parseYamlBlocks(String raw) {
+    /**
+     * 扁平 YAML 块解析：支持
+     *   - id: xxx / 缩进下一行 key: value
+     *   tags: [a, b]
+     *   tags:
+     *     - a
+     *     - b        ← 标准块式列表（v23-fix1 会静默丢标签，这里补上）
+     * 不支持嵌套对象/多文档——够用且零依赖。
+     */
+    static List<Map<String, String>> parseYamlBlocks(String raw) {
         List<Map<String, String>> list = new ArrayList<>();
         if (TextUtils.isEmpty(raw)) return list;
         if (raw.startsWith("\uFEFF")) raw = raw.substring(1);
         String[] lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n");
         Map<String, String> cur = null;
+        String listKey = null;
         for (String orig : lines) {
             if (orig == null) continue;
-            String trimmed = stripComment(orig).trim();
+            String noComment = stripComment(orig);
+            String trimmed = noComment.trim();
             if (trimmed.isEmpty()) continue;
             if (trimmed.equals("voices:") || trimmed.equals("entries:") || trimmed.equals("---")) continue;
+            int indent = leadingSpaces(noComment);
             if (trimmed.startsWith("- ")) {
+                String rest = trimmed.substring(2).trim();
+                boolean blockItem = listKey != null && indent > 0 && rest.indexOf(':') < 0;
+                if (blockItem && cur != null) {
+                    appendListValue(cur, listKey, rest);
+                    continue;
+                }
                 if (cur != null && !cur.isEmpty()) list.add(cur);
                 cur = new LinkedHashMap<>();
-                String rest = trimmed.substring(2).trim();
+                listKey = null;
                 putKv(cur, rest);
-            } else if (cur != null) {
-                putKv(cur, trimmed);
+                continue;
+            }
+            if (cur == null) continue;
+            putKv(cur, trimmed);
+            int c = trimmed.indexOf(':');
+            if (c > 0 && trimmed.substring(c + 1).trim().isEmpty()) {
+                listKey = trimmed.substring(0, c).trim().toLowerCase(Locale.ROOT);
+            } else {
+                listKey = null;
             }
         }
         if (cur != null && !cur.isEmpty()) list.add(cur);
         return list;
+    }
+
+    private static int leadingSpaces(String line) {
+        int i = 0;
+        while (i < line.length() && (line.charAt(i) == ' ' || line.charAt(i) == '\t')) i++;
+        return i;
+    }
+
+    private static void appendListValue(Map<String, String> map, String key, String value) {
+        String v = unquote(value);
+        if (TextUtils.isEmpty(v)) return;
+        String prev = map.get(key);
+        if (TextUtils.isEmpty(prev)) {
+            map.put(key, v);
+        } else {
+            map.put(key, prev + "," + v);
+        }
     }
 
     private static void putKv(Map<String, String> map, String line) {
@@ -263,7 +372,7 @@ public final class CustomVoiceDictStore {
         map.put(k, v);
     }
 
-    private static Entry buildEntry(Map<String, String> m) {
+    static Entry buildEntry(Map<String, String> m) {
         if (m == null || m.isEmpty()) return null;
         String id = firstNonEmpty(m, "id", "voice_id", "voiceid");
         String engine = firstNonEmpty(m, "engine", "engine_code", "prefix");

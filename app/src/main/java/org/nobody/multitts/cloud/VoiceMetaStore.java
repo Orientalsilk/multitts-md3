@@ -113,6 +113,18 @@ public final class VoiceMetaStore {
                 ));
             }
         } catch (Throwable ignored) {}
+        CustomVoiceDictStore.ensureLoaded(ctx);
+        if (!MEM.isEmpty() && CustomVoiceDictStore.getEntryCount(ctx) > 0) {
+            for (String id : new ArrayList<>(MEM.keySet())) {
+                Meta m = MEM.get(id);
+                if (m == null) continue;
+                Meta merged = mergeCustomDict(id, m.displayName, m);
+                if (merged != m) {
+                    MEM.put(id, merged);
+                    sDirty = true;
+                }
+            }
+        }
     }
 
     public static synchronized void flushIfDirty(Context ctx) {
@@ -152,6 +164,93 @@ public final class VoiceMetaStore {
      * 规则：manual 永不被自动覆盖；native 优先于 guess；已有 guess 不重复推断。
      */
     public static synchronized Meta getOrRecord(Context ctx, String voiceId, String displayName,
+                                                String nativeGender, String inferredGender,
+                                                String inferredAge) {
+        Meta m = getOrRecord0(ctx, voiceId, displayName, nativeGender, inferredGender, inferredAge);
+        if (TextUtils.isEmpty(voiceId)) return m;
+        Meta merged = mergeCustomDict(voiceId, displayName, m);
+        if (merged != m) {
+            MEM.put(voiceId, merged);
+            sDirty = true;
+        }
+        return merged;
+    }
+
+    /**
+     * 把用户自定义词典的性别/年龄/标签并进一条 Meta。
+     * 规则：人工(source=manual)不动；词典标签 reviewed=true 视同人工，否则按 dict 等级，
+     * Gemini/声学/关键词都不得覆盖它。
+     */
+    private static Meta mergeCustomDict(String voiceId, String displayName, Meta m) {
+        if (m == null || TextUtils.isEmpty(voiceId)) return m;
+        CustomVoiceDictStore.Entry ce = CustomVoiceDictStore.lookupCached(
+                voiceId, TextUtils.isEmpty(displayName) ? m.displayName : displayName);
+        if (ce == null) return m;
+        String g = m.gender, age = m.ageGroup, src = m.source;
+        if (!SRC_MANUAL.equals(src)) {
+            if (!TextUtils.isEmpty(ce.gender)) { g = ce.gender; src = SRC_NATIVE; }
+            if (!TextUtils.isEmpty(ce.ageGroup)) { age = ce.ageGroup; src = SRC_NATIVE; }
+        }
+        String tags = m.tags, ts = m.tagSource;
+        if (!TextUtils.isEmpty(ce.tags)) {
+            String want = ce.reviewed ? VoiceTimbreAnalyzer.SRC_MANUAL : VoiceTimbreAnalyzer.SRC_DICT;
+            if (canOverwriteTag(ts, want)) {
+                String clean = VoiceTimbreAnalyzer.normalizeTagList(ce.tags);
+                if (!TextUtils.isEmpty(clean)) { tags = clean; ts = want; }
+            }
+        }
+        if (g.equals(m.gender) && age.equals(m.ageGroup) && src.equals(m.source)
+                && tags.equals(m.tags) && ts.equals(m.tagSource)) {
+            return m;
+        }
+        return new Meta(g, age, src, System.currentTimeMillis(), m.displayName, tags, ts, m.alias);
+    }
+
+    /** 导入/清空词典后把变化同步进已有 Meta（性别年龄标签 + 别名）。 */
+    public static synchronized int syncCustomDict(Context ctx) {
+        if (ctx == null) return 0;
+        ensureLoaded(ctx);
+        CustomVoiceDictStore.ensureLoaded(ctx);
+        int n = 0;
+        for (String id : new ArrayList<>(MEM.keySet())) {
+            Meta m = MEM.get(id);
+            if (m == null) continue;
+            Meta merged = mergeCustomDict(id, m.displayName, m);
+            if (merged != m) {
+                MEM.put(id, merged);
+                sDirty = true;
+                n++;
+            }
+        }
+        if (n > 0) {
+            flushIfDirty(ctx);
+            BackgroundRoleAnalyzer.invalidatePoolSnapshot();
+        }
+        return n;
+    }
+
+    /** 清空自定义词典时，把 dict 来源的标签撤掉（人工/自动结果保留）。 */
+    public static synchronized int purgeDictTags(Context ctx) {
+        if (ctx == null) return 0;
+        ensureLoaded(ctx);
+        int n = 0;
+        for (String id : new ArrayList<>(MEM.keySet())) {
+            Meta m = MEM.get(id);
+            if (m != null && VoiceTimbreAnalyzer.SRC_DICT.equals(m.tagSource)) {
+                MEM.put(id, new Meta(m.gender, m.ageGroup, m.source, m.updatedAt,
+                        m.displayName, "", "", m.alias));
+                sDirty = true;
+                n++;
+            }
+        }
+        if (n > 0) {
+            flushIfDirty(ctx);
+            BackgroundRoleAnalyzer.invalidatePoolSnapshot();
+        }
+        return n;
+    }
+
+    private static synchronized Meta getOrRecord0(Context ctx, String voiceId, String displayName,
                                                 String nativeGender, String inferredGender,
                                                 String inferredAge) {
         String cleanName = displayName == null ? "" : displayName.trim();
@@ -255,11 +354,12 @@ public final class VoiceMetaStore {
     }
 
     /**
-     * 标签来源优先级：manual(3) > gemini(2) > acoustic(1) > dict/keyword(0)。
-     * 低优先级结果不得覆盖高优先级结果，避免「试听声学」把人工校对过的标签冲掉。
+     * 标签来源优先级：manual(4) > dict(3) > gemini(2) > acoustic(1) > keyword(0)。
+     * 低优先级结果不得覆盖高优先级结果：人工 > 用户词典 > Gemini > 声学 > 关键词。
      */
     private static int tagSourceRank(String src) {
-        if (VoiceTimbreAnalyzer.SRC_MANUAL.equals(src)) return 3;
+        if (VoiceTimbreAnalyzer.SRC_MANUAL.equals(src)) return 4;
+        if (VoiceTimbreAnalyzer.SRC_DICT.equals(src)) return 3;
         if (VoiceTimbreAnalyzer.SRC_GEMINI.equals(src)) return 2;
         if (VoiceTimbreAnalyzer.SRC_ACOUSTIC.equals(src)) return 1;
         return 0;
@@ -509,7 +609,11 @@ public final class VoiceMetaStore {
                                 .setPositiveButton("导入并生效", (d2, w2) -> {
                                     CustomVoiceDictStore.ImportResult res =
                                             CustomVoiceDictStore.importYamlText(ctx, et.getText().toString());
-                                    android.widget.Toast.makeText(ctx, res.message, android.widget.Toast.LENGTH_LONG).show();
+                                    int synced = syncCustomDict(ctx);
+                                    applyTaggedAliasesAll(ctx);
+                                    android.widget.Toast.makeText(ctx,
+                                            res.message + (synced > 0 ? "，已同步 " + synced + " 个音色" : ""),
+                                            android.widget.Toast.LENGTH_LONG).show();
                                     if (onChanged != null) onChanged.run();
                                 })
                                 .setNegativeButton("取消", null)
@@ -526,7 +630,10 @@ public final class VoiceMetaStore {
                         } catch (Throwable ignored) {}
                     } else if (which == 2) {
                         CustomVoiceDictStore.clear(ctx);
-                        android.widget.Toast.makeText(ctx, "已清空自定义词典", android.widget.Toast.LENGTH_SHORT).show();
+                        int purged = purgeDictTags(ctx);
+                        android.widget.Toast.makeText(ctx,
+                                purged > 0 ? ("已清空自定义词典，撤销 " + purged + " 条词典标签") : "已清空自定义词典",
+                                android.widget.Toast.LENGTH_SHORT).show();
                         if (onChanged != null) onChanged.run();
                     }
                 })
@@ -595,6 +702,7 @@ public final class VoiceMetaStore {
 
     private static String tagSourceLabel(String ts) {
         if (VoiceTimbreAnalyzer.SRC_MANUAL.equals(ts)) return "人工";
+        if (VoiceTimbreAnalyzer.SRC_DICT.equals(ts)) return "词典";
         if (VoiceTimbreAnalyzer.SRC_GEMINI.equals(ts)) return "Gemini";
         if (VoiceTimbreAnalyzer.SRC_ACOUSTIC.equals(ts)) return "声学";
         if (VoiceTimbreAnalyzer.SRC_KEYWORD.equals(ts)) return "关键词";
@@ -1079,6 +1187,22 @@ public final class VoiceMetaStore {
                 tvSub.setPadding(0, CloudThemeHelper.dp(context, 2), 0, 0);
                 left.addView(tvSub);
 
+                CustomVoiceDictStore.Entry ce = CustomVoiceDictStore.lookupCached(voiceId, m.displayName);
+                if (ce != null) {
+                    StringBuilder ds = new StringBuilder("词典");
+                    if (ce.reviewed) ds.append(" · 已复核");
+                    else if (ce.confidence >= 0f) ds.append(" · 置信 ").append(ce.confidence);
+                    if (!TextUtils.isEmpty(ce.gender)) ds.append(" · ").append("female".equals(ce.gender) ? "女" : "男");
+                    if (!TextUtils.isEmpty(ce.ageGroup)) ds.append(" · ").append(ce.ageGroup);
+                    if (!TextUtils.isEmpty(ce.hint)) ds.append(" · ").append(ce.hint);
+                    TextView tvDict = new TextView(context);
+                    tvDict.setText(ds.toString());
+                    tvDict.setTextSize(11f);
+                    tvDict.setTextColor(CloudThemeHelper.textSecondary(context));
+                    tvDict.setPadding(0, CloudThemeHelper.dp(context, 2), 0, 0);
+                    left.addView(tvDict);
+                }
+
                 if (!TextUtils.isEmpty(m.tags)) {
                     TextView tvTags = new TextView(context);
                     tvTags.setText("特点[" + tagSourceLabel(m.tagSource) + "]: " + m.tags.replace(",", " · "));
@@ -1159,7 +1283,8 @@ public final class VoiceMetaStore {
                 if (!TextUtils.isEmpty(m.tags)
                         && (VoiceTimbreAnalyzer.SRC_MANUAL.equals(m.tagSource)
                         || VoiceTimbreAnalyzer.SRC_GEMINI.equals(m.tagSource)
-                        || VoiceTimbreAnalyzer.SRC_ACOUSTIC.equals(m.tagSource))) {
+                        || VoiceTimbreAnalyzer.SRC_ACOUSTIC.equals(m.tagSource)
+                        || VoiceTimbreAnalyzer.SRC_DICT.equals(m.tagSource))) {
                     continue;
                 }
                 String vid = e.getKey();
@@ -1172,13 +1297,20 @@ public final class VoiceMetaStore {
                 Set<String> gs = curGroupMap.get(vid);
                 grpMap.put(vid, (gs != null && !gs.isEmpty()) ? gs.iterator().next() : "");
             }
-            if (targetIds.isEmpty()) {
+            boolean untaggedLeft = false;
+            for (String vid : targetIds) {
+                Meta tm = MEM.get(vid);
+                if (tm == null || TextUtils.isEmpty(tm.tags)) { untaggedLeft = true; break; }
+            }
+            if (targetIds.isEmpty() || (skippedEmpty > 0 && !untaggedLeft)) {
                 if (skippedEmpty > 0) {
                     clearAllProbedEmpty(context);
                     setLastProbeCursor(context, "");
-                    android.widget.Toast.makeText(context, "已完成一轮探测，已清空失败缓存，再点一次可重试失败音色", android.widget.Toast.LENGTH_LONG).show();
+                    android.widget.Toast.makeText(context,
+                            "本轮探测结束：已清空 " + skippedEmpty + " 条失败缓存，再点一次只重试这些音色",
+                            android.widget.Toast.LENGTH_LONG).show();
                 } else {
-                    android.widget.Toast.makeText(context, "所有音色都已有人工、Gemini 或声学标签，无需重复打标", android.widget.Toast.LENGTH_SHORT).show();
+                    android.widget.Toast.makeText(context, "所有音色都已有人工、词典、Gemini 或声学标签，无需重复打标", android.widget.Toast.LENGTH_SHORT).show();
                 }
                 return;
             }
@@ -1216,6 +1348,13 @@ public final class VoiceMetaStore {
                             });
                         }
                     });
+        });
+        tagBtn.setOnLongClickListener(v -> {
+            clearAllProbedEmpty(context);
+            setLastProbeCursor(context, "");
+            android.widget.Toast.makeText(context, "已清空失败缓存与游标，再点「自动打标」会从头重试",
+                    android.widget.Toast.LENGTH_LONG).show();
+            return true;
         });
         dictBtn.setOnClickListener(v -> showCustomDictDialog(context, () -> {
             if (renderRef[0] != null) renderRef[0].run();

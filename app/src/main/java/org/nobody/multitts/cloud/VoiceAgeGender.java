@@ -60,6 +60,21 @@ public final class VoiceAgeGender {
         if (age >= 0) src = "name";
 
         if (g.isEmpty() || age < 0) {
+            // 用户自定义词典（人工兜底）优先于内置名称库：写进来就是要它生效
+            CustomVoiceDictStore.Entry ce = CustomVoiceDictStore.lookupCached(id, name);
+            if (ce != null) {
+                if (g.isEmpty() && ("male".equals(ce.gender) || "female".equals(ce.gender))) {
+                    g = ce.gender;
+                    src = "custom";
+                }
+                if (age < 0) {
+                    int ca = ageFromLabel(ce.ageGroup);
+            if (ca == AGE_UNKNOWN) ca = fromBucket(ce.ageGroup);
+                    if (ca >= 0) { age = ca; src = "custom"; }
+                }
+            }
+        }
+        if (g.isEmpty() || age < 0) {
             VoiceNameDict.Entry e = VoiceNameDict.lookup(id);
             if (e == null) e = VoiceNameDict.lookup(name);
             if (e != null) {

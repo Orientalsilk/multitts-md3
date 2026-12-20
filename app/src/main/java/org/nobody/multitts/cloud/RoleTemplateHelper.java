@@ -692,6 +692,14 @@ public final class RoleTemplateHelper {
                             String mAgeLbl = VoiceMetaStore.ageGroupKeyToLabel(mm.ageGroup, sp.gender);
                             if (!TextUtils.isEmpty(mAgeLbl)) sp.ageGroup = mAgeLbl;
                         }
+                        // 用户自定义词典：人工兜底，优先级高于名称推断/内置库
+                        CustomVoiceDictStore.Entry ce = CustomVoiceDictStore.lookupCached(id, name);
+                        if (ce != null) {
+                            if (!TextUtils.isEmpty(ce.gender)) sp.gender = ce.gender;
+                            String cAgeLbl = VoiceMetaStore.ageGroupKeyToLabel(ce.ageGroup, sp.gender);
+                            if (!TextUtils.isEmpty(cAgeLbl)) sp.ageGroup = cAgeLbl;
+                            if (TextUtils.isEmpty(sp.name) && !TextUtils.isEmpty(ce.name)) sp.name = ce.name;
+                        }
                         sp.isOnline = on != null ? on : (id.startsWith("cloud_") || id.startsWith("edgetts_")
                                 || id.startsWith("xfpeiyin_") || id.startsWith("bytedance_"));
                         String narSrc = name + " " + group + " " + id;

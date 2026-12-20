@@ -73,7 +73,7 @@ public final class CloudErrorActionHelper {
             } else if (ACTION_COMPLETE_POOL.equals(actionId)) {
                 SynthesisLimiter.runBackground(() -> {
                     RoleTemplateHelper.TemplateResult tr = RoleTemplateHelper.completeTemplates(activity);
-                    CloudThemeHelper.safeRunOnUi(activity, () ->
+                    org.nobody.multitts.cloud.ui.CloudThemeHelper.safeRunOnUi(activity, () ->
                             android.widget.Toast.makeText(activity,
                                     tr != null && tr.message != null ? tr.message : "模板补全已完成",
                                     android.widget.Toast.LENGTH_LONG).show());

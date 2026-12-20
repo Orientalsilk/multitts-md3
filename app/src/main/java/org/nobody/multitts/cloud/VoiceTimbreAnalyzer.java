@@ -54,7 +54,7 @@ public final class VoiceTimbreAnalyzer {
     public static String normalizeTagList(String raw) {
         if (TextUtils.isEmpty(raw)) return "";
         Set<String> out = new LinkedHashSet<>();
-        String[] parts = raw.split("[,，、/\s]+");
+        String[] parts = raw.split("[,，、/\\s]+");
         for (String p : parts) {
             String t = p == null ? "" : p.trim();
             if (isStandardTag(t)) out.add(t);
@@ -250,10 +250,17 @@ public final class VoiceTimbreAnalyzer {
             if (meanF < 130.0) tags.add("低沉");
             else if (meanF > 225.0) tags.add("清亮");
 
-            // 用半音跨度 (p90/p10) 评估语调起伏，避免男女基频差异造成误判
-            int nClean = clean.size();
-            double p10 = clean.get(Math.max(0, (int) Math.floor((nClean - 1) * 0.1)));
-            double p90 = clean.get(Math.min(nClean - 1, (int) Math.ceil((nClean - 1) * 0.9)));
+            // 用半音跨度 (p90/p10) 评估语调起伏，避免男女基频差异造成误判。
+            // 百分位必须取「已剔除八度跳变」的帧：单音里的倍频帧会把 p90 抬到 2 倍，
+            // 半音差直接 >11.5 被判成「活泼」（v23-fix1 的回归点）。
+            java.util.List<Double> kept = new java.util.ArrayList<>();
+            for (double f : f0s) {
+                if (median <= 0 || (f >= median * 0.65 && f <= median * 1.35)) kept.add(f);
+            }
+            java.util.Collections.sort(kept);
+            int nClean = kept.size();
+            double p10 = nClean > 0 ? kept.get(Math.max(0, (int) Math.floor((nClean - 1) * 0.1))) : 0.0;
+            double p90 = nClean > 0 ? kept.get(Math.min(nClean - 1, (int) Math.ceil((nClean - 1) * 0.9))) : 0.0;
             double semitones = (p10 > 0 && p90 > p10) ? (12.0 * Math.log(p90 / p10) / Math.log(2.0)) : 0.0;
             if (semitones > 0.0) {
                 if (semitones < 5.0) tags.add("沉稳");
