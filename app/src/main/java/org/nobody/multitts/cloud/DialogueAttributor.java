@@ -112,7 +112,15 @@ public final class DialogueAttributor {
                 "此时", "此刻", "当下", "随后", "于是", "因此", "不过", "但是", "然后", "接着",
                 "这个", "那个", "这种", "那种", "这样", "那样", "心中", "心里", "脸上", "眼中",
                 "声音", "语气", "神色", "表情", "目光", "身子", "手里", "身上", "一切", "所有",
-                "什么", "怎么", "为什么", "如何", "哪里", "这里", "那里", "一边", "一边儿");
+                "什么", "怎么", "为什么", "如何", "哪里", "这里", "那里", "一边", "一边儿",
+                "聪明", "居然", "竟然", "果然", "突然", "忽然", "只有", "只是", "只要", "也就",
+                "也是", "也没", "没有", "也没有", "还没", "还没没", "还是", "还有", "还是", "都是",
+                "也都", "其实", "本来", "原来", "当然", "虽然", "如果", "因为", "所以", "而且",
+                "已经", "一直", "一起", "一下", "一点", "一口气", "一阵", "一番", "一些", "一点儿",
+                "三个", "两个", "一个", "四个", "五个", "几个", "多少", "群臣", "众人", "大臣",
+                "文武", "百官", "百姓", "众人", "大家", "满朝", "皇帝", "陛下", "殿下", "臣等",
+                "就叫", "就是", "就算", "就算了", "就算有", "点点头", "摇摇头", "叹口气", "摆摆手",
+                "眨眨眼", "皱皱眉", "撇撇嘴", "笑一笑", "说一声", "问一句", "乱骂客");
 
         Collections.addAll(NAME_TAIL_REJECT,
                 "低声", "轻声", "大声", "小声", "冷声", "沉声", "柔声", "厉声", "高声", "冷笑",
@@ -846,7 +854,22 @@ public final class DialogueAttributor {
         if ("里外上下中前后边间处口".indexOf(cl) >= 0) return false;
         char c0 = n.charAt(0);
         if (c0 == '我' || c0 == '你' || c0 == '他' || c0 == '她' || c0 == '咱' || c0 == '俺') return false;
-        if (n.contains("不") || n.contains("是") && n.length() > 2) return false;
+        if (n.contains("不") || n.contains("没") || n.contains("也") || n.contains("只")
+                || n.contains("很") || n.contains("太") || n.contains("都") || n.contains("更")
+                || n.contains("最") || n.contains("竟") || n.contains("然")) return false;
+        if (n.equals("也是") || n.equals("就是") || n.equals("还是") || n.equals("只是")
+                || n.equals("这是") || n.equals("那是") || n.equals("或是") || (n.contains("是") && n.length() > 2)) return false;
+        if (n.length() >= 2 && (n.startsWith("一") || n.startsWith("两") || n.startsWith("三")
+                || n.startsWith("四") || n.startsWith("五") || n.startsWith("六")
+                || n.startsWith("七") || n.startsWith("八") || n.startsWith("九")
+                || n.startsWith("十") || n.startsWith("几") || n.startsWith("每")
+                || n.startsWith("就") || n.startsWith("还") || n.startsWith("又")
+                || n.startsWith("再") || n.startsWith("刚"))) return false;
+        if (n.length() == 3 && (n.charAt(0) == n.charAt(1) || n.charAt(1) == n.charAt(2))
+                && ("点摇摆眨皱撇冷轻低快慢看想听笑说问".indexOf(n.charAt(0)) >= 0
+                    || n.endsWith("头") || n.endsWith("手") || n.endsWith("眼") || n.endsWith("眉"))) return false;
+        if (n.endsWith("个") || n.endsWith("气") || n.endsWith("次") || n.endsWith("回")
+                || n.endsWith("声") || n.endsWith("句") || n.endsWith("下") || n.endsWith("阵")) return false;
         return true;
     }
 

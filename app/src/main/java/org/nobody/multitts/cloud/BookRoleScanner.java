@@ -655,7 +655,7 @@ public final class BookRoleScanner {
         if (ctx == null || roles == null || roles.isEmpty()) {
             return new ApplyResult(0, 0, 0, "没有可写入的角色");
         }
-        List<RoleTemplateHelper.SpeakerInfo> speakers = loadSpeakersForMatch(ctx);
+        List<RoleTemplateHelper.SpeakerInfo> speakers = RoleTemplateHelper.loadAllSpeakers(ctx);
         if (speakers.isEmpty()) {
             return new ApplyResult(0, 0, roles.size(), "未检测到本地可用音色，请先导入或启用语音引擎");
         }

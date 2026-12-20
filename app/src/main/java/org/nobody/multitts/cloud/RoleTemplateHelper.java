@@ -601,7 +601,7 @@ public final class RoleTemplateHelper {
         return "通用";
     }
 
-    private static List<SpeakerInfo> loadAllSpeakers(Context ctx) {
+    static List<SpeakerInfo> loadAllSpeakers(Context ctx) {
         List<SpeakerInfo> list = new ArrayList<>();
         if (ctx == null) return list;
 
