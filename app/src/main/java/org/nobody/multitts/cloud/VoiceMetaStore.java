@@ -590,7 +590,9 @@ public final class VoiceMetaStore {
                 "从文件导入 (.yaml / .zip)（当前 " + curCnt + " 条）",
                 "粘贴 YAML 导入",
                 "复制 YAML 示例模板",
-                "清空自定义词典"
+                "清空自定义词典",
+                "导入图书分析人物 (.txt / .epub)",
+                "导入书本人物表 (.yaml / .json / .zip)"
         };
         new android.app.AlertDialog.Builder(act)
                 .setTitle("自定义音色词典 (YAML)")
@@ -646,6 +648,24 @@ public final class VoiceMetaStore {
                                 purged > 0 ? ("已清空自定义词典，撤销 " + purged + " 条词典标签") : "已清空自定义词典",
                                 android.widget.Toast.LENGTH_SHORT).show();
                         if (onChanged != null) onChanged.run();
+                    } else if (which == 4) {
+                        try {
+                            android.content.Intent i = new android.content.Intent(
+                                    act, org.nobody.multitts.cloud.ui.CloudEngineActivity.class);
+                            i.putExtra(org.nobody.multitts.cloud.ui.CloudEngineActivity.EXTRA_PICK_BOOK_FILE, true);
+                            act.startActivity(i);
+                        } catch (Throwable t) {
+                            android.widget.Toast.makeText(ctx, "无法打开图书选择器：" + t.getMessage(), android.widget.Toast.LENGTH_SHORT).show();
+                        }
+                    } else if (which == 5) {
+                        try {
+                            android.content.Intent i = new android.content.Intent(
+                                    act, org.nobody.multitts.cloud.ui.CloudEngineActivity.class);
+                            i.putExtra(org.nobody.multitts.cloud.ui.CloudEngineActivity.EXTRA_PICK_BOOK_ROLES, true);
+                            act.startActivity(i);
+                        } catch (Throwable t) {
+                            android.widget.Toast.makeText(ctx, "无法打开人物表选择器：" + t.getMessage(), android.widget.Toast.LENGTH_SHORT).show();
+                        }
                     }
                 })
                 .setNegativeButton("关闭", null)
@@ -1209,6 +1229,7 @@ public final class VoiceMetaStore {
                     StringBuilder ds = new StringBuilder("词典");
                     if (ce.reviewed) ds.append(" · 已复核");
                     else if (ce.confidence >= 0f) ds.append(" · 置信 ").append(ce.confidence);
+                    if (!TextUtils.isEmpty(ce.groups)) ds.append(" · 分组 ").append(ce.groups);
                     if (!TextUtils.isEmpty(ce.gender)) ds.append(" · ").append("female".equals(ce.gender) ? "女" : "男");
                     if (!TextUtils.isEmpty(ce.ageGroup)) ds.append(" · ").append(ce.ageGroup);
                     if (!TextUtils.isEmpty(ce.hint)) ds.append(" · ").append(ce.hint);
@@ -1292,6 +1313,7 @@ public final class VoiceMetaStore {
             final Map<String, Set<String>> curGroupMap = snapshotVoiceGroups();
             final Set<String> probedEmpty = getProbedEmptyIds(context);
             int skippedEmpty = 0;
+            int skippedNonCloud = 0;
             List<String> targetIds = new ArrayList<>();
             Map<String, String> nameMap = new HashMap<>();
             Map<String, String> grpMap = new HashMap<>();
@@ -1309,6 +1331,12 @@ public final class VoiceMetaStore {
                     skippedEmpty++;
                     continue;
                 }
+                // 非 cloud 音色采不到样，提前排除：否则它们永远打不上标签、永远留在待办里，
+                // 导致“本轮结束/清空失败缓存”那条分支永远进不去（v27 的实锤问题）
+                if (!VoiceProbeSampler.isProbeableCloudVoice(vid)) {
+                    skippedNonCloud++;
+                    continue;
+                }
                 targetIds.add(vid);
                 nameMap.put(vid, m.displayName);
                 Set<String> gs = curGroupMap.get(vid);
@@ -1324,10 +1352,14 @@ public final class VoiceMetaStore {
                     clearAllProbedEmpty(context);
                     setLastProbeCursor(context, "");
                     android.widget.Toast.makeText(context,
-                            "本轮探测结束：已清空 " + skippedEmpty + " 条失败缓存，再点一次只重试这些音色",
+                            "本轮探测结束：已清空 " + skippedEmpty + " 条失败缓存，再点一次只重试这些音色"
+                                    + (skippedNonCloud > 0 ? ("；跳过 " + skippedNonCloud + " 个非云端音色") : ""),
                             android.widget.Toast.LENGTH_LONG).show();
                 } else {
-                    android.widget.Toast.makeText(context, "所有音色都已有人工、词典、Gemini 或声学标签，无需重复打标", android.widget.Toast.LENGTH_SHORT).show();
+                    String tail = skippedNonCloud > 0 ? ("（另有 " + skippedNonCloud + " 个非云端音色不参与采样）") : "";
+                    android.widget.Toast.makeText(context,
+                            "所有云端音色都已有人工、词典、Gemini 或声学标签，无需重复打标" + tail,
+                            android.widget.Toast.LENGTH_SHORT).show();
                 }
                 return;
             }

@@ -61,17 +61,34 @@ public class CloudEngineActivity extends Activity {
     private boolean isNight = false;
 
     public static final String EXTRA_PICK_VOICE_DICT = "extra_pick_voice_dict";
+    public static final String EXTRA_PICK_BOOK_FILE = "extra_pick_book_file";
+    public static final String EXTRA_PICK_BOOK_ROLES = "extra_pick_book_roles";
     private static final int REQ_PICK_VOICE_DICT = 9531;
+    private static final int REQ_PICK_BOOK_FILE = 9532;
+    private static final int REQ_PICK_BOOK_ROLES = 9533;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_PICK_VOICE_DICT, false)) {
+        // 只在首次创建时拉选择器：否则旋转屏幕会用同一个 Intent 再拉一次，看起来像闪退；
+        // 重建时直接收掉，避免留一个没有布局的空白窗口
+        boolean pickMode = getIntent() != null
+                && (getIntent().getBooleanExtra(EXTRA_PICK_VOICE_DICT, false)
+                || getIntent().getBooleanExtra(EXTRA_PICK_BOOK_FILE, false)
+                || getIntent().getBooleanExtra(EXTRA_PICK_BOOK_ROLES, false));
+        if (pickMode && savedInstanceState != null) {
+            finish();
+            return;
+        }
+        if (pickMode) {
+            int req = REQ_PICK_VOICE_DICT;
+            if (getIntent().getBooleanExtra(EXTRA_PICK_BOOK_FILE, false)) req = REQ_PICK_BOOK_FILE;
+            else if (getIntent().getBooleanExtra(EXTRA_PICK_BOOK_ROLES, false)) req = REQ_PICK_BOOK_ROLES;
             Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             pick.addCategory(Intent.CATEGORY_OPENABLE);
             pick.setType("*/*");
             try {
-                startActivityForResult(pick, REQ_PICK_VOICE_DICT);
+                startActivityForResult(pick, req);
             } catch (Throwable t) {
                 Toast.makeText(this, "无法打开文件选择器：" + t.getMessage(), Toast.LENGTH_SHORT).show();
                 finish();
@@ -675,6 +692,30 @@ public class CloudEngineActivity extends Activity {
                         Toast.makeText(this,
                                 res.message + (fSynced > 0 ? "，已同步 " + fSynced + " 个音色" : ""),
                                 Toast.LENGTH_LONG).show();
+                        finish();
+                    });
+                });
+            } else {
+                finish();
+            }
+            return;
+        }
+        if (requestCode == REQ_PICK_BOOK_FILE) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                org.nobody.multitts.cloud.BookRoleScanner.runScanWithDialog(this, data.getData());
+            } else {
+                finish();
+            }
+            return;
+        }
+        if (requestCode == REQ_PICK_BOOK_ROLES) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                final android.net.Uri uri = data.getData();
+                org.nobody.multitts.cloud.SynthesisLimiter.runBackground(() -> {
+                    org.nobody.multitts.cloud.BookRoleScanner.ApplyResult ar =
+                            org.nobody.multitts.cloud.BookRoleScanner.importBookRolesFromUri(this, uri);
+                    runOnUiThread(() -> {
+                        Toast.makeText(this, ar.message, Toast.LENGTH_LONG).show();
                         finish();
                     });
                 });

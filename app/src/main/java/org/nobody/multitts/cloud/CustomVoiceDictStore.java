@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -33,12 +34,19 @@ public final class CustomVoiceDictStore {
         public final String ageGroup;    // child / teen / young / middle / elder / ""
         public final String tags;        // 逗号分隔的标准 10 个标签
         public final String baseGroup;   // 同源/近似音色组，如 Xiaoxuan（用于避免多角色串音）
+        public final String groups;      // 自定义角色分组，逗号分隔（如 男性主角,男性青年 / 女性中年,女性主角）
         public final float confidence;   // 0.0~1.0，未填为 -1
         public final boolean reviewed;   // 是否已人工复核
         public final String hint;        // 听辨重点提示（可选）
 
         Entry(String id, String engine, String platform, String code, String name,
               String gender, String ageGroup, String tags, String baseGroup,
+              float confidence, boolean reviewed, String hint) {
+            this(id, engine, platform, code, name, gender, ageGroup, tags, baseGroup, "", confidence, reviewed, hint);
+        }
+
+        Entry(String id, String engine, String platform, String code, String name,
+              String gender, String ageGroup, String tags, String baseGroup, String groups,
               float confidence, boolean reviewed, String hint) {
             this.id = safe(id);
             this.engine = safe(engine);
@@ -49,9 +57,19 @@ public final class CustomVoiceDictStore {
             this.ageGroup = safe(ageGroup);
             this.tags = safe(tags);
             this.baseGroup = safe(baseGroup);
+            this.groups = safe(groups);
             this.confidence = confidence;
             this.reviewed = reviewed;
             this.hint = safe(hint);
+        }
+
+        public boolean hasGroup(String target) {
+            String t = normalizeSingleGroup(target);
+            if (t.isEmpty() || groups.isEmpty()) return false;
+            for (String g : groups.split("[,，]+")) {
+                if (t.equals(normalizeSingleGroup(g))) return true;
+            }
+            return false;
         }
     }
 
@@ -205,6 +223,7 @@ public final class CustomVoiceDictStore {
             if (!e.ageGroup.isEmpty()) sb.append("  age: ").append(e.ageGroup).append("\n");
             if (!e.tags.isEmpty()) sb.append("  tags: [").append(e.tags.replace(",", ", ")).append("]\n");
             if (!e.baseGroup.isEmpty()) sb.append("  base_group: ").append(quote(e.baseGroup)).append("\n");
+            if (!e.groups.isEmpty()) sb.append("  groups: [").append(e.groups).append("]\n");
             if (e.confidence >= 0f) sb.append("  confidence: ").append(e.confidence).append("\n");
             sb.append("  reviewed: ").append(e.reviewed).append("\n");
             if (!e.hint.isEmpty()) sb.append("  hint: ").append(quote(e.hint)).append("\n");
@@ -393,10 +412,15 @@ public final class CustomVoiceDictStore {
         }
         String tags = VoiceTimbreAnalyzer.normalizeTagList(rawTags);
         String baseGroup = firstNonEmpty(m, "base_group", "basegroup", "family", "same_source");
+        String rawGroups = firstNonEmpty(m, "groups", "group", "role_group", "role", "bucket", "buckets");
+        if (rawGroups.startsWith("[") && rawGroups.endsWith("]")) {
+            rawGroups = rawGroups.substring(1, rawGroups.length() - 1);
+        }
+        String groups = normalizeGroups(rawGroups);
         float conf = parseConfidence(firstNonEmpty(m, "confidence", "conf", "score"));
         boolean reviewed = parseBool(firstNonEmpty(m, "reviewed", "verified", "manual"));
         String hint = firstNonEmpty(m, "hint", "note", "focus");
-        return new Entry(id, engine, platform, code, name, gender, age, tags, baseGroup, conf, reviewed, hint);
+        return new Entry(id, engine, platform, code, name, gender, age, tags, baseGroup, groups, conf, reviewed, hint);
     }
 
     private static String normalizeGender(String g) {
@@ -410,9 +434,11 @@ public final class CustomVoiceDictStore {
         String s = safe(a).toLowerCase(Locale.ROOT);
         if (s.equals("child") || s.contains("童") || s.contains("幼")) return "child";
         if (s.equals("teen") || s.contains("少年") || s.contains("少女")) return "teen";
-        if (s.equals("young") || s.contains("青年")) return "young";
-        if (s.equals("middle") || s.contains("中年") || s.contains("成年")) return "middle";
-        if (s.equals("elder") || s.contains("老年") || s.contains("老")) return "elder";
+        // “成年”在本书库口径里是青年（v12-v15 已统一），不是中年
+        if (s.equals("young") || s.contains("青年") || s.contains("成年")) return "young";
+        if (s.equals("middle") || s.contains("中年") || s.contains("壮年")) return "middle";
+        if (s.equals("elder") || s.contains("老年") || s.contains("老人") || s.contains("老太太")
+                || s.contains("老爷子") || s.contains("老翁") || s.contains("老朽") || s.contains("年迈")) return "elder";
         return "";
     }
 
@@ -499,6 +525,11 @@ public final class CustomVoiceDictStore {
             if (res.count > 0 && !TextUtils.isEmpty(pickedName)) {
                 return new ImportResult(res.count, res.skipped, "[" + pickedName + "] " + res.message);
             }
+            if (res.count == 0 && isZip) {
+                // 明确告诉用户挑中的是哪个文件，避免把 config.yaml / 说明文件当词典还毫无提示
+                return new ImportResult(0, res.skipped,
+                        "[" + pickedName + "] " + res.message + "（压缩包内未挑到有效词典，建议只把 *voice_dict*.yaml 打进去）");
+            }
             return res;
         } catch (Throwable t) {
             return new ImportResult(0, 0, "读取文件失败：" + t.getMessage());
@@ -564,5 +595,35 @@ public final class CustomVoiceDictStore {
             bos.write(buf, 0, n);
         }
         return bos.toByteArray();
+    }
+
+    public static String normalizeSingleGroup(String raw) {
+        String s = safe(raw);
+        if (s.isEmpty()) return "";
+        String lower = s.toLowerCase(Locale.ROOT);
+        if (s.equals("男主") || s.equals("男主角") || s.equals("男性主角") || lower.equals("male_lead")) return "男性主角";
+        if (s.equals("女主") || s.equals("女主角") || s.equals("女性主角") || lower.equals("female_lead")) return "女性主角";
+        if (s.equals("女少年") || s.equals("女性少年") || s.equals("少女") || lower.equals("female_teen")) return "女性少年";
+        if (s.equals("男少年") || s.equals("男性少年") || s.equals("少年") || lower.equals("male_teen")) return "男性少年";
+        if (s.equals("女青年") || s.equals("女性青年") || lower.equals("female_young")) return "女性青年";
+        if (s.equals("男青年") || s.equals("男性青年") || lower.equals("male_young")) return "男性青年";
+        if (s.equals("女中年") || s.equals("女性中年") || s.equals("女中") || lower.equals("female_middle")) return "女性中年";
+        if (s.equals("男中年") || s.equals("男性中年") || s.equals("男中") || lower.equals("male_middle")) return "男性中年";
+        if (s.equals("女老年") || s.equals("女性老年") || s.equals("女老") || lower.equals("female_elder")) return "女性老年";
+        if (s.equals("男老年") || s.equals("男性老年") || s.equals("男老") || lower.equals("male_elder")) return "男性老年";
+        if (s.contains("童") || s.contains("娃") || lower.equals("child")) return "儿童";
+        if (s.contains("旁白") || s.contains("解说") || lower.equals("narrator")) return "旁白";
+        return s;
+    }
+
+    public static String normalizeGroups(String raw) {
+        String s = safe(raw);
+        if (s.isEmpty()) return "";
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        for (String part : s.split("[,，/、;；\\s]+")) {
+            String norm = normalizeSingleGroup(unquote(part));
+            if (!norm.isEmpty()) out.add(norm);
+        }
+        return out.isEmpty() ? "" : TextUtils.join(",", out);
     }
 }

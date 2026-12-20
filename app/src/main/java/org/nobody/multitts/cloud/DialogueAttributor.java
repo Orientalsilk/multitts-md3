@@ -1,0 +1,857 @@
+package org.nobody.multitts.cloud;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 对白归属器（纯 Java，无 Android 依赖，可 JVM 单测）。
+ *
+ * 解决的问题：v27 的 BookRoleScanner 只在“有人名 + 冒号 + 引号”这一种形态下记对话，
+ * 于是无冒号的裸对白、带冒号但无引号的 `陈默：…`、以及第一人称的“我”全部丢失，
+ * 剩下那点对白又因为 mentions 被主角垄断而全部归到男主身上。
+ *
+ * 现流程：
+ *   1) survey(line)  —— 第一遍：统计第一人称比例、“我叫X”投票、人名频次、cue 形态；
+ *   2) beginAttribute();
+ *   3) attribute(line) —— 第二遍：按 引号段 / 冒号式 / cue 式 切出对白，逐句归属。
+ *
+ * 归属优先级（precision 优先，宁可空着也不硬塞）：
+ *   本人称“我” → 前文 cue（说/道/问/低声…）→ 后文 cue → 代词（她/他）→ 双人交替 → 放弃。
+ */
+public final class DialogueAttributor {
+
+    /** 单个角色的归属统计。 */
+    public static final class Attr {
+        public String name = "";
+        public int dialogue = 0;      // 归属到该角色的对白句数
+        public int mentions = 0;      // 叙述层提及次数
+        public int femaleHits = 0;
+        public int maleHits = 0;
+        public int childHits = 0;
+        public int teenHits = 0;
+        public int middleHits = 0;
+        public int elderHits = 0;
+        public final List<String> samples = new ArrayList<>();
+
+        void addContext(String line) {
+            if (line == null || line.isEmpty()) return;
+            for (String c : BookRoleScanner.FEMALE_CUES) if (line.contains(c)) femaleHits++;
+            for (String c : BookRoleScanner.MALE_CUES) if (line.contains(c)) maleHits++;
+            for (String c : BookRoleScanner.CHILD_CUES) if (line.contains(c)) childHits += 2;
+            for (String c : BookRoleScanner.TEEN_CUES) if (line.contains(c)) teenHits += 2;
+            for (String c : BookRoleScanner.MIDDLE_CUES) if (line.contains(c)) middleHits += 2;
+            for (String c : BookRoleScanner.ELDER_CUES) if (line.contains(c)) elderHits += 2;
+            if (samples.size() < 6) {
+                String s = line.trim();
+                if (s.length() > 72) s = s.substring(0, 72) + "…";
+                if (s.length() >= 6 && !samples.contains(s)) samples.add(s);
+            }
+        }
+    }
+
+    /** 全书归属报告。 */
+    public static final class Report {
+        public final Map<String, Attr> byName = new LinkedHashMap<>();
+        public int dialogueTotal = 0;    // 识别到的对白句数
+        public int attributed = 0;       // 成功归属的句数
+        public int quoteDialogue = 0;    // 引号式
+        public int colonDialogue = 0;    // 冒号式（无引号）
+        public int bareDialogue = 0;     // “X说，…” 式（无冒号）
+        public int firstPersonQuotes = 0;// 引号内含“我”的句数
+        public int povAttributed = 0;    // 其中归属到 POV 的句数
+        public boolean firstPerson = false;
+        public String povName = "";
+        public int totalLines = 0;
+        public double firstPersonRatio = 0d;
+
+        public double attributionRate() {
+            return dialogueTotal <= 0 ? 0d : (attributed * 1d / dialogueTotal);
+        }
+    }
+
+    private static final char[] OPEN_QUOTES = {'“', '「', '『', '"', '＂'};
+    private static final char[] CLOSE_QUOTES = {'”', '」', '』', '"', '＂'};
+
+    /** cue 词，长词在前，保证“低声道”不被“道”抢先。 */
+    private static final String[] CUES = {
+            "低声道", "沉声道", "冷声道", "轻声说", "小声说", "笑着道", "苦笑道", "开口道",
+            "回答说", "反问道", "接着道", "又说", "再说", "问道", "答道", "喊道", "笑道", "哼道",
+            "冷笑道", "冷笑着", "冷笑", "苦笑着", "苦笑", "嗤笑", "讥笑道", "讥笑", "笑了笑", "笑着说", "笑着",
+            "的声音传来", "声音响起", "出声道", "喊了一声", "叫了一声",
+            "传来", "响起", "出声", "低声", "轻声", "沉声", "冷声",
+            "说", "道", "问", "答", "喊", "叫", "嚷", "吼", "嘟囔", "嘀咕", "补充", "开口", "回答", "反问"
+    };
+
+    /** 冒号前缀黑名单：目录、书信、名单、属性行不是对白。 */
+    private static final Set<String> HEADER_BLACKLIST = new HashSet<>();
+    /** 绝不会是人名的常见词。 */
+    private static final Set<String> NON_NAMES = new HashSet<>();
+    /** 叙述性动词，用于拒掉 “知道他” 这类误抽。 */
+    private static final Set<String> NAME_TAIL_REJECT = new HashSet<>();
+
+    static {
+        Collections.addAll(HEADER_BLACKLIST,
+                "时间", "地点", "备注", "注", "说明", "电话", "手机", "地址", "作者", "简介", "内容",
+                "标题", "目录", "序", "序言", "前言", "后记", "章节", "正文", "本章", "上架", "公告",
+                "状态", "属性", "等级", "任务", "奖励", "提示", "系统", "评分", "价格", "数量", "合计",
+                "姓名", "性别", "年龄", "身份", "职业", "门派", "境界", "功法", "技能", "装备", "物品",
+                "类型", "来源", "目标", "结果", "原因", "问题", "答案", "注意", "警告", "声明", "版权");
+
+        Collections.addAll(NON_NAMES,
+                "他们", "她们", "我们", "你们", "咱们", "大家", "众人", "所有人", "二人", "三人", "两人",
+                "一人", "自己", "对方", "此人", "那人", "这人", "有人", "没人", "别人", "旁人",
+                "此时", "此刻", "当下", "随后", "于是", "因此", "不过", "但是", "然后", "接着",
+                "这个", "那个", "这种", "那种", "这样", "那样", "心中", "心里", "脸上", "眼中",
+                "声音", "语气", "神色", "表情", "目光", "身子", "手里", "身上", "一切", "所有",
+                "什么", "怎么", "为什么", "如何", "哪里", "这里", "那里", "一边", "一边儿");
+
+        Collections.addAll(NAME_TAIL_REJECT,
+                "低声", "轻声", "大声", "小声", "冷声", "沉声", "柔声", "厉声", "高声", "冷笑",
+                "苦笑", "淡笑", "微笑", "忽然", "突然", "连忙", "急忙", "赶紧", "缓缓", "慢慢",
+                "轻轻", "淡淡", "冷冷", "平静", "沉默", "顿了", "顿了顿", "点头", "摇头", "叹气",
+                "抬眼", "抬头", "低头", "回头", "转身", "开口", "接着", "随即", "随后", "一边");
+        Collections.addAll(NAME_TAIL_REJECT,
+                "知道", "不知", "难道", "味道", "街道", "知道", "说道", "叫道", "问道", "答道",
+                "听说", "说明", "说话", "回答", "问题", "学问", "学问家");
+    }
+
+    private static final Pattern POV_NAME_PATTERNS = Pattern.compile(
+            "(?:我叫|我的名字叫|我名叫)([\\u4e00-\\u9fa5]{2,3})");
+    private static final Pattern POV_SELF_INTRO = Pattern.compile(
+            "^我是([\\u4e00-\\u9fa5]{2,3})(?=[，。！？、,.!?\\s]|$)");
+
+    /** 冒号式对话必须出现在行首或句末标点之后；逗号后面的“抬起眼：”是叙述，不是说话人。 */
+    private static final Pattern COLON_NAME = Pattern.compile(
+            "(?<![\\u4e00-\\u9fa5，,、；;：:])([\\u4e00-\\u9fa5]{2,4})[：:]");
+
+    /** 只取紧贴 cue 的 2~3 字且左侧不是汉字，避免“苏晴推门进来，低声说”抽成“苏晴推门”。 */
+    private static final Pattern BARE_SPEECH = Pattern.compile(
+            "(?<![\\u4e00-\\u9fa5])([\\u4e00-\\u9fa5]{2,3})(?=低声道|沉声道|冷声道|说道|笑道|哼道|问道|答道|喊道|说|道|问|答|喊|叫|嚷)");
+
+    private static final Pattern CUE_NAME = Pattern.compile(
+            "(?<![\\u4e00-\\u9fa5])([\\u4e00-\\u9fa5]{2,3})"
+                    + "(?:的声音|的声音从[\\u4e00-\\u9fa5]{0,6}|的声音在[\\u4e00-\\u9fa5]{0,6})?"
+                    + "(?=低声道|沉声道|冷声道|轻声说|小声说|笑着说|苦笑道|开口道|回答说|反问道|问道|答道|喊道|笑道|哼道|说道|说|道|问|答|喊|叫|传来|响起)");
+
+    private final String bookName;
+    private final Map<String, Integer> nameFreq = new HashMap<>();
+    private final Map<String, Integer> povVotes = new HashMap<>();
+    private final Set<String> knownNames = new LinkedHashSet<>();
+    private final Map<String, Attr> attrs = new LinkedHashMap<>();
+
+    private int totalLines = 0;
+    private int meLines = 0;
+    private int narrationMeLines = 0;
+    private int meInQuote = 0;
+    private int quotedSpans = 0;
+
+    private boolean firstPerson = false;
+    private String povName = "";
+
+    private final StringBuilder pending = new StringBuilder();
+    private String lastSpeaker = "";
+    private String lastLastSpeaker = "";
+    private int narrationSinceDialogue = 99;
+    private Pattern mentionPattern;
+    private boolean attributing = false;
+
+    private final Report report = new Report();
+
+    /** 逐句归属回调，方便调试与离线评估；不设置则零开销。 */
+    public interface Trace {
+        void onDialogue(String speaker, String line);
+    }
+
+    private Trace trace;
+
+    public void setTrace(Trace t) {
+        this.trace = t;
+    }
+
+    public DialogueAttributor(String bookName) {
+        this.bookName = bookName == null ? "" : bookName.trim();
+    }
+
+    // ---------------------------------------------------------------- 第一遍
+
+    public void survey(String line) {
+        if (line == null) return;
+        String t = line.trim();
+        if (t.isEmpty()) return;
+        totalLines++;
+        if (t.startsWith("我")) meLines++;
+        if (stripQuotes(t).indexOf('我') >= 0) narrationMeLines++;
+
+        // POV 只从“叙述层”投票：冒号前是人名的、以及引号里的，都是别人说的话
+        String narr = narrationOnly(t);
+
+        // “我叫X / 我的名字叫X”
+        Matcher pm = POV_NAME_PATTERNS.matcher(narr);
+        while (pm.find()) {
+            String n = pm.group(1);
+            if (isLikelyName(n)) povVotes.merge(n, 1, Integer::sum);
+        }
+        if (narr.startsWith("我")) {
+            Matcher sm = POV_SELF_INTRO.matcher(narr);
+            if (sm.find()) {
+                String n = sm.group(1);
+                if (isLikelyName(n)) povVotes.merge(n, 1, Integer::sum);
+            }
+        }
+
+        // 引号内是否有“我”
+        List<int[]> spans = quoteSpans(t);
+        for (int[] sp : spans) {
+            String inner = t.substring(sp[0], sp[1]);
+            if (inner.indexOf('我') >= 0) meInQuote++;
+        }
+        quotedSpans += spans.size();
+
+        // 冒号式人名
+        Matcher cm = COLON_NAME.matcher(t);
+        while (cm.find()) {
+            String n = stripColonNoise(cm.group(1));
+            if (isLikelyName(n) && !HEADER_BLACKLIST.contains(n)) {
+                nameFreq.merge(n, 2, Integer::sum);
+            }
+        }
+        // cue 式人名：只看引号外，避免把对白里的“他说”算进来
+        String noQuote = stripQuotes(t);
+        Matcher um = CUE_NAME.matcher(noQuote);
+        while (um.find()) {
+            String n = stripColonNoise(um.group(1));
+            if (isLikelyName(n)) nameFreq.merge(n, 1, Integer::sum);
+        }
+    }
+
+    // ---------------------------------------------------------------- 第二遍
+
+    public void beginAttribute() {
+        attributing = true;
+        double ratio = totalLines <= 0 ? 0d : (meLines * 1d / totalLines);
+        report.totalLines = totalLines;
+        report.firstPersonRatio = ratio;
+        report.firstPersonQuotes = meInQuote;
+
+        // 第一人称判定：以“我”开头的行占比 + 引号内“我”的密度
+        double quoteMe = quotedSpans <= 0 ? 0d : (meInQuote * 1d / quotedSpans);
+        double narrationMe = totalLines <= 0 ? 0d : (narrationMeLines * 1d / totalLines);
+        boolean hasPov = !povVotes.isEmpty();
+        // 只认“叙述层”的证据：引号里出现“我”是角色在说话，不能拿来判全书视角
+        if (totalLines < 20) {
+            // 样本太少时比例不可靠：只认“过半行以我开头”这种硬证据
+            firstPerson = ratio >= 0.50d || (hasPov && narrationMe >= 0.15d);
+        } else {
+            firstPerson = ratio >= 0.25d
+                    || (hasPov && narrationMe >= 0.15d)
+                    || narrationMe >= 0.45d;
+        }
+        report.firstPerson = firstPerson;
+
+        if (firstPerson && !povVotes.isEmpty()) {
+            String best = "";
+            int bestN = -1;
+            for (Map.Entry<String, Integer> e : povVotes.entrySet()) {
+                if (e.getValue() > bestN) {
+                    best = e.getKey();
+                    bestN = e.getValue();
+                }
+            }
+            povName = best;
+        } else {
+            // 第三人称里有人自我介绍“我是X”不代表全书是他视角，绝不劫持别人的“我”
+            povName = "";
+        }
+        report.povName = povName;
+        if (!povName.isEmpty()) {
+            nameFreq.merge(povName, 50, Integer::sum);
+        }
+
+        // 只保留高频名，控制匹配成本
+        List<Map.Entry<String, Integer>> list = new ArrayList<>(nameFreq.entrySet());
+        list.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+        int cap = Math.min(list.size(), 80);
+        StringBuilder alt = new StringBuilder();
+        for (int i = 0; i < cap; i++) {
+            String n = list.get(i).getKey();
+            if (n.length() < 2) continue;
+            knownNames.add(n);
+            if (alt.length() > 0) alt.append('|');
+            alt.append(Pattern.quote(n));
+        }
+        if (alt.length() > 0) {
+            mentionPattern = Pattern.compile(alt.toString());
+        }
+    }
+
+    public void attribute(String line) {
+        if (!attributing || line == null) return;
+        String t = line.trim();
+        if (t.isEmpty()) return;
+
+        boolean got = false;
+        got |= attributeQuotes(t);
+        got |= attributeColons(t);
+        got |= attributeBareCue(t);
+
+        if (got) {
+            pending.setLength(0);
+            narrationSinceDialogue = 0;
+        } else {
+            narrationSinceDialogue++;
+            // 叙述段落缓存，供下一句对白回看（跨行说话人）
+            if (pending.length() > 0) pending.append(' ');
+            pending.append(t);
+            if (pending.length() > 240) {
+                pending.delete(0, pending.length() - 240);
+            }
+        }
+        countMentions(t);
+    }
+
+    public Report report() {
+        report.byName.clear();
+        report.byName.putAll(attrs);
+        return report;
+    }
+
+    // ---------------------------------------------------------------- 对白切分与归属
+
+    private boolean attributeQuotes(String t) {
+        List<int[]> spans = quoteSpans(t);
+        if (spans.isEmpty()) return false;
+        boolean any = false;
+        for (int[] sp : spans) {
+            String inner = t.substring(sp[0], sp[1]).trim();
+            if (inner.length() < 1) continue;
+            report.dialogueTotal++;
+            report.quoteDialogue++;
+
+            String before = t.substring(0, Math.max(0, sp[0] - 1));
+            String after = t.substring(Math.min(t.length(), sp[1] + 1));
+            // 注意别在 pending 后面补空格：末句判定会被空格截断，导致跨行说话人失效
+            String ctxBefore = (pending.length() > 0 ? pending.toString() : "") + tail(before, 48);
+
+            String who = resolve(inner, ctxBefore, head(after, 24));
+            if (who == null || who.isEmpty()) {
+                continue;
+            }
+            if (inner.indexOf('我') >= 0 && !povName.isEmpty()) report.povAttributed++;
+            report.attributed++;
+            Attr a = attr(who);
+            a.dialogue++;
+            a.addContext(t);
+            pushSpeaker(who);
+            if (trace != null) trace.onDialogue(who, t);
+            any = true;
+        }
+        return any;
+    }
+
+    private boolean attributeColons(String t) {
+        Matcher m = COLON_NAME.matcher(t);
+        List<int[]> hits = new ArrayList<>();
+        while (m.find()) {
+            String n = stripColonNoise(m.group(1));
+            if (!isLikelyName(n)) continue;
+            if (HEADER_BLACKLIST.contains(n)) continue;
+            if (!knownNames.contains(n) && !looksLikeRealName(n)) continue;
+            hits.add(new int[]{m.start(), m.end()});
+        }
+        if (hits.isEmpty()) return false;
+
+        String noQuote = stripQuotes(t);
+        boolean any = false;
+        for (int i = 0; i < hits.size(); i++) {
+            int bodyStart = hits.get(i)[1];
+            int bodyEnd = (i + 1 < hits.size()) ? hits.get(i + 1)[0] : t.length();
+            if (bodyEnd <= bodyStart) continue;
+            String body = t.substring(bodyStart, bodyEnd).trim();
+            if (body.length() < 2) continue;
+            // 引号已经把这段当对白处理过，别重复计数
+            if (noQuote.length() != t.length()) {
+                int q = t.indexOf('“', bodyStart);
+                int q2 = t.indexOf('「', bodyStart);
+                if ((q >= 0 && q < bodyEnd) || (q2 >= 0 && q2 < bodyEnd)) continue;
+            }
+            String who = stripColonNoise(t.substring(hits.get(i)[0], hits.get(i)[1] - 1));
+            if (who.isEmpty() || !knownNames.contains(who)) continue;
+            report.dialogueTotal++;
+            report.colonDialogue++;
+            report.attributed++;
+            Attr a = attr(who);
+            a.dialogue++;
+            a.addContext(t);
+            pushSpeaker(who);
+            if (trace != null) trace.onDialogue(who, t);
+            any = true;
+        }
+        return any;
+    }
+
+    /** “秦寿说，我不去。”这类无冒号、无引号的形态。 */
+    private boolean attributeBareCue(String t) {
+        if (t.indexOf('“') >= 0 || t.indexOf('「') >= 0 || t.indexOf('：') >= 0 || t.indexOf(':') >= 0) {
+            return false;
+        }
+        Matcher m = BARE_SPEECH.matcher(t);
+        boolean any = false;
+        while (m.find()) {
+            String n = stripColonNoise(m.group(1));
+            if (!isLikelyName(n) || !knownNames.contains(n)) continue;
+            int end = m.end();
+            // cue 后必须还有正文（含标点或文字），且不是句尾
+            String rest = t.substring(Math.min(t.length(), end));
+            if (rest.trim().length() < 2) continue;
+            if (rest.trim().length() > 60) continue;
+            report.dialogueTotal++;
+            report.bareDialogue++;
+            report.attributed++;
+            Attr a = attr(n);
+            a.dialogue++;
+            a.addContext(t);
+            pushSpeaker(n);
+            if (trace != null) trace.onDialogue(n, t);
+            any = true;
+        }
+        return any;
+    }
+
+    private String resolve(String inner, String ctxBefore, String ctxAfter) {
+        // 1) 引号后紧跟“我喊/我说/我答”——最强的第一人称说话标记
+        if (!povName.isEmpty() && speaksAsPov(ctxAfter)) return povName;
+
+        // 2) 前文显式 cue：苏晴冷笑：“…” 必须优先于引号里的“我”
+        String n = nameBeforeLastCue(ctxBefore);
+        if (n != null) return n;
+
+        // 2.1) 前文 cue 紧邻的代词：她冷笑道：“…” / 他低声道：“…”
+        n = pronounNearCue(ctxBefore, true);
+        if (n != null) return n;
+
+        // 3) 后文 cue：“……”秦寿说
+        n = nameBeforeFirstCue(ctxAfter);
+        if (n != null) return n;
+
+        // 3.1) 后文 cue 紧邻的代词：“……”他低声道。
+        n = pronounNearCue(ctxAfter, false);
+        if (n != null) return n;
+
+        // 4) 引号里的“我”：只有在全书确认第一人称、且上面都没找到说话人时才归 POV
+        if (inner.indexOf('我') >= 0 && !povName.isEmpty()) return povName;
+
+        // 5) 跨行叙述：没 cue，但叙述里只出现一个人名（“秦寿把烟按灭。\n‘坐吧。’”）
+        n = soleMentionedName(ctxBefore);
+        if (n != null) return n;
+
+        // 6) 代词
+        n = pronounToName(ctxBefore);
+        if (n != null) return n;
+
+        // 7) A-B-A 交替
+        return alternation();
+    }
+
+    /** 找最右一个“有效 cue”的区间；知道/听说/小说/难道 这类不算。 */
+    private static int[] lastCueSpan(String ctx) {
+        int bestEnd = -1;
+        int bestLen = 0;
+        int bestPos = -1;
+        for (String cue : CUES) {
+            int from = 0;
+            while (true) {
+                int p = ctx.indexOf(cue, from);
+                if (p < 0) break;
+                from = p + 1;
+                if (!cueOk(ctx, p, cue)) continue;
+                int end = p + cue.length();
+                if (end > bestEnd || (end == bestEnd && cue.length() > bestLen)) {
+                    bestEnd = end;
+                    bestLen = cue.length();
+                    bestPos = p;
+                }
+            }
+        }
+        return bestEnd < 0 ? null : new int[]{bestPos, bestEnd};
+    }
+
+    private static boolean cueOk(String ctx, int p, String cue) {
+        if (p <= 0) return true;
+        char prev = ctx.charAt(p - 1);
+        if ("道".equals(cue) && (prev == '知' || prev == '味' || prev == '街' || prev == '频')) return false;
+        if ("说".equals(cue) && (prev == '听' || prev == '小' || prev == '演' || prev == '解' || prev == '传')) return false;
+        if ("问".equals(cue) && prev == '学') return false;
+        if ("叫".equals(cue) && prev == '名') return false;
+        if ("喊".equals(cue) && prev == '叫') return false;
+        return true;
+    }
+
+    private static boolean speaksAsPov(String ctxAfter) {
+        if (ctxAfter == null) return false;
+        String h = ctxAfter.trim();
+        if (h.length() < 2) return false;
+        String head = h.substring(0, Math.min(6, h.length()));
+        if (!head.startsWith("我")) {
+            // 允许 “，我喊” 这种前导标点
+            int i = 0;
+            while (i < head.length() && "，,。、！？：:；; ".indexOf(head.charAt(i)) >= 0) i++;
+            if (i >= head.length() || head.charAt(i) != '我') return false;
+            head = head.substring(i);
+        }
+        return head.matches("我(?:说|道|喊|问|答|叫|笑道|低声道|嚷|回答|反问).*");
+    }
+
+    private String nameBeforeLastCue(String ctx) {
+        if (ctx == null || ctx.isEmpty()) return null;
+        int[] span = lastCueSpan(ctx);
+        if (span == null) return null;
+        int cut = span[0];
+        String tight = longestNameEndingAt(ctx, cut);
+        if (tight != null) return tight;
+        int from = Math.max(0, cut - 24);
+        // “秦寿把茶杯一放，低声道”——名字离 cue 还有几个字，取最近的人名
+        return nearestKnownName(ctx.substring(from, cut));
+    }
+
+    private String nameBeforeFirstCue(String ctx) {
+        int pos = firstCuePos(ctx);
+        if (pos < 0) return null;
+        String n = longestNameEndingAt(ctx.substring(0, pos), pos);
+        if (n != null) return n;
+        // “苏晴冷笑。”——名字和 cue 之间还夹着“冷”，退化成窗口内唯一人名
+        return uniqueKnownName(ctx.substring(0, Math.min(pos + 1, ctx.length())));
+    }
+
+    private String uniqueKnownName(String window) {
+        if (window == null || window.isEmpty()) return null;
+        String w = window.length() > 12 ? window.substring(0, 12) : window;
+        String hit = null;
+        for (String n : knownNames) {
+            if (!w.contains(n)) continue;
+            if (hit != null && !hit.equals(n)) return null;
+            hit = n;
+        }
+        return hit;
+    }
+
+    private static int firstCuePos(String ctx) {
+        if (ctx == null || ctx.isEmpty()) return -1;
+        int bestPos = Integer.MAX_VALUE;
+        for (String cue : CUES) {
+            int from = 0;
+            while (true) {
+                int p = ctx.indexOf(cue, from);
+                if (p < 0) break;
+                from = p + 1;
+                if (!cueOk(ctx, p, cue)) continue;
+                if (p < bestPos) bestPos = p;
+            }
+        }
+        return bestPos == Integer.MAX_VALUE ? -1 : bestPos;
+    }
+
+    /** cue 紧邻的代词（她冷笑道 / 他低声道）→ 按性别挑一个已知角色。 */
+    private String pronounNearCue(String ctx, boolean beforeCue) {
+        if (ctx == null || ctx.isEmpty()) return null;
+        String win;
+        if (beforeCue) {
+            int[] span = lastCueSpan(ctx);
+            if (span == null) return null;
+            win = ctx.substring(Math.max(0, span[0] - 6), span[0]);
+        } else {
+            int pos = firstCuePos(ctx);
+            if (pos < 0) return null;
+            win = ctx.substring(0, pos);
+        }
+        return pronounToName(win);
+    }
+
+    private String longestNameEndingAt(String s, int pos) {
+        if (s == null || pos <= 0) return null;
+        int from = Math.max(0, pos - 14);
+        String window = s.substring(from, Math.min(s.length(), pos));
+        for (int len = 4; len >= 2; len--) {
+            if (window.length() < len) continue;
+            String cand = window.substring(window.length() - len);
+            if (knownNames.contains(cand)) return cand;
+        }
+        // 未在词典里但形态像人名（“张叔说”）
+        for (int len = 3; len >= 2; len--) {
+            if (window.length() < len) continue;
+            String cand = window.substring(window.length() - len);
+            if (looksLikeRealName(cand)) return cand;
+        }
+        return null;
+    }
+
+    private String pronounToName(String ctx) {
+        if (ctx == null || ctx.isEmpty()) return null;
+        String tail = tail(ctx, 8);
+        boolean she = tail.indexOf('她') >= 0;
+        boolean he = tail.indexOf('他') >= 0;
+        if (!she && !he) return null;
+        String best = null;
+        int bestScore = -1;
+        for (String n : knownNames) {
+            Attr a = attrs.get(n);
+            int female = a == null ? 0 : a.femaleHits;
+            int male = a == null ? 0 : a.maleHits;
+            if (she && female <= male) continue;
+            if (he && male <= female) continue;
+            int score = a == null ? 0 : a.dialogue;
+            if (score > bestScore) {
+                bestScore = score;
+                best = n;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * A-B-A 交替：只在“上一句也是对白、中间旁白没点名、上一句之前还有另一个说话人”时生效。
+     * 比“全书前二名”靠谱得多——不会因为主角总出现就把第三个人的台词塞给主角。
+     */
+    private String alternation() {
+        if (lastSpeaker == null || lastSpeaker.isEmpty()) return null;
+        if (lastLastSpeaker == null || lastLastSpeaker.isEmpty()) return null;
+        if (lastLastSpeaker.equals(lastSpeaker)) return null;
+        if (narrationSinceDialogue > 2) return null;
+        // 旁白里点了别人的名字，说明换人了，别猜
+        if (pendingHasName()) return null;
+        Attr prev = attrs.get(lastLastSpeaker);
+        if (prev == null || prev.dialogue < 1) return null;
+        return lastLastSpeaker;
+    }
+
+    private boolean pendingHasName() {
+        if (pending.length() == 0) return false;
+        String win = pending.length() > 120 ? pending.substring(pending.length() - 120) : pending.toString();
+        for (String n : knownNames) {
+            if (win.contains(n)) return true;
+        }
+        return false;
+    }
+
+    /** 取窗口里离末尾最近的已知人名；多人并存时返回 null（不猜）。 */
+    private String nearestKnownName(String window) {
+        if (window == null || window.isEmpty()) return null;
+        String best = null;
+        int bestPos = -1;
+        for (String n : knownNames) {
+            int p = window.lastIndexOf(n);
+            if (p > bestPos) {
+                bestPos = p;
+                best = n;
+            } else if (p == bestPos && p >= 0 && n.length() > (best == null ? 0 : best.length())) {
+                best = n;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * 只看叙述窗口的“最后一句”：只提到一个人名时才返回它。
+     * 不能看整段——第一人称书里前面几句提到过主角，会把别人说的对白也吸过去。
+     */
+    private String soleMentionedName(String window) {
+        if (window == null || window.isEmpty()) return null;
+        String last = window.trim();
+        // 去掉结尾标点后，再往前找上一个句末标点，取最后一句
+        int end = last.length();
+        while (end > 0 && "。！？…\n".indexOf(last.charAt(end - 1)) >= 0) end--;
+        int start = 0;
+        for (int i = end - 1; i >= 0; i--) {
+            char c = last.charAt(i);
+            if (c == '。' || c == '！' || c == '？' || c == '…' || c == '\n') {
+                start = i + 1;
+                break;
+            }
+        }
+        last = last.substring(start, end).trim();
+        if (last.length() < 2) return null;
+        Set<String> found = new LinkedHashSet<>();
+        for (String n : knownNames) {
+            if (last.contains(n)) found.add(n);
+        }
+        return found.size() == 1 ? found.iterator().next() : null;
+    }
+
+    private void pushSpeaker(String who) {
+        if (who == null || who.isEmpty()) return;
+        if (!who.equals(lastSpeaker)) {
+            lastLastSpeaker = lastSpeaker;
+            lastSpeaker = who;
+        }
+    }
+
+    private void countMentions(String t) {
+        if (mentionPattern == null) return;
+        String noQuote = stripQuotes(t);
+        Matcher m = mentionPattern.matcher(noQuote);
+        Set<String> hit = new HashSet<>();
+        while (m.find()) hit.add(m.group());
+        for (String n : hit) attr(n).mentions++;
+    }
+
+    private Attr attr(String name) {
+        Attr a = attrs.get(name);
+        if (a == null) {
+            a = new Attr();
+            a.name = name;
+            attrs.put(name, a);
+        }
+        return a;
+    }
+
+    // ---------------------------------------------------------------- 工具
+
+    private List<int[]> quoteSpans(String t) {
+        List<int[]> out = new ArrayList<>();
+        int i = 0;
+        while (i < t.length()) {
+            int open = -1;
+            char oc = 0;
+            for (int k = 0; k < OPEN_QUOTES.length; k++) {
+                if (t.charAt(i) == OPEN_QUOTES[k]) {
+                    open = i;
+                    oc = OPEN_QUOTES[k];
+                    break;
+                }
+            }
+            if (open < 0) {
+                i++;
+                continue;
+            }
+            char cc = CLOSE_QUOTES[indexOfOpen(oc)];
+            int close = t.indexOf(cc, open + 1);
+            if (close < 0) {
+                out.add(new int[]{open + 1, t.length()});
+                break;
+            }
+            out.add(new int[]{open + 1, close});
+            i = close + 1;
+        }
+        return out;
+    }
+
+    private static int indexOfOpen(char c) {
+        for (int i = 0; i < OPEN_QUOTES.length; i++) {
+            if (OPEN_QUOTES[i] == c) return i;
+        }
+        return 0;
+    }
+
+    private static String stripQuotes(String t) {
+        StringBuilder sb = new StringBuilder(t.length());
+        int i = 0;
+        while (i < t.length()) {
+            int k = -1;
+            for (int j = 0; j < OPEN_QUOTES.length; j++) {
+                if (t.charAt(i) == OPEN_QUOTES[j]) {
+                    k = j;
+                    break;
+                }
+            }
+            if (k < 0) {
+                sb.append(t.charAt(i));
+                i++;
+                continue;
+            }
+            char cc = CLOSE_QUOTES[k];
+            int close = t.indexOf(cc, i + 1);
+            i = (close < 0) ? t.length() : close + 1;
+        }
+        return sb.toString();
+    }
+
+    private static String tail(String s, int n) {
+        if (s == null) return "";
+        return s.length() <= n ? s : s.substring(s.length() - n);
+    }
+
+    private static String head(String s, int n) {
+        if (s == null) return "";
+        return s.length() <= n ? s : s.substring(0, n);
+    }
+
+    /** “苏晴冷笑：”“贾蓉冷笑道：”里的说话动作不是人名，得削掉再判。 */
+    private static final String[] NAME_SUFFIXES = {
+            "冷笑", "苦笑", "讥笑", "嗤笑", "哼笑", "笑道", "笑着", "笑问",
+            "冷声", "低声", "轻声", "大声", "高声", "沉声", "柔声", "厉声",
+            "开口", "回答", "反问", "接着", "续道", "又说", "忙问",
+            "说", "道", "问", "答", "喊", "叫", "嚷", "笑"
+    };
+
+    /** 只留冒号/引号之前的叙述部分。 */
+    private static String narrationOnly(String t) {
+        int cut = t.length();
+        for (char c : new char[]{'：', ':', '“', '「', '『', '"', '＂'}) {
+            int p = t.indexOf(c);
+            if (p >= 0 && p < cut) cut = p;
+        }
+        return t.substring(0, cut);
+    }
+
+    private static String stripNameSuffix(String s) {
+        String n = s;
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            if (n.length() <= 2) break;
+            for (String suf : NAME_SUFFIXES) {
+                if (n.endsWith(suf) && n.length() - suf.length() >= 2) {
+                    n = n.substring(0, n.length() - suf.length());
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        return n;
+    }
+
+    private static String stripColonNoise(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        String[] prefixes = {"听到", "听见", "看到", "看见", "却是", "只是", "正是", "对着"};
+        for (String p : prefixes) {
+            if (s.startsWith(p) && s.length() - p.length() >= 2) s = s.substring(p.length());
+        }
+        while (s.length() > 2 && "对向让被把和与见听看".indexOf(s.charAt(0)) >= 0) {
+            s = s.substring(1);
+        }
+        return stripNameSuffix(s);
+    }
+
+    private static boolean isLikelyName(String s) {
+        if (s == null) return false;
+        String n = s.trim();
+        if (n.length() < 2 || n.length() > 4) return false;
+        if (NON_NAMES.contains(n) || HEADER_BLACKLIST.contains(n)) return false;
+        if (NAME_TAIL_REJECT.contains(n)) return false;
+        for (int i = 0; i < n.length(); i++) {
+            char c = n.charAt(i);
+            if (c < 0x4E00 || c > 0x9FFF) return false;
+        }
+        if (n.endsWith("的") || n.endsWith("了") || n.endsWith("着") || n.endsWith("过")) return false;
+        char cl = n.charAt(n.length() - 1);
+        if ("里外上下中前后边间处口".indexOf(cl) >= 0) return false;
+        char c0 = n.charAt(0);
+        if (c0 == '我' || c0 == '你' || c0 == '他' || c0 == '她' || c0 == '咱' || c0 == '俺') return false;
+        if (n.contains("不") || n.contains("是") && n.length() > 2) return false;
+        return true;
+    }
+
+    private boolean looksLikeRealName(String s) {
+        if (!isLikelyName(s)) return false;
+        return knownNames.contains(s);
+    }
+}
