@@ -481,11 +481,25 @@ public final class VoiceTimbreAnalyzer {
                 boolean hitAcoustic = false;
                 if (!hitKeyword && probeProvider != null && probes < maxProbe
                         && (budgetMs <= 0 || System.currentTimeMillis() - startMs < budgetMs)) {
+<<<<<<< HEAD
+=======
                     probes++;
+>>>>>>> 092f81ecb8d4430a2a43364eff2d0e63b7bb4dc0
                     VoiceProbeSampler.Sample sample = null;
                     try {
                         sample = probeProvider.probe(vid);
                     } catch (Throwable ignored) {}
+<<<<<<< HEAD
+                    if (sample == null && "non_cloud".equals(VoiceProbeSampler.lastError)) {
+                        // 非 cloud 音色不消耗试听配额、不计入采样失败
+                        if (cb != null) {
+                            cb.onProgress(i + 1, total, !TextUtils.isEmpty(name) ? name : vid, srcUsed);
+                        }
+                        continue;
+                    }
+                    probes++;
+=======
+>>>>>>> 092f81ecb8d4430a2a43364eff2d0e63b7bb4dc0
                     boolean geminiErrored = false;
                     if (sample != null && sample.pcm != null) {
                         String aiTags = analyzeWithGeminiAudio(appCtx,

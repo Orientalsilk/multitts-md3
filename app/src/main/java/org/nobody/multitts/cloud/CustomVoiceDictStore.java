@@ -462,4 +462,110 @@ public final class CustomVoiceDictStore {
     private static String safe(String s) {
         return s == null ? "" : s.trim();
     }
+<<<<<<< HEAD
+
+    /**
+     * 从系统文件选择器返回的 Uri 读取并按 id 合并导入自定义词典。
+     * 支持 .yaml / .yml 文本文件，以及 .zip 压缩包（优先读取 *voice_dict*.yaml / *custom_voice_dict*.yaml / *dict*.yaml，
+     * 其次读取第一个非 config.yaml 的 .yaml/.yml，兜底读取任意 .yaml/.yml）。
+     */
+    public static ImportResult importFromUri(Context ctx, android.net.Uri uri) {
+        if (ctx == null || uri == null) {
+            return new ImportResult(0, 0, "未选择文件");
+        }
+        String fileName = queryDisplayName(ctx, uri);
+        String lower = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
+        try {
+            byte[] raw;
+            try (java.io.InputStream is = ctx.getContentResolver().openInputStream(uri)) {
+                if (is == null) return new ImportResult(0, 0, "无法打开所选文件");
+                raw = readAllBytes(is, 8 * 1024 * 1024);
+            }
+            if (raw.length == 0) return new ImportResult(0, 0, "所选文件为空");
+            boolean isZip = lower.endsWith(".zip")
+                    || (raw.length >= 4 && raw[0] == 0x50 && raw[1] == 0x4B);
+            String yamlText;
+            String pickedName = fileName;
+            if (isZip) {
+                String[] found = extractBestYamlFromZip(raw);
+                if (found == null) {
+                    return new ImportResult(0, 0, "ZIP 包内未找到 .yaml / .yml 词典文件");
+                }
+                pickedName = found[0];
+                yamlText = found[1];
+            } else {
+                yamlText = new String(raw, StandardCharsets.UTF_8);
+            }
+            ImportResult res = importYamlText(ctx, yamlText);
+            if (res.count > 0 && !TextUtils.isEmpty(pickedName)) {
+                return new ImportResult(res.count, res.skipped, "[" + pickedName + "] " + res.message);
+            }
+            return res;
+        } catch (Throwable t) {
+            return new ImportResult(0, 0, "读取文件失败：" + t.getMessage());
+        }
+    }
+
+    private static String[] extractBestYamlFromZip(byte[] zipBytes) throws Exception {
+        String bestName = null;
+        String bestText = null;
+        int bestRank = -1;
+        try (java.util.zip.ZipInputStream zis =
+                     new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(zipBytes))) {
+            java.util.zip.ZipEntry ze;
+            while ((ze = zis.getNextEntry()) != null) {
+                if (ze.isDirectory()) {
+                    zis.closeEntry();
+                    continue;
+                }
+                String name = ze.getName();
+                String low = name == null ? "" : name.toLowerCase(Locale.ROOT);
+                if (low.endsWith(".yaml") || low.endsWith(".yml")) {
+                    String base = low;
+                    int slash = base.lastIndexOf('/');
+                    if (slash >= 0) base = base.substring(slash + 1);
+                    int rank;
+                    if (base.contains("custom_voice_dict") || base.contains("voice_dict")) rank = 4;
+                    else if (base.contains("dict")) rank = 3;
+                    else if (!base.equals("config.yaml") && !base.equals("config.yml")) rank = 2;
+                    else rank = 1;
+                    if (rank > bestRank) {
+                        byte[] data = readAllBytes(zis, 6 * 1024 * 1024);
+                        bestRank = rank;
+                        bestName = name;
+                        bestText = new String(data, StandardCharsets.UTF_8);
+                    }
+                }
+                zis.closeEntry();
+            }
+        }
+        return bestText != null ? new String[]{bestName, bestText} : null;
+    }
+
+    private static String queryDisplayName(Context ctx, android.net.Uri uri) {
+        try (android.database.Cursor c = ctx.getContentResolver().query(
+                uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                return c.getString(0);
+            }
+        } catch (Throwable ignored) {}
+        return uri.getLastPathSegment();
+    }
+
+    private static byte[] readAllBytes(java.io.InputStream is, int maxBytes) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        int total = 0;
+        while ((n = is.read(buf)) >= 0) {
+            total += n;
+            if (total > maxBytes) {
+                throw new IllegalArgumentException("文件超过大小上限 (" + (maxBytes / 1024 / 1024) + " MB)");
+            }
+            bos.write(buf, 0, n);
+        }
+        return bos.toByteArray();
+    }
+=======
+>>>>>>> 092f81ecb8d4430a2a43364eff2d0e63b7bb4dc0
 }

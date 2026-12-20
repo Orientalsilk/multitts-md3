@@ -587,7 +587,12 @@ public final class VoiceMetaStore {
         if (act == null || act.isFinishing()) return;
         int curCnt = CustomVoiceDictStore.getEntryCount(ctx);
         String[] items = new String[]{
+<<<<<<< HEAD
+                "从文件导入 (.yaml / .zip)（当前 " + curCnt + " 条）",
+                "粘贴 YAML 导入",
+=======
                 "粘贴 YAML 导入（当前 " + curCnt + " 条）",
+>>>>>>> 092f81ecb8d4430a2a43364eff2d0e63b7bb4dc0
                 "复制 YAML 示例模板",
                 "清空自定义词典"
         };
@@ -595,6 +600,19 @@ public final class VoiceMetaStore {
                 .setTitle("自定义音色词典 (YAML)")
                 .setItems(items, (d, which) -> {
                     if (which == 0) {
+<<<<<<< HEAD
+                        try {
+                            android.content.Intent i = new android.content.Intent(
+                                    act, org.nobody.multitts.cloud.ui.CloudEngineActivity.class);
+                            i.putExtra(org.nobody.multitts.cloud.ui.CloudEngineActivity.EXTRA_PICK_VOICE_DICT, true);
+                            act.startActivity(i);
+                        } catch (Throwable t) {
+                            android.widget.Toast.makeText(ctx, "无法打开文件选择器：" + t.getMessage(),
+                                    android.widget.Toast.LENGTH_SHORT).show();
+                        }
+                    } else if (which == 1) {
+=======
+>>>>>>> 092f81ecb8d4430a2a43364eff2d0e63b7bb4dc0
                         final android.widget.EditText et = new android.widget.EditText(act);
                         et.setHint("- id: bdetts_xinlu1\n  name: 晓萱欢快\n  gender: female\n  age: young\n  tags: [轻快, 清亮]");
                         et.setMinLines(8);
@@ -618,7 +636,11 @@ public final class VoiceMetaStore {
                                 })
                                 .setNegativeButton("取消", null)
                                 .show();
+<<<<<<< HEAD
+                    } else if (which == 2) {
+=======
                     } else if (which == 1) {
+>>>>>>> 092f81ecb8d4430a2a43364eff2d0e63b7bb4dc0
                         try {
                             android.content.ClipboardManager cm = (android.content.ClipboardManager)
                                     ctx.getSystemService(Context.CLIPBOARD_SERVICE);
@@ -628,7 +650,11 @@ public final class VoiceMetaStore {
                             }
                             android.widget.Toast.makeText(ctx, "已复制 YAML 示例模板到剪贴板", android.widget.Toast.LENGTH_SHORT).show();
                         } catch (Throwable ignored) {}
+<<<<<<< HEAD
+                    } else if (which == 3) {
+=======
                     } else if (which == 2) {
+>>>>>>> 092f81ecb8d4430a2a43364eff2d0e63b7bb4dc0
                         CustomVoiceDictStore.clear(ctx);
                         int purged = purgeDictTags(ctx);
                         android.widget.Toast.makeText(ctx,
@@ -641,6 +667,15 @@ public final class VoiceMetaStore {
                 .show();
     }
 
+<<<<<<< HEAD
+    public static int syncCustomDictAndAliasesPublic(Context ctx) {
+        int synced = syncCustomDict(ctx);
+        applyTaggedAliasesAll(ctx);
+        return synced;
+    }
+
+=======
+>>>>>>> 092f81ecb8d4430a2a43364eff2d0e63b7bb4dc0
     private static void syncNamesToHostSpeakerTable(Context ctx, Map<String, String> idToName) {
         if (ctx == null || idToName == null || idToName.isEmpty()) return;
         try {

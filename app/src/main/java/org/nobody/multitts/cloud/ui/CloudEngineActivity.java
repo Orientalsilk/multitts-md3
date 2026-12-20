@@ -60,9 +60,24 @@ public class CloudEngineActivity extends Activity {
     private AudioTrack activeTrack;
     private boolean isNight = false;
 
+    public static final String EXTRA_PICK_VOICE_DICT = "extra_pick_voice_dict";
+    private static final int REQ_PICK_VOICE_DICT = 9531;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_PICK_VOICE_DICT, false)) {
+            Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            pick.addCategory(Intent.CATEGORY_OPENABLE);
+            pick.setType("*/*");
+            try {
+                startActivityForResult(pick, REQ_PICK_VOICE_DICT);
+            } catch (Throwable t) {
+                Toast.makeText(this, "无法打开文件选择器：" + t.getMessage(), Toast.LENGTH_SHORT).show();
+                finish();
+            }
+            return;
+        }
         isNight = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
 
@@ -645,6 +660,29 @@ public class CloudEngineActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_VOICE_DICT) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                final android.net.Uri uri = data.getData();
+                org.nobody.multitts.cloud.SynthesisLimiter.runBackground(() -> {
+                    org.nobody.multitts.cloud.CustomVoiceDictStore.ImportResult res =
+                            org.nobody.multitts.cloud.CustomVoiceDictStore.importFromUri(this, uri);
+                    int synced = 0;
+                    if (res.count > 0) {
+                        synced = org.nobody.multitts.cloud.VoiceMetaStore.syncCustomDictAndAliasesPublic(this);
+                    }
+                    final int fSynced = synced;
+                    runOnUiThread(() -> {
+                        Toast.makeText(this,
+                                res.message + (fSynced > 0 ? "，已同步 " + fSynced + " 个音色" : ""),
+                                Toast.LENGTH_LONG).show();
+                        finish();
+                    });
+                });
+            } else {
+                finish();
+            }
+            return;
+        }
         AddCloudEngineBottomSheet.handleActivityResult(this, requestCode, resultCode, data);
     }
 
