@@ -1368,6 +1368,8 @@ public class CloudEngineActivity extends Activity {
             }
         }
 
+        addQuickProviderCard(cloudList);
+
         addHeader("云端 AI TTS (" + cloudList.size() + ")");
         if (cloudList.isEmpty()) {
             addHint("暂无云端 AI 引擎，点击右下角「+ 添加引擎」开始配置");
@@ -1557,6 +1559,72 @@ public class CloudEngineActivity extends Activity {
         } catch (Throwable t) {
             Toast.makeText(this, "删除音色失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void addQuickProviderCard(List<Engine> cloudList) {
+        CloudTtsProviderType[] presets = new CloudTtsProviderType[]{
+                CloudTtsProviderType.MIMO,
+                CloudTtsProviderType.GEMINI,
+                CloudTtsProviderType.ALIBABA,
+                CloudTtsProviderType.AZURE,
+                CloudTtsProviderType.FISHAUDIO,
+                CloudTtsProviderType.VOLCENGINE
+        };
+        String[] labels = new String[]{"MiMo", "Gemini", "百炼", "Azure", "Fish", "火山"};
+
+        addHeader("主流平台一键接入");
+        LinearLayout card = CloudThemeHelper.createCard(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(10);
+        card.setPadding(pad, pad, pad, pad);
+
+        TextView hint = new TextView(this);
+        hint.setText("已预置协议/模型/音色，点一下直接填 Key 启用（已配的带 ✓ 可点开编辑）");
+        hint.setTextSize(11.5f);
+        hint.setTextColor(CloudThemeHelper.textSecondary(this));
+        card.addView(hint);
+
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rLp.topMargin = dp(8);
+
+        for (int i = 0; i < presets.length; i++) {
+            final CloudTtsProviderType pt = presets[i];
+            Engine matched = null;
+            if (cloudList != null) {
+                for (Engine e : cloudList) {
+                    if (e != null && pt.engineType.equals(e.type)) {
+                        matched = e;
+                        break;
+                    }
+                }
+            }
+            final Engine existing = matched;
+            String btnText = (existing != null ? "✓ " : "+ ") + labels[i];
+            Button btn = CloudThemeHelper.createPillButton(this, btnText, existing != null);
+            btn.setTextSize(11.5f);
+            btn.setSingleLine(true);
+            btn.setOnClickListener(v -> {
+                if (existing != null) {
+                    AddCloudEngineBottomSheet.show(this, existing, saved -> reloadContent());
+                } else {
+                    AddCloudEngineBottomSheet.show(this, pt, saved -> reloadContent());
+                }
+            });
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i % 3 != 2) bLp.rightMargin = dp(6);
+            (i < 3 ? row1 : row2).addView(btn, bLp);
+        }
+        LinearLayout.LayoutParams rLp2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rLp2.topMargin = dp(8);
+        card.addView(row1, rLp);
+        card.addView(row2, rLp2);
+        listContainer.addView(card);
     }
 
     private void addHeader(String text) {

@@ -45,6 +45,7 @@ public final class RoleTemplateHelper {
         String ageGroup;
         boolean isOnline;
         boolean isNarration;
+        String tags;
     }
 
     static final class RoleTemplateDef {
@@ -113,6 +114,11 @@ public final class RoleTemplateHelper {
      * 3) 年龄隔档以上直接拒（少年↔老年、童声↔青年…），相邻档才允许回退。
      */
     static SpeakerInfo pickSpeakerForCategory(List<SpeakerInfo> speakers, String gender, String ageBucket, Set<String> preferredExclude) {
+        return pickSpeakerForCategory(speakers, gender, ageBucket, preferredExclude, "");
+    }
+
+    static SpeakerInfo pickSpeakerForCategory(List<SpeakerInfo> speakers, String gender, String ageBucket,
+                                              Set<String> preferredExclude, String roleTraits) {
         if (speakers == null || speakers.isEmpty()) return null;
         SpeakerInfo best = null;
         int bestScore = Integer.MIN_VALUE;
@@ -152,7 +158,8 @@ public final class RoleTemplateHelper {
             if (!sp.isOnline) score += 20;
             if (score < 120) continue;
 
-            int rankScore = score + ((preferredExclude == null || !preferredExclude.contains(sp.id)) ? 15 : 0);
+            int tagBonus = VoiceTimbreAnalyzer.computeTagMatchScore(sp.tags, roleTraits) * 12;
+            int rankScore = score + tagBonus + ((preferredExclude == null || !preferredExclude.contains(sp.id)) ? 15 : 0);
             if (rankScore > bestScore) {
                 bestScore = rankScore;
                 best = sp;
@@ -330,7 +337,7 @@ public final class RoleTemplateHelper {
                             || existingKeys.contains(normalizeCategoryKey(def.displayName))) {
                         continue;
                     }
-                    SpeakerInfo picked = pickSpeakerForCategory(speakers, def.gender, def.ageBucket, usedIds);
+                    SpeakerInfo picked = pickSpeakerForCategory(speakers, def.gender, def.ageBucket, usedIds, VoiceTimbreAnalyzer.extractRoleTraits(def.displayName));
                     if (picked == null) continue;
                     usedIds.add(picked.id);
                     String spkDisplay = (!picked.name.isEmpty() ? picked.name : picked.id);
@@ -388,7 +395,7 @@ public final class RoleTemplateHelper {
             if (existingKeys.contains(def.coreKey) || existingKeys.contains(normalizeCategoryKey(def.displayName))) {
                 continue;
             }
-            SpeakerInfo picked = pickSpeakerForCategory(speakers, def.gender, def.ageBucket, usedIds);
+            SpeakerInfo picked = pickSpeakerForCategory(speakers, def.gender, def.ageBucket, usedIds, VoiceTimbreAnalyzer.extractRoleTraits(def.displayName));
             if (picked == null) continue;
             usedIds.add(picked.id);
             String spkDisplay = (!picked.name.isEmpty() ? picked.name : picked.id);
@@ -547,7 +554,7 @@ public final class RoleTemplateHelper {
                 merged.put(def.coreKey, bucket);
             }
             if (!bucket.isEmpty()) continue;
-            SpeakerInfo fallback = pickSpeakerForCategory(speakers, def.gender, def.ageBucket, existingIds);
+            SpeakerInfo fallback = pickSpeakerForCategory(speakers, def.gender, def.ageBucket, existingIds, VoiceTimbreAnalyzer.extractRoleTraits(def.displayName));
             if (fallback == null) continue;
             if (!allowCrossBucketFallback && existingIds.contains(fallback.id)) continue;
             if (!seenPairs.add(def.coreKey + "\u0000" + fallback.id)) continue;
@@ -689,6 +696,10 @@ public final class RoleTemplateHelper {
                                 || id.startsWith("xfpeiyin_") || id.startsWith("bytedance_"));
                         String narSrc = name + " " + group + " " + id;
                         sp.isNarration = narSrc.contains("旁白") || narSrc.contains("解说") || narSrc.contains("叙述");
+                        sp.tags = VoiceMetaStore.getCachedTags(ctx, id);
+                        if (TextUtils.isEmpty(sp.tags)) {
+                            sp.tags = VoiceTimbreAnalyzer.extractKeywordTags(name, group, id);
+                        }
                         list.add(sp);
                     }
                 }
@@ -729,6 +740,10 @@ public final class RoleTemplateHelper {
                 sp.isNarration = narSrc.contains("旁白") || narSrc.contains("解说") || narSrc.contains("叙述");
                 String bucket = mapSpeakerToPoolGroup(sp);
                 if (!fillAll && (sp.isNarration || coveredGroups.contains(bucket))) continue;
+                sp.tags = VoiceMetaStore.getCachedTags(ctx, id);
+                if (TextUtils.isEmpty(sp.tags)) {
+                    sp.tags = VoiceTimbreAnalyzer.extractKeywordTags(name, group, id);
+                }
                 seen.add(id);
                 list.add(sp);
             }

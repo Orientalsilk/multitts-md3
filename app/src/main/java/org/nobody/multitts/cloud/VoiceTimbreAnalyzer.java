@@ -36,9 +36,13 @@ public final class VoiceTimbreAnalyzer {
     public static final String SRC_KEYWORD = "keyword";
     public static final String SRC_DICT = "dict";
 
-    private static final String GEMINI_AUDIO_MODEL = "gemini-3.8-flash";
+    private static final String DEFAULT_GEMINI_AUDIO_MODEL = "gemini-3.8-flash";
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final int READ_TIMEOUT_MS = 25_000;
+
+    /** 上一轮批量打标的诊断摘要（如无 Key / HTTP 404 / 采样失败），供 UI 透出。 */
+    public static volatile String lastSummaryNote = "";
+    private static volatile String lastGeminiError = "";
 
     public interface ProgressCallback {
         void onProgress(int done, int total, String currentName, String sourceUsed);
@@ -55,7 +59,7 @@ public final class VoiceTimbreAnalyzer {
             String t = p == null ? "" : p.trim();
             if (isStandardTag(t)) out.add(t);
         }
-        return joinStrings(",", out);
+        return TextUtils.join(",", out);
     }
 
     public static boolean isStandardTag(String tag) {
@@ -87,7 +91,16 @@ public final class VoiceTimbreAnalyzer {
                 + (group == null ? "" : group) + " "
                 + (voiceId == null ? "" : voiceId)).toLowerCase(java.util.Locale.ROOT);
         Set<String> tags = new LinkedHashSet<>();
-        // 名称库优先：代号能认出「音色」列时直接给标准标签，比子串猜测准
+        // 用户自定义 YAML 词典最高优（按完整 id / engine+code 精确命中，零冲突）
+        CustomVoiceDictStore.Entry customHit = CustomVoiceDictStore.lookupCached(voiceId, displayName);
+        if (customHit != null && !TextUtils.isEmpty(customHit.tags)) {
+            for (String t : customHit.tags.split(",")) {
+                String v = t == null ? "" : t.trim();
+                if (isStandardTag(v)) tags.add(v);
+            }
+            if (!tags.isEmpty()) return limitTags(tags, 3);
+        }
+        // 内置名称库次之：代号能认出「音色」列时直接给标准标签，比子串猜测准
         VoiceNameDict.Entry dictHit = VoiceNameDict.lookup(voiceId);
         if (dictHit == null) dictHit = VoiceNameDict.lookup(displayName);
         if (dictHit != null && !TextUtils.isEmpty(dictHit.tags)) {
@@ -102,10 +115,10 @@ public final class VoiceTimbreAnalyzer {
         if (containsAny(s, "磁性", "苏音", "醇厚", "质感", "广播", "播音")) tags.add("磁性");
         if (containsAny(s, "温柔", "柔和", "治愈", "甜美", "软萌", "温婉", "知性", "柔声", "温暖")) tags.add("温柔");
         if (containsAny(s, "轻快", "明快", "爽朗", "灵动", "俏皮", "欢快")) tags.add("轻快");
-        if (containsAny(s, "沉稳", "稳重", "儒雅", "端庄", "大气", "叙事", "解说", "纪录")) tags.add("沉稳");
+        if (containsAny(s, "沉稳", "稳重", "儒雅", "端庄", "大气", "叙事", "解说", "纪录", "质朴", "中音")) tags.add("沉稳");
         if (containsAny(s, "威严", "霸气", "霸道", "帝王", "庄严", "刚毅", "豪迈", "肃杀")) tags.add("威严");
-        if (containsAny(s, "冷冽", "清冷", "高冷", "冰冷", "凌厉", "冷峻", "冷酷", "御姐")) tags.add("冷冽");
-        if (containsAny(s, "活泼", "元气", "开朗", "热情", "搞怪", "可爱", "萝莉", "萌")) tags.add("活泼");
+        if (containsAny(s, "冷冽", "清冷", "高冷", "冰冷", "凌厉", "冷峻", "冷酷", "御姐", "傲娇")) tags.add("冷冽");
+        if (containsAny(s, "活泼", "元气", "开朗", "热情", "搞怪", "可爱", "萝莉", "萌", "boy")) tags.add("活泼");
         return limitTags(tags, 3);
     }
 
@@ -237,9 +250,20 @@ public final class VoiceTimbreAnalyzer {
             if (meanF < 130.0) tags.add("低沉");
             else if (meanF > 225.0) tags.add("清亮");
 
-            if (stdF < 22.0) tags.add("沉稳");
-            else if (stdF > 48.0) tags.add("活泼");
-            else if (stdF > 32.0) tags.add("轻快");
+            // 用半音跨度 (p90/p10) 评估语调起伏，避免男女基频差异造成误判
+            int nClean = clean.size();
+            double p10 = clean.get(Math.max(0, (int) Math.floor((nClean - 1) * 0.1)));
+            double p90 = clean.get(Math.min(nClean - 1, (int) Math.ceil((nClean - 1) * 0.9)));
+            double semitones = (p10 > 0 && p90 > p10) ? (12.0 * Math.log(p90 / p10) / Math.log(2.0)) : 0.0;
+            if (semitones > 0.0) {
+                if (semitones < 5.0) tags.add("沉稳");
+                else if (semitones > 11.5) tags.add("活泼");
+                else if (semitones > 8.0) tags.add("轻快");
+            } else {
+                if (stdF < 22.0) tags.add("沉稳");
+                else if (stdF > 48.0) tags.add("活泼");
+                else if (stdF > 32.0) tags.add("轻快");
+            }
         }
         if (avgZcr > 0.14) tags.add("沙哑");
         // 温柔要求「有气声（ZCR 略高于纯乐音）+ 有起伏」，否则单音/静音也会被误判成温柔
@@ -276,6 +300,12 @@ public final class VoiceTimbreAnalyzer {
     }
 
     public static String findGeminiApiKey(Context ctx) {
+        String[] cfg = findGeminiConfig(ctx);
+        return cfg != null ? cfg[0] : null;
+    }
+
+    /** 返回 {apiKey, modelName}，优先使用 AI 池中已配置的 Gemini 模型名。 */
+    public static String[] findGeminiConfig(Context ctx) {
         try {
             List<AiConfigHelper.LlmPoolItem> pool = AiConfigHelper.getEnabledPool(ctx);
             for (AiConfigHelper.LlmPoolItem item : pool) {
@@ -285,7 +315,11 @@ public final class VoiceTimbreAnalyzer {
                 if ((url.contains("generativelanguage.googleapis.com") || name.contains("gemini"))
                         && item.apiKeys != null && !item.apiKeys.isEmpty()) {
                     for (String k : item.apiKeys) {
-                        if (!TextUtils.isEmpty(k) && !k.trim().isEmpty()) return k.trim();
+                        if (!TextUtils.isEmpty(k) && !k.trim().isEmpty()) {
+                            String model = (item.model != null && !item.model.trim().isEmpty())
+                                    ? item.model.trim() : DEFAULT_GEMINI_AUDIO_MODEL;
+                            return new String[]{k.trim(), model};
+                        }
                     }
                 }
             }
@@ -293,14 +327,24 @@ public final class VoiceTimbreAnalyzer {
         return null;
     }
 
-    /** 调用 Google Gemini 3.8 Flash 原生音频理解接口，对试听 WAV 打 1~3 个标准声色标签。 */
+    /** 调用 Google Gemini 原生音频理解接口，对试听 WAV 打 1~3 个标准声色标签。 */
     public static String analyzeWithGeminiAudio(Context ctx, byte[] wavBytes, String displayName) {
-        String apiKey = findGeminiApiKey(ctx);
-        if (TextUtils.isEmpty(apiKey) || wavBytes == null || wavBytes.length < 1024) return "";
+        lastGeminiError = "";
+        String[] cfg = findGeminiConfig(ctx);
+        if (cfg == null || TextUtils.isEmpty(cfg[0])) {
+            lastGeminiError = "无Gemini Key";
+            return "";
+        }
+        if (wavBytes == null || wavBytes.length < 1024) {
+            lastGeminiError = "采样音频过短";
+            return "";
+        }
+        String apiKey = cfg[0];
+        String modelName = cfg[1];
         HttpURLConnection conn = null;
         try {
             String endpoint = "https://generativelanguage.googleapis.com/v1beta/models/"
-                    + GEMINI_AUDIO_MODEL + ":generateContent?key=" + apiKey;
+                    + modelName + ":generateContent?key=" + apiKey;
             URL url = new URL(endpoint);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
@@ -342,7 +386,10 @@ public final class VoiceTimbreAnalyzer {
                 os.write(payload);
             }
             int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) return "";
+            if (code < 200 || code >= 300) {
+                lastGeminiError = "HTTP " + code;
+                return "";
+            }
             String resp = readAll(conn.getInputStream());
             JSONObject root = new JSONObject(resp);
             JSONArray cands = root.optJSONArray("candidates");
@@ -361,9 +408,10 @@ public final class VoiceTimbreAnalyzer {
                     String t = arr.optString(i, "").trim();
                     if (isStandardTag(t)) out.add(t);
                 }
-                return joinStrings(",", out);
+                return TextUtils.join(",", out);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            lastGeminiError = t.getClass().getSimpleName();
         } finally {
             if (conn != null) conn.disconnect();
         }
@@ -410,6 +458,9 @@ public final class VoiceTimbreAnalyzer {
         SynthesisLimiter.runBackground(() -> {
             final int total = voiceIds.size();
             int updated = 0, kwHits = 0, gemHits = 0, acHits = 0, probes = 0;
+            int probeFail = 0, gemFail = 0;
+            String gemErrSample = "";
+            lastSummaryNote = "";
             final long startMs = System.currentTimeMillis();
             for (int i = 0; i < total; i++) {
                 final String vid = voiceIds.get(i);
@@ -428,6 +479,7 @@ public final class VoiceTimbreAnalyzer {
                     try {
                         sample = probeProvider.probe(vid);
                     } catch (Throwable ignored) {}
+                    boolean geminiErrored = false;
                     if (sample != null && sample.pcm != null) {
                         String aiTags = analyzeWithGeminiAudio(appCtx,
                                 pcm16ToWav(sample.pcm, sample.sampleRate),
@@ -437,6 +489,11 @@ public final class VoiceTimbreAnalyzer {
                             srcUsed = SRC_GEMINI;
                             hitGemini = true;
                         } else {
+                            if (!TextUtils.isEmpty(lastGeminiError)) {
+                                geminiErrored = true;
+                                gemFail++;
+                                gemErrSample = lastGeminiError;
+                            }
                             String acoustic = analyzePcmTags(sample.pcm, sample.sampleRate);
                             if (!TextUtils.isEmpty(acoustic)) {
                                 tags = acoustic;
@@ -444,11 +501,13 @@ public final class VoiceTimbreAnalyzer {
                                 hitAcoustic = true;
                             }
                         }
-                    }
-                    if (TextUtils.isEmpty(tags)) {
-                        VoiceMetaStore.markProbedEmpty(appCtx, vid);
+                        if (TextUtils.isEmpty(tags) && !geminiErrored) {
+                            VoiceMetaStore.markProbedEmpty(appCtx, vid);
+                        } else if (!TextUtils.isEmpty(tags)) {
+                            VoiceMetaStore.clearProbedEmpty(appCtx, vid);
+                        }
                     } else {
-                        VoiceMetaStore.clearProbedEmpty(appCtx, vid);
+                        probeFail++;
                     }
                     VoiceMetaStore.setLastProbeCursor(appCtx, vid);
                 }
@@ -466,6 +525,13 @@ public final class VoiceTimbreAnalyzer {
                     cb.onProgress(i + 1, total, !TextUtils.isEmpty(name) ? name : vid, srcUsed);
                 }
             }
+            StringBuilder note = new StringBuilder();
+            if (probeFail > 0) note.append("采样失败 ").append(probeFail);
+            if (gemFail > 0 && !TextUtils.isEmpty(gemErrSample)) {
+                if (note.length() > 0) note.append("，");
+                note.append("Gemini:").append(gemErrSample);
+            }
+            lastSummaryNote = note.toString();
             VoiceMetaStore.flushIfDirty(appCtx);
             BackgroundRoleAnalyzer.invalidatePoolSnapshot();
             if (cb != null) cb.onFinished(updated, gemHits, acHits, kwHits);
@@ -485,17 +551,7 @@ public final class VoiceTimbreAnalyzer {
             out.add(t);
             if (out.size() >= max) break;
         }
-        return joinStrings(",", out);
-    }
-
-    static String joinStrings(String sep, Iterable<String> items) {
-        if (items == null) return "";
-        StringBuilder sb = new StringBuilder();
-        for (String s : items) {
-            if (sb.length() > 0) sb.append(sep);
-            sb.append(s == null ? "" : s);
-        }
-        return sb.toString();
+        return TextUtils.join(",", out);
     }
 
     private static void writeLeInt(byte[] buf, int off, int val) {

@@ -1311,29 +1311,43 @@ public final class BackgroundRoleAnalyzer {
             }
             if (!preferredNetwork.isEmpty()) finalMatch = preferredNetwork;
         }
+        Map<String, Integer> familyUse = new HashMap<>();
+        for (Map.Entry<String, Integer> ue : usageCount.entrySet()) {
+            String fg = CustomVoiceDictStore.getBaseGroupCached(ue.getKey());
+            if (!isEmptyStr(fg)) {
+                familyUse.put(fg, familyUse.getOrDefault(fg, 0) + ue.getValue());
+            }
+        }
         PoolVoice best = finalMatch.get(0);
         int bestCnt = usageCount.getOrDefault(best.id, 0);
         int bestTagScore = VoiceTimbreAnalyzer.computeTagMatchScore(best.tags, requiredTraits);
+        String bestFam = CustomVoiceDictStore.getBaseGroupCached(best.id);
+        int bestFamPen = isEmptyStr(bestFam) ? 0 : familyUse.getOrDefault(bestFam, 0) * 2;
         for (PoolVoice pv : finalMatch) {
             int cnt = usageCount.getOrDefault(pv.id, 0);
             int tagScore = VoiceTimbreAnalyzer.computeTagMatchScore(pv.tags, requiredTraits);
-            // 软标签加分：每命中 1 个特质标签相当于抵消 2 次使用频次，兼顾贴合与均衡
-            int effCur = cnt - tagScore * 2;
-            int effBest = bestCnt - bestTagScore * 2;
+            String curFam = CustomVoiceDictStore.getBaseGroupCached(pv.id);
+            int curFamPen = isEmptyStr(curFam) ? 0 : familyUse.getOrDefault(curFam, 0) * 2;
+            // 软标签加分（-2/命中）+ 同源音色组软避让（+2/已用次），减少多角色串音
+            int effCur = cnt - tagScore * 2 + curFamPen;
+            int effBest = bestCnt - bestTagScore * 2 + bestFamPen;
             if (effCur < effBest) {
                 best = pv;
                 bestCnt = cnt;
                 bestTagScore = tagScore;
+                bestFamPen = curFamPen;
             } else if (effCur == effBest && cnt < bestCnt) {
                 best = pv;
                 bestCnt = cnt;
                 bestTagScore = tagScore;
+                bestFamPen = curFamPen;
             } else if (effCur == effBest && strategy != 0) {
                 boolean wantOnline = (strategy == 2);
                 if (pv.isOnline == wantOnline && best.isOnline != wantOnline) {
                     best = pv;
                     bestCnt = cnt;
                     bestTagScore = tagScore;
+                    bestFamPen = curFamPen;
                 }
             }
         }

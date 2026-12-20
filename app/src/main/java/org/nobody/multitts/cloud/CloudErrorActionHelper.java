@@ -49,4 +49,38 @@ public final class CloudErrorActionHelper {
         }
         return new Advice(rawError.trim(), "查看诊断", ACTION_OPEN_DIAG);
     }
+
+    /** 弹出带一键修复按钮的统一报错提示框。 */
+    public static void showAdviceDialog(android.app.Activity activity, String title, String rawError) {
+        if (activity == null || activity.isFinishing()) return;
+        final Advice advice = classify(rawError);
+        try {
+            new android.app.AlertDialog.Builder(activity)
+                    .setTitle(title != null && !title.isEmpty() ? title : "操作遇到问题")
+                    .setMessage(advice.summary)
+                    .setPositiveButton(advice.actionLabel, (d, w) -> executeAction(activity, advice.actionId))
+                    .setNegativeButton("关闭", null)
+                    .show();
+        } catch (Throwable ignored) {}
+    }
+
+    public static void executeAction(android.app.Activity activity, String actionId) {
+        if (activity == null || actionId == null) return;
+        try {
+            if (ACTION_EDIT_KEY.equals(actionId) || ACTION_LOWER_CONCURRENCY.equals(actionId)) {
+                activity.startActivity(new android.content.Intent(activity,
+                        org.nobody.multitts.cloud.ui.CloudEngineActivity.class));
+            } else if (ACTION_COMPLETE_POOL.equals(actionId)) {
+                SynthesisLimiter.runBackground(() -> {
+                    RoleTemplateHelper.TemplateResult tr = RoleTemplateHelper.completeTemplates(activity);
+                    CloudThemeHelper.safeRunOnUi(activity, () ->
+                            android.widget.Toast.makeText(activity,
+                                    tr != null && tr.message != null ? tr.message : "模板补全已完成",
+                                    android.widget.Toast.LENGTH_LONG).show());
+                });
+            } else {
+                TtsDiagnostics.showDialog(activity);
+            }
+        } catch (Throwable ignored) {}
+    }
 }

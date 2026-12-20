@@ -1728,10 +1728,14 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             tvBookSub.setText(sub.toString());
             String banner = EngineHealthMonitor.buildActiveFallbackBanner();
             if (!banner.isEmpty()) {
-                tvFallbackBanner.setText(banner);
+                tvFallbackBanner.setText(banner + "（点此一键处理）");
                 tvFallbackBanner.setVisibility(android.view.View.VISIBLE);
+                final String rawBanner = banner;
+                tvFallbackBanner.setOnClickListener(v ->
+                        CloudErrorActionHelper.showAdviceDialog(activity, "降级告警处理", rawBanner));
             } else {
                 tvFallbackBanner.setVisibility(android.view.View.GONE);
+                tvFallbackBanner.setOnClickListener(null);
             }
         };
         refreshBookCard.run();
@@ -2061,7 +2065,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                     CloudThemeHelper.safeRunOnUi(activity, () -> {
                         btnTemplate.setEnabled(true);
                         btnTemplate.setText("补全模板");
-                        Toast.makeText(activity, "补全失败: " + t.getMessage(), Toast.LENGTH_SHORT).show();
+                        CloudErrorActionHelper.showAdviceDialog(activity, "模板补全失败", t.getMessage());
                     });
                 }
             });

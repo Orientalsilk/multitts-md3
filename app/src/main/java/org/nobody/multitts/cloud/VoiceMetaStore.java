@@ -242,7 +242,15 @@ public final class VoiceMetaStore {
     public static synchronized String getCachedTags(Context ctx, String voiceId) {
         if (TextUtils.isEmpty(voiceId)) return "";
         ensureLoaded(ctx);
+        CustomVoiceDictStore.ensureLoaded(ctx);
         Meta m = MEM.get(voiceId);
+        if (m != null && VoiceTimbreAnalyzer.SRC_MANUAL.equals(m.tagSource) && !TextUtils.isEmpty(m.tags)) {
+            return m.tags;
+        }
+        CustomVoiceDictStore.Entry ce = CustomVoiceDictStore.lookupCached(voiceId, m != null ? m.displayName : null);
+        if (ce != null && !TextUtils.isEmpty(ce.tags)) {
+            return ce.tags;
+        }
         return m != null ? m.tags : "";
     }
 
@@ -401,7 +409,7 @@ public final class VoiceMetaStore {
             if (top.size() < 2) top.add(t);
         }
         if (top.isEmpty()) return base;
-        return base + " · " + VoiceTimbreAnalyzer.joinStrings("·", top);
+        return base + " · " + TextUtils.join("·", top);
     }
 
     /** 批量按特色标签生成可逆显示别名（只改 alias + 同步宿主显示名，不改 voiceId/Speaker 表）。 */
@@ -474,6 +482,58 @@ public final class VoiceMetaStore {
      * 安全同步音色显示名到宿主 Speaker 表（只 UPDATE `name` 列，绝不碰 `id`/`group`/`gender`/`type`），
      * 让主界面顶栏引擎下拉列表也同步显示特色别名，并可一键完整还原原名。
      */
+    private static void showCustomDictDialog(final Context ctx, final Runnable onChanged) {
+        final android.app.Activity act = unwrapActivity(ctx);
+        if (act == null || act.isFinishing()) return;
+        int curCnt = CustomVoiceDictStore.getEntryCount(ctx);
+        String[] items = new String[]{
+                "粘贴 YAML 导入（当前 " + curCnt + " 条）",
+                "复制 YAML 示例模板",
+                "清空自定义词典"
+        };
+        new android.app.AlertDialog.Builder(act)
+                .setTitle("自定义音色词典 (YAML)")
+                .setItems(items, (d, which) -> {
+                    if (which == 0) {
+                        final android.widget.EditText et = new android.widget.EditText(act);
+                        et.setHint("- id: bdetts_xinlu1\n  name: 晓萱欢快\n  gender: female\n  age: young\n  tags: [轻快, 清亮]");
+                        et.setMinLines(8);
+                        et.setMaxLines(16);
+                        et.setTextSize(12f);
+                        et.setGravity(Gravity.TOP | Gravity.START);
+                        int pad = CloudThemeHelper.dp(act, 14);
+                        et.setPadding(pad, pad, pad, pad);
+                        new android.app.AlertDialog.Builder(act)
+                                .setTitle("粘贴 YAML 内容")
+                                .setView(et)
+                                .setPositiveButton("导入并生效", (d2, w2) -> {
+                                    CustomVoiceDictStore.ImportResult res =
+                                            CustomVoiceDictStore.importYamlText(ctx, et.getText().toString());
+                                    android.widget.Toast.makeText(ctx, res.message, android.widget.Toast.LENGTH_LONG).show();
+                                    if (onChanged != null) onChanged.run();
+                                })
+                                .setNegativeButton("取消", null)
+                                .show();
+                    } else if (which == 1) {
+                        try {
+                            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                                    ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                            if (cm != null) {
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText(
+                                        "custom_voice_dict.yaml", CustomVoiceDictStore.buildSampleYaml()));
+                            }
+                            android.widget.Toast.makeText(ctx, "已复制 YAML 示例模板到剪贴板", android.widget.Toast.LENGTH_SHORT).show();
+                        } catch (Throwable ignored) {}
+                    } else if (which == 2) {
+                        CustomVoiceDictStore.clear(ctx);
+                        android.widget.Toast.makeText(ctx, "已清空自定义词典", android.widget.Toast.LENGTH_SHORT).show();
+                        if (onChanged != null) onChanged.run();
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
     private static void syncNamesToHostSpeakerTable(Context ctx, Map<String, String> idToName) {
         if (ctx == null || idToName == null || idToName.isEmpty()) return;
         try {
@@ -489,6 +549,7 @@ public final class VoiceMetaStore {
                     String spkTbl = findSpeakerTableByCols(db);
                     if (spkTbl == null) continue;
                     db.beginTransaction();
+                    int updatedRows = 0;
                     try {
                         for (Map.Entry<String, String> e : idToName.entrySet()) {
                             String id = e.getKey();
@@ -496,11 +557,14 @@ public final class VoiceMetaStore {
                             if (TextUtils.isEmpty(id) || TextUtils.isEmpty(newName)) continue;
                             ContentValues cv = new ContentValues();
                             cv.put("name", newName);
-                            db.update("`" + spkTbl.replace("`", "``") + "`", cv, "`id` = ?", new String[]{id});
+                            updatedRows += db.update("`" + spkTbl.replace("`", "``") + "`", cv, "`id` = ?", new String[]{id});
                         }
                         db.setTransactionSuccessful();
                     } finally {
                         db.endTransaction();
+                    }
+                    if (updatedRows > 0) {
+                        CloudTtsConfig.NEEDS_MAIN_RELOAD = true;
                     }
                     break;
                 } catch (Throwable ignored) {}
@@ -916,7 +980,14 @@ public final class VoiceMetaStore {
         final Button restoreNameBtn = CloudThemeHelper.createPillButton(context, "还原原名", false);
         LinearLayout.LayoutParams rnLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rnLp.rightMargin = CloudThemeHelper.dp(context, 6);
         actionRow.addView(restoreNameBtn, rnLp);
+
+        CustomVoiceDictStore.ensureLoaded(context);
+        final Button dictBtn = CloudThemeHelper.createPillButton(context, "YAML词典", false);
+        LinearLayout.LayoutParams dtLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        actionRow.addView(dictBtn, dtLp);
 
         final ScrollView sv = new ScrollView(context);
         final LinearLayout body = new LinearLayout(context);
@@ -1026,7 +1097,7 @@ public final class VoiceMetaStore {
                     left.addView(tvMove);
                 } else if (curGroups != null && !curGroups.isEmpty()) {
                     TextView tvGrp = new TextView(context);
-                    tvGrp.setText("当前分组: " + VoiceTimbreAnalyzer.joinStrings(" / ", curGroups));
+                    tvGrp.setText("当前分组: " + TextUtils.join(" / ", curGroups));
                     tvGrp.setTextSize(11.5f);
                     tvGrp.setTextColor(CloudThemeHelper.textSecondary(context));
                     tvGrp.setPadding(0, CloudThemeHelper.dp(context, 2), 0, 0);
@@ -1136,14 +1207,20 @@ public final class VoiceMetaStore {
                             CloudThemeHelper.safeRunOnUi(unwrapActivity(context), () -> {
                                 tagBtn.setEnabled(true);
                                 renderRef[0].run();
-                                android.widget.Toast.makeText(context,
-                                        "打标完成：更新 " + updated + " 个（关键词 " + keywordHits
-                                                + " / Gemini " + geminiHits + " / 声学 " + acousticHits + "）",
+                                String extraNote = VoiceTimbreAnalyzer.lastSummaryNote;
+                                String doneMsg = "打标完成：更新 " + updated + " 个（关键词 " + keywordHits
+                                        + " / Gemini " + geminiHits + " / 声学 " + acousticHits + "）"
+                                        + (!TextUtils.isEmpty(extraNote) ? " · " + extraNote : "");
+                                android.widget.Toast.makeText(context, doneMsg,
                                         android.widget.Toast.LENGTH_LONG).show();
                             });
                         }
                     });
         });
+        dictBtn.setOnClickListener(v -> showCustomDictDialog(context, () -> {
+            if (renderRef[0] != null) renderRef[0].run();
+        }));
+
         aliasBtn.setOnClickListener(v -> {
             int n = applyTaggedAliasesAll(context);
             renderRef[0].run();
@@ -1317,7 +1394,7 @@ public final class VoiceMetaStore {
                                             for (int ti = 0; ti < tArr.length && chosen.size() < 3; ti++) {
                                                 if (checked[ti]) chosen.add(tArr[ti]);
                                             }
-                                            setManualTags(activity, voiceId, VoiceTimbreAnalyzer.joinStrings(",", chosen));
+                                            setManualTags(activity, voiceId, TextUtils.join(",", chosen));
                                             BackgroundRoleAnalyzer.invalidatePoolSnapshot();
                                             if (onChanged != null) onChanged.run();
                                             if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged);

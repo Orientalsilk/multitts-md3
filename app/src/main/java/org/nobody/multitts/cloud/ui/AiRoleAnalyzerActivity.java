@@ -1026,7 +1026,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         if (poolVoices.isEmpty()) {
             CloudThemeHelper.safeRunOnUi(this, () -> {
                 if (tvStatus != null) tvStatus.setText("原生声音池为空，请先在「声音池」添加音色或点击「补全模板」");
-                Toast.makeText(this, "原生声音池为空，无法自动分配音色", Toast.LENGTH_SHORT).show();
+                org.nobody.multitts.cloud.CloudErrorActionHelper.showAdviceDialog(this, "声音池为空", "原生声音池为空，无法自动分配音色");
             });
             return;
         }
