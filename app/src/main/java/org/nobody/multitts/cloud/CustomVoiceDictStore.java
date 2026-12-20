@@ -462,7 +462,6 @@ public final class CustomVoiceDictStore {
     private static String safe(String s) {
         return s == null ? "" : s.trim();
     }
-<<<<<<< HEAD
 
     /**
      * 从系统文件选择器返回的 Uri 读取并按 id 合并导入自定义词典。
@@ -566,6 +565,4 @@ public final class CustomVoiceDictStore {
         }
         return bos.toByteArray();
     }
-=======
->>>>>>> 092f81ecb8d4430a2a43364eff2d0e63b7bb4dc0
 }

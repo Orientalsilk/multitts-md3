@@ -41,7 +41,6 @@ public final class VoiceProbeSampler {
 
     private VoiceProbeSampler() {}
 
-<<<<<<< HEAD
     public static volatile String lastError = "";
 
     public static boolean isProbeableCloudVoice(String voiceId) {
@@ -68,15 +67,6 @@ public final class VoiceProbeSampler {
                 lastError = "non_cloud";
                 return null;
             }
-=======
-    /** 采样失败（非 cloud 引擎 / 引擎不可用 / 合成报错）一律返回 null。 */
-    public static Sample probe(Context ctx, String voiceId) {
-        if (ctx == null || TextUtils.isEmpty(voiceId)) return null;
-        Context appCtx = ctx.getApplicationContext();
-        try {
-            Engine engine = findEngine(voiceId);
-            if (engine == null || !CloudAiTtsEngine.shouldUseCloudEngine(engine)) return null;
->>>>>>> 092f81ecb8d4430a2a43364eff2d0e63b7bb4dc0
             Speaker speaker = findSpeaker(engine, voiceId);
             if (speaker == null) return null;
             CloudAiTtsEngine tts = new CloudAiTtsEngine(appCtx, engine, speaker);
