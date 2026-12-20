@@ -1,4 +1,4 @@
-﻿package android.text;
+package android.text;
 
 public final class TextUtils {
     private TextUtils() {}
