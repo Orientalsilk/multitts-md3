@@ -89,14 +89,46 @@ public final class CustomVoiceDictStore {
     private static volatile Map<String, Entry> byId = new HashMap<>();
     private static volatile Map<String, Entry> byEngineCode = new HashMap<>();
     private static volatile Map<String, Entry> byPlatformCode = new HashMap<>();
+    private static volatile Map<String, Entry> byNameCn = new HashMap<>();
+    /** fix45：只按「唯一 code」索引 —— 引擎显示名叫 MS 还是 微软语音都不影响，对得上 code 就算同一条。 */
+    private static volatile Map<String, Entry> byCode = new HashMap<>();
+    private static final Map<String, Entry> autoEntries = new LinkedHashMap<>();
+    private static final String AUTO_FILE = "custom_voice_dict_auto.yaml";
     private static volatile int totalCount = 0;
 
     private CustomVoiceDictStore() {}
 
+    /** fix44：当前生效的词典是否来自包内内置表（用户没导入过）。 */
+    private static volatile boolean builtinLayer = false;
+
+    public static boolean isBuiltinLayer() {
+        return builtinLayer;
+    }
+
     public static synchronized void ensureLoaded(Context ctx) {
         if (loaded || ctx == null) return;
         File f = new File(ctx.getApplicationContext().getFilesDir(), FILE_NAME);
-        if (!f.isFile()) {
+        if (!f.isFile() || f.length() == 0) {
+            // fix44：用户没导入过词典 → 用包内 840 条内置表兜底。
+            // 以前这里直接 loaded = true 返回，byId 全空 → lookupCached 永远 null →
+            // 打标「关键词」一路命中 0 条，用户看到的就是「我发的词典你一点都没用」。
+            try {
+                String y = BuiltinVoiceDict.yaml();
+                if (!TextUtils.isEmpty(y)) {
+                    List<Entry> list = parseYaml(y);
+                    if (!list.isEmpty()) {
+                        applyParsed(list);
+                        builtinLayer = true;
+                        loaded = true;
+                        try (FileOutputStream fos = new FileOutputStream(f)) {
+                            fos.write(serialize(list).getBytes(StandardCharsets.UTF_8));
+                        } catch (Throwable ignored) {
+                        }
+                        return;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
             loaded = true;
             return;
         }
@@ -115,6 +147,70 @@ public final class CustomVoiceDictStore {
         return totalCount;
     }
 
+    /**
+     * fix45：把「引擎 + 唯一 id」核对出来的一条写进词典（内存立即生效，同时落盘 auto 文件）。
+     * 用途：用户词典按引擎覆盖不全（比如一条 xfpeiyin 都没有），
+     * 打标时就用引擎真实的 speaker 元数据补齐，保证"引擎对得上、id 对得上"就有词条可查。
+     */
+    public static synchronized void addAutoEntry(String id, String engine, String code, String name,
+                                                String gender, String ageGroup, String groups, String tags) {
+        if (TextUtils.isEmpty(id) && TextUtils.isEmpty(code)) return;
+        Entry e = new Entry(id, engine, "", code, name, gender, ageGroup, tags, "", groups, 0.5f, false, "");
+        String key = id == null ? "" : id.toLowerCase(Locale.ROOT);
+        if (!key.isEmpty()) {
+            Map<String, Entry> m = new HashMap<>(byId);
+            m.put(key, e);
+            byId = m;
+        }
+        if (!e.engine.isEmpty() && !e.code.isEmpty()) {
+            Map<String, Entry> m = new HashMap<>(byEngineCode);
+            m.put((e.engine + "_" + e.code).toLowerCase(Locale.ROOT), e);
+            byEngineCode = m;
+        }
+        if (!e.code.isEmpty()) {
+            Map<String, Entry> m = new HashMap<>(byCode);
+            m.put(e.code.toLowerCase(Locale.ROOT), e);
+            byCode = m;
+        }
+        String cn = normalizeName(e.name);
+        if (cn.length() >= 2) {
+            Map<String, Entry> m = new HashMap<>(byNameCn);
+            if (!m.containsKey(cn)) m.put(cn, e);
+            byNameCn = m;
+        }
+        autoEntries.put(key.isEmpty() ? ("code:" + e.code) : key, e);
+        totalCount = Math.max(totalCount, byId.size());
+    }
+
+    public static synchronized int autoEntryCount() {
+        return autoEntries.size();
+    }
+
+    /** 把自动补出来的条目落盘，方便用户直接拿去合并成正式词典。 */
+    public static synchronized void flushAuto(Context ctx) {
+        if (ctx == null || autoEntries.isEmpty()) return;
+        try {
+            File f = new File(ctx.getApplicationContext().getFilesDir(), AUTO_FILE);
+            FileOutputStream fos = new FileOutputStream(f);
+            StringBuilder sb = new StringBuilder();
+            sb.append("# 打标自动补全的词条（引擎 + 唯一 id 核对所得，可并入 custom_voice_dict.yaml）\n");
+            sb.append("voices:\n");
+            for (Entry e : autoEntries.values()) {
+                if (!e.id.isEmpty()) sb.append("- id: ").append(e.id).append('\n');
+                if (!e.engine.isEmpty()) sb.append("  engine: ").append(e.engine).append('\n');
+                if (!e.code.isEmpty()) sb.append("  code: ").append(e.code).append('\n');
+                if (!e.name.isEmpty()) sb.append("  name: ").append(e.name).append('\n');
+                if (!e.gender.isEmpty()) sb.append("  gender: ").append(e.gender).append('\n');
+                if (!e.ageGroup.isEmpty()) sb.append("  age: ").append(e.ageGroup).append('\n');
+                if (!e.groups.isEmpty()) sb.append("  groups: [").append(e.groups).append("]\n");
+                if (!e.tags.isEmpty()) sb.append("  tags: [").append(e.tags).append("]\n");
+            }
+            fos.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+            fos.close();
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static Entry lookupCached(String voiceId, String displayName) {
         if (totalCount == 0) return null;
         if (!TextUtils.isEmpty(voiceId)) {
@@ -123,6 +219,27 @@ public final class CustomVoiceDictStore {
             if (e != null) return e;
             e = byEngineCode.get(key);
             if (e != null) return e;
+            // fix44：宿主池子里的 id 常带序号（xfpeiyin_guanshan_1 / microsoft_Xiaoxiao_2），
+            // 词典里是 xfpeiyin_guanshan —— 原来逐字比对必然落空。这里逐级去尾缀再匹配。
+            String stem = stripIndexSuffix(key);
+            if (!stem.equals(key)) {
+                e = byId.get(stem);
+                if (e != null) return e;
+                e = byEngineCode.get(stem);
+                if (e != null) return e;
+            }
+            int us = stem.indexOf('_');
+            if (us > 0) {
+                String eng = stem.substring(0, us);
+                String code = stripIndexSuffix(stem.substring(us + 1));
+                e = byId.get(eng + "_" + code);
+                if (e != null) return e;
+                e = byEngineCode.get(eng + "_" + code);
+                if (e != null) return e;
+                // fix45：引擎前缀叫什么都无所谓，只认唯一的 code（MS / 微软语音 / microsoft 都能对上）
+                e = byCode.get(code.toLowerCase(Locale.ROOT));
+                if (e != null) return e;
+            }
         }
         if (!TextUtils.isEmpty(displayName)) {
             String dKey = displayName.trim().toLowerCase(Locale.ROOT);
@@ -130,8 +247,64 @@ public final class CustomVoiceDictStore {
             if (e != null) return e;
             e = byPlatformCode.get(dKey);
             if (e != null) return e;
+            // fix44：显示名里带中文音色名（「[原生字段] 中年男关山」→ 关山），
+            // 词典 name 带「(推)」这类备注，两边归一后再比一次。
+            for (String cn : chineseRuns(displayName)) {
+                Entry hit = byNameCn.get(cn);
+                if (hit != null) return hit;
+                // 「中年男关山」这种把性别年龄拼在前面的显示名，音色名在末尾：
+                // 再用尾部 2~4 个汉字试一遍（关山 / 男关山 / 中年男关山）。
+                int max = Math.min(4, cn.length() - 1);
+                for (int len = 2; len <= max; len++) {
+                    hit = byNameCn.get(cn.substring(cn.length() - len));
+                    if (hit != null) return hit;
+                }
+            }
         }
         return null;
+    }
+
+    /** 去掉 `_1` / `_2` 这类尾部序号（只在最后一段是纯数字时剥）。 */
+    static String stripIndexSuffix(String s) {
+        if (TextUtils.isEmpty(s)) return s;
+        int i = s.lastIndexOf('_');
+        if (i <= 0 || i == s.length() - 1) return s;
+        String tail = s.substring(i + 1);
+        for (int k = 0; k < tail.length(); k++) {
+            if (!Character.isDigit(tail.charAt(k))) return s;
+        }
+        return s.substring(0, i);
+    }
+
+    /** 抽出 2~6 个连续汉字，用于按音色中文名兜底匹配。 */
+    static List<String> chineseRuns(String s) {
+        List<String> out = new ArrayList<>();
+        if (TextUtils.isEmpty(s)) return out;
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) {
+                cur.append(c);
+            } else {
+                if (cur.length() >= 2 && cur.length() <= 6) out.add(cur.toString());
+                cur.setLength(0);
+            }
+        }
+        if (cur.length() >= 2 && cur.length() <= 6) out.add(cur.toString());
+        return out;
+    }
+
+    /** 取字符串尾部 N 个字符（音色名通常在显示名末尾）。 */
+    static String tailName(String s, int n) {
+        if (TextUtils.isEmpty(s) || n <= 0) return "";
+        return s.length() <= n ? s : s.substring(s.length() - n);
+    }
+
+    /** 词典 name 归一：去括号备注与空白。 */
+    static String normalizeName(String name) {
+        if (TextUtils.isEmpty(name)) return "";
+        String s = name.replaceAll("[（(].*?[)）]", "").replaceAll("[\\s·・]+", "");
+        return s.trim();
     }
 
     public static Entry lookup(Context ctx, String voiceId, String displayName) {
@@ -324,6 +497,8 @@ public final class CustomVoiceDictStore {
         Map<String, Entry> newById = new LinkedHashMap<>();
         Map<String, Entry> newByEng = new LinkedHashMap<>();
         Map<String, Entry> newByPlat = new LinkedHashMap<>();
+        Map<String, Entry> newByCn = new LinkedHashMap<>();
+        Map<String, Entry> newByCode = new LinkedHashMap<>();
         int count = 0;
         for (Entry e : entries) {
             if (e == null) continue;
@@ -339,10 +514,19 @@ public final class CustomVoiceDictStore {
                 String k = (e.platform + ":" + e.code).toLowerCase(Locale.ROOT);
                 newByPlat.put(k, e);
             }
+            if (!e.code.isEmpty() && !newByCode.containsKey(e.code.toLowerCase(Locale.ROOT))) {
+                newByCode.put(e.code.toLowerCase(Locale.ROOT), e);
+            }
+            String cn = normalizeName(e.name);
+            if (cn.length() >= 2 && !newByCn.containsKey(cn)) {
+                newByCn.put(cn, e);
+            }
         }
         byId = new HashMap<>(newById);
         byEngineCode = new HashMap<>(newByEng);
         byPlatformCode = new HashMap<>(newByPlat);
+        byNameCn = new HashMap<>(newByCn);
+        byCode = new HashMap<>(newByCode);
         totalCount = count;
     }
 

@@ -81,11 +81,39 @@ public final class VoiceProbeSampler {
                 lastError = "engine_null";
                 return null;
             }
-            if (!CloudAiTtsEngine.shouldUseCloudEngine(engine)) {
-                lastError = "non_cloud";
-                return null;
-            }
             Speaker speaker = findSpeaker(engine, voiceId);
+            if (!CloudAiTtsEngine.shouldUseCloudEngine(engine)) {
+                // fix43：非云端但属于"内置直连"的引擎（讯飞配音/火山翻译/Edge/MS/小米/字节/BD）
+                // 本来就有 Java 客户端能直接吐 PCM16 —— 以前一律当 non_cloud 跳过，
+                // 271 条待确认音色就是这么永远打不上标签的。
+                if (speaker == null) {
+                    lastError = "speaker_null";
+                    return null;
+                }
+                if (!DirectTtsPipeline.canProbeDirect(engine, speaker)) {
+                    lastError = "non_cloud";
+                    return null;
+                }
+                byte[] directPcm = DirectTtsPipeline.probePcmBlocking(appCtx, engine, speaker,
+                        PROBE_TEXT, 8000);
+                if (directPcm == null) {
+                    lastError = "direct:" + DirectTtsPipeline.probeError;
+                    return null;
+                }
+                if (directPcm.length < 2048) {
+                    lastError = "direct_short:" + directPcm.length;
+                    return null;
+                }
+                int sr = 24000;
+                int maxB = Math.min(directPcm.length, (sr * 2 * MAX_PROBE_MS) / 1000);
+                if (maxB > 0 && maxB < directPcm.length) {
+                    byte[] cut = new byte[maxB];
+                    System.arraycopy(directPcm, 0, cut, 0, maxB);
+                    directPcm = cut;
+                }
+                return new Sample(directPcm, sr);
+            }
+
             if (speaker == null) {
                 // fix42：这条路径原来不回填 lastError，打标汇总里只显示"采样失败 N"，
                 // 完全看不出是"根本没这个 speaker"。现在明确标出来。
@@ -106,7 +134,14 @@ public final class VoiceProbeSampler {
             int[] rate = new int[1];
             byte[] pcm = CloudAiTtsEngine.decodeCompressedAudioToPcm(appCtx, raw, rate);
             if (pcm == null || pcm.length < 4096) {
-                lastError = "pcm_short";
+                // fix43：pcm_short 原来完全看不出问题在哪 —— 到底是"音频太短"还是"云端返回的根本不是音频"。
+                // 这里把原始字节长度和前 16 字节的可打印头带上，一眼能看出是不是 JSON 报错体。
+                lastError = "bad_audio(" + raw.length + "B)";
+                try {
+                    TtsDiagnostics.record("打标", "采样", speaker.name, engine.name, 0L, false,
+                            "云端响应 " + raw.length + "B head=" + headOf(raw));
+                } catch (Throwable ignored) {
+                }
                 return null;
             }
             int sr = rate[0] > 0 ? rate[0] : 24000;
@@ -126,6 +161,24 @@ public final class VoiceProbeSampler {
     /**
      * 定位 voiceId 所属引擎：优先按 cloud:&lt;code&gt; 直取，否则遍历引擎表找包含该 Speaker 的引擎。
      */
+    /** fix45：打标核对要用「引擎 + 唯一 id」，这里把解析入口暴露出去。 */
+    public static Engine engineOf(String voiceId) {
+        try {
+            return findEngine(voiceId);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** fix45：同上，拿某引擎下的 speaker（内部已做 cloud: 前缀与 `_序号` 容错）。 */
+    public static Speaker speakerOf(Engine engine, String voiceId) {
+        try {
+            return findSpeaker(engine, voiceId);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static Engine findEngine(String voiceId) {
         List<Object> engines = hostEngines();
         if (engines.isEmpty()) return null;
@@ -210,6 +263,18 @@ public final class VoiceProbeSampler {
         return out;
     }
 
+    /** 原始响应头，去掉不可打印字符，最多 16 个。 */
+    static String headOf(byte[] raw) {
+        if (raw == null || raw.length == 0) return "-";
+        StringBuilder sb = new StringBuilder(16);
+        int n = Math.min(16, raw.length);
+        for (int i = 0; i < n; i++) {
+            int c = raw[i] & 0xFF;
+            sb.append(c >= 32 && c < 127 ? (char) c : '.');
+        }
+        return sb.toString();
+    }
+
     private static Speaker findSpeaker(Engine engine, String voiceId) {
         if (engine == null || TextUtils.isEmpty(engine.code)) return null;
         try {
@@ -283,6 +348,13 @@ public final class VoiceProbeSampler {
                     try {
                         if (CloudAiTtsEngine.shouldUseCloudEngine(e)) {
                             out.add(vid);
+                        } else {
+                            // fix43：内置直连引擎（讯飞配音/火山翻译/Edge/MS/小米/字节/BD）也能采样了，
+                            // 否则这批音色会被当成"非云端"直接排除在打标候选之外。
+                            Speaker sp = findSpeaker(e, vid);
+                            if (sp != null && DirectTtsPipeline.canProbeDirect(e, sp)) {
+                                out.add(vid);
+                            }
                         }
                     } catch (Throwable ignored) {
                     }

@@ -36,4 +36,15 @@ public class ProbeabilityTest {
         assertEquals("", VoiceProbeSampler.stripCloudPrefix("cloud:"));
         assertNull(VoiceProbeSampler.stripCloudPrefix(null));
     }
+
+    /** fix43：原始响应头必须在 JVM 里能安全格式化，用来判断云端返回的是不是 JSON 报错体。 */
+    @Test
+    public void testHeadOf() {
+        assertEquals("-", VoiceProbeSampler.headOf(null));
+        assertEquals("-", VoiceProbeSampler.headOf(new byte[0]));
+        assertEquals("{\"err\":\"no key\"}", VoiceProbeSampler.headOf(
+                "{\"err\":\"no key\"}0123456789".getBytes()));
+        assertEquals("ID3...", VoiceProbeSampler.headOf(new byte[]{'I', 'D', '3', 4, 0, 0}));
+        assertEquals(16, VoiceProbeSampler.headOf(new byte[64]).length());
+    }
 }

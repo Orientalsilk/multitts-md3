@@ -183,6 +183,90 @@ public final class DirectTtsPipeline {
         return false;
     }
 
+    /**
+     * fix43：把"内置直连引擎"的能力开放给试听采样。
+     * 自动打标原来只敢采云端引擎（CloudAiTtsEngine），于是讯飞配音/火山翻译/Edge/MS/小米/字节/BD 这些
+     * 宿主原生音色永远采不到样、永远打不上标签 —— 这就是"271 条待确认、打标一直无效"的结构原因。
+     * 这些引擎我们本来就有 Java 直连客户端（直接吐 PCM16），完全可以本地出声做声学分析。
+     */
+    public static boolean canProbeDirect(Engine engine, Speaker speaker) {
+        try {
+            return isDirectBuiltInEngine(engine, speaker);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 试听采样专用：同步合成一小段 PCM16（阻塞，带超时），失败返回 null。 */
+    public static byte[] probePcmBlocking(Context ctx, Engine engine, Speaker speaker,
+                                          String text, int timeoutMs) {
+        probeError = "";
+        DirectBuiltInTtsClient client;
+        try {
+            client = createDirectBuiltInClient(engine, speaker);
+        } catch (Throwable t) {
+            probeError = "client:" + t.getClass().getSimpleName();
+            return null;
+        }
+        if (client == null) {
+            probeError = "no_client";
+            return null;
+        }
+        final ByteArrayOutputStream out = new ByteArrayOutputStream(64 * 1024);
+        final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        CloudAiTtsEngine.DirectSink sink = new CloudAiTtsEngine.DirectSink() {
+            @Override
+            public void onStart(int sampleRate) {
+            }
+
+            @Override
+            public void onPcmAvailable(byte[] pcm, int offset, int length) {
+                if (pcm == null || length <= 0) return;
+                synchronized (out) {
+                    out.write(pcm, offset, length);
+                }
+            }
+
+            @Override
+            public void onDone() {
+                done.countDown();
+            }
+
+            @Override
+            public void onError(String message) {
+                probeError = message == null ? "sink_error" : message;
+                done.countDown();
+            }
+
+            @Override
+            public int getTargetSampleRate(int fallbackRate) {
+                return fallbackRate > 0 ? fallbackRate : 24000;
+            }
+        };
+        try {
+            client.synthesizeToSink(ctx, speaker, 1.0f, 1.0f, 1.0f, text, sink);
+            if (!done.await(Math.max(1500, timeoutMs), java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                probeError = "timeout";
+                try { client.cancel(); } catch (Throwable ignored) {}
+            }
+        } catch (Throwable t) {
+            probeError = "ex:" + t.getClass().getSimpleName();
+            try { client.cancel(); } catch (Throwable ignored) {}
+        }
+        byte[] pcm;
+        synchronized (out) {
+            pcm = out.toByteArray();
+        }
+        if (pcm.length == 0) {
+            if (probeError.isEmpty()) probeError = "empty";
+            return null;
+        }
+        return pcm;
+    }
+
+    /** fix43：最近一次直连采样失败原因（供打标汇总显示）。 */
+    public static volatile String probeError = "";
+
     private static boolean isDirectBuiltInEngine(Engine engine, Speaker speaker) {
         return EdgeFreeTtsClient.isBuiltInEdgeEngine(engine, speaker)
                 || XfPeiyinTtsClient.isBuiltInXfPeiyinEngine(engine, speaker)

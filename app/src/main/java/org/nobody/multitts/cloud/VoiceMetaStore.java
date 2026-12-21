@@ -49,6 +49,8 @@ public final class VoiceMetaStore {
     public static final String SRC_MANUAL = "manual";
     public static final String SRC_NATIVE = "native";
     public static final String SRC_GUESS = "guess";
+    /** fix45：词典核对确认（引擎 + 唯一 id 对上了）。 */
+    public static final String SRC_DICT = "dict";
 
     public static final class Meta {
         public final String gender;      // "male" / "female" / ""
@@ -465,6 +467,36 @@ public final class VoiceMetaStore {
             MEM.put(voiceId, new Meta(prev.gender, prev.ageGroup, prev.source, System.currentTimeMillis(),
                     prev.displayName, clean, tagSource, prev.alias));
         }
+        sDirty = true;
+        return true;
+    }
+
+    /**
+     * fix45：按词典核对结果写回性别/年龄（来源记 dict）。
+     * 规则：人工已校的不动；已经是 dict 且值没变不算更新；其余（含 guess / 空）都允许覆盖。
+     */
+    public static synchronized boolean setDictMetaIfChanged(Context ctx, String voiceId,
+                                                           String gender, String ageGroup) {
+        if (TextUtils.isEmpty(voiceId)) return false;
+        if (TextUtils.isEmpty(gender) && TextUtils.isEmpty(ageGroup)) return false;
+        ensureLoaded(ctx);
+        Meta prev = MEM.get(voiceId);
+        if (prev != null && SRC_MANUAL.equals(prev.source)) return false;
+        String g = !TextUtils.isEmpty(gender) ? gender : (prev != null ? prev.gender : "");
+        String a = !TextUtils.isEmpty(ageGroup) ? ageGroup : (prev != null ? prev.ageGroup : "");
+        if (TextUtils.isEmpty(g) && TextUtils.isEmpty(a)) return false;
+        if (prev != null && SRC_DICT.equals(prev.source)
+                && TextUtils.equals(g, prev.gender) && TextUtils.equals(a, prev.ageGroup)) {
+            return false;
+        }
+        if (prev != null && TextUtils.equals(g, prev.gender) && TextUtils.equals(a, prev.ageGroup)
+                && !SRC_GUESS.equals(prev.source)) {
+            return false;
+        }
+        MEM.put(voiceId, new Meta(g, a, SRC_DICT, System.currentTimeMillis(),
+                prev != null ? prev.displayName : "",
+                prev != null ? prev.tags : "", prev != null ? prev.tagSource : "",
+                prev != null ? prev.alias : ""));
         sDirty = true;
         return true;
     }
@@ -1029,6 +1061,7 @@ public final class VoiceMetaStore {
     private static String sourceLabel(String s) {
         if (SRC_MANUAL.equals(s)) return "人工已校";
         if (SRC_NATIVE.equals(s)) return "原生字段";
+        if (SRC_DICT.equals(s)) return "词典确认";
         return "待确认";
     }
 
@@ -1152,12 +1185,13 @@ public final class VoiceMetaStore {
             List<Map.Entry<String, Meta>> entries = getSortedEntries(context);
             final Map<String, Set<String>> curGroupMap = snapshotVoiceGroups();
             pendingMoves.clear();
-            int cManual = 0, cNative = 0, cGuess = 0;
+            int cManual = 0, cNative = 0, cGuess = 0, cDict = 0;
             for (Map.Entry<String, Meta> e : entries) {
                 Meta m = e.getValue();
                 String s = m.source;
                 if (SRC_MANUAL.equals(s)) cManual++;
                 else if (SRC_NATIVE.equals(s)) cNative++;
+                else if (SRC_DICT.equals(s)) cDict++;
                 else cGuess++;
                 String targetG = targetGroupFor(e.getKey(), m);
                 String curMismatch = pickMismatchCurrentGroup(curGroupMap.get(e.getKey()), targetG);
@@ -1176,7 +1210,9 @@ public final class VoiceMetaStore {
             fixAllBtn.setEnabled(mismatchCount > 0);
             fixAllBtn.setAlpha(mismatchCount > 0 ? 1f : 0.45f);
 
-            summary.setText("错桶 " + mismatchCount + " · 待确认 " + cGuess + " · 已校 " + cManual + " · 原生 " + cNative + "\n点条目修正属性，点右侧按钮一键切换分组");
+            summary.setText("错桶 " + mismatchCount + " · 待确认 " + cGuess + " · 词典 " + cDict
+                    + " · 已校 " + cManual + " · 原生 " + cNative
+                    + "\n点条目修正属性，点右侧按钮一键切换分组");
             body.removeAllViews();
             if (entries.isEmpty()) {
                 TextView empty = new TextView(context);
@@ -1368,12 +1404,42 @@ public final class VoiceMetaStore {
             }
             // 非 cloud 音色采不到样，提前排除：否则它们永远打不上标签、永远留在待办里，
             // 导致“本轮结束/清空失败缓存”那条分支永远进不去（v27 的实锤问题）
-            Set<String> probeable = VoiceProbeSampler.probeableCloudIds(candidates);
+            // fix44：词典命中的音色不需要采样就能出标签，但原来被"可采样"这道门整个挡在外面 ——
+            // 用户 840 条的词典里 777 条是 bdetts，全采不到样，于是词典等于没接进打标链路。
+            try {
+                CustomVoiceDictStore.ensureLoaded(context);
+            } catch (Throwable ignored) {
+            }
+            // fix45：先按「引擎 + 唯一 id」拿词典核对一遍（不采样、不联网）。
+            // 词典里缺的引擎/音色，用引擎里真实 speaker 的性别+名称年龄补一条进去，
+            // 于是"讯飞配音一条词条都没有"这种事不会再让整批音色卡在待确认。
+            int dictMetaWritten = 0;
+            try {
+                Map<String, String> g1 = new HashMap<>();
+                for (Map.Entry<String, Set<String>> ge : curGroupMap.entrySet()) {
+                    Set<String> vs = ge.getValue();
+                    g1.put(ge.getKey(), (vs != null && !vs.isEmpty()) ? vs.iterator().next() : "");
+                }
+                VoiceDictReconcile.Result rr = VoiceDictReconcile.apply(context, candidates, candNames, g1);
+                dictMetaWritten = rr.metaWritten;
+            } catch (Throwable ignored) {
+            }
+            final Set<String> probeable = VoiceProbeSampler.probeableCloudIds(candidates);
+            int dictHits = 0;
             for (String vid : candidates) {
-                if (!probeable.contains(vid)) {
+                boolean inPool = probeable.contains(vid);
+                boolean dictHit = false;
+                if (!inPool) {
+                    try {
+                        dictHit = CustomVoiceDictStore.lookupCached(vid, candNames.get(vid)) != null;
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (!inPool && !dictHit) {
                     skippedNonCloud++;
                     continue;
                 }
+                if (dictHit) dictHits++;
                 targetIds.add(vid);
                 nameMap.put(vid, candNames.get(vid));
                 Set<String> gs = curGroupMap.get(vid);
@@ -1417,12 +1483,14 @@ public final class VoiceMetaStore {
                     targetIds = rotated;
                 }
             }
+            final int dictHitsFinal = dictHits;
+            final int dictMetaFinal = dictMetaWritten;
             final List<String> ids = targetIds;
             final Map<String, String> nms = nameMap, gps = grpMap;
             CloudThemeHelper.safeRunOnUi(tagAct, () -> {
             summary.setText("正在分析音色特点 0/" + ids.size() + "…");
             VoiceTimbreAnalyzer.analyzeMissingVoicesAsync(context, ids, nms, gps,
-                    vid -> VoiceProbeSampler.probe(context, vid), 12, 120_000L,
+                    vid -> VoiceProbeSampler.probe(context, vid), 24, 180_000L,
                     new VoiceTimbreAnalyzer.ProgressCallback() {
                         @Override
                         public void onProgress(int done, int total, String currentName, String sourceUsed) {
@@ -1435,8 +1503,12 @@ public final class VoiceMetaStore {
                                 tagBtn.setEnabled(true);
                                 renderRef[0].run();
                                 String extraNote = VoiceTimbreAnalyzer.lastSummaryNote;
-                                String doneMsg = "打标完成：更新 " + updated + " 个（关键词 " + keywordHits
-                                        + " / Gemini " + geminiHits + " / 声学 " + acousticHits + "）"
+                                String doneMsg = "打标完成：更新 " + (updated + dictMetaFinal) + " 条"
+                                        + "（标签 " + updated + "：关键词 " + keywordHits
+                                        + " / Gemini " + geminiHits + " / 声学 " + acousticHits
+                                        + "；词典核对 " + dictMetaFinal + "）"
+                                        + " · 词典" + (CustomVoiceDictStore.isBuiltinLayer() ? "内置" : "自建")
+                                        + CustomVoiceDictStore.getEntryCount(context) + "条/本批命中" + dictHitsFinal
                                         + (!TextUtils.isEmpty(extraNote) ? " · " + extraNote : "");
                                 android.widget.Toast.makeText(context, doneMsg,
                                         android.widget.Toast.LENGTH_LONG).show();
