@@ -33,6 +33,9 @@ public final class ReloadSafety {
     private static final String TAG = "ReloadSafety";
     private static final String BAK = ".mtbak";
     private static final String[] CONFIGS = {"config.yaml", "config.yml"};
+    private static final String[] VOICE_YAMLS = {
+            "config.yaml", "config.yml", "engines.yaml", "roles.yaml", "voice_pool.yaml", "replaces.yaml"
+    };
     private static final String VOICE = "voice";
     private static final long MIN_CONFIG_BYTES = 16L;
 
@@ -252,28 +255,24 @@ public final class ReloadSafety {
     // ---------------------------------------------------------------- 备份
 
     private static void snapshot(File root) {
+        // 根治重载 13↔8 乒乓（engines.yaml + HTTP TTS 消失）：
+        // 绝对不能在宿主 N6.a.e() 重载前执行 voice.renameTo(vbak) 搬空 files/voice/！
+        // 原地保留 files/voice/，只做毫秒级 YAML 小文件备份到 voice/.mtbak_yamls/。
         try {
             File voice = new File(root, VOICE);
-            File vbak = new File(root, VOICE + BAK);
             if (voice.isDirectory()) {
-                // fix33：绝不用"更破的一份"覆盖已有的好备份。
-                // 之前是直接 deleteRec(vbak) 再改名：第一次重载崩掉后 voice 已残缺，
-                // 第二次重载就会把唯一完整的备份删掉、换上残缺版 —— 数据就是这么彻底没的。
-                int voiceCount = count(voice);
-                int oldBakCount = vbak.isDirectory() ? count(vbak) : 0;
-                if (voiceCount < oldBakCount) {
-                    safeLog("snapshot: voice(" + voiceCount + ") 少于备份(" + oldBakCount
-                            + ")，保留旧备份，不覆盖");
-                } else {
-                    deleteRec(vbak);
-                    if (!voice.renameTo(vbak)) {
-                        // 改名失败（极少数分区）才退回复制，仍然不阻断重载
-                        copyRec(voice, vbak);
+                File ybakDir = new File(voice, ".mtbak_yamls");
+                for (int i = 0; i < VOICE_YAMLS.length; i++) {
+                    File src = new File(voice, VOICE_YAMLS[i]);
+                    if (!src.isFile() || src.length() < MIN_CONFIG_BYTES) {
+                        continue;
                     }
+                    File dst = new File(ybakDir, VOICE_YAMLS[i]);
+                    copyFile(src, dst);
                 }
             }
         } catch (Throwable t) {
-            safeLog( "snapshot voice: " + t);
+            safeLog("snapshot voice yamls: " + t);
         }
         for (int i = 0; i < CONFIGS.length; i++) {
             try {
@@ -309,7 +308,28 @@ public final class ReloadSafety {
             }
         }
 
-        // 2) voice 目录：没了 / 比备份少文件 —— 回滚；完整替换成功 —— 删备份
+        // 1.5) voice/ 内的核心 YAML 被写成 0 字节 / 被删掉 —— 用 .mtbak_yamls 原子还原
+        try {
+            File voice = new File(root, VOICE);
+            File ybakDir = new File(voice, ".mtbak_yamls");
+            if (voice.isDirectory() && ybakDir.isDirectory()) {
+                for (int i = 0; i < VOICE_YAMLS.length; i++) {
+                    File cfg = new File(voice, VOICE_YAMLS[i]);
+                    File bak = new File(ybakDir, VOICE_YAMLS[i]);
+                    if (!bak.isFile() || bak.length() < MIN_CONFIG_BYTES) {
+                        continue;
+                    }
+                    if (!cfg.isFile() || cfg.length() < MIN_CONFIG_BYTES) {
+                        copyFile(bak, cfg);
+                        safeLog("heal voice yaml: restored " + cfg.getAbsolutePath());
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            safeLog("heal voice yamls: " + t);
+        }
+
+        // 2) voice 目录：兼容旧版遗留的 voice.mtbak；没了 / 比备份少文件 —— 回滚；完整替换成功 —— 删备份
         try {
             File voice = new File(root, VOICE);
             File vbak = new File(root, VOICE + BAK);
@@ -414,22 +434,29 @@ public final class ReloadSafety {
 
     private static void copyFile(File src, File dst) {
         InputStream in = null;
-        OutputStream out = null;
+        FileOutputStream out = null;
+        File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp");
+        boolean ok = false;
         try {
             File parent = dst.getParentFile();
             if (parent != null) {
                 parent.mkdirs();
             }
             in = new FileInputStream(src);
-            out = new FileOutputStream(dst);
+            out = new FileOutputStream(tmp);
             byte[] buf = new byte[16384];
             int n;
             while ((n = in.read(buf)) > 0) {
                 out.write(buf, 0, n);
             }
             out.flush();
+            try {
+                out.getFD().sync();
+            } catch (Throwable ignored) {
+            }
+            ok = true;
         } catch (Throwable t) {
-            safeLog( "copy " + src + " -> " + dst + ": " + t);
+            safeLog("copy " + src + " -> " + dst + ": " + t);
         } finally {
             try {
                 if (in != null) {
@@ -443,6 +470,19 @@ public final class ReloadSafety {
                 }
             } catch (Throwable ignored) {
             }
+        }
+        if (ok) {
+            if (!tmp.renameTo(dst)) {
+                if (dst.exists()) {
+                    dst.delete();
+                }
+                if (!tmp.renameTo(dst)) {
+                    tmp.delete();
+                    safeLog("atomic rename failed: " + tmp + " -> " + dst);
+                }
+            }
+        } else {
+            tmp.delete();
         }
     }
 }
