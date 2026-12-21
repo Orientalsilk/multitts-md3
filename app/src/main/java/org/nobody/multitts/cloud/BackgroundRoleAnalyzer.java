@@ -109,6 +109,12 @@ public final class BackgroundRoleAnalyzer {
         return n != null && FAMILIAL_DE_NAME.matcher(n).matches() && !FAMILIAL_DE_STOP.matcher(n).matches();
     }
     private static final Pattern BAD_SUFFIXES = Pattern.compile(".*(?:笑|问|喊|叫|骂|说|道|反|逗|乐|叹|喝|哭|嚷|喃|语|言|声|气|味|斥|跪|叩|磕|回|吼|哮)$");
+    /**
+     * 物件/处所名尾：动作尾进表后（"柳树冷笑：‘…’"）会把前半截当成说话人。
+     * 只收几乎不会出现在真名末尾的字，避开 云/月/雪/星/海/花/玉/琴/门/马 这类真名常用尾字。
+     */
+    private static final Pattern OBJECT_TAIL_BLOCK = Pattern.compile(
+            "^[\\u4e00-\\u9fa5]{1,2}(?:树|草|石|墙|屋|房|店|桌|椅|床|灯|河|湖|桥|船|梯|窗|院|街|巷|楼)$");
     private static final Pattern BAD_PREFIXES = Pattern.compile("^(?:他|她|它|我|你|您|这|那|每|某|众|诸|各|有|无|不|没|别|再|又|还|也|都|就|才|却|把|将|被|朝|向|对|给|跟|和|与|看|望|盯|瞅|瞪|忙|自).*");
     private static final Pattern CONTAINS_ACTION_VERB = Pattern.compile("(?:看向|看着|望着|盯住|盯着|瞅着|瞪着|扫了|看了|望了|听见|听到|看见|看到|想起|想到|说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|怒道|骂道|哭道|乐道)");
     // 形态学脏词正则（替代无限堆词）：数词/半+量词/时间/方向，程度/连词虚词开头，叠词拟声。
@@ -908,6 +914,7 @@ public final class BackgroundRoleAnalyzer {
         if (reduplicated && n.length() == 3 && "笑哭怒乐气急冷慢恶傻呆喜羞怯阴亮沉".indexOf(n.charAt(0)) >= 0) return false;
         if (!reduplicated && n.length() >= 3 && TRAILING_ADVERB_CHARS.indexOf(n.charAt(n.length() - 1)) >= 0) return false;
         if (!reduplicated && BAD_SUFFIXES.matcher(n).matches()) return false;
+        if (OBJECT_TAIL_BLOCK.matcher(n).matches()) return false;
         if (BAD_PREFIXES.matcher(n).matches() && !keepsPrepCharSurname(n)) return false;
         if (n.matches("^[\u4e00-\u9fa5].*[a-zA-Z]$")) return false;
         return true;

@@ -140,6 +140,30 @@ public final class DialogueAttributor {
                 "听说", "说明", "说话", "回答", "问题", "学问", "学问家");
     }
 
+    /**
+     * 常见姓氏（去掉了"山/谷/车/白/向/古"这类会和普通名词撞车的单字）。
+     * 用于识别"全书只出现一次、进不了 top80 词典、但形态就是人名"的配角，
+     * 例如只说过一句话的「苏晴冷笑：“我才不管你。”」。
+     */
+    private static final String SURNAME_CHARS =
+            "赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜谢邹喻柏窦章"
+            + "苏潘葛范彭鲁韦马苗方俞任袁柳鲍史唐费薛雷贺倪汤罗毕郝邬安乐傅齐康伍余顾孟"
+            + "黄穆萧尹姚邵汪祁毛狄米贝臧伏成戴宋茅庞熊纪舒屈项祝董梁杜阮蓝闵席季麻强贾路"
+            + "江童颜郭梅盛林钟徐邱骆高夏蔡田樊胡凌霍虞柯管卢莫房裘解应宗丁宣邓郁单杭洪包"
+            + "诸左石崔龚程邢裴陆荣翁荀羊惠甄曲封储靳段富巫乌焦巴牧侯秋仲伊宫宁仇栾暴甘厉"
+            + "戎祖武符刘景詹龙叶幸司黎怀蒲鄂索赖卓屠蒙池乔闻党翟谭贡劳姬申扶冉雍桑桂牛寿"
+            + "边燕浦尚温庄晏柴瞿阎慕连茹艾鱼容易廖终居衡步耿满匡寇欧利隆师巩聂晁勾融冷简"
+            + "饶曾沙鞠丰巢关荆红游盖桓";
+
+    /**
+     * 名字末字是这些字，说明抓到的是动作/方位/副词，不是人名（"蔑地""不由""白天""苏家"）。
+     * 注意别把 明/华/强/伟/军/杰/刚/峰/波/涛/磊/超/亮/辉/宁/静/勇/艳/丽/敏/燕/玲/芳/秀/英/红/梅 放进来。
+     */
+    private static final String NAME_TAIL_BAD =
+            "地得的道说笑问喊叫叹喝冷沉轻淡柔厉大小缓慢忽猛顿骤连赶急忙正微略极更又便就才却竟倒"
+            + "也还再都只很太常已将把被让给对朝向冲着过了们家时人事话声气色光影手脚身心头面口眼眉"
+            + "脸衣刀剑枪马车门窗桌椅床天日月年夜晚晨早间中里外上下前后左右树草河船桥墙屋房店院街楼";
+
     private static final Pattern POV_NAME_PATTERNS = Pattern.compile(
             "(?:我叫|我的名字叫|我名叫)([\\u4e00-\\u9fa5]{2,3})");
     private static final Pattern POV_SELF_INTRO = Pattern.compile(
@@ -454,6 +478,11 @@ public final class DialogueAttributor {
         n = pronounNearCue(ctxBefore, true);
         if (n != null) return n;
 
+        // 2.2) 冒号直引：“苏晴冷笑：”这类动作尾不在 cue 词表里（冷笑/撇嘴/翻白眼…），
+        //      冒号前就是说话人，别掉到第 4 步被第一人称 POV 抢走。
+        n = nameBeforeQuoteColon(ctxBefore);
+        if (n != null) return n;
+
         // 3) 后文 cue：“……”秦寿说
         n = nameBeforeFirstCue(ctxAfter);
         if (n != null) return n;
@@ -524,6 +553,38 @@ public final class DialogueAttributor {
             head = head.substring(i);
         }
         return head.matches("我(?:说|道|喊|问|答|叫|笑道|低声道|嚷|回答|反问).*");
+    }
+
+    /**
+     * 冒号直引：{@code 苏晴冷笑：“…”}。
+     * 冒号紧贴引号时，冒号前那句话的人就是说话人；动作尾（冷笑/撇嘴/挑眉）不必在 cue 词表里。
+     * 只在句内找：先认已知人名，再认句首「姓氏 + 1~2 字」的形态人名，都找不到才放弃（不猜）。
+     */
+    private String nameBeforeQuoteColon(String ctx) {
+        if (ctx == null || ctx.isEmpty()) return null;
+        String t = ctx.trim();
+        if (t.isEmpty()) return null;
+        char last = t.charAt(t.length() - 1);
+        if (last != '：' && last != ':') return null;
+        String body = t.substring(0, t.length() - 1);
+        int start = 0;
+        for (int i = body.length() - 2; i >= 0; i--) {
+            char c = body.charAt(i);
+            if (c == '。' || c == '！' || c == '？' || c == '；' || c == '\n' || c == '…') {
+                start = i + 1;
+                break;
+            }
+        }
+        String seg = body.substring(start).trim();
+        if (seg.length() < 2) return null;
+        String known = nearestKnownName(seg);
+        if (known != null) return known;
+        for (int len = 3; len >= 2; len--) {
+            if (seg.length() < len) continue;
+            String cand = seg.substring(0, len);
+            if (looksLikeRealName(cand)) return cand;
+        }
+        return null;
     }
 
     private String nameBeforeLastCue(String ctx) {
@@ -883,8 +944,16 @@ public final class DialogueAttributor {
         return true;
     }
 
+    /**
+     * "形态像人名"：不能拿 knownNames 来判，否则这个函数永远等于"已知"，下面 longestNameEndingAt 的
+     * 兜底分支就成了死代码——只出现一次的新配角（苏晴）永远认不出来，台词会被第 4 步的第一人称 POV 抢走。
+     * 规则改成：形态合法 + 以常见姓氏开头 + 末字不是动作/方位/副词。
+     */
     private boolean looksLikeRealName(String s) {
         if (!isLikelyName(s)) return false;
-        return knownNames.contains(s);
+        if (knownNames.contains(s)) return true;
+        if (s == null || s.length() < 2) return false;
+        if (SURNAME_CHARS.indexOf(s.charAt(0)) < 0) return false;
+        return NAME_TAIL_BAD.indexOf(s.charAt(s.length() - 1)) < 0;
     }
 }
