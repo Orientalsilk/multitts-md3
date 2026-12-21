@@ -37,6 +37,21 @@ public final class ReloadSafety {
     private static final long MIN_CONFIG_BYTES = 16L;
 
     private static volatile boolean sHealing;
+    /** fix33：重载窗口。beforeReload 打开，收敛后关闭；窗口内守卫线程负责"丢了就立刻还回来"。 */
+    private static volatile long sReloadAt;
+    private static volatile long sLastTaskAt;
+    private static volatile boolean sInReload;
+    private static final long WINDOW_MS = 15L * 60L * 1000L;
+    private static final long QUIET_MS = 30L * 1000L;
+    private static final long FIRST_GRACE_MS = 8000L;
+
+    /** 日志绝不能反过来把流程弄挂（单测 JVM 里 android.util.Log 是 Stub，会抛）。 */
+    private static void safeLog(String msg) {
+        try {
+            Log.w(TAG, msg);
+        } catch (Throwable ignored) {
+        }
+    }
 
     private ReloadSafety() {
     }
@@ -45,6 +60,9 @@ public final class ReloadSafety {
 
     /** 由宿主 N6.a.e()（重载数据）在入口调用。 */
     public static void beforeReload() {
+        sInReload = true;
+        sReloadAt = System.currentTimeMillis();
+        sLastTaskAt = sReloadAt;
         try {
             PoolGuard.ensure();
         } catch (Throwable ignored) {
@@ -56,7 +74,7 @@ public final class ReloadSafety {
             }
             diag(roots());
         } catch (Throwable t) {
-            Log.w(TAG, "beforeReload: " + t);
+            safeLog( "beforeReload: " + t);
         }
     }
 
@@ -92,7 +110,7 @@ public final class ReloadSafety {
                             healRoot(roots.get(i));
                         }
                     } catch (Throwable e) {
-                        Log.w(TAG, "heal: " + e);
+                        safeLog( "heal: " + e);
                     } finally {
                         sHealing = false;
                     }
@@ -102,7 +120,111 @@ public final class ReloadSafety {
             t.start();
         } catch (Throwable t) {
             sHealing = false;
-            Log.w(TAG, "heal spawn: " + t);
+            safeLog( "heal spawn: " + t);
+        }
+    }
+
+    /**
+     * fix33：每个重载任务跑完都回调一次（由 PoolGuard.submit 包装触发）。
+     * 只做一件事——voice 被清成 0 个文件时立刻回滚，不等冷启动。
+     * 解压是分批提交的，所以这里不关重载窗口，窗口交给守卫线程按"静默 30s"收口。
+     */
+    public static void afterReloadTask() {
+        sLastTaskAt = System.currentTimeMillis();
+        try {
+            List<File> roots = roots();
+            for (int i = 0; i < roots.size(); i++) {
+                File root = roots.get(i);
+                File voice = new File(root, VOICE);
+                File vbak = new File(root, VOICE + BAK);
+                if (!vbak.isDirectory()) {
+                    continue;
+                }
+                if (voice.isDirectory() && count(voice) > 0) {
+                    continue;
+                }
+                restoreVoice(root, 0, count(vbak));
+            }
+        } catch (Throwable t) {
+            safeLog( "afterReloadTask: " + t);
+        }
+    }
+
+    /**
+     * fix33：重载守卫。装上之后就再也不会出现"重载失败 → voice 空着 → 用户以为文件被清空"。
+     * <ul>
+     *   <li>重载窗口内（15 分钟）：voice 0 文件、或比备份少 → 立刻回滚；</li>
+     *   <li>任务静默 30s 视为重载结束：做一次完整核对（配置 0 字节也还原），然后关窗口；</li>
+     *   <li>窗口外什么都不做，避免把用户主动删掉的音色又复活。</li>
+     * </ul>
+     */
+    public static void startGuard() {
+        try {
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    while (true) {
+                        try {
+                            Thread.sleep(5000L);
+                        } catch (InterruptedException ie) {
+                            return;
+                        }
+                        try {
+                            tick();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }, "mt-reload-guard");
+            t.setDaemon(true);
+            t.start();
+        } catch (Throwable t) {
+            safeLog( "startGuard: " + t);
+        }
+    }
+
+    private static void tick() {
+        long now = System.currentTimeMillis();
+        if (!sInReload) {
+            return;
+        }
+        if (now - sReloadAt > WINDOW_MS) {
+            sInReload = false;
+            return;
+        }
+        List<File> roots = roots();
+        boolean quiet = now - sLastTaskAt > QUIET_MS;
+        boolean firstWait = now - sReloadAt < FIRST_GRACE_MS;
+        for (int i = 0; i < roots.size(); i++) {
+            if (firstWait) {
+                continue;
+            }
+            healRoot(roots.get(i));
+        }
+        if (quiet) {
+            sInReload = false;
+        }
+    }
+
+    /** voice 目录丢了 / 变少 —— 用备份整体还回来。 */
+    private static void restoreVoice(File root, int nowCount, int bakCount) {
+        try {
+            File voice = new File(root, VOICE);
+            File vbak = new File(root, VOICE + BAK);
+            deleteRec(voice);
+            if (!vbak.renameTo(voice)) {
+                copyRec(vbak, voice);
+                deleteRec(vbak);
+            }
+            safeLog( "restore voice: " + voice.getAbsolutePath()
+                    + " (" + nowCount + " -> " + bakCount + ")");
+            try {
+                TtsDiagnostics.record("重载数据", "", "自愈", "ReloadSafety", 0L, true,
+                        "已回滚 voice (" + nowCount + " -> " + bakCount + ")");
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable t) {
+            safeLog( "restoreVoice: " + t);
         }
     }
 
@@ -134,14 +256,24 @@ public final class ReloadSafety {
             File voice = new File(root, VOICE);
             File vbak = new File(root, VOICE + BAK);
             if (voice.isDirectory()) {
-                deleteRec(vbak);
-                if (!voice.renameTo(vbak)) {
-                    // 改名失败（极少数分区）才退回复制，仍然不阻断重载
-                    copyRec(voice, vbak);
+                // fix33：绝不用"更破的一份"覆盖已有的好备份。
+                // 之前是直接 deleteRec(vbak) 再改名：第一次重载崩掉后 voice 已残缺，
+                // 第二次重载就会把唯一完整的备份删掉、换上残缺版 —— 数据就是这么彻底没的。
+                int voiceCount = count(voice);
+                int oldBakCount = vbak.isDirectory() ? count(vbak) : 0;
+                if (voiceCount < oldBakCount) {
+                    safeLog("snapshot: voice(" + voiceCount + ") 少于备份(" + oldBakCount
+                            + ")，保留旧备份，不覆盖");
+                } else {
+                    deleteRec(vbak);
+                    if (!voice.renameTo(vbak)) {
+                        // 改名失败（极少数分区）才退回复制，仍然不阻断重载
+                        copyRec(voice, vbak);
+                    }
                 }
             }
         } catch (Throwable t) {
-            Log.w(TAG, "snapshot voice: " + t);
+            safeLog( "snapshot voice: " + t);
         }
         for (int i = 0; i < CONFIGS.length; i++) {
             try {
@@ -152,7 +284,7 @@ public final class ReloadSafety {
                 File dst = new File(root, CONFIGS[i] + BAK);
                 copyFile(src, dst);
             } catch (Throwable t) {
-                Log.w(TAG, "snapshot config: " + t);
+                safeLog( "snapshot config: " + t);
             }
         }
     }
@@ -170,10 +302,10 @@ public final class ReloadSafety {
                 }
                 if (!cfg.isFile() || cfg.length() < MIN_CONFIG_BYTES) {
                     copyFile(bak, cfg);
-                    Log.w(TAG, "heal config: restored " + cfg.getAbsolutePath());
+                    safeLog( "heal config: restored " + cfg.getAbsolutePath());
                 }
             } catch (Throwable t) {
-                Log.w(TAG, "heal config: " + t);
+                safeLog( "heal config: " + t);
             }
         }
 
@@ -187,18 +319,12 @@ public final class ReloadSafety {
             int bakCount = count(vbak);
             int nowCount = voice.isDirectory() ? count(voice) : 0;
             if (nowCount <= 0 || nowCount < bakCount) {
-                deleteRec(voice);
-                if (!vbak.renameTo(voice)) {
-                    copyRec(vbak, voice);
-                    deleteRec(vbak);
-                }
-                Log.w(TAG, "heal voice: restored " + voice.getAbsolutePath()
-                        + " (" + nowCount + " -> " + bakCount + ")");
+                restoreVoice(root, nowCount, bakCount);
             } else {
                 deleteRec(vbak);
             }
         } catch (Throwable t) {
-            Log.w(TAG, "heal voice: " + t);
+            safeLog( "heal voice: " + t);
         }
     }
 
@@ -303,7 +429,7 @@ public final class ReloadSafety {
             }
             out.flush();
         } catch (Throwable t) {
-            Log.w(TAG, "copy " + src + " -> " + dst + ": " + t);
+            safeLog( "copy " + src + " -> " + dst + ": " + t);
         } finally {
             try {
                 if (in != null) {

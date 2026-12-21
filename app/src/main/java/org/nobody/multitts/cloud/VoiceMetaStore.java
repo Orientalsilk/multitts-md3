@@ -1144,6 +1144,9 @@ public final class VoiceMetaStore {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         final Runnable[] renderRef = new Runnable[1];
+        // fix32：每次重建都换一个代次。旧的增量批次一旦发现代次变了就立刻自杀，
+        // 否则"自动打标"这类每完成一条就回调一次的场景，会给同一个 body 叠出好几份重复卡片。
+        final int[] renderGen = {0};
         final Map<String, String> pendingMoves = new LinkedHashMap<>();
         renderRef[0] = () -> {
             List<Map.Entry<String, Meta>> entries = getSortedEntries(context);
@@ -1187,7 +1190,17 @@ public final class VoiceMetaStore {
                 return;
             }
             final Activity act = unwrapActivity(context);
-            for (final Map.Entry<String, Meta> e : entries) {
+            // fix32：555 条音色一次性在主线程建 5000+ 个 View 会直接把主线程按死（ANR 的实锤）。
+            // 改成每帧 25 条增量渲染，UI 永远不阻塞。
+            final int[] cursor = {0};
+            final Runnable[] step = new Runnable[1];
+            final android.os.Handler chunkHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+            final int myGen = ++renderGen[0];
+            step[0] = () -> {
+            if (myGen != renderGen[0]) return;   // 已被更新的一轮取代，立刻退出
+            final int end = Math.min(cursor[0] + 25, entries.size());
+            for (; cursor[0] < end; cursor[0]++) {
+                final Map.Entry<String, Meta> e = entries.get(cursor[0]);
                 final String voiceId = e.getKey();
                 final Meta m = e.getValue();
                 final String origName = !TextUtils.isEmpty(m.displayName) ? m.displayName : voiceId;
@@ -1296,6 +1309,11 @@ public final class VoiceMetaStore {
                 }
                 body.addView(card);
             }
+            if (cursor[0] < entries.size()) {
+                chunkHandler.post(step[0]);
+            }
+            };
+            chunkHandler.post(step[0]);
         };
         fixAllBtn.setOnClickListener(v -> {
             if (pendingMoves.isEmpty()) return;

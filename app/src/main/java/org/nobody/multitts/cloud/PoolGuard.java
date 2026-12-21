@@ -35,6 +35,22 @@ public final class PoolGuard {
         if (task == null) {
             return;
         }
+        // fix33：每个重载任务收尾都回调一次，voice 被清空就地回滚（不等冷启动）。
+        final Runnable inner = task;
+        Runnable wrapped = new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    inner.run();
+                } finally {
+                    try {
+                        ReloadSafety.afterReloadTask();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        };
+        task = wrapped;
         ensure();
         if (pool != null) {
             try {

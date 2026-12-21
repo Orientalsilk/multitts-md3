@@ -74,4 +74,30 @@ public class ReloadSafetyFileTest {
         m("deleteRec", File.class).invoke(null, tmp);
         assertFalse(tmp.exists());
     }
+
+    /** fix33：voice 被清空时，healRoot 必须把备份整体还回来（这就是"文件全被清了"的兜底）。 */
+    @Test
+    public void testHealRestoresEmptyVoiceFromBackup() throws Exception {
+        File root = new File(System.getProperty("java.io.tmpdir"), "rs_heal_" + System.nanoTime());
+        File voice = new File(root, "voice");
+        File vbak = new File(root, "voice.mtbak");
+        voice.mkdirs();
+        write(new File(vbak, "a.wav"), "a");
+        write(new File(vbak, "sub/b.wav"), "b");
+        m("healRoot", File.class).invoke(null, root);
+        assertEquals(2, (int) (Integer) m("count", File.class).invoke(null, new File(root, "voice")));
+        assertFalse(vbak.exists());
+        m("deleteRec", File.class).invoke(null, root);
+    }
+
+    /** fix33：重载没跑完（voice 0 个文件、备份还在）→ restoreVoice 直接顶回来。 */
+    @Test
+    public void testRestoreVoiceWhenNothingWritten() throws Exception {
+        File root = new File(System.getProperty("java.io.tmpdir"), "rs_restore_" + System.nanoTime());
+        File vbak = new File(root, "voice.mtbak");
+        write(new File(vbak, "x.wav"), "x");
+        m("restoreVoice", File.class, int.class, int.class).invoke(null, root, 0, 1);
+        assertEquals(1, (int) (Integer) m("count", File.class).invoke(null, new File(root, "voice")));
+        m("deleteRec", File.class).invoke(null, root);
+    }
 }

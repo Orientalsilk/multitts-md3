@@ -42,6 +42,16 @@ public final class BootGuard extends ContentProvider {
         } catch (Throwable t) {
             Log.w(TAG, "heal: " + t);
         }
+        try {
+            MainThreadWatchdog.start();
+        } catch (Throwable t) {
+            Log.w(TAG, "watchdog: " + t);
+        }
+        try {
+            ReloadSafety.startGuard();
+        } catch (Throwable t) {
+            Log.w(TAG, "guard: " + t);
+        }
         return true;
     }
 
