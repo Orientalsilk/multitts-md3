@@ -955,8 +955,10 @@ public final class DirectTtsPipeline {
                     ? ContextProsodyAnalyzer.analyze(plan.text, prevText, plan.isNarration)
                     : ContextProsodyAnalyzer.NEUTRAL;
             this.spkDisplayName = plan.speaker != null ? plan.speaker.name : "";
+            // 旁白/对白分参：只对旁白做轻微放慢，对白保持人物原有节奏
+            float narrSpeed = NarrationTuning.speedFactor(ctx, plan.isNarration);
             this.effSpeed = Math.max(5.0f, Math.min(100.0f,
-                    RoleProsodyManager.getEffectiveSpeed(ctx, plan.roleName, spkDisplayName, host.speed) + emo.speedDelta));
+                    (RoleProsodyManager.getEffectiveSpeed(ctx, plan.roleName, spkDisplayName, host.speed) + emo.speedDelta) * narrSpeed));
             this.effPitch = Math.max(0.0f, Math.min(100.0f,
                     RoleProsodyManager.getEffectivePitch(ctx, plan.roleName, spkDisplayName, host.pitch) + emo.pitchDelta));
             float spkSpdMul = (plan.speaker != null && plan.speaker.speed > 0.0f) ? plan.speaker.speed : 1.0f;
@@ -964,7 +966,12 @@ public final class DirectTtsPipeline {
             this.cloudSpeed = Math.max(5.0f, Math.min(150.0f, this.effSpeed * spkSpdMul));
             this.cloudPitch = Math.max(10.0f, Math.min(150.0f, this.effPitch * spkPitMul));
             float spkVolMul = (plan.speaker != null && plan.speaker.volume > 0.0f) ? plan.speaker.volume : 1.0f;
-            this.effVolume = Math.max(0.0f, Math.min(150.0f, (host != null ? host.volume : 50.0f) * spkVolMul));
+            // 音量归一化：按引擎记一个增益，再叠旁白/对白分参，切音色不再忽大忽小
+            String engKey = plan.engine != null ? plan.engine.code : "";
+            float engGain = AudioGainProfile.gainFor(ctx, engKey);
+            float narrVol = NarrationTuning.volumeFactor(ctx, plan.isNarration);
+            this.effVolume = Math.max(0.0f, Math.min(150.0f,
+                    (host != null ? host.volume : 50.0f) * spkVolMul * engGain * narrVol));
             int rolePause = RoleProsodyManager.getExtraPauseMs(ctx, plan.roleName, spkDisplayName);
             int breathPause = computeInterSegmentBreathPauseMs(ctx, plan, nextPlan);
             this.extraPauseMs = Math.max(rolePause, breathPause);

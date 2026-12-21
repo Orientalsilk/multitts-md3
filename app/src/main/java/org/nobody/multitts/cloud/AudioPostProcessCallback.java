@@ -602,6 +602,14 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         return "";
     }
 
+    /** 从 {@code 《书名》+人名} 里取出人名。 */
+    public static String stripBookPrefix(String personKey) {
+        if (personKey == null) return "";
+        int plus = personKey.indexOf('+');
+        if (plus <= 0 || plus + 1 >= personKey.length()) return "";
+        return personKey.substring(plus + 1).trim();
+    }
+
     public static boolean isBookGroupPersonKey(String personKey) {
         return !extractBookNameFromPersonKey(personKey).isEmpty();
     }

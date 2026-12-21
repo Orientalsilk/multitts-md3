@@ -58,20 +58,9 @@ public final class BookRoleScanner {
     private static final String PREF_BOOK_ROLES_STORE = "book_roles_store_v1";
     private static final String KEY_LAST_YAML = "last_book_roles_yaml";
 
-    // 对话前说话人锚点：例如 "秦寿冷笑道：“..." / "贾蓉叹气：“..." / "中年妇女轻声说：“..."
-    private static final Pattern PAT_SPEAKER_BEFORE_QUOTE = Pattern.compile(
-            "([\\u4e00-\\u9fa5]{2,4})"
-                    + "(?:微|轻|低|冷|淡|苦|沉|怒|急|忙|缓|顿|忽|便|又|却|也|还|只|已|正|连忙|忽然|忍不住|轻轻|淡淡|冷冷|低声|轻声|冷声|沉声|厉声|柔声|高声|大声|小声)?"
-                    + "(?:道|说|问|答|笑|叹|喊|骂|叫|喝|吼|哼|哭|呜|咽|嘀咕|喃喃|开口|接话|插嘴|惊呼|怒道|笑道|叹道|喝道|冷哼|摇头|点头|皱眉)"
-                    + "[着了过]?[，,：:]{0,2}[“\"「『]"
-    );
-
-    // 对话后说话人锚点：例如 “...”秦寿道。 / “...”贾蓉轻声说道。
-    private static final Pattern PAT_SPEAKER_AFTER_QUOTE = Pattern.compile(
-            "[”\"」』]\\s*([\\u4e00-\\u9fa5]{2,4})"
-                    + "(?:微|轻|低|冷|淡|苦|沉|怒|急|忙|连忙|忽然|轻轻|淡淡|冷冷|低声|轻声|冷声|沉声|厉声|柔声)?"
-                    + "(?:道|说|问|答|笑|叹|喊|骂|叫|喝|吼|哼|开口|嘀咕|喃喃|冷哼|摇头|点头|皱眉)"
-    );
+    // 说明：v76 里 PAT_SPEAKER_BEFORE_QUOTE / PAT_SPEAKER_AFTER_QUOTE 两个正则定义了却从未被引用，
+    // 容易让人误以为"旁白说话人锚点"在生效。这里删除死代码，真正生效的是 DialogueAttributor 的
+    // nameBeforeLastCue / nameBeforeFirstCue / 跨行唯一人名 三级判定。
 
     private static final Pattern PAT_HTML_TAG = Pattern.compile("<[^>]+>");
     private static final Pattern PAT_SCRIPT_STYLE = Pattern.compile("(?is)<(script|style)[^>]*>.*?</\\1>");
@@ -136,17 +125,18 @@ public final class BookRoleScanner {
         public List<String> samples = new ArrayList<>();
 
         public String buildRegex() {
-            LinkedHashSet<String> terms = new LinkedHashSet<>();
-            if (!TextUtils.isEmpty(name)) terms.add(Pattern.quote(name.trim()));
-            for (String a : aliases) {
-                String s = a == null ? "" : a.trim();
-                if (s.length() >= 1 && !s.equals(name)) {
-                    terms.add(Pattern.quote(s));
-                }
-            }
-            if (terms.isEmpty()) return "";
-            if (terms.size() == 1) return terms.iterator().next();
-            return "(?:" + TextUtils.join("|", terms) + ")";
+            // 统一走清洗：名字里混进 * ? + [ ] 之类字符时，宿主 O6.d.c 会把 name 当正则编译并抛异常，
+            // 一条坏规则会让整批角色规则失效，所以这里必须保证每个词都被 Pattern.quote 包住。
+            return RoleNameSanitizer.buildSafeRegex(name, aliases);
+        }
+
+        /** 清洗自身名字与别名，返回 false 表示这个名字不可用。 */
+        public boolean normalizeName() {
+            String clean = RoleNameSanitizer.sanitize(name);
+            if (clean.isEmpty()) return false;
+            name = clean;
+            aliases = RoleNameSanitizer.sanitizeAliases(name, aliases);
+            return true;
         }
 
         public String effectiveGroup() {
@@ -270,7 +260,7 @@ public final class BookRoleScanner {
 
     private static ScanResult scanTxt(Context ctx, Uri uri, String fileName, ProgressCallback cb) throws Exception {
         Charset cs = detectTxtCharset(ctx, uri);
-        final String title = stripExt(fileName);
+        final String title = cleanBookTitle(stripExt(fileName));
         final DialogueAttributor da = new DialogueAttributor(title);
 
         // 第一遍：人名频次 / 第一人称比例 / “我叫X”
@@ -280,7 +270,14 @@ public final class BookRoleScanner {
         }
         da.beginAttribute();
         // 第二遍：逐句归属
-        pumpTxt(ctx, uri, cs, da::attribute, cb);
+        int[] second = pumpTxt(ctx, uri, cs, da::attribute, cb);
+        // 有些文件提供方（阅读器占着文件、云盘只给一次性句柄）第二次 open 会返回空流，
+        // 这时归属永远是 0 句，用户只会看到"分析完成但一句没标"。宁可报错，也别假装成功。
+        if (second[1] == 0) {
+            return new ScanResult(title, first[0], first[1], 1, Collections.emptyList(),
+                    "第二次读取失败：文件被其它应用占用或只允许读取一次，请关闭阅读器后重试（已读到 "
+                            + (first[0] / 10000) + " 万字但未能分析对白）");
+        }
 
         DialogueAttributor.Report rep = da.report();
         List<RoleCandidate> roles = finalizeCandidates(rep);
@@ -292,7 +289,7 @@ public final class BookRoleScanner {
     }
 
     private static ScanResult scanEpub(Context ctx, Uri uri, String fileName, ProgressCallback cb) throws Exception {
-        final String title = stripExt(fileName);
+        final String title = cleanBookTitle(stripExt(fileName));
         final DialogueAttributor da = new DialogueAttributor(title);
         final int[] totalChars = new int[]{0};
         final int[] totalLines = new int[]{0};
@@ -311,6 +308,10 @@ public final class BookRoleScanner {
         da.beginAttribute();
         final int[] chapters2 = new int[]{0};
         pumpEpub(ctx, uri, da::attribute, cb, chapters2);
+        if (chapters2[0] == 0) {
+            return new ScanResult(title, totalChars[0], totalLines[0], chapters[0], Collections.emptyList(),
+                    "第二次读取 EPUB 失败：文件可能被其它应用占用，请关闭阅读器后重试");
+        }
 
         DialogueAttributor.Report rep = da.report();
         List<RoleCandidate> roles = finalizeCandidates(rep);
@@ -401,7 +402,8 @@ public final class BookRoleScanner {
         for (int i = 0; i < keep.size(); i++) {
             DialogueAttributor.Attr st = keep.get(i);
             RoleCandidate rc = new RoleCandidate();
-            rc.name = st.name;
+            rc.name = RoleNameSanitizer.sanitize(st.name);
+            if (rc.name.isEmpty()) continue;
             rc.mentions = st.mentions;
             rc.dialogueHits = st.dialogue;
             rc.attributed = rep.attributed;
@@ -521,8 +523,8 @@ public final class BookRoleScanner {
                 JSONObject o = arr.optJSONObject(i);
                 if (o == null) continue;
                 RoleCandidate rc = new RoleCandidate();
-                rc.name = firstJsonStr(o, "name", "role", "character");
-                if (TextUtils.isEmpty(rc.name)) continue;
+                rc.name = RoleNameSanitizer.sanitize(firstJsonStr(o, "name", "role", "character"));
+                if (rc.name.isEmpty()) continue;
                 rc.roleTier = firstJsonStr(o, "role_tier", "tier", "type");
                 if (rc.roleTier.isEmpty()) rc.roleTier = "major";
                 rc.gender = normalizeGender(firstJsonStr(o, "gender", "sex"));
@@ -533,7 +535,7 @@ public final class BookRoleScanner {
                 String aliasStr = readJsonListOrString(o, "aliases", "alias", "nicknames");
                 if (!aliasStr.isEmpty()) {
                     for (String a : aliasStr.split("[,，、;；\\s]+")) {
-                        String s = a.trim();
+                        String s = RoleNameSanitizer.sanitizeAlias(a);
                         if (!s.isEmpty() && !s.equals(rc.name) && !rc.aliases.contains(s)) {
                             rc.aliases.add(s);
                         }
@@ -592,7 +594,9 @@ public final class BookRoleScanner {
             String name = firstMapStr(m, "name", "role", "character");
             if (name.isEmpty()) continue;
             RoleCandidate rc = new RoleCandidate();
-            rc.name = name;
+            // 书名里/外部工具里常带 * ? [ ] 与括号注释，这里先清洗；清洗后为空直接丢弃
+            rc.name = RoleNameSanitizer.sanitize(name);
+            if (rc.name.isEmpty()) continue;
             rc.roleTier = firstMapStr(m, "role_tier", "tier", "type");
             if (rc.roleTier.isEmpty()) rc.roleTier = "major";
             rc.gender = normalizeGender(firstMapStr(m, "gender", "sex"));
@@ -606,7 +610,7 @@ public final class BookRoleScanner {
             if (rawAliases.startsWith("[") && rawAliases.endsWith("]")) rawAliases = rawAliases.substring(1, rawAliases.length() - 1);
             if (!rawAliases.isEmpty()) {
                 for (String a : rawAliases.split("[,，、;；]+")) {
-                    String s = unquote(a.trim());
+                    String s = RoleNameSanitizer.sanitizeAlias(unquote(a.trim()));
                     if (!s.isEmpty() && !s.equals(rc.name) && !rc.aliases.contains(s)) {
                         rc.aliases.add(s);
                     }
@@ -637,38 +641,250 @@ public final class BookRoleScanner {
     }
 
     public static ApplyResult importBookRolesFromUri(Context ctx, Uri uri) {
+        return importBookRolesFromUri(ctx, uri, "", false);
+    }
+
+    public static ApplyResult importBookRolesFromUri(Context ctx, Uri uri, String bookName, boolean alsoGlobal) {
         if (ctx == null || uri == null) return new ApplyResult(0, 0, 0, "参数无效");
         try {
             String text = readBookRolesTextFromUri(ctx, uri);
-            if (TextUtils.isEmpty(text)) return new ApplyResult(0, 0, 0, "未在文件中找到人物表（支持 .yaml / .json / .zip）");
+            if (TextUtils.isEmpty(text)) return new ApplyResult(0, 0, 0, "没在文件里找到人物表（支持 .yaml / .json / .zip）");
             List<RoleCandidate> roles = parseBookRolesText(text);
-            if (roles.isEmpty()) return new ApplyResult(0, 0, 0, "人物表解析结果为空");
+            if (roles.isEmpty()) return new ApplyResult(0, 0, 0, "人物表里一个角色都没解析出来，请检查格式或编码");
+            String book = AudioPostProcessCallback.cleanBookName(bookName);
+            if (book.isEmpty()) book = extractBookNameFromYaml(text);
+            if (book.isEmpty()) book = AudioPostProcessCallback.getActiveBookName(ctx);
             ctx.getSharedPreferences(PREF_BOOK_ROLES_STORE, Context.MODE_PRIVATE)
-                    .edit().putString(KEY_LAST_YAML, serializeBookRolesYaml("", roles)).apply();
-            return applyRolesToHost(ctx, roles);
+                    .edit().putString(KEY_LAST_YAML, serializeBookRolesYaml(book, roles)).apply();
+            return applyRolesToHost(ctx, roles, book, alsoGlobal);
         } catch (Throwable t) {
             return new ApplyResult(0, 0, 0, "导入失败：" + t.getMessage());
         }
     }
 
+    /** 从 book_roles.yaml 头部的 {@code book: 《书名》} 读书名。 */
+    private static String extractBookNameFromYaml(String text) {
+        if (TextUtils.isEmpty(text)) return "";
+        for (String line : text.split("\r?\n")) {
+            String t = line.trim();
+            if (t.startsWith("book:") || t.startsWith("书名:")) {
+                String v = unquote(t.substring(t.indexOf(':') + 1).trim());
+                v = v.replace("《", "").replace("》", "").trim();
+                return AudioPostProcessCallback.cleanBookName(v);
+            }
+            if (t.startsWith("- ") || t.startsWith("roles:") || t.startsWith("characters:")) break;
+        }
+        return "";
+    }
+
+    /**
+     * 导入人物表前的确认框：先问清楚「写到哪本书」，再问要不要同时写全局角色管理。
+     * 默认只写当前书的分配表，避免再把全局角色管理撑到几十上百条。
+     */
+    public static void promptImportBookRoles(final Activity act, final Uri uri) {
+        if (act == null || act.isFinishing() || uri == null) return;
+        String active = AudioPostProcessCallback.getActiveBookName(act);
+        final android.widget.EditText et = new android.widget.EditText(act);
+        et.setSingleLine(true);
+        et.setHint("例如：初唐大地主");
+        if (!active.isEmpty()) et.setText(active);
+        int pad = 16;
+        et.setPadding(pad, pad, pad, pad);
+        new AlertDialog.Builder(act)
+                .setTitle("导入到哪本书？")
+                .setMessage("角色会写进「分配表」，只在本书生效；不同书的同名角色互不干扰。")
+                .setView(et)
+                .setPositiveButton("只写本书", (d, w) -> doImportAsync(act, uri, et.getText().toString(), false))
+                .setNeutralButton("本书 + 全局角色管理", (d, w) ->
+                        new AlertDialog.Builder(act)
+                                .setTitle("确定同时写全局角色管理？")
+                                .setMessage("全局规则对所有书生效，不同书的同名角色会互相覆盖，条数多了还会拖慢朗读。\n\n只有「通用模板角色」才建议写全局。")
+                                .setPositiveButton("仍然写入", (d2, w2) ->
+                                        doImportAsync(act, uri, et.getText().toString(), true))
+                                .setNegativeButton("取消", null)
+                                .show())
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private static void doImportAsync(final Activity act, final Uri uri, final String book, final boolean alsoGlobal) {
+        SynthesisLimiter.runBackground(() -> {
+            final ApplyResult ar = importBookRolesFromUri(act, uri, book, alsoGlobal);
+            act.runOnUiThread(() -> {
+                new AlertDialog.Builder(act)
+                        .setTitle(alsoGlobal ? "导入结果（含全局）" : "导入结果")
+                        .setMessage(ar.message)
+                        .setPositiveButton("知道了", (d, w) -> act.finish())
+                        .setOnCancelListener(d -> act.finish())
+                        .show();
+            });
+        });
+    }
+
     public static ApplyResult applyRolesToHost(Context ctx, List<RoleCandidate> roles) {
+        return applyRolesToHost(ctx, roles, "", false);
+    }
+
+    /**
+     * 写入角色分配。
+     *
+     * <p>默认只写「分配表」（VoicePair，键为 {@code 《书名》+人名}），按书隔离：
+     * 不同书里的同名角色互不覆盖，也不会让全局「角色管理」越滚越大。
+     *
+     * @param bookName   目标书名；空串表示用"当前在听书目"
+     * @param alsoGlobal 是否同时写全局「角色管理」（默认 false）
+     */
+    public static ApplyResult applyRolesToHost(Context ctx, List<RoleCandidate> roles,
+                                               String bookName, boolean alsoGlobal) {
         if (ctx == null || roles == null || roles.isEmpty()) {
             return new ApplyResult(0, 0, 0, "没有可写入的角色");
         }
-        List<RoleTemplateHelper.SpeakerInfo> speakers = RoleTemplateHelper.loadAllSpeakers(ctx);
-        if (speakers.isEmpty()) {
-            return new ApplyResult(0, 0, roles.size(), "未检测到本地可用音色，请先导入或启用语音引擎");
+        // 0) 先体检：老规则里的坏正则（名字带 * 等）会让整批规则失效，顺手修掉
+        try {
+            HostRoleDoctor.ensureHealthy(ctx);
+        } catch (Throwable ignored) {
         }
 
-        int addedHost = 0;
-        int addedYaml = 0;
-        int skipped = 0;
-        Set<String> usedIds = new LinkedHashSet<>();
-        // 关键：第 1 步挑好的音色要留给第 2 步复用，不能重新挑（会挑到第二个人）
-        Map<String, RoleTemplateHelper.SpeakerInfo> pickedByRole = new LinkedHashMap<>();
-        StringBuilder errors = new StringBuilder();
+        String book = AudioPostProcessCallback.cleanBookName(bookName);
+        if (book.isEmpty()) book = AudioPostProcessCallback.getActiveBookName(ctx);
+        if (book.isEmpty()) book = "未命名书目";
 
-        // 1. 写入宿主 O6.d.k
+        // 1) 名字清洗 + 去重
+        List<RoleCandidate> clean = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        int dropped = 0;
+        for (RoleCandidate rc : roles) {
+            if (rc == null) { dropped++; continue; }
+            if (!rc.normalizeName()) { dropped++; continue; }
+            if (!seen.add(rc.name)) { dropped++; continue; }
+            clean.add(rc);
+        }
+        if (clean.isEmpty()) {
+            return new ApplyResult(0, 0, dropped,
+                    "角色名去掉符号后都是空的，没有写入（例如 " + (roles.get(0) == null ? "" : String.valueOf(roles.get(0).name)) + "）");
+        }
+
+        List<RoleTemplateHelper.SpeakerInfo> speakers = RoleTemplateHelper.loadAllSpeakers(ctx);
+        if (speakers.isEmpty()) {
+            return new ApplyResult(0, 0, clean.size(),
+                    "没有检测到可用音色：请先到「声音池」导入音色或启用一个语音引擎，再来分配");
+        }
+
+        // 2) 逐个角色挑音色：优先同分组，其次同性别年龄，最后才复用
+        Map<String, RoleTemplateHelper.SpeakerInfo> pickedByRole = new LinkedHashMap<>();
+        Set<String> usedIds = new LinkedHashSet<>();
+        int reused = 0;
+        for (RoleCandidate rc : clean) {
+            RoleTemplateHelper.SpeakerInfo picked = pickSpeakerForRole(speakers, rc, usedIds);
+            if (picked == null) {
+                RoleTemplateHelper.SpeakerInfo again = pickSpeakerForRole(speakers, rc, Collections.emptySet());
+                if (again != null) { picked = again; reused++; }
+            }
+            if (picked == null) continue;
+            usedIds.add(picked.id);
+            pickedByRole.put(rc.name, picked);
+        }
+        if (pickedByRole.isEmpty()) {
+            return new ApplyResult(0, 0, clean.size(), "音色池里没有匹配的角色音色，请先导入音色或到「音色元数据校对」补性别年龄");
+        }
+
+        // 3) 同一本书重扫：先清掉旧绑定，否则换了音色还是按老绑定播
+        int cleared = 0;
+        try {
+            cleared = HostBridge.deleteBookVoicePairs(ctx, book);
+        } catch (Throwable ignored) {
+        }
+
+        // 4) 写入按书隔离的分配表
+        int bound = writeBookVoicePairs(book, pickedByRole);
+
+        // 5) 可选：同时写全局角色管理
+        int globalAdded = 0;
+        StringBuilder errors = new StringBuilder();
+        int globalTotal = HostRoleDoctor.countRules();
+        if (alsoGlobal) {
+            globalAdded = writeGlobalRules(ctx, clean, pickedByRole, errors);
+            globalTotal = HostRoleDoctor.countRules();
+        }
+
+        StringBuilder msg = new StringBuilder();
+        msg.append("已写入《").append(book).append("》分配表 ").append(bound).append(" 位角色");
+        if (pickedByRole.size() < clean.size()) {
+            msg.append("（").append(clean.size() - pickedByRole.size()).append(" 位没找到合适音色，已跳过）");
+        }
+        if (cleared > 0) msg.append("；覆盖旧绑定 ").append(cleared).append(" 条");
+        if (reused > 0) msg.append("；音色不够，").append(reused).append(" 位角色复用了同一音色");
+        if (dropped > 0) msg.append("；跳过 ").append(dropped).append(" 个不可用名字");
+        if (alsoGlobal) {
+            msg.append("；另写全局角色管理 ").append(globalAdded).append(" 条（共 ").append(globalTotal).append(" 条）");
+            if (globalTotal > 30) {
+                msg.append("，条数偏多，建议只保留通用模板");
+            }
+        } else {
+            msg.append("；全局角色管理未改动");
+        }
+        // 导入后即时体检：撞音、别名打架、缺性别/年龄，一次性说清楚
+        boolean hasClash = false;
+        try {
+            BookHealthChecker.Report rep = BookHealthChecker.check(book, clean);
+            msg.append("。体检：").append(rep.summary());
+            hasClash = rep.voiceClashes > 0;
+            if (hasClash) msg.append("（可一键换掉撞音）");
+        } catch (Throwable ignored) {
+        }
+        // 有问题且拿得到界面，直接弹体检卡（带"一键换掉撞音"）
+        try {
+            if (ctx instanceof android.app.Activity && !((android.app.Activity) ctx).isFinishing()) {
+                BookHealthChecker.Report rep2 = BookHealthChecker.check(book, clean);
+                if (!rep2.healthy() || !rep2.details.isEmpty()) {
+                    BookHealthChecker.showDialog((android.app.Activity) ctx, book, clean);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (errors.length() > 0) msg.append("；").append(errors);
+        return new ApplyResult(bound, globalAdded, dropped, msg.toString());
+    }
+
+    /** 写入 {@code 《书名》+人名 -> 音色} 分配表，并同步角色内存缓存，首次朗读即生效。 */
+    static int writeBookVoicePairs(String book,
+                                           Map<String, RoleTemplateHelper.SpeakerInfo> pickedByRole) {
+        String prefix = AudioPostProcessCallback.formatBookGroupPrefix(book);
+        if (prefix.isEmpty() || pickedByRole.isEmpty()) return 0;
+        int n = 0;
+        try {
+            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+            java.lang.reflect.Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
+            java.lang.reflect.Method add = vpCls.getMethod("add", vpCls);
+            java.lang.reflect.Method save = null;
+            try {
+                save = vpCls.getMethod("save");
+            } catch (Throwable ignored) {
+            }
+            for (Map.Entry<String, RoleTemplateHelper.SpeakerInfo> e : pickedByRole.entrySet()) {
+                String personKey = prefix + "+" + e.getKey();
+                Object vp = ctor.newInstance(personKey, e.getValue().id);
+                add.invoke(null, vp);
+                HostBridge.putRoleMemoryCache(personKey, e.getValue().id);
+                n++;
+            }
+            if (save != null) {
+                try {
+                    save.invoke(null);
+                } catch (Throwable ignored) {
+                }
+            }
+            DialogueContextTracker.invalidateVoicePairCache();
+        } catch (Throwable ignored) {
+        }
+        return n;
+    }
+
+    /** 写全局「角色管理」（O6.d.k）+ roles.yaml，只在用户明确勾选时调用。 */
+    private static int writeGlobalRules(Context ctx, List<RoleCandidate> roles,
+                                        Map<String, RoleTemplateHelper.SpeakerInfo> pickedByRole,
+                                        StringBuilder errors) {
+        int addedHost = 0;
         try {
             Class<?> o6d = Class.forName("O6.d");
             Class<?> rrCls = Class.forName("org.nobody.multitts.tts.role.RoleRule");
@@ -699,31 +915,19 @@ public final class BookRoleScanner {
                     if (item == null) continue;
                     try {
                         Object g = fGroup.get(item);
-                        if (g instanceof String && !((String) g).trim().isEmpty()) {
-                            targetGroup = ((String) g).trim();
-                        }
+                        if (g instanceof String && !((String) g).trim().isEmpty()) targetGroup = ((String) g).trim();
                         Object n = fName.get(item);
                         if (n instanceof String) existingNames.add(((String) n).trim());
-                        Object sid = fSpeakerId.get(item);
-                        if (sid instanceof String && !((String) sid).isEmpty()) usedIds.add((String) sid);
-                    } catch (Throwable ignored) {}
+                    } catch (Throwable ignored) {
+                    }
                 }
 
                 for (RoleCandidate rc : roles) {
-                    if (rc == null || TextUtils.isEmpty(rc.name)) continue;
-                    if (existingNames.contains(rc.name.trim())) {
-                        skipped++;
-                        continue;
-                    }
-                    RoleTemplateHelper.SpeakerInfo picked = pickSpeakerForRole(speakers, rc, usedIds);
-                    if (picked == null) {
-                        skipped++;
-                        continue;
-                    }
-                    usedIds.add(picked.id);
+                    if (rc == null || TextUtils.isEmpty(rc.name) || existingNames.contains(rc.name)) continue;
+                    RoleTemplateHelper.SpeakerInfo picked = pickedByRole.get(rc.name);
+                    if (picked == null) continue;
                     String regex = rc.buildRegex();
-                    if (regex.isEmpty()) continue;
-
+                    if (!RoleNameSanitizer.isCompilableRegex(regex)) continue;
                     Object rr = ctor.newInstance();
                     fActivate.setBoolean(rr, true);
                     fGroup.set(rr, targetGroup);
@@ -737,74 +941,16 @@ public final class BookRoleScanner {
                     fSpeakerName.set(rr, !picked.name.isEmpty() ? picked.name : picked.id);
                     compileMethod.invoke(null, rr);
                     roleList.add(rr);
-                    existingNames.add(rc.name.trim());
-                    pickedByRole.put(rc.name.trim(), picked);
+                    existingNames.add(rc.name);
                     addedHost++;
                 }
                 if (addedHost > 0) saveMethod.invoke(null);
             }
         } catch (Throwable t) {
-            errors.append("宿主角色库写入失败：").append(describe(t));
-        }
-
-        // 2. 同步补全 filesDir/roles.yaml（复用第 1 步的结果，保证两边同一音色）
-        try {
-            File rolesFile = new File(ctx.getFilesDir(), "roles.yaml");
-            String existing = rolesFile.exists() ? readTextFile(rolesFile) : "";
-            Set<String> existingNames = new LinkedHashSet<>();
-            for (String line : existing.split("\\r?\\n")) {
-                String t = line.trim();
-                if (t.startsWith("name:")) {
-                    existingNames.add(unquote(t.substring(5).trim()));
-                }
-            }
-            StringBuilder appendBuf = new StringBuilder();
-            for (RoleCandidate rc : roles) {
-                if (rc == null || TextUtils.isEmpty(rc.name)) continue;
-                if (existingNames.contains(rc.name.trim())) continue;
-                RoleTemplateHelper.SpeakerInfo picked = pickedByRole.get(rc.name.trim());
-                if (picked == null) continue;
-                String regex = rc.buildRegex();
-                if (regex.isEmpty()) continue;
-                String spkDisplay = !picked.name.isEmpty() ? picked.name : picked.id;
-                appendBuf.append("- activate: true\n")
-                        .append("  group: 离线语音\n")
-                        .append("  isAbstract: true\n")
-                        .append("  matchAfter: true\n")
-                        .append("  matchBefore: true\n")
-                        .append("  message: null\n")
-                        .append("  mode: 2\n")
-                        .append("  name: ").append(rc.name).append("\n")
-                        .append("  regex: ").append(regex).append("\n")
-                        .append("  speakerId: ").append(picked.id).append("\n")
-                        .append("  speakerName: ").append(spkDisplay).append("\n");
-                addedYaml++;
-            }
-            if (addedYaml > 0) {
-                String out;
-                if (existing.trim().isEmpty()) {
-                    out = "!!org.nobody.multitts.tts.role.RoleConfig\nroles:\n" + appendBuf;
-                } else {
-                    String base = existing.endsWith("\n") ? existing : (existing + "\n");
-                    if (!base.contains("roles:")) base += "roles:\n";
-                    out = base + appendBuf;
-                }
-                writeTextFile(rolesFile, out);
-            }
-        } catch (Throwable t) {
             if (errors.length() > 0) errors.append("；");
-            errors.append("roles.yaml 写入失败：").append(describe(t));
+            errors.append("全局角色管理写入失败：").append(describe(t));
         }
-
-        String msg = "已写入宿主角色库 " + addedHost + " 个"
-                + (addedYaml > 0 ? ("，roles.yaml " + addedYaml + " 个") : "")
-                + (skipped > 0 ? ("（跳过已存在/无匹配音色 " + skipped + " 个）") : "");
-        if (errors.length() > 0) {
-            msg += "；" + errors;
-        } else if (addedHost == 0 && addedYaml == 0 && skipped == 0) {
-            msg += "；没有可写入的角色";
-        }
-        return new ApplyResult(addedHost, addedYaml, skipped, msg);
+        return addedHost;
     }
 
     private static String describe(Throwable t) {
@@ -933,12 +1079,31 @@ public final class BookRoleScanner {
         new AlertDialog.Builder(act)
                 .setTitle("全本人物分析结果")
                 .setMessage(preview.toString())
-                .setPositiveButton("写入角色库 (" + res.roles.size() + ")", (d, w) -> {
+                .setPositiveButton("写入本书分配表 (" + res.roles.size() + ")", (d, w) -> {
                     SynthesisLimiter.runBackground(() -> {
-                        ApplyResult ar = applyRolesToHost(act, res.roles);
+                        final ApplyResult ar = applyRolesToHost(act, res.roles, res.bookName, false);
                         act.runOnUiThread(() -> {
-                            Toast.makeText(act, ar.message, Toast.LENGTH_LONG).show();
-                            act.finish();
+                            AudioPostProcessCallback.setActiveBookName(act, res.bookName);
+                            new AlertDialog.Builder(act)
+                                    .setTitle("写入完成")
+                                    .setMessage(ar.message)
+                                    .setPositiveButton("完成", (d2, w2) -> act.finish())
+                                    .setNeutralButton("也写全局角色管理", (d2, w2) ->
+                                            new AlertDialog.Builder(act)
+                                                    .setTitle("确定写全局？")
+                                                    .setMessage("全局规则对所有书生效，同名角色会跨书互相覆盖。一般只把「通用模板」写全局。")
+                                                    .setPositiveButton("写入", (d3, w3) ->
+                                                            SynthesisLimiter.runBackground(() -> {
+                                                                final ApplyResult ar2 = applyRolesToHost(act, res.roles, res.bookName, true);
+                                                                act.runOnUiThread(() -> {
+                                                                    Toast.makeText(act, ar2.message, Toast.LENGTH_LONG).show();
+                                                                    act.finish();
+                                                                });
+                                                            }))
+                                                    .setNegativeButton("不用了", (d3, w3) -> act.finish())
+                                                    .show())
+                                    .setOnCancelListener(d2 -> act.finish())
+                                    .show();
                         });
                     });
                 })
@@ -1087,6 +1252,22 @@ public final class BookRoleScanner {
         } catch (Throwable ignored) {}
         String lp = uri.getLastPathSegment();
         return lp == null ? "" : lp;
+    }
+
+    /**
+     * 从文件名推书名：去掉"（校对版）""【完本】""_作者：xxx"这类下载站习惯后缀，
+     * 否则分配表里会存成《初唐大地主（精校版）TXT下载》，换书时就对不上了。
+     */
+    private static String cleanBookTitle(String raw) {
+        String t = raw == null ? "" : raw.trim();
+        try {
+            t = t.replaceAll("[（(【\\[].{0,14}?(?:校对|精校|完本|全本|完结|精排|无删减|未删节|下载|txt|TXT)[）)】\\]]", "");
+            t = t.replaceAll("(?i)[-_ ]?(?:作者|by)[:：].*$", "");
+            t = t.replaceAll("[（(【\\[][^）)】\\]]{0,8}[）)】\\]]$", "");
+        } catch (Throwable ignored) {
+        }
+        t = t.trim();
+        return t.isEmpty() ? (raw == null ? "" : raw) : t;
     }
 
     private static String stripExt(String name) {

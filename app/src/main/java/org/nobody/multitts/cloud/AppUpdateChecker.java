@@ -58,7 +58,9 @@ public final class AppUpdateChecker {
         try {
             PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
             long code = Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
-            return PATCH_LABEL + " (内核 " + pi.versionName + "/" + code + ")";
+            // 内核版本里带 -md3 之类的发行后缀，显示时去掉，避免和设置页其它地方的写法对不上
+            String core = pi.versionName == null ? "" : pi.versionName.replace("-md3", "");
+            return PATCH_LABEL + " (内核 " + core + "/" + code + ")";
         } catch (Throwable t) {
             return PATCH_LABEL;
         }

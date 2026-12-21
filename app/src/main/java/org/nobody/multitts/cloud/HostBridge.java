@@ -48,6 +48,13 @@ public final class HostBridge {
         } catch (ReflectiveOperationException | RuntimeException ignored) {
         }
         reloadVoicePoolCaches();
+        // 顺手做一次角色库体检（10 分钟节流）：把历史坏正则修成安全值，
+        // 否则一条名字带 * 的规则会让整批角色规则编译失败、朗读不切音色。
+        try {
+            Context appCtx = resolveHostAppContext();
+            if (appCtx != null) HostRoleDoctor.ensureHealthy(appCtx);
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
@@ -290,6 +297,32 @@ public final class HostBridge {
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    /** 列出某本书已经绑定的角色名（不含 《书名》+ 前缀），给纠正弹窗做候选。 */
+    public static java.util.List<String> listBookRoles(String bookName) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        String cleanBook = AudioPostProcessCallback.cleanBookName(bookName);
+        if (cleanBook.isEmpty()) return out;
+        try {
+            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+            Object res = vpCls.getMethod("load").invoke(null);
+            if (res instanceof java.util.List) {
+                for (Object item : (java.util.List<?>) res) {
+                    if (item == null) continue;
+                    String p = (String) vpCls.getField("person").get(item);
+                    if (p == null) continue;
+                    if (cleanBook.equals(AudioPostProcessCallback.extractBookNameFromPersonKey(p))) {
+                        String name = AudioPostProcessCallback.stripBookPrefix(p);
+                        if (name != null && !name.trim().isEmpty() && !out.contains(name.trim())) {
+                            out.add(name.trim());
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
     }
 
     public static int deleteBookVoicePairs(Context ctx, String bookName) {

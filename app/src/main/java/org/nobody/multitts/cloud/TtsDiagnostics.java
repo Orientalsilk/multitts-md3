@@ -210,6 +210,14 @@ public final class TtsDiagnostics {
         sb.append(EngineHealthMonitor.buildSummaryReport()).append("\n\n");
         sb.append("【跨句对话记忆状态】\n");
         sb.append(DialogueContextTracker.getTrackerSummary()).append("\n");
+        String recent = DialogueContextTracker.getRecentDecisions();
+        if (!recent.isEmpty()) {
+            sb.append("• 最近 20 句归属（谁说的、依据什么）:\n").append(recent).append("\n");
+        }
+        String roleHealth = HostRoleDoctor.getLastReport();
+        if (roleHealth != null && !roleHealth.isEmpty()) {
+            sb.append("• ").append(roleHealth).append("\n");
+        }
         sb.append("• ").append(SlidingWindowSpeakerCache.getStatsSummary()).append("\n");
         if (!ROLE_HIT_SOURCES.isEmpty()) {
             sb.append("• 命中来源分布: ");
@@ -417,6 +425,22 @@ public final class TtsDiagnostics {
         logCard.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
         body.addView(logCard);
 
+        // 卡片 3：听错了当场改（同书同句以后按纠正结果走）
+        LinearLayout fixCard = CloudThemeHelper.createCard(activity);
+        fixCard.addView(CloudThemeHelper.createSectionTitle(activity, "听串了？点一句改过来"));
+        TextView tvFixTip = new TextView(activity);
+        tvFixTip.setTextSize(12f);
+        tvFixTip.setTextColor(CloudThemeHelper.textSecondary(activity));
+        tvFixTip.setText("下面是刚念过的句子。哪句明显不是这个人，点一下选正确角色；同一本书里开头相同的句子以后直接按这个走。");
+        fixCard.addView(tvFixTip);
+        Button btnFix = CloudThemeHelper.createPillButton(activity, "纠正最近一句", true);
+        btnFix.setOnClickListener(v -> openCorrectionFlow(activity));
+        LinearLayout.LayoutParams fixLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fixLp.topMargin = CloudThemeHelper.dp(activity, 8);
+        fixCard.addView(btnFix, fixLp);
+        body.addView(fixCard);
+
         final Runnable refreshUi = () -> {
             long hits = CACHE_HITS.get();
             long misses = CACHE_MISSES.get();
@@ -543,5 +567,77 @@ public final class TtsDiagnostics {
         });
         btnClose.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dialog));
         CloudThemeHelper.safeShowDialog(activity, dialog);
+    }
+
+    // ===== 听错纠正：最近 20 句 → 选正确角色 → 写入纠正表 =====
+    private static void openCorrectionFlow(final Activity activity) {
+        if (activity == null || activity.isFinishing()) return;
+        final List<DialogueContextTracker.RecentSegment> segs = DialogueContextTracker.getRecentSegments();
+        if (segs.isEmpty()) {
+            Toast.makeText(activity, "还没有归属记录，先听几句再来", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String[] labels = new String[segs.size()];
+        for (int i = 0; i < segs.size(); i++) {
+            labels[i] = segs.get(i).label();
+        }
+        new android.app.AlertDialog.Builder(activity)
+                .setTitle("哪一句听错了？")
+                .setItems(labels, (d, which) -> pickCorrectRole(activity, segs.get(which)))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private static void pickCorrectRole(final Activity activity, final DialogueContextTracker.RecentSegment seg) {
+        final List<String> roles = HostBridge.listBookRoles(seg.book);
+        final List<String> options = new ArrayList<>(roles);
+        options.add("其他角色（手动输入）");
+        new android.app.AlertDialog.Builder(activity)
+                .setTitle("这句其实是" + (seg.role.isEmpty() ? "谁" : "（不是 " + seg.role + "）") + "说的？")
+                .setItems(options.toArray(new String[0]), (d, which) -> {
+                    if (which == options.size() - 1) {
+                        promptManualRole(activity, seg);
+                    } else {
+                        saveCorrection(activity, seg, options.get(which));
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private static void promptManualRole(final Activity activity, final DialogueContextTracker.RecentSegment seg) {
+        final android.widget.EditText et = new android.widget.EditText(activity);
+        et.setHint("角色名，如：陆长河");
+        et.setSingleLine(true);
+        int pad = CloudThemeHelper.dp(activity, 16);
+        et.setPadding(pad, pad, pad, pad);
+        new android.app.AlertDialog.Builder(activity)
+                .setTitle("手动填角色名")
+                .setView(et)
+                .setPositiveButton("确定", (d, w) -> {
+                    String name = et.getText() == null ? "" : et.getText().toString().trim();
+                    if (name.isEmpty()) {
+                        Toast.makeText(activity, "角色名不能为空", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    saveCorrection(activity, seg, name);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private static void saveCorrection(Activity activity, DialogueContextTracker.RecentSegment seg, String role) {
+        int r = RoleCorrectionStore.put(activity, seg.book, seg.text, seg.prevText, role);
+        if (r == RoleCorrectionStore.SAVED) {
+            boolean shortLine = RoleCorrectionStore.isShortLine(seg.text);
+            Toast.makeText(activity,
+                    shortLine ? ("已记住：" + role + "（短句，只按上一句的上下文生效）")
+                              : ("已记住：" + role + "（同书同句以后按这个走）"),
+                    Toast.LENGTH_LONG).show();
+        } else if (r == RoleCorrectionStore.TOO_SHORT_NO_CONTEXT) {
+            Toast.makeText(activity, "这句太短又没有上文可对照，记了会误伤全书，先不记", Toast.LENGTH_LONG).show();
+        } else {
+            Toast.makeText(activity, "没记住，句子为空或角色无效", Toast.LENGTH_SHORT).show();
+        }
     }
 }

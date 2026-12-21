@@ -28,7 +28,12 @@ import java.util.regex.Pattern;
 public final class DialogueContextTracker {
 
     private static final long SESSION_TIMEOUT_MS = 15 * 60_000L;
+    /** 旁白超过这个长度且出现时间跳跃词，才认为是"换场景"。 */
     private static final int SCENE_BREAK_NARRATION_LEN = 80;
+    /** 超长旁白（纯景物/心理描写）才无条件断开，避免一段 100 字旁白就把 A/B 交替对清掉。 */
+    private static final int SCENE_BREAK_HARD_LEN = 400;
+    private static final Pattern SCENE_TIME_JUMP = Pattern.compile(
+            "^(?:第[二三四五六七八九十百]+天|次日|翌日|隔天|第二天|三天后|数日后|半月后|一个月后|半年后|一年后|多年后|转眼|光阴似箭|与此同时|另一边|另外一边|同一时间)");
     private static final int MAX_RECENT_SPEAKERS = 4;
     private static final int CONTEXT_LENGTH = 64;
 
@@ -470,17 +475,46 @@ public final class DialogueContextTracker {
         return BackgroundRoleAnalyzer.isValidRoleName(hostRoleTag.trim());
     }
 
+    /**
+     * 从上一句对白里找"被称呼的人"（"娘，…" / "寿儿！…"）。
+     *
+     * <p>只在句首 12 字内、且称呼后面紧跟停顿标点时才成立，避免把句子中间的提及当称呼。
+     * 另外补一条自称例外："大叔我在这经营了…""秦寿我也算个人物"——这类句子里的名字就是说话人本人，
+     * 属于强正向线索，直接返回。
+     */
     private static String resolveAddressedRoleFromText(String prevDialogueText, String excludeRole) {
         if (isEmptyStr(prevDialogueText) || sSortedRoleNames == null || sSortedRoleNames.isEmpty()) return null;
+        String text = prevDialogueText.trim();
+        while (!text.isEmpty() && "“”\"「」『』".indexOf(text.charAt(0)) >= 0) {
+            text = text.substring(1);
+        }
+        String best = null;
+        int bestPos = Integer.MAX_VALUE;
         for (String role : sSortedRoleNames) {
             if (role == null || role.length() < 2) continue;
             if (excludeRole != null && role.equals(excludeRole)) continue;
-            if (prevDialogueText.contains(role + "，") || prevDialogueText.contains(role + ",")
-                    || prevDialogueText.contains(role + "：") || prevDialogueText.contains(role + "！")) {
-                return role;
+            int p = earliestAddressPos(text, role);
+            if (p >= 0 && p < bestPos) {
+                bestPos = p;
+                best = role;
+            }
+            // 自称例外：名字后面紧跟 我/咱/俺/本人 → 说话人就是这个人
+            if (p < 0 && text.startsWith(role) && text.length() > role.length()) {
+                char c = text.charAt(role.length());
+                if ("我咱俺本".indexOf(c) >= 0) return role;
             }
         }
-        return null;
+        return bestPos <= 12 ? best : null;
+    }
+
+    private static int earliestAddressPos(String text, String role) {
+        int best = -1;
+        char[] puncs = {'，', ',', '：', ':', '！', '!'};
+        for (char p : puncs) {
+            int i = text.indexOf(role + p);
+            if (i >= 0 && (best < 0 || i < best)) best = i;
+        }
+        return best;
     }
 
     /**
@@ -490,6 +524,98 @@ public final class DialogueContextTracker {
         if (sQuoteCarrySpeaker != null && sQuoteCarryStopMs == 0L) {
             sQuoteCarryStopMs = System.currentTimeMillis();
         }
+    }
+
+    /** 是否真的"换场景"：只有超长旁白，或"次日/三天后"这类时间跳跃才清空 A/B 交替对。 */
+    private static boolean isSceneBreakNarration(String s) {
+        if (s == null) return false;
+        String t = s.trim();
+        if (t.isEmpty()) return false;
+        if (t.length() >= SCENE_BREAK_HARD_LEN) return true;
+        return t.length() >= SCENE_BREAK_NARRATION_LEN && SCENE_TIME_JUMP.matcher(t).find();
+    }
+
+    /** 最近 20 句的归属决策，诊断页直接读，出问题不用再靠猜。 */
+    private static final java.util.ArrayDeque<String> sRecentDecisions = new java.util.ArrayDeque<>();
+
+    static void noteDecision(String scene, String decision) {
+        try {
+            String text = scene == null ? "" : scene.trim().replace('\n', ' ');
+            if (text.length() > 18) text = text.substring(0, 18) + "…";
+            String line = "「" + text + "」→ " + decision;
+            synchronized (sRecentDecisions) {
+                sRecentDecisions.addFirst(line);
+                while (sRecentDecisions.size() > 20) sRecentDecisions.removeLast();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static String getRecentDecisions() {
+        StringBuilder sb = new StringBuilder();
+        synchronized (sRecentDecisions) {
+            for (String line : sRecentDecisions) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(line);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 最近归属过的句子（含原文、角色、音色），诊断页"纠正"用；最多 20 条。 */
+    public static final class RecentSegment {
+        public final String text;
+        public final String prevText;
+        public final String role;
+        public final String voice;
+        public final String book;
+        public final long at;
+
+        RecentSegment(String text, String prevText, String role, String voice, String book) {
+            this.text = text == null ? "" : text;
+            this.prevText = prevText == null ? "" : prevText;
+            this.role = role == null ? "" : role;
+            this.voice = voice == null ? "" : voice;
+            this.book = book == null ? "" : book;
+            this.at = System.currentTimeMillis();
+        }
+
+        public String label() {
+            String t = text.replace('\n', ' ').trim();
+            if (t.length() > 16) t = t.substring(0, 16) + "…";
+            return "「" + t + "」 → " + (role.isEmpty() ? "未归属" : role);
+        }
+    }
+
+    private static final java.util.ArrayDeque<RecentSegment> sRecentSegments = new java.util.ArrayDeque<>();
+
+    static void noteSegment(String text, String prevText, String role, String voice, String book) {
+        if (text == null || text.trim().isEmpty()) return;
+        synchronized (sRecentSegments) {
+            sRecentSegments.addFirst(new RecentSegment(text, prevText, role, voice, book));
+            while (sRecentSegments.size() > 20) sRecentSegments.removeLast();
+        }
+    }
+
+    public static java.util.List<RecentSegment> getRecentSegments() {
+        synchronized (sRecentSegments) {
+            return new java.util.ArrayList<>(sRecentSegments);
+        }
+    }
+
+    /** "想起/提到/说起/问起 X" 里的 X 是被提及者，不是说话人，不能抢话。 */
+    private static final String[] MENTION_VERBS = {
+            "想起", "想到", "提起", "提到", "说起", "说到", "问起", "念起", "回忆", "记起", "念叨", "听说", "梦见", "得知"
+    };
+
+    private static boolean isMentionObject(String text, int nameStart) {
+        if (text == null || nameStart <= 0) return false;
+        int from = Math.max(0, nameStart - 4);
+        String pre = text.substring(from, nameStart);
+        for (String v : MENTION_VERBS) {
+            if (pre.endsWith(v)) return true;
+        }
+        return false;
     }
 
     private static boolean isSubstantiveNarration(String s) {
@@ -1039,40 +1165,55 @@ public final class DialogueContextTracker {
         }
 
         String matchedName = null;
+        int matchedDist = Integer.MAX_VALUE;
+        boolean ambiguous = false;
         // 1) Legado MD3 精确位置匹配：紧邻前文「人名 + 说话词 + ：」或紧邻后文「人名 + 说话词」
+        //    句首 A、引号前 B 同时出现时，取"离引号最近"的那个（B），而不是直接弃权。
         for (String name : candidates) {
             RolePatterns rp = patMap.get(name);
             if (rp == null) rp = new RolePatterns(name);
-            boolean hitBefore = false;
+            int dist = Integer.MAX_VALUE;
             if (!before.isEmpty()) {
                 Matcher mCol = rp.beforeColon.matcher(before);
-                if (mCol.find() && !hasObjectMarkerBefore(before, mCol.start())) {
-                    hitBefore = true;
+                if (mCol.find() && !hasObjectMarkerBefore(before, mCol.start())
+                        && !isMentionObject(before, mCol.start())) {
+                    dist = Math.min(dist, before.length() - mCol.end());
                 } else {
                     Matcher mVerb = rp.beforeVerb.matcher(before);
-                    if (mVerb.find() && !hasObjectMarkerBefore(before, mVerb.start())) {
-                        hitBefore = true;
+                    if (mVerb.find() && !hasObjectMarkerBefore(before, mVerb.start())
+                            && !isMentionObject(before, mVerb.start())) {
+                        dist = Math.min(dist, before.length() - mVerb.end());
                     }
                 }
             }
-            boolean hitAfter = false;
-            if (!after.isEmpty()) {
-                if (rp.afterVerb.matcher(after).find()) {
-                    hitAfter = true;
-                } else if (afterHasSpeechVerb && !isEmptyStr(afterFirstCl)
-                        && rp.afterFirstClause.matcher(afterFirstCl).find()) {
-                    hitAfter = true;
+            if (!after.isEmpty() && dist == Integer.MAX_VALUE) {
+                Matcher mAfter = rp.afterVerb.matcher(after);
+                if (mAfter.find()) {
+                    dist = Math.min(dist, mAfter.start());
+                } else if (afterHasSpeechVerb && !isEmptyStr(afterFirstCl)) {
+                    Matcher mCl = rp.afterFirstClause.matcher(afterFirstCl);
+                    if (mCl.find()) dist = Math.min(dist, 8 + mCl.start());
                 }
             }
-            if (hitBefore || hitAfter) {
-                if (matchedName != null && !matchedName.equals(name)) {
-                    if (matchedName.contains(name)) continue;
-                    return null;
-                }
+            if (dist == Integer.MAX_VALUE) continue;
+            if (matchedName == null) {
                 matchedName = name;
+                matchedDist = dist;
+            } else if (matchedName.contains(name)) {
+                continue;
+            } else if (name.contains(matchedName)) {
+                matchedName = name;
+                matchedDist = dist;
+            } else if (Math.abs(dist - matchedDist) <= 3) {
+                // 两个名字离引号一样近，宁可不切也不串音
+                ambiguous = true;
+            } else if (dist < matchedDist) {
+                matchedName = name;
+                matchedDist = dist;
+                ambiguous = false;
             }
         }
-        if (matchedName != null) return matchedName;
+        if (matchedName != null && !ambiguous) return matchedName;
 
         // 2) 长前文唯一主语匹配（如「杨帆嘿嘿一笑，把那盘子往怀里一塞，说道：」或「韩谦又吩咐...的林胜、何柳锋：」）
         boolean hasDirectiveColon = !before.isEmpty()
@@ -1503,7 +1644,7 @@ public final class DialogueContextTracker {
                     if (isChapterBreak(trimmed)) {
                         onChapterBreak();
                         sLastTimeMs = now;
-                    } else if (trimmed.length() > SCENE_BREAK_NARRATION_LEN) {
+                    } else if (isSceneBreakNarration(trimmed)) {
                         resetSceneAlternation();
                         sLastTimeMs = now;
                     }
@@ -1671,6 +1812,26 @@ public final class DialogueContextTracker {
                     continue;
                 }
 
+                // 0) 用户纠正过的句子（必须排在 AI 滑窗之前，否则人工纠正会被 AI 缓存盖掉）：同书同开头直接按纠正结果走，优先级最高
+                String correctedRole = RoleCorrectionStore.get(ctx, swBook, segText, prevText);
+                if (!isEmptyStr(correctedRole)) {
+                    // 先按本书隔离的分配表取音色，取不到再退回全局
+                    String correctedVoice = resolveRoleVoiceFromCache(ctx, swBook, correctedRole);
+                    if (isEmptyStr(correctedVoice)) correctedVoice = resolveMappedVoiceForRole(ctx, correctedRole);
+                    if (!isEmptyStr(correctedVoice)) {
+                        noteDecision(segText, "按纠正表=" + correctedRole);
+                        fB.setBoolean(seg, true);
+                        fE.set(seg, correctedVoice);
+                        fC.setBoolean(seg, false);
+                        SEG_ROLE_HINTS.put(seg, correctedRole);
+                        recordActiveSpeaker(correctedVoice);
+                        updateQuoteCarryAfterDialogue(segText, correctedVoice, correctedRole);
+                        noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
+                        sLastDialogueText = segText;
+                        continue;
+                    }
+                }
+
                 // 0.5) 后台滑动窗口 AI 归因优先权：当并非高置信度行尾冒号引导（如「张三：」）时，
                 //      允许已缓存的 AI 结果直接覆盖正则，纠偏受话人误抓与第一人称「我」。
                 if (ctx != null && SlidingWindowSpeakerCache.isEnabled(ctx)
@@ -1700,6 +1861,7 @@ public final class DialogueContextTracker {
                             SEG_ROLE_HINTS.put(seg, swPreRole);
                             recordActiveSpeaker(swPreVoice);
                             updateQuoteCarryAfterDialogue(segText, swPreVoice, swPreRole);
+                            noteSegment(segText, prevText, swPreRole, swPreVoice, swBook);
                             sLastDialogueText = segText;
                             continue;
                         }
@@ -1725,6 +1887,8 @@ public final class DialogueContextTracker {
                     mappedVoice = null;
                 }
                 if (!isEmptyStr(mappedVoice)) {
+                    noteDecision(segText, "说话人推断=" + matchedRole + "（前/后文cue，取最近）");
+                    noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                     TtsDiagnostics.recordRoleHitSource(
                             KINSHIP_ANONYMOUS.matcher(matchedRole != null ? matchedRole : "").matches() ? "匿名称谓" : "专名表");
                     fB.setBoolean(seg, true);
@@ -1843,6 +2007,7 @@ public final class DialogueContextTracker {
                                 SEG_ROLE_HINTS.put(seg, cachedRole);
                                 recordActiveSpeaker(cachedVoice);
                                 updateQuoteCarryAfterDialogue(segText, cachedVoice, cachedRole);
+                                noteSegment(segText, prevText, cachedRole, cachedVoice, swBook);
                                 sLastDialogueText = segText;
                                 continue;
                             }
@@ -1850,6 +2015,8 @@ public final class DialogueContextTracker {
                     }
                     if (sSpeakerA != null && sSpeakerB != null && !shouldAbstainAlternation(sSceneSpeakerSet.size(), sLastDialogueSpeaker != null)) {
                         String altVoice = sLastDialogueSpeaker.equals(sSpeakerA) ? sSpeakerB : sSpeakerA;
+                        noteDecision(segText, "双人交替对切给 " + (altVoice.equals(sSpeakerA) ? "A" : "B"));
+                        noteSegment(segText, prevText, altVoice.equals(sSpeakerA) ? "A" : "B", altVoice, swBook);
                         fB.setBoolean(seg, true);
                         fE.set(seg, altVoice);
                         fC.setBoolean(seg, false);
@@ -1866,6 +2033,7 @@ public final class DialogueContextTracker {
                         continue;
                     }
                     TtsDiagnostics.recordRoleHitSource("未命中旁白");
+                    noteDecision(segText, "未命中，退回旁白");
                     fB.setBoolean(seg, false);
                     fC.setBoolean(seg, true);
                     fE.set(seg, null);
@@ -1873,6 +2041,8 @@ public final class DialogueContextTracker {
                 String finalSpk = (String) fE.get(seg);
                 if (finalSpk != null && !finalSpk.isEmpty()) {
                     updateQuoteCarryAfterDialogue(segText, finalSpk, SEG_ROLE_HINTS.get(seg));
+                    // 走宿主原生/全离线等分支时前面没有记过，这里补一笔，保证诊断页能看到
+                    noteSegment(segText, prevText, SEG_ROLE_HINTS.get(seg), finalSpk, swBook);
                 }
             } catch (Throwable ignored) {}
         }

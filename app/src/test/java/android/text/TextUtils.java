@@ -3,6 +3,9 @@ package android.text;
 public final class TextUtils {
     private TextUtils() {}
 
+    /** 仅供纯 JVM 编译：android.jar 里是 TextView 用的省略位置枚举。 */
+    public enum TruncateAt { START, MIDDLE, END }
+
     public static boolean isEmpty(CharSequence str) {
         return str == null || str.length() == 0;
     }

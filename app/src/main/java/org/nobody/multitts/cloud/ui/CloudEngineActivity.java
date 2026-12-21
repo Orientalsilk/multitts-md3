@@ -710,15 +710,8 @@ public class CloudEngineActivity extends Activity {
         }
         if (requestCode == REQ_PICK_BOOK_ROLES) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
-                final android.net.Uri uri = data.getData();
-                org.nobody.multitts.cloud.SynthesisLimiter.runBackground(() -> {
-                    org.nobody.multitts.cloud.BookRoleScanner.ApplyResult ar =
-                            org.nobody.multitts.cloud.BookRoleScanner.importBookRolesFromUri(this, uri);
-                    runOnUiThread(() -> {
-                        Toast.makeText(this, ar.message, Toast.LENGTH_LONG).show();
-                        finish();
-                    });
-                });
+                // 先问清楚"写到哪本书"，默认只写本书分配表，不再往全局角色管理里堆
+                org.nobody.multitts.cloud.BookRoleScanner.promptImportBookRoles(this, data.getData());
             } else {
                 finish();
             }

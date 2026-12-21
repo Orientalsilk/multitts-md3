@@ -591,8 +591,8 @@ public final class VoiceMetaStore {
                 "粘贴 YAML 导入",
                 "复制 YAML 示例模板",
                 "清空自定义词典",
-                "导入图书分析人物 (.txt / .epub)",
-                "导入书本人物表 (.yaml / .json / .zip)"
+                "导入图书分析人物（.txt / .epub，扫完全书再选书）",
+                "导入书本人物表（.yaml / .json / .zip，写本书分配表）"
         };
         new android.app.AlertDialog.Builder(act)
                 .setTitle("自定义音色词典 (YAML)")
