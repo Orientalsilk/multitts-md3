@@ -229,12 +229,26 @@ final class BuiltinVoiceDict {
         sb.append(P1);
         String out = "";
         try {
-            byte[] gz;
+            // fix46：优先级反过来了 —— Gradle 单测默认 testOptions.unitTests.returnDefaultValues = true，
+            // android.jar 里的桩方法**不抛异常而是返回 null**，于是 gz 为 null、后面 NPE 被吞，
+            // 解出来空串 → 单测断言失败（CI 就是这么挂的）。JDK 的 java.util.Base64 先上，
+            // 真机 API 26 以下没有它时再退回 android.util.Base64。
+            byte[] gz = null;
             try {
-                gz = android.util.Base64.decode(sb.toString(), android.util.Base64.DEFAULT);
-            } catch (Throwable noAndroid) {
-                // 纯 JVM（单测）里没有 android.util.Base64，退回 JDK 实现
                 gz = java.util.Base64.getMimeDecoder().decode(sb.toString());
+            } catch (Throwable noJdkBase64) {
+                gz = null;
+            }
+            if (gz == null || gz.length == 0) {
+                try {
+                    gz = android.util.Base64.decode(sb.toString(), android.util.Base64.DEFAULT);
+                } catch (Throwable ignored) {
+                    gz = null;
+                }
+            }
+            if (gz == null || gz.length == 0) {
+                cached = "";
+                return "";
             }
             java.util.zip.GZIPInputStream gin =
                     new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(gz));
