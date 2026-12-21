@@ -566,8 +566,9 @@ public final class DialogueContextTracker {
     public static final class RecentSegment {
         public final String text;
         public final String prevText;
-        public final String role;
-        public final String voice;
+        /** 不是 final：手动纠正后要原地刷新，否则"最近 20 句"还显示旧角色，用户会以为没存上。 */
+        public volatile String role;
+        public volatile String voice;
         public final String book;
         public final long at;
 
@@ -602,6 +603,38 @@ public final class DialogueContextTracker {
             }
             sRecentSegments.addFirst(new RecentSegment(text, prevText, role, voice, book));
             while (sRecentSegments.size() > 20) sRecentSegments.removeLast();
+        }
+    }
+
+    /**
+     * 手动纠正后原地刷新环形缓冲里的角色。
+     * 按对象身份优先；列表被重新取过、对象已不是同一实例时，按「书 + 原文 + 上文」兜底匹配。
+     * 注意：这里只改回显，不改朗读结果——朗读走 RoleCorrectionStore，本来就是下句生效。
+     */
+    public static void updateRecentSegmentRole(RecentSegment seg, String role) {
+        if (seg == null) return;
+        String newRole = role == null ? "" : role;
+        synchronized (sRecentSegments) {
+            for (RecentSegment item : sRecentSegments) {
+                if (item == seg || (item.book.equals(seg.book)
+                        && item.text.equals(seg.text) && item.prevText.equals(seg.prevText))) {
+                    item.role = newRole;
+                }
+            }
+        }
+    }
+
+    /** 角色被纠正后同步音色显示（列表/诊断里用），不影响实际合成链路。 */
+    public static void updateRecentSegmentVoice(RecentSegment seg, String voice) {
+        if (seg == null) return;
+        String v = voice == null ? "" : voice;
+        synchronized (sRecentSegments) {
+            for (RecentSegment item : sRecentSegments) {
+                if (item == seg || (item.book.equals(seg.book)
+                        && item.text.equals(seg.text) && item.prevText.equals(seg.prevText))) {
+                    item.voice = v;
+                }
+            }
         }
     }
 

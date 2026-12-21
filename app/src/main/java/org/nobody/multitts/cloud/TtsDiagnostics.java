@@ -594,10 +594,21 @@ public final class TtsDiagnostics {
         final List<String> roles = HostBridge.listBookRoles(seg.book);
         final List<String> options = new ArrayList<>(roles);
         options.add("其他角色（手动输入）");
-        CloudThemeHelper.showActionList(activity,
+        // 用单选而不是动作列表：把"当前是谁"用 ✓ 标出来，
+        // 纠正完再打开就能看到勾已经挪到新角色上，不用靠记。
+        int checked = -1;
+        for (int i = 0; i < options.size(); i++) {
+            if (options.get(i).equals(seg.role)) {
+                checked = i;
+                break;
+            }
+        }
+        final String subtitle = seg.role.isEmpty()
+                ? "保存后同一本书的后续同类句子会跟着纠正"
+                : ("当前是「" + seg.role + "」· 保存后同一本书的后续同类句子会跟着纠正");
+        CloudThemeHelper.showSingleChoice(activity,
                 "这句其实是" + (seg.role.isEmpty() ? "谁" : "（不是 " + seg.role + "）") + "说的？",
-                "保存后同一本书的后续同类句子会跟着纠正", null,
-                CloudThemeHelper.itemsOf(options.toArray(new String[0])),
+                subtitle, options.toArray(new String[0]), checked,
                 which -> {
                     if (which == options.size() - 1) {
                         promptManualRole(activity, seg);
@@ -618,9 +629,26 @@ public final class TtsDiagnostics {
         }, null);
     }
 
+    /** 本书分配表里这个角色绑的音色（只用于列表回显，取不到就返回 null，不影响纠正结果）。 */
+    private static String resolveRoleVoice(Activity activity, String book, String role) {
+        try {
+            java.util.Map<String, String> bindings = BookHealthChecker.loadBookBindings(book);
+            if (bindings == null) return null;
+            return bindings.get(role);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     private static void saveCorrection(Activity activity, DialogueContextTracker.RecentSegment seg, String role) {
         int r = RoleCorrectionStore.put(activity, seg.book, seg.text, seg.prevText, role);
         if (r == RoleCorrectionStore.SAVED) {
+            // 回显即时刷新：纠正表已经写了，但"最近 20 句"读的是内存环形缓冲，不刷就还显示旧角色
+            DialogueContextTracker.updateRecentSegmentRole(seg, role);
+            String roleVoice = resolveRoleVoice(activity, seg.book, role);
+            if (roleVoice != null && !roleVoice.isEmpty()) {
+                DialogueContextTracker.updateRecentSegmentVoice(seg, roleVoice);
+            }
             boolean shortLine = RoleCorrectionStore.isShortLine(seg.text);
             Toast.makeText(activity,
                     shortLine ? ("已记住：" + role + "（短句，只按上一句的上下文生效）")

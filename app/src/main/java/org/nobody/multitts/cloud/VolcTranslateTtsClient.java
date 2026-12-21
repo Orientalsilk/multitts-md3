@@ -39,7 +39,9 @@ public final class VolcTranslateTtsClient implements DirectBuiltInTtsClient {
     private static final int MAX_RESP_BYTES = 16 * 1024 * 1024;
 
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
-    private volatile HttpURLConnection activeConn;
+    /** 分片并行后会有多条连接同时在飞，取消时要全部断掉（原来是单条 activeConn）。 */
+    private final java.util.Set<HttpURLConnection> activeConns =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<HttpURLConnection, Boolean>());
 
     public static boolean isBuiltInVolcTranslateEngine(Engine engine, Speaker speaker) {
         // 绝不拦截本地离线字节跳动 / .so 音色 (type == 0)
@@ -86,16 +88,13 @@ public final class VolcTranslateTtsClient implements DirectBuiltInTtsClient {
     public void cancel() {
         cancelled.set(true);
         EngineHealthMonitor.releaseProbe(HEALTH_KEY, this);
-        HttpURLConnection conn = activeConn;
-        if (conn != null) {
-            try { conn.disconnect(); } catch (Throwable ignored) {}
-        }
+        abortInFlightConns();
     }
 
     private boolean registerConn(HttpURLConnection conn) {
-        activeConn = conn;
+        activeConns.add(conn);
         if (!cancelled.get()) return true;
-        if (activeConn == conn) activeConn = null;
+        activeConns.remove(conn);
         try { conn.disconnect(); } catch (Throwable ignored) {}
         return false;
     }
@@ -156,46 +155,83 @@ public final class VolcTranslateTtsClient implements DirectBuiltInTtsClient {
             int streamRate = -1;
             ByteArrayOutputStream fullPcm = new ByteArrayOutputStream(32768);
 
-            for (int ci = 0; ci < chunks.size(); ci++) {
-                if (cancelled.get()) {
-                    EngineHealthMonitor.releaseProbe(HEALTH_KEY, this);
-                    notifyErrorOnce(sink, "Cancelled", errorCallbackSent);
-                    return;
+            // 分片并行预取：整段 PCM 本来就要等所有分片合成完才一起交给播放器（下面 fullPcm），
+            // 串行等于把每片的跨境 RTT 一条条加起来。并发 2 片是保守值——服务端已经出现过失败，
+            // 并发再高容易触发限流，反而被熔断拖更久。
+            final int chunkCount = chunks.size();
+            final java.util.concurrent.ExecutorService chunkPool =
+                    chunkCount > 1 ? java.util.concurrent.Executors.newFixedThreadPool(2) : null;
+            final java.util.List<java.util.concurrent.Future<byte[]>> chunkFutures =
+                    new java.util.ArrayList<>(chunkCount);
+            try {
+                for (int ci = 0; ci < chunkCount; ci++) {
+                    final String chunkText = chunks.get(ci);
+                    chunkFutures.add(chunkPool == null ? null
+                            : chunkPool.submit(() -> synthesizeChunkWithRetry(endpoint, spkCode, language, chunkText)));
                 }
-                String chunk = chunks.get(ci);
-                byte[] mp3 = synthesizeChunkWithRetry(endpoint, spkCode, language, chunk);
-                if (cancelled.get()) {
-                    EngineHealthMonitor.releaseProbe(HEALTH_KEY, this);
-                    notifyErrorOnce(sink, "Cancelled", errorCallbackSent);
-                    return;
-                }
-                if (mp3 == null || mp3.length == 0) {
-                    throw new IOException("火山翻译返回空音频");
-                }
+                for (int ci = 0; ci < chunkCount; ci++) {
+                    if (cancelled.get()) {
+                        EngineHealthMonitor.releaseProbe(HEALTH_KEY, this);
+                        notifyErrorOnce(sink, "Cancelled", errorCallbackSent);
+                        return;
+                    }
+                    byte[] mp3;
+                    java.util.concurrent.Future<byte[]> future = chunkFutures.get(ci);
+                    if (future == null) {
+                        mp3 = synthesizeChunkWithRetry(endpoint, spkCode, language, chunks.get(ci));
+                    } else {
+                        try {
+                            mp3 = future.get();
+                        } catch (InterruptedException ie) {
+                            cancelled.set(true);
+                            EngineHealthMonitor.releaseProbe(HEALTH_KEY, this);
+                            notifyErrorOnce(sink, "Cancelled", errorCallbackSent);
+                            return;
+                        } catch (java.util.concurrent.ExecutionException ee) {
+                            throw unwrapChunkError(ee);
+                        }
+                    }
+                    if (cancelled.get()) {
+                        EngineHealthMonitor.releaseProbe(HEALTH_KEY, this);
+                        notifyErrorOnce(sink, "Cancelled", errorCallbackSent);
+                        return;
+                    }
+                    if (mp3 == null || mp3.length == 0) {
+                        throw new IOException("火山翻译返回空音频");
+                    }
 
-                int[] outRate = new int[] { 24000 };
-                byte[] pcm = CloudAudioDecoder.decodeCompressedAudioToPcm(ctx, mp3, outRate, cancelled);
-                if (cancelled.get()) {
-                    EngineHealthMonitor.releaseProbe(HEALTH_KEY, this);
-                    return;
-                }
-                if (pcm == null || pcm.length == 0 || (pcm.length & ~1) <= 0 || Pcm16Framer.isAllZeroPcm16(pcm)) {
-                    throw new IOException("火山翻译音频解码为空或静音");
-                }
+                    int[] outRate = new int[] { 24000 };
+                    byte[] pcm = CloudAudioDecoder.decodeCompressedAudioToPcm(ctx, mp3, outRate, cancelled);
+                    if (cancelled.get()) {
+                        EngineHealthMonitor.releaseProbe(HEALTH_KEY, this);
+                        return;
+                    }
+                    if (pcm == null || pcm.length == 0 || (pcm.length & ~1) <= 0 || Pcm16Framer.isAllZeroPcm16(pcm)) {
+                        throw new IOException("火山翻译音频解码为空或静音");
+                    }
 
-                int detectedRate = outRate[0] > 0 ? outRate[0] : 24000;
-                if (streamRate <= 0) {
-                    int targetRate = sink.getTargetSampleRate(detectedRate);
-                    streamRate = targetRate > 0 ? targetRate : detectedRate;
+                    int detectedRate = outRate[0] > 0 ? outRate[0] : 24000;
+                    if (streamRate <= 0) {
+                        int targetRate = sink.getTargetSampleRate(detectedRate);
+                        streamRate = targetRate > 0 ? targetRate : detectedRate;
+                    }
+                    if (detectedRate != streamRate) {
+                        pcm = CloudAiTtsEngine.resamplePcm16Mono(pcm, detectedRate, streamRate);
+                    }
+                    int evenLen = pcm.length & ~1;
+                    if (evenLen <= 0) {
+                        throw new IOException("火山翻译重采样后音频为空");
+                    }
+                    fullPcm.write(pcm, 0, evenLen);
+            }
+            } finally {
+                if (chunkPool != null) {
+                    chunkPool.shutdownNow();
+                    // shutdownNow 只给工作线程发 interrupt，而 HttpURLConnection 的阻塞读不保证响应 interrupt：
+                    // 一片先抛异常退出时，另一片会一直挂到 5s read timeout 才收尾。
+                    // 正常走完时所有连接已在各自 finally 里注销，这里还有残留就是"还有一片在飞"，直接断掉。
+                    if (!activeConns.isEmpty()) abortInFlightConns();
                 }
-                if (detectedRate != streamRate) {
-                    pcm = CloudAiTtsEngine.resamplePcm16Mono(pcm, detectedRate, streamRate);
-                }
-                int evenLen = pcm.length & ~1;
-                if (evenLen <= 0) {
-                    throw new IOException("火山翻译重采样后音频为空");
-                }
-                fullPcm.write(pcm, 0, evenLen);
             }
 
             if (cancelled.get()) {
@@ -248,6 +284,20 @@ public final class VolcTranslateTtsClient implements DirectBuiltInTtsClient {
         }
     }
 
+    /** 收尾时强断仍在飞的连接（分片异常 / 取消 / 线程池已关闭但读还在阻塞）。 */
+    private void abortInFlightConns() {
+        for (HttpURLConnection conn : activeConns) {
+            try { conn.disconnect(); } catch (Throwable ignored) {}
+        }
+        activeConns.clear();
+    }
+
+    private static Exception unwrapChunkError(java.util.concurrent.ExecutionException ee) {
+        Throwable cause = ee.getCause();
+        if (cause instanceof Exception) return (Exception) cause;
+        return new IOException(cause == null ? "火山翻译分片失败" : cause.toString());
+    }
+
     private byte[] synthesizeChunkWithRetry(String endpoint, String spkCode, String language, String chunk) throws Exception {
         Exception lastErr = null;
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -274,6 +324,7 @@ public final class VolcTranslateTtsClient implements DirectBuiltInTtsClient {
         req.put("text", chunk);
 
         HttpURLConnection conn = null;
+        boolean reusable = false;
         try {
             CloudHttpHelper.ensureHttpPoolTuned();
             conn = (HttpURLConnection) new URL(endpoint).openConnection();
@@ -306,11 +357,18 @@ public final class VolcTranslateTtsClient implements DirectBuiltInTtsClient {
             if (b64.isEmpty()) {
                 throw new IOException("Empty audio data: " + respJson);
             }
+            reusable = true;
             return Base64.decode(b64, Base64.NO_WRAP);
         } finally {
-            if (activeConn == conn) activeConn = null;
             if (conn != null) {
-                try { conn.disconnect(); } catch (Throwable ignored) {}
+                activeConns.remove(conn);
+                // 成功路径故意不 disconnect：Android 的 HttpURLConnection 底下是 OkHttp，
+                // 只有让连接回到池里，下一片才能复用同一条 TLS 会话。
+                // 原来每片都 disconnect，等于每片重付一次 TCP+TLS 握手（跨境链路 2~4 个 RTT），
+                // 这就是「火山翻译平均 2548ms / 单句 11s」的主要来源之一。
+                if (!reusable) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
             }
         }
     }
