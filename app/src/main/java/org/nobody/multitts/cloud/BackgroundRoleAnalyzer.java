@@ -922,7 +922,15 @@ public final class BackgroundRoleAnalyzer {
 
     public static String cleanAndNormalizeRoleName(String raw, Collection<String> knownRoles) {
         if (raw == null) return null;
-        String s = raw.trim().replaceAll("[\\s，。！？；：、“”\"‘’「」『』()（）]", "");
+        String s = raw.trim();
+        // 宿主 VoicePair 的原始键是「《书名》+角色」，先剥成纯人名，否则角色表和声音池永远匹配不上
+        s = s.replaceAll("^[《【\\[][^》】\\]]{0,60}[》】\\]]\\s*[+＋]\\s*", "");
+        int plusIdx = Math.max(s.lastIndexOf('+'), s.lastIndexOf('＋'));
+        if (plusIdx > 0 && plusIdx < s.length() - 1) {
+            String plusTail = s.substring(plusIdx + 1).trim();
+            if (!plusTail.isEmpty()) s = plusTail;
+        }
+        s = s.replaceAll("[\\s，。！？；：、“”\"‘’「」『』()（）]", "");
         s = s.replaceAll("([\u4e00-\u9fa5])[sS]+$", "$1");
         if (s.isEmpty()) return null;
         s = LEADING_MODIFIER_PREFIX.matcher(s).replaceFirst("");

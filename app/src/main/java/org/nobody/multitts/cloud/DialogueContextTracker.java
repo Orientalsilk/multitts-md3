@@ -53,9 +53,22 @@ public final class DialogueContextTracker {
     /**
      * 结构置信度 + 主动弃权：当同一场景出现 >= 3 位说话人，或前句没有高置信度主语时，
      * 放弃强行 A <-> B 交替猜测，宁可少切一次音色也不张冠李戴。
+     * <p>保留 2 参签名＝"两个候选都不可信"的旧语义，老调用点/老用例不受影响。</p>
      */
     public static boolean shouldAbstainAlternation(int sceneSpeakerCount, boolean hasHighConfidencePrev) {
-        return sceneSpeakerCount >= 3 || !hasHighConfidencePrev;
+        return shouldAbstainAlternation(sceneSpeakerCount, hasHighConfidencePrev, false);
+    }
+
+    /**
+     * 群戏不再一刀切：A、B 两个候选都能反查到角色名（=不是池子轮转来的随机音色）时，
+     * 场景里有第三个人说话并不影响"这一对在你一句我一句"，仍然允许交替对切。
+     * 真正该弃权的是：没有前句依据 / 人多到 6 人以上 / 人数 >=3 且 A、B 里至少一个不可信。
+     */
+    public static boolean shouldAbstainAlternation(int sceneSpeakerCount, boolean hasHighConfidencePrev,
+                                                   boolean bothCandidatesConfirmed) {
+        if (!hasHighConfidencePrev) return true;
+        if (sceneSpeakerCount >= 6) return true;
+        return sceneSpeakerCount >= 3 && !bothCandidatesConfirmed;
     }
     private static String sLastDialogueSpeaker = null;
     private static final long QUOTE_CARRY_STOP_TTL_MS = 60_000L;
@@ -584,11 +597,36 @@ public final class DialogueContextTracker {
         public String label() {
             String t = text.replace('\n', ' ').trim();
             if (t.length() > 16) t = t.substring(0, 16) + "…";
-            return "「" + t + "」 → " + (role.isEmpty() ? "未归属" : role);
+            String r = stripBookPrefix(role);
+            if (r.isEmpty()) r = "未归属";
+            String stamp;
+            try {
+                stamp = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA)
+                        .format(new java.util.Date(at));
+            } catch (Throwable e) {
+                stamp = "--:--";
+            }
+            return "[" + stamp + "] 「" + t + "」 → " + r;
         }
     }
 
     private static final java.util.ArrayDeque<RecentSegment> sRecentSegments = new java.util.ArrayDeque<>();
+
+    /**
+     * 宿主 RuleRule / VoicePair 的角色标签常带书名前缀（「《初唐大地主 精校版》+李德奖」），
+     * 直接显示会当成角色名，匹配声音池也会落空。这里统一剥成纯人名。
+     */
+    public static String stripBookPrefix(String s) {
+        if (s == null) return "";
+        String t = s.trim();
+        t = t.replaceAll("^[《【\\[][^》】\\]]{0,60}[》】\\]]\\s*[+＋]\\s*", "");
+        int p = Math.max(t.lastIndexOf('+'), t.lastIndexOf('＋'));
+        if (p > 0 && p < t.length() - 1) {
+            String tail = t.substring(p + 1).trim();
+            if (!tail.isEmpty()) t = tail;
+        }
+        return t.trim();
+    }
 
     static void noteSegment(String text, String prevText, String role, String voice, String book) {
         if (text == null || text.trim().isEmpty()) return;
@@ -604,6 +642,25 @@ public final class DialogueContextTracker {
             sRecentSegments.addFirst(new RecentSegment(text, prevText, role, voice, book));
             while (sRecentSegments.size() > 20) sRecentSegments.removeLast();
         }
+    }
+
+    /**
+     * 真正送播（或交给宿主播）之前记一笔，保证「最近 20 句」等于刚念过的句子。
+     * 全离线段落不走 executePlans，之前只靠归属分支顺手记，所以列表会停在一小时前。
+     * 同一句 5 秒内重复调用只记一次，和 noteSegment 并存也不会出现两行一样的。
+     */
+    public static void notePlayedSegment(String text, String role, String voice, String book) {
+        if (text == null || text.trim().isEmpty()) return;
+        String t = text.trim();
+        String b = book == null ? "" : book.trim();
+        synchronized (sRecentSegments) {
+            RecentSegment head = sRecentSegments.peekFirst();
+            if (head != null && head.text.equals(t) && head.book.equals(b)
+                    && System.currentTimeMillis() - head.at < 5000L) {
+                return;
+            }
+        }
+        noteSegment(t, "", stripBookPrefix(role), voice, book);
     }
 
     /**
@@ -2067,10 +2124,15 @@ public final class DialogueContextTracker {
                             }
                         }
                     }
-                    if (sSpeakerA != null && sSpeakerB != null && !shouldAbstainAlternation(sSceneSpeakerSet.size(), sLastDialogueSpeaker != null)) {
+                    boolean altConfirmed = voiceRoleIsUnique(sSpeakerA) && voiceRoleIsUnique(sSpeakerB);
+                    boolean altAbstain = sSpeakerA == null || sSpeakerB == null
+                            || shouldAbstainAlternation(sSceneSpeakerSet.size(),
+                                    sLastDialogueSpeaker != null, altConfirmed);
+                    if (!altAbstain) {
                         String altVoice = sLastDialogueSpeaker.equals(sSpeakerA) ? sSpeakerB : sSpeakerA;
                         String altRole = roleNameForVoice(altVoice);
                         if (isEmptyStr(altRole)) altRole = "交替对另一人";
+                        TtsDiagnostics.recordRoleHitSource("命中-双人交替");
                         noteDecision(segText, "双人交替对切给 " + altRole);
                         noteSegment(segText, prevText, altRole, altVoice, swBook);
                         fB.setBoolean(seg, true);
@@ -2080,6 +2142,16 @@ public final class DialogueContextTracker {
                         updateQuoteCarryAfterDialogue(segText, altVoice, null);
                         sLastDialogueText = segText;
                         continue;
+                    }
+                    // 弃权也要留证据，否则线上只看到"默认音色"，不知道是没命中还是主动放弃
+                    if (sSpeakerA != null && sSpeakerB != null) {
+                        if (sLastDialogueSpeaker == null) {
+                            TtsDiagnostics.recordRoleHitSource("弃权-没有前句说话人");
+                        } else if (sSceneSpeakerSet.size() >= 6) {
+                            TtsDiagnostics.recordRoleHitSource("弃权-同场景6人以上");
+                        } else if (!altConfirmed) {
+                            TtsDiagnostics.recordRoleHitSource("弃权-A/B有不确认音色");
+                        }
                     }
                     if (startsWithOpenQuote(segText) && segText != null && segText.trim().length() >= 4) {
                         fB.setBoolean(seg, true);
@@ -2102,7 +2174,253 @@ public final class DialogueContextTracker {
                 }
             } catch (Throwable ignored) {}
         }
+        // 块级补位：宿主切出来的连续对话块里，只要块内有 1~2 个已定说话人，
+        // 就把中间没定的按交替补齐；一块里出现 3 种以上音色（真群戏）不补。
+        // 放在整个逐句循环之后做，是因为块首往往没有提示词、块尾才有（"XX道"），
+        // 逐句扫描时拿不到后面的锚点，只能等这一轮全扫完再回头填。
+        try {
+            fillDialogueRuns(segments, ctx, swBook);
+        } catch (Throwable ignored) {}
         STATE_VERSION.incrementAndGet();
+    }
+
+    /**
+     * 对白块补位（纯函数，单测直接钉）：voices[i] 为该块第 i 句当前音色，null/空 = 未定。
+     *
+     * <ul>
+     *   <li>块内已出现 ≥3 种不同音色 → 真群戏，原样返回，一个字都不碰；</li>
+     *   <li>块内 2 种 → 在这 2 种之间交替，向前向后都补；</li>
+     *   <li>块内 1 种 → 与块外另一个确认说话人（alt）交替；alt 缺失就整块归这一种；</li>
+     *   <li>块内全空 → 用 anchor 起头，有 alt 则两者交替，没有 alt 就整块归 anchor。</li>
+     * </ul>
+     */
+    static String[] planDialogueRunFill(String[] voices, String anchor, String alt) {
+        return planDialogueRunFill(voices, anchor, alt, false);
+    }
+
+    /**
+     * @param anchorAtTail true 表示 anchor 来自"块后面那句提示词"（……。侯军道），
+     *                     此时应当从块尾往前补，让最后一句正好落在 anchor 上。
+     */
+    static String[] planDialogueRunFill(String[] voices, String anchor, String alt, boolean anchorAtTail) {
+        if (voices == null || voices.length == 0) return voices;
+        java.util.LinkedHashSet<String> distinct = new java.util.LinkedHashSet<>();
+        for (String v : voices) if (!isEmptyStr(v)) distinct.add(v);
+        if (distinct.size() >= 3) return voices.clone();
+
+        String first;
+        String second = null;
+        if (distinct.size() == 2) {
+            java.util.Iterator<String> it = distinct.iterator();
+            first = it.next();
+            second = it.next();
+        } else if (distinct.size() == 1) {
+            first = distinct.iterator().next();
+            if (!isEmptyStr(alt) && !alt.equals(first)) second = alt;
+        } else {
+            if (isEmptyStr(anchor)) return voices.clone();
+            first = anchor;
+            if (!isEmptyStr(alt) && !alt.equals(first)) second = alt;
+        }
+
+        String[] out = voices.clone();
+        int lastKnown = -1;
+        for (int i = 0; i < out.length; i++) if (!isEmptyStr(out[i])) lastKnown = i;
+
+        if (lastKnown < 0) {
+            if (anchorAtTail) {
+                String cur = first;
+                for (int i = out.length - 1; i >= 0; i--) {
+                    out[i] = cur;
+                    cur = alternateOf(cur, first, second);
+                }
+            } else {
+                String cur = first;
+                for (int i = 0; i < out.length; i++) {
+                    out[i] = cur;
+                    cur = alternateOf(cur, first, second);
+                }
+            }
+            return out;
+        }
+
+        String cur = out[lastKnown];
+        for (int i = lastKnown + 1; i < out.length; i++) {
+            if (!isEmptyStr(out[i])) {
+                cur = out[i];
+                continue;
+            }
+            cur = alternateOf(cur, first, second);
+            out[i] = cur;
+        }
+        cur = out[lastKnown];
+        for (int i = lastKnown - 1; i >= 0; i--) {
+            if (!isEmptyStr(out[i])) {
+                cur = out[i];
+                continue;
+            }
+            cur = alternateOf(cur, first, second);
+            out[i] = cur;
+        }
+        return out;
+    }
+
+    static String alternateOf(String cur, String first, String second) {
+        if (isEmptyStr(second) || first == null) return first;
+        return first.equals(cur) ? second : first;
+    }
+
+
+    /** 与 anchor 不同的另一个"确认过的"说话人，用作块内交替的第二候选；找不到就返回 null。 */
+    private static String otherConfirmedSpeaker(String anchor) {
+        if (!isEmptyStr(sSpeakerA) && !sSpeakerA.equals(anchor) && voiceRoleIsUnique(sSpeakerA)) return sSpeakerA;
+        if (!isEmptyStr(sSpeakerB) && !sSpeakerB.equals(anchor) && voiceRoleIsUnique(sSpeakerB)) return sSpeakerB;
+        if (!isEmptyStr(sQuoteCarrySpeaker) && !sQuoteCarrySpeaker.equals(anchor)) return sQuoteCarrySpeaker;
+        if (!isEmptyStr(sLastDialogueSpeaker) && !sLastDialogueSpeaker.equals(anchor)) return sLastDialogueSpeaker;
+        return null;
+    }
+
+
+    /**
+     * 这个音色是否只对应一个角色。书里两人共用一个兜底音色时，roleNameForVoice() 只会
+     * 返回排在前面的那个 key，拿它当"已确认说话人"会让交替直接切错人，也会让日志串名。
+     */
+    static boolean voiceRoleIsUnique(String voice) {
+        if (isEmptyStr(voice)) return false;
+        int hits = 0;
+        for (java.util.Map.Entry<String, String> e : sVoicePairByPureName.entrySet()) {
+            if (voice.equals(e.getValue()) && !isEmptyStr(e.getKey())) {
+                if (++hits > 1) return false;
+            }
+        }
+        if (hits == 1) return true;
+        // 表还没加载出来时无从判断唯一性，退回旧行为：能反查到角色名就算确认
+        return !isEmptyStr(roleNameForVoice(voice));
+    }
+
+    /** 生产入口：锚点/第二候选都从当前交替状态里取，块尾锚点标记只对本批第一块生效。 */
+    static void fillDialogueRuns(List<?> segments, Context ctx, String book) {
+        if (segments == null || segments.size() < 2) return;
+        Object probe = segments.get(0);
+        if (probe == null) return;
+        String anchor = !isEmptyStr(sQuoteCarrySpeaker) ? sQuoteCarrySpeaker : sLastDialogueSpeaker;
+        String alt = otherConfirmedSpeaker(anchor);
+        boolean tailAnchor = !isEmptyStr(sQuoteCarrySpeaker) && sQuoteCarrySpeaker.equals(anchor);
+        fillDialogueRunsCore(segments, probe.getClass(), ctx, book, anchor, alt, tailAnchor);
+    }
+
+    /**
+     * 把 planDialogueRunFill 的结果落到宿主段落对象上（只回写原本没有音色的句子）。
+     * <p>块的定义：按顺序连续的对话段，中间可以夹任意多段 ≤60 字短旁白——小说最常见就是
+     * "你说一句、来句'侯军冷笑'、我回一句"，要求中间不能有旁白的话每块都只有 1 句，块级交替永不触发。
+     * 遇到章名、长旁白（>60 字）就断开。</p>
+     *
+     * @return 实际补位的句数（便于单测断言）
+     */
+    static int fillDialogueRunsCore(List<?> segments, Class<?> segClass, Context ctx, String book,
+                                    String anchor, String alt, boolean tailAnchor) {
+        if (segments == null || segments.size() < 2 || segClass == null) return 0;
+        SegmentFields fields = getSegmentFields(segClass);
+        if (fields == null) return 0;
+        int filledCount = 0;
+        int n = segments.size();
+        int i = 0;
+        while (i < n) {
+            int start = -1;
+            while (i < n) {
+                if (isDialogueSeg(fields, segments.get(i))) {
+                    start = i;
+                    break;
+                }
+                i++;
+            }
+            if (start < 0) return filledCount;
+            java.util.List<Integer> idx = new java.util.ArrayList<>();
+            idx.add(start);
+            int cursor = start + 1;
+            while (cursor < n) {
+                Object s = segments.get(cursor);
+                if (isDialogueSeg(fields, s)) {
+                    idx.add(cursor);
+                    cursor++;
+                    continue;
+                }
+                if (shortNarrationGap(fields, segments, cursor)) {
+                    // 短旁白后面那句对话本身也要进块：只 cursor++ 会把它整句漏掉，
+                    // 还会让后面所有句子的交替奇偶错位（张冠李戴）。
+                    idx.add(cursor + 1);
+                    cursor += 2;
+                    continue;
+                }
+                break;
+            }
+            i = Math.max(cursor, start + 1);
+            int len = idx.size();
+            if (len < 2) continue;
+            String[] voices = new String[len];
+            for (int k = 0; k < len; k++) {
+                Object s = segments.get(idx.get(k));
+                try {
+                    // ignoreExplicit=true 表示宿主给的这个说话人已经被主循环否决过，
+                    // 不能当"已确认"塞进 distinct，否则要么误判成 3 人群戏整块放弃，要么拿错人当锚点。
+                    boolean ign = fields.ignoreExplicit.getBoolean(s);
+                    Object v = fields.explicitSpeaker.get(s);
+                    voices[k] = (!ign && v instanceof String) ? (String) v : null;
+                } catch (Throwable ignored) {}
+            }
+            String[] filled = planDialogueRunFill(voices, anchor, alt, tailAnchor);
+            tailAnchor = false;   // 块尾锚点只认第一块，不能跨块泄漏
+            for (int k = 0; k < len; k++) {
+                if (!isEmptyStr(voices[k]) || isEmptyStr(filled[k])) continue;
+                Object s = segments.get(idx.get(k));
+                try {
+                    fields.explicitSpeaker.set(s, filled[k]);
+                    fields.ignoreExplicit.setBoolean(s, false);
+                    fields.dialogue.setBoolean(s, true);
+                    String role = roleNameForVoice(filled[k]);
+                    if (!isEmptyStr(role)) SEG_ROLE_HINTS.put(s, role);
+                    // 上文必须传：RoleCorrectionStore 对 <8 字的短句靠 prevText 末 8 字做锚点，
+                    // 传空串会让这些补位句在"最近 20 句"里纠正时失去上文。
+                    int pos = idx.get(k);
+                    String prevText = "";
+                    if (pos > 0) {
+                        Object pv = fields.text.get(segments.get(pos - 1));
+                        if (pv instanceof String) prevText = (String) pv;
+                    }
+                    TtsDiagnostics.recordRoleHitSource("命中-对白块补位");
+                    noteSegment((String) fields.text.get(s), prevText, role, filled[k], book);
+                    filledCount++;
+                } catch (Throwable ignored) {}
+            }
+            if (!isEmptyStr(filled[len - 1])) anchor = filled[len - 1];
+            alt = otherConfirmedSpeaker(anchor);
+        }
+        return filledCount;
+    }
+
+    private static boolean isDialogueSeg(SegmentFields fields, Object seg) {
+        if (seg == null || fields == null) return false;
+        try {
+            return fields.dialogue.getBoolean(seg);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** cursor 处恰好是 1 段短旁白、且它后面紧跟一个对话段时返回 true；章名不算。 */
+    private static boolean shortNarrationGap(SegmentFields fields, List<?> segments, int cursor) {
+        if (cursor + 1 >= segments.size()) return false;
+        if (!isDialogueSeg(fields, segments.get(cursor + 1))) return false;
+        Object nar = segments.get(cursor);
+        if (nar == null) return false;
+        try {
+            Object t = fields.text.get(nar);
+            String txt = t instanceof String ? ((String) t).trim() : "";
+            if (txt.isEmpty() || txt.length() > 60) return false;
+            return !isChapterBreak(txt);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     static boolean isAbstractHostRole(String roleTag) {

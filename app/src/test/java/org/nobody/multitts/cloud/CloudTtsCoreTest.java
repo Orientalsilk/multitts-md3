@@ -3249,6 +3249,18 @@ public class CloudTtsCoreTest {
         assertFalse(DialogueContextTracker.shouldAbstainAlternation(2, true));
     }
 
+    /** 群戏不再一刀切：A/B 都确认过（能反查到角色名）就允许交替，人数多到 6 才彻底放弃。 */
+    @Test
+    public void testDialogueGroupSceneAlternationWithConfirmedPair() {
+        assertFalse(DialogueContextTracker.shouldAbstainAlternation(3, true, true));
+        assertFalse(DialogueContextTracker.shouldAbstainAlternation(5, true, true));
+        assertTrue(DialogueContextTracker.shouldAbstainAlternation(6, true, true));
+        // 只有一个候选可信 = 仍弃权，避免把池子轮转音色当人物切
+        assertTrue(DialogueContextTracker.shouldAbstainAlternation(3, true, false));
+        // 没有前句依据时，确认与否都弃权
+        assertTrue(DialogueContextTracker.shouldAbstainAlternation(2, false, true));
+    }
+
     @Test
     public void testCloudBackupMergeActivateFlagPreservesEnabled() {
         assertEquals("1", CloudBackupManager.mergeActivateFlag("1", "0"));

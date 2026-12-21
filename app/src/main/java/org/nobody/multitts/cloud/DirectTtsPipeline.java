@@ -906,10 +906,16 @@ public final class DirectTtsPipeline {
             boolean takeOverOnlineJs = hasOnlineJs;
             if (!hasCloudOrEdge && !takeOverOnlineJs) {
                 mergeRawHostSegmentsIfSafe(host, segments, rawPlans);
+                final String playedBook = host.ctx != null
+                        ? AudioPostProcessCallback.getActiveBookName(host.ctx) : "";
                 for (SegmentPlan p : plans) {
                     TtsDiagnostics.record("多角色分段(原生)", p.text,
                             p.diagRoleLabel + " → " + (p.speaker != null ? p.speaker.name : "-"),
                             p.engine != null ? p.engine.name : "-", 0L, true, "全离线/JS段落，交由宿主原生管线");
+                    // 交给宿主播也一样要记：否则「最近 20 句」只记到上一次走增强管线的那批，
+                    // 全离线听书时列表会一直停在一小时前。
+                    DialogueContextTracker.notePlayedSegment(p.text,
+                            p.roleName, p.speaker != null ? p.speaker.name : "", playedBook);
                 }
                 return UNHANDLED;
             }

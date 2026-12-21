@@ -578,8 +578,23 @@ public final class TtsDiagnostics {
             return;
         }
         final String[] labels = new String[segs.size()];
+        final String bookForRoles = segs.get(0).book;
+        java.util.List<String> knownRoles = null;
+        try {
+            knownRoles = HostBridge.listBookRoles(bookForRoles);
+        } catch (Throwable ignored) {}
         for (int i = 0; i < segs.size(); i++) {
-            labels[i] = segs.get(i).label();
+            DialogueContextTracker.RecentSegment seg = segs.get(i);
+            String label = seg.label();
+            // 宿主偶尔把「指点迷津」「常言有」这种成语/短句塞进角色位。它们不在角色表里，
+            // 标出来，别让人以为 App 真把这四个字当成了人物。
+            String pureRole = DialogueContextTracker.stripBookPrefix(seg.role);
+            if (knownRoles != null && !knownRoles.isEmpty() && !pureRole.isEmpty()
+                    && !"旁白".equals(pureRole) && !"未归属".equals(pureRole)
+                    && !pureRole.startsWith("第一人称") && !knownRoles.contains(pureRole)) {
+                label = label + "（角色表里没有这个名）";
+            }
+            labels[i] = label;
         }
         String book = segs.get(0).book;
         String title = (book == null || book.isEmpty())
