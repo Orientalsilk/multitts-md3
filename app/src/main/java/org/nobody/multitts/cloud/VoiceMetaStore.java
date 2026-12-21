@@ -1329,6 +1329,14 @@ public final class VoiceMetaStore {
             });
         });
         tagBtn.setOnClickListener(v -> {
+            // fix35：这里的清单准备是 O(音色数 × 每个引擎的 speaker 全表)。
+            // 555 个音色 × Q6.c.z(engine.code) 全表反查，原来整段跑在 UI 线程，
+            // 点一下就卡 5~10 秒 → 秒弹「MultiTTS 没有响应 / 取消·等待」。整段挪到后台线程。
+            tagBtn.setEnabled(false);
+            summary.setText("正在准备打标清单…");
+            final Activity tagAct = unwrapActivity(context);
+            new Thread(() -> {
+            try {
             List<Map.Entry<String, Meta>> all = getSortedEntries(context);
             final Map<String, Set<String>> curGroupMap = snapshotVoiceGroups();
             final Set<String> probedEmpty = getProbedEmptyIds(context);
@@ -1337,6 +1345,10 @@ public final class VoiceMetaStore {
             List<String> targetIds = new ArrayList<>();
             Map<String, String> nameMap = new HashMap<>();
             Map<String, String> grpMap = new HashMap<>();
+            // fix36：分两轮。第一轮只按元数据筛候选（纯内存），第二轮用一次批量查询判"能不能采到样"。
+            // 原来每一条都单独走 Q6.c.z() 整表查库，555 条 = 555 次 SQLite（日志实测 2.7s / 17.7s 两次卡顿都在这）。
+            List<String> candidates = new ArrayList<>();
+            Map<String, String> candNames = new HashMap<>();
             for (Map.Entry<String, Meta> e : all) {
                 Meta m = e.getValue();
                 if (!TextUtils.isEmpty(m.tags)
@@ -1351,14 +1363,19 @@ public final class VoiceMetaStore {
                     skippedEmpty++;
                     continue;
                 }
-                // 非 cloud 音色采不到样，提前排除：否则它们永远打不上标签、永远留在待办里，
-                // 导致“本轮结束/清空失败缓存”那条分支永远进不去（v27 的实锤问题）
-                if (!VoiceProbeSampler.isProbeableCloudVoice(vid)) {
+                candidates.add(vid);
+                candNames.put(vid, m.displayName);
+            }
+            // 非 cloud 音色采不到样，提前排除：否则它们永远打不上标签、永远留在待办里，
+            // 导致“本轮结束/清空失败缓存”那条分支永远进不去（v27 的实锤问题）
+            Set<String> probeable = VoiceProbeSampler.probeableCloudIds(candidates);
+            for (String vid : candidates) {
+                if (!probeable.contains(vid)) {
                     skippedNonCloud++;
                     continue;
                 }
                 targetIds.add(vid);
-                nameMap.put(vid, m.displayName);
+                nameMap.put(vid, candNames.get(vid));
                 Set<String> gs = curGroupMap.get(vid);
                 grpMap.put(vid, (gs != null && !gs.isEmpty()) ? gs.iterator().next() : "");
             }
@@ -1368,19 +1385,26 @@ public final class VoiceMetaStore {
                 if (tm == null || TextUtils.isEmpty(tm.tags)) { untaggedLeft = true; break; }
             }
             if (targetIds.isEmpty() || (skippedEmpty > 0 && !untaggedLeft)) {
-                if (skippedEmpty > 0) {
+                final int se = skippedEmpty, snc = skippedNonCloud;
+                if (se > 0) {
                     clearAllProbedEmpty(context);
                     setLastProbeCursor(context, "");
-                    android.widget.Toast.makeText(context,
-                            "本轮探测结束：已清空 " + skippedEmpty + " 条失败缓存，再点一次只重试这些音色"
-                                    + (skippedNonCloud > 0 ? ("；跳过 " + skippedNonCloud + " 个非云端音色") : ""),
-                            android.widget.Toast.LENGTH_LONG).show();
-                } else {
-                    String tail = skippedNonCloud > 0 ? ("（另有 " + skippedNonCloud + " 个非云端音色不参与采样）") : "";
-                    android.widget.Toast.makeText(context,
-                            "所有云端音色都已有人工、词典、Gemini 或声学标签，无需重复打标" + tail,
-                            android.widget.Toast.LENGTH_SHORT).show();
                 }
+                CloudThemeHelper.safeRunOnUi(tagAct, () -> {
+                    tagBtn.setEnabled(true);
+                    renderRef[0].run();
+                    if (se > 0) {
+                        android.widget.Toast.makeText(context,
+                                "本轮探测结束：已清空 " + se + " 条失败缓存，再点一次只重试这些音色"
+                                        + (snc > 0 ? ("；跳过 " + snc + " 个非云端音色") : ""),
+                                android.widget.Toast.LENGTH_LONG).show();
+                    } else {
+                        String tail = snc > 0 ? ("（另有 " + snc + " 个非云端音色不参与采样）") : "";
+                        android.widget.Toast.makeText(context,
+                                "所有云端音色都已有人工、词典、Gemini 或声学标签，无需重复打标" + tail,
+                                android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                });
                 return;
             }
             String cursor = getLastProbeCursor(context);
@@ -1393,9 +1417,11 @@ public final class VoiceMetaStore {
                     targetIds = rotated;
                 }
             }
-            tagBtn.setEnabled(false);
-            summary.setText("正在分析音色特点 0/" + targetIds.size() + "…");
-            VoiceTimbreAnalyzer.analyzeMissingVoicesAsync(context, targetIds, nameMap, grpMap,
+            final List<String> ids = targetIds;
+            final Map<String, String> nms = nameMap, gps = grpMap;
+            CloudThemeHelper.safeRunOnUi(tagAct, () -> {
+            summary.setText("正在分析音色特点 0/" + ids.size() + "…");
+            VoiceTimbreAnalyzer.analyzeMissingVoicesAsync(context, ids, nms, gps,
                     vid -> VoiceProbeSampler.probe(context, vid), 12, 120_000L,
                     new VoiceTimbreAnalyzer.ProgressCallback() {
                         @Override
@@ -1417,6 +1443,16 @@ public final class VoiceMetaStore {
                             });
                         }
                     });
+            });
+            } catch (Throwable th) {
+                final String why = "打标准备失败：" + th;
+                CloudThemeHelper.safeRunOnUi(tagAct, () -> {
+                    tagBtn.setEnabled(true);
+                    summary.setText("准备失败，可再点一次重试");
+                    android.widget.Toast.makeText(context, why, android.widget.Toast.LENGTH_LONG).show();
+                });
+            }
+            }, "mt-tag-prep").start();
         });
         tagBtn.setOnLongClickListener(v -> {
             clearAllProbedEmpty(context);

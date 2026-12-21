@@ -8,7 +8,10 @@ import org.nobody.multitts.tts.speaker.Speaker;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 音色试听采样器：给「自动打标」提供真实音频，代替纯名称猜测。
@@ -114,14 +117,78 @@ public final class VoiceProbeSampler {
         return null;
     }
 
+    // fix35：引擎列表和每个引擎的 speaker 全表都做 5 秒缓存。
+    // 打标前要把 555 个音色逐个判"能不能采到样"，原来每次都要 Class.forName + 反射 + 反序列化整张表，
+    // 555 次就是 555 张表 —— O(n²) 的反射重活，这才是"点一下打标就卡死"的元凶。
+    private static final long CACHE_TTL_MS = 5000L;
+    /** fix37：取表失败只挡 1 秒，且不写进正常缓存 —— 否则一次偶发失败会让整批音色被误判成"非云端"。 */
+    private static final long NULL_RETRY_MS = 1000L;
+    private static volatile List<Object> sEngines;
+    private static volatile long sEnginesAt;
+    private static final java.util.HashMap<String, Object[]> sSpeakers = new java.util.HashMap<>();
+    private static final java.util.HashMap<String, Long> sSpeakerNullAt = new java.util.HashMap<>();
+
+    private static List<?> speakersOf(String code) {
+        long now = System.currentTimeMillis();
+        synchronized (sSpeakers) {
+            Object[] hit = sSpeakers.get(code);
+            if (hit != null && now - (Long) hit[0] < CACHE_TTL_MS) {
+                return (List<?>) hit[1];
+            }
+            Long badAt = sSpeakerNullAt.get(code);
+            if (badAt != null && now - badAt < NULL_RETRY_MS) {
+                return null;
+            }
+        }
+        List<?> list = null;
+        for (int attempt = 0; attempt < 3 && list == null; attempt++) {
+            try {
+                Class<?> qc = Class.forName("Q6.c");
+                Method m = qc.getMethod("z", String.class);
+                Object res = m.invoke(null, code);
+                if (res instanceof List) list = (List<?>) res;
+            } catch (Throwable ignored) {
+            }
+        }
+        synchronized (sSpeakers) {
+            if (list != null) {
+                sSpeakers.put(code, new Object[]{System.currentTimeMillis(), list});
+                sSpeakerNullAt.remove(code);
+            } else {
+                sSpeakerNullAt.put(code, System.currentTimeMillis());
+            }
+        }
+        return list;
+    }
+
+    /** 一个引擎的 speaker 表 → id/code 集合，供 O(1) 命中判定。 */
+    private static Set<String> speakerIdsOf(String code) {
+        Set<String> out = new HashSet<>();
+        List<?> table = speakersOf(code);
+        if (table == null) {
+            return out;
+        }
+        for (Object item : table) {
+            if (!(item instanceof Speaker)) {
+                continue;
+            }
+            Speaker sp = (Speaker) item;
+            if (!TextUtils.isEmpty(sp.id)) {
+                out.add(sp.id);
+            }
+            if (!TextUtils.isEmpty(sp.code)) {
+                out.add(sp.code);
+            }
+        }
+        return out;
+    }
+
     private static Speaker findSpeaker(Engine engine, String voiceId) {
         if (engine == null || TextUtils.isEmpty(engine.code)) return null;
         try {
-            Class<?> qc = Class.forName("Q6.c");
-            Method m = qc.getMethod("z", String.class);
-            Object res = m.invoke(null, engine.code);
-            if (!(res instanceof List)) return null;
-            for (Object item : (List<?>) res) {
+            List<?> res = speakersOf(engine.code);
+            if (res == null) return null;
+            for (Object item : res) {
                 if (!(item instanceof Speaker)) continue;
                 Speaker sp = (Speaker) item;
                 if (voiceId.equals(sp.id) || voiceId.equals(sp.code)) return sp;
@@ -130,7 +197,85 @@ public final class VoiceProbeSampler {
         return null;
     }
 
+    /**
+     * fix36：一次把所有候选音色的"可采样性"算完 —— 每个引擎的 speaker 表只查一次库。
+     * <p>原实现是逐个音色调 isProbeableCloudVoice()，每次都要 Q6.c.z(code) 走 Room 查一整张 555 条的表；
+     * 实测主线程日志：2.7s 卡在 SQLiteConnection.setLocaleFromConfiguration、17.7s 卡在 CursorWindow.nativeCreate，
+     * 就是这 555 次整表查询叠出来的。判定语义与 isProbeableCloudVoice 完全一致（首个命中的引擎说了算）。</p>
+     */
+    public static Set<String> probeableCloudIds(Collection<String> ids) {
+        Set<String> out = new HashSet<>();
+        if (ids == null || ids.isEmpty()) {
+            return out;
+        }
+        List<Object> engines = hostEngines();
+        if (engines.isEmpty()) {
+            return out;
+        }
+        // fix37：表按引擎懒取（每个引擎最多查一次库），成员判定走 HashSet（O(1)）。
+        // 仍然严格按引擎顺序找"第一个命中的引擎"，命中即定论 —— 不改变 v36 的语义。
+        java.util.HashMap<String, Set<String>> sets = new java.util.HashMap<>();
+        for (String vid : ids) {
+            if (TextUtils.isEmpty(vid)) {
+                continue;
+            }
+            String hint = vid.startsWith("cloud:") ? vid.substring("cloud:".length()) : null;
+            for (Object o : engines) {
+                if (!(o instanceof Engine)) {
+                    continue;
+                }
+                Engine e = (Engine) o;
+                boolean hit;
+                if (!TextUtils.isEmpty(hint)) {
+                    hit = hint.equals(e.code);
+                } else {
+                    String code = e.code;
+                    if (TextUtils.isEmpty(code)) {
+                        continue;
+                    }
+                    Set<String> spk = sets.get(code);
+                    if (spk == null) {
+                        spk = speakerIdsOf(code);
+                        sets.put(code, spk);
+                    }
+                    hit = spk.contains(vid);
+                }
+                if (hit) {
+                    try {
+                        if (CloudAiTtsEngine.shouldUseCloudEngine(e)) {
+                            out.add(vid);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    private static boolean containsSpeaker(List<?> table, String voiceId) {
+        if (table == null) {
+            return false;
+        }
+        for (Object item : table) {
+            if (!(item instanceof Speaker)) {
+                continue;
+            }
+            Speaker sp = (Speaker) item;
+            if (voiceId.equals(sp.id) || voiceId.equals(sp.code)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static List<Object> hostEngines() {
+        long now = System.currentTimeMillis();
+        List<Object> cached = sEngines;
+        if (cached != null && now - sEnginesAt < CACHE_TTL_MS) {
+            return cached;
+        }
         List<Object> out = new ArrayList<>();
         try {
             Class<?> helper = Class.forName("K6.d");
@@ -141,6 +286,8 @@ public final class VoiceProbeSampler {
                 }
             }
         } catch (Throwable ignored) {}
+        sEngines = out;
+        sEnginesAt = System.currentTimeMillis();
         return out;
     }
 }
