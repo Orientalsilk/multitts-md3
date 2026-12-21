@@ -46,12 +46,33 @@ public final class ReloadSafety {
     /** 由宿主 N6.a.e()（重载数据）在入口调用。 */
     public static void beforeReload() {
         try {
+            PoolGuard.ensure();
+        } catch (Throwable ignored) {
+        }
+        try {
             List<File> roots = roots();
             for (int i = 0; i < roots.size(); i++) {
                 snapshot(roots.get(i));
             }
+            diag(roots());
         } catch (Throwable t) {
             Log.w(TAG, "beforeReload: " + t);
+        }
+    }
+
+    /** 把"备份到底做了什么"写进诊断，崩了也能回看。 */
+    private static void diag(List<File> roots) {
+        try {
+            if (roots.isEmpty()) {
+                TtsDiagnostics.record("重载数据", "", "备份", "ReloadSafety", 0L, false, "找不到数据目录");
+                return;
+            }
+            String root = roots.get(0).getAbsolutePath();
+            boolean voiceBak = new File(roots.get(0), VOICE + BAK).isDirectory();
+            boolean cfgBak = new File(roots.get(0), CONFIGS[0] + BAK).isFile();
+            TtsDiagnostics.record("重载数据", "", "备份", "ReloadSafety", 0L, true,
+                    "voice.mtbak=" + voiceBak + " " + CONFIGS[0] + ".mtbak=" + cfgBak + " @" + root);
+        } catch (Throwable ignored) {
         }
     }
 

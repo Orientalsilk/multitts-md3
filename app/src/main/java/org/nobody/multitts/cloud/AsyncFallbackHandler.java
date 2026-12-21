@@ -13,17 +13,23 @@ import java.util.concurrent.ThreadPoolExecutor;
  */
 public final class AsyncFallbackHandler implements RejectedExecutionHandler {
 
-    private static final String TAG = "AsyncFallback";
-
     @Override
     public void rejectedExecution(Runnable r, ThreadPoolExecutor e) {
         try {
             Thread t = new Thread(r, "mt-pool-fallback");
             t.setDaemon(true);
             t.start();
-            Log.w(TAG, "pool full (active=" + e.getActiveCount() + "), fell back to thread");
+            safeLog("pool full (active=" + e.getActiveCount() + "), fell back to thread");
         } catch (Throwable t) {
-            Log.e(TAG, "fallback failed: " + t);
+            safeLog("fallback failed: " + t);
+        }
+    }
+
+    /** 日志本身绝不允许抛出来（宿主与单测环境都可能没有可用的 android.util.Log）。 */
+    private static void safeLog(String msg) {
+        try {
+            Log.w("AsyncFallback", msg);
+        } catch (Throwable ignored) {
         }
     }
 }

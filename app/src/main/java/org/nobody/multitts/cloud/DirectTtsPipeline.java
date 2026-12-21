@@ -752,6 +752,8 @@ public final class DirectTtsPipeline {
         if (riObj == null || speaker == null || callback == null) {
             return UNHANDLED;
         }
+        // fix30：宿主 h7.e.k() 的 5 线程池装上拒单兜底（幂等，失败无所谓）
+        PoolGuard.ensure();
         ensureHostRoleListNonNull();
         Engine engine = resolveEngine(speaker);
         if (!CloudAiTtsEngine.shouldUseCloudEngine(engine)
