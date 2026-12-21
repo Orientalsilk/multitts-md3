@@ -595,8 +595,8 @@ public final class VoiceMetaStore {
                 "导入书本人物表（.yaml / .json / .zip，写本书分配表）",
                 "导出词典（.yaml 存到应用目录，并复制到剪贴板）"
         };
-        CloudThemeHelper.showChoiceDialog(act, "自定义音色词典 (YAML)",
-                "当前 " + curCnt + " 条 · 支持导入、导出与清空", items, (d, which) -> {
+        CloudThemeHelper.showActionList(act, "自定义音色词典 (YAML)",
+                "当前 " + curCnt + " 条 · 支持导入、导出与清空", null, CloudThemeHelper.itemsOf(items), which -> {
                     if (which == 0) {
                         try {
                             android.content.Intent i = new android.content.Intent(
@@ -608,29 +608,18 @@ public final class VoiceMetaStore {
                                     android.widget.Toast.LENGTH_SHORT).show();
                         }
                     } else if (which == 1) {
-                        final android.widget.EditText et = new android.widget.EditText(act);
-                        et.setHint("- id: bdetts_xinlu1\n  name: 晓萱欢快\n  gender: female\n  age: young\n  tags: [轻快, 清亮]");
-                        et.setMinLines(8);
-                        et.setMaxLines(16);
-                        et.setTextSize(12f);
-                        et.setGravity(Gravity.TOP | Gravity.START);
-                        int pad = CloudThemeHelper.dp(act, 14);
-                        et.setPadding(pad, pad, pad, pad);
-                        new android.app.AlertDialog.Builder(act)
-                                .setTitle("粘贴 YAML 内容")
-                                .setView(et)
-                                .setPositiveButton("导入并生效", (d2, w2) -> {
+                        CloudThemeHelper.showInput(act, "粘贴 YAML 内容",
+                                "- id: bdetts_xinlu1\n  name: 晓萱欢快\n  gender: female\n  age: young\n  tags: [轻快, 清亮]",
+                                "YAML", "", 8, "导入并生效", yamlText -> {
                                     CustomVoiceDictStore.ImportResult res =
-                                            CustomVoiceDictStore.importYamlText(ctx, et.getText().toString());
+                                            CustomVoiceDictStore.importYamlText(ctx, yamlText == null ? "" : yamlText);
                                     int synced = syncCustomDict(ctx);
                                     applyTaggedAliasesAll(ctx);
                                     android.widget.Toast.makeText(ctx,
                                             res.message + (synced > 0 ? "，已同步 " + synced + " 个音色" : ""),
                                             android.widget.Toast.LENGTH_LONG).show();
                                     if (onChanged != null) onChanged.run();
-                                })
-                                .setNegativeButton("取消", null)
-                                .show();
+                                }, null);
                     } else if (which == 2) {
                         try {
                             android.content.ClipboardManager cm = (android.content.ClipboardManager)
@@ -1555,74 +1544,80 @@ public final class VoiceMetaStore {
     private static void showEditSingleMetaDialog(final Activity activity, final String voiceId,
                                                  final String shownName, final Meta cur,
                                                  final Runnable onChanged, final boolean reopenDialog) {
-        final String[] gLabels = {"男", "女", "未知"};
-        final String[] gValues = {"male", "female", ""};
         final int[] gSel = {0};
         if ("female".equals(cur.gender)) gSel[0] = 1;
         else if (TextUtils.isEmpty(cur.gender)) gSel[0] = 2;
-
-        new AlertDialog.Builder(activity)
-                .setTitle("修正性别：" + shownName)
-                .setSingleChoiceItems(gLabels, gSel[0], (d, w) -> gSel[0] = w)
-                .setPositiveButton("下一步：选年龄", (d, w) -> {
-                    final String chosenG = gValues[gSel[0]];
-                    final String[] aLabels = {"儿童", "少年", "青年", "中年", "老年", "未标"};
-                    final String[] aValues = {"child", "teen", "young", "middle", "elder", ""};
-                    int aInit = 5;
-                    for (int i = 0; i < aValues.length; i++) {
-                        if (aValues[i].equals(cur.ageGroup)) { aInit = i; break; }
+        // 第 1 步：性别（统一走 CloudThemeHelper.showSingleChoice，"恢复自动"作为主色描边行）
+        java.util.List<CloudThemeHelper.Item> gItems = new java.util.ArrayList<>();
+        gItems.add(new CloudThemeHelper.Item("男"));
+        gItems.add(new CloudThemeHelper.Item("女"));
+        gItems.add(new CloudThemeHelper.Item("未知"));
+        gItems.add(new CloudThemeHelper.Item("恢复自动", "清除这个音色的手工修正，交回自动判定", "重置", true));
+        CloudThemeHelper.showActionList(activity, "修正性别：" + shownName,
+                "第 1 步 / 共 3 步，点一行即选定。当前：" + genderLabel(cur.gender),
+                null, gItems, idx -> {
+                    if (idx == 3) {
+                        clearManualOverride(activity, voiceId);
+                        BackgroundRoleAnalyzer.invalidatePoolSnapshot();
+                        if (onChanged != null) onChanged.run();
+                        if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged);
+                        return;
                     }
-                    final int[] aSel = {aInit};
-                    new AlertDialog.Builder(activity)
-                            .setTitle("修正年龄：" + shownName)
-                            .setSingleChoiceItems(aLabels, aSel[0], (d2, w2) -> aSel[0] = w2)
-                            .setPositiveButton("下一步：选特点", (d2, w2) -> {
-                                final String chosenA = aValues[aSel[0]];
-                                setManualOverride(activity, voiceId, chosenG, chosenA);
-                                final String[] tArr = VoiceTimbreAnalyzer.STANDARD_TAGS;
-                                final boolean[] checked = new boolean[tArr.length];
-                                String curTags = getCachedTags(activity, voiceId);
-                                if (!TextUtils.isEmpty(curTags)) {
-                                    for (int ti = 0; ti < tArr.length; ti++) {
-                                        if (curTags.contains(tArr[ti])) checked[ti] = true;
-                                    }
-                                }
-                                new AlertDialog.Builder(activity)
-                                        .setTitle("声色特点（最多3项）：" + shownName)
-                                        .setMultiChoiceItems(tArr, checked, (d3, which, isChecked) -> checked[which] = isChecked)
-                                        .setPositiveButton("保存", (d3, w3) -> {
-                                            List<String> chosen = new ArrayList<>();
-                                            for (int ti = 0; ti < tArr.length && chosen.size() < 3; ti++) {
-                                                if (checked[ti]) chosen.add(tArr[ti]);
-                                            }
-                                            setManualTags(activity, voiceId, TextUtils.join(",", chosen));
-                                            BackgroundRoleAnalyzer.invalidatePoolSnapshot();
-                                            if (onChanged != null) onChanged.run();
-                                            if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged);
-                                        })
-                                        .setNegativeButton("跳过标签", (d3, w3) -> {
-                                            BackgroundRoleAnalyzer.invalidatePoolSnapshot();
-                                            if (onChanged != null) onChanged.run();
-                                            if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged);
-                                        })
-                                        .show();
-                            })
-                            .setNeutralButton("恢复自动", (d2, w2) -> {
-                                clearManualOverride(activity, voiceId);
-                                BackgroundRoleAnalyzer.invalidatePoolSnapshot();
-                                if (onChanged != null) onChanged.run();
-                                if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged);
-                            })
-                            .setNegativeButton("取消", (d2, w2) -> { if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged); })
-                            .show();
-                })
-                .setNeutralButton("恢复自动", (d, w) -> {
-                    clearManualOverride(activity, voiceId);
+                    String chosenG = idx == 0 ? "male" : (idx == 1 ? "female" : "");
+                    showAgeStep(activity, voiceId, chosenG, shownName, cur, onChanged, reopenDialog);
+                }, () -> {
+                    if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged);
+                });
+    }
+
+    private static void showAgeStep(final Activity activity, final String voiceId, final String chosenG,
+                                    final String shownName, final Meta cur,
+                                    final Runnable onChanged, final boolean reopenDialog) {
+        final String[] aLabels = {"儿童", "少年", "青年", "中年", "老年", "未标"};
+        final String[] aValues = {"child", "teen", "young", "middle", "elder", ""};
+        final int[] aSel = {5};
+        for (int i = 0; i < aValues.length; i++) {
+            if (aValues[i].equals(cur.ageGroup)) { aSel[0] = i; break; }
+        }
+        // 第 2 步：年龄
+        CloudThemeHelper.showSingleChoice(activity, "修正年龄：" + shownName,
+                "第 2 步 / 共 3 步 · 性别已选「" + genderLabel(chosenG) + "」，当前年龄：" + ageLabel(cur.ageGroup),
+                aLabels, aSel[0], idx -> {
+                    final String chosenA = aValues[idx];
+                    setManualOverride(activity, voiceId, chosenG, chosenA);
+                    showTagsStep(activity, voiceId, shownName, onChanged, reopenDialog);
+                }, () -> {
+                    if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged);
+                });
+    }
+
+    private static void showTagsStep(final Activity activity, final String voiceId, final String shownName,
+                                     final Runnable onChanged, final boolean reopenDialog) {
+        final String[] tArr = VoiceTimbreAnalyzer.STANDARD_TAGS;
+        final boolean[] checked = new boolean[tArr.length];
+        String curTags = getCachedTags(activity, voiceId);
+        if (!TextUtils.isEmpty(curTags)) {
+            for (int ti = 0; ti < tArr.length; ti++) {
+                if (curTags.contains(tArr[ti])) checked[ti] = true;
+            }
+        }
+        // 第 3 步：声色特点（多选，最多 3 项）
+        CloudThemeHelper.showMultiChoice(activity, "声色特点：" + shownName,
+                "第 3 步 / 共 3 步 · 最多选 3 项，多选按顺序截取", tArr, checked, "保存",
+                () -> {
+                    List<String> chosen = new ArrayList<>();
+                    for (int ti = 0; ti < tArr.length && chosen.size() < 3; ti++) {
+                        if (checked[ti]) chosen.add(tArr[ti]);
+                    }
+                    setManualTags(activity, voiceId, TextUtils.join(",", chosen));
                     BackgroundRoleAnalyzer.invalidatePoolSnapshot();
                     if (onChanged != null) onChanged.run();
                     if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged);
-                })
-                .setNegativeButton("取消", (d, w) -> { if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged); })
-                .show();
+                },
+                () -> {
+                    BackgroundRoleAnalyzer.invalidatePoolSnapshot();
+                    if (onChanged != null) onChanged.run();
+                    if (reopenDialog) showVoiceMetaManagerDialog(activity, onChanged);
+                });
     }
 }

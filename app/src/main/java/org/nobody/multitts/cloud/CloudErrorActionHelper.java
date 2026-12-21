@@ -55,12 +55,10 @@ public final class CloudErrorActionHelper {
         if (activity == null || activity.isFinishing()) return;
         final Advice advice = classify(rawError);
         try {
-            new android.app.AlertDialog.Builder(activity)
-                    .setTitle(title != null && !title.isEmpty() ? title : "操作遇到问题")
-                    .setMessage(advice.summary)
-                    .setPositiveButton(advice.actionLabel, (d, w) -> executeAction(activity, advice.actionId))
-                    .setNegativeButton("关闭", null)
-                    .show();
+            org.nobody.multitts.cloud.ui.CloudThemeHelper.confirm(activity,
+                    title != null && !title.isEmpty() ? title : "操作遇到问题",
+                    advice.summary, advice.actionLabel,
+                    () -> executeAction(activity, advice.actionId), "关闭", null);
         } catch (Throwable ignored) {}
     }
 

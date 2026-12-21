@@ -36,8 +36,6 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
-import android.widget.Spinner;
-import android.widget.ArrayAdapter;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
@@ -104,7 +102,7 @@ public class AiRoleAnalyzerActivity extends Activity {
     private boolean syncingBgAuto = false;
     private EditText etPreviewText;
     private EditText etBookName;
-    private Spinner spStrategy;
+    private int strategyPos = 0;
     private final List<AnalyzedRole> analyzedRoles = new ArrayList<>();
     private final List<PoolVoice> poolVoices = new ArrayList<>();
     private final Map<String, String> existingRoles = new LinkedHashMap<>();
@@ -237,43 +235,35 @@ public class AiRoleAnalyzerActivity extends Activity {
         h2Row.addView(switchAiBtn);
         actionCard.addView(h2Row);
 
-        spStrategy = new Spinner(this);
-        String[] strategies = {
+        // 统一选择器：原来这里是原生 Spinner（各 ROM 下拉样式不一致、深色模式白字），改为与全 App 一致的 MD3 行
+        final String[] strategies = {
                 "从已启用声音池均衡分配（默认推荐）",
                 "优先本地离线音色（省流/低延迟）",
                 "优先在线/云端音色（高拟真）"
         };
-        ArrayAdapter<String> spAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, strategies) {
-            @Override
-            public View getView(int position, View convertView, ViewGroup parent) {
-                TextView tv = (TextView) super.getView(position, convertView, parent);
-                tv.setTextColor(CloudThemeHelper.textPrimary(AiRoleAnalyzerActivity.this));
-                tv.setTextSize(13.5f);
-                tv.setPadding(dp(10), dp(10), dp(10), dp(10));
-                return tv;
-            }
-
-            @Override
-            public View getDropDownView(int position, View convertView, ViewGroup parent) {
-                TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
-                tv.setTextColor(CloudThemeHelper.textPrimary(AiRoleAnalyzerActivity.this));
-                tv.setBackgroundColor(CloudThemeHelper.card(AiRoleAnalyzerActivity.this));
-                tv.setTextSize(13.5f);
-                tv.setPadding(dp(14), dp(12), dp(14), dp(12));
-                return tv;
-            }
-        };
-        spStrategy.setAdapter(spAdapter);
-        GradientDrawable spBg = new GradientDrawable();
-        spBg.setColor(CloudThemeHelper.cardHigh(this));
-        spBg.setCornerRadius(dp(10));
-        spBg.setStroke(dp(1), CloudThemeHelper.divider(this));
-        spStrategy.setBackground(spBg);
+        strategyPos = Math.max(0, Math.min(strategies.length - 1,
+                org.nobody.multitts.cloud.BackgroundRoleAnalyzer.getVoicePoolStrategy(this)));
+        final TextView strategyRow = new TextView(this);
+        strategyRow.setTextSize(13.5f);
+        strategyRow.setTextColor(CloudThemeHelper.textPrimary(this));
+        strategyRow.setGravity(Gravity.CENTER_VERTICAL);
+        strategyRow.setPadding(dp(14), dp(12), dp(14), dp(12));
+        strategyRow.setBackground(CloudThemeHelper.rowBackground(this, false));
+        strategyRow.setMinHeight(dp(48));
+        final Runnable refreshStrategyRow = () -> strategyRow.setText(strategies[strategyPos] + "    ▾");
+        refreshStrategyRow.run();
+        strategyRow.setOnClickListener(v -> CloudThemeHelper.showSingleChoice(this, "声音池分配策略",
+                "影响混合分析时如何从声音池挑选音色", strategies, strategyPos, idx -> {
+                    if (idx < 0 || idx >= strategies.length) return;
+                    strategyPos = idx;
+                    org.nobody.multitts.cloud.BackgroundRoleAnalyzer.setVoicePoolStrategy(this, idx);
+                    refreshStrategyRow.run();
+                }));
         LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        spLp.topMargin = dp(4);
+        spLp.topMargin = dp(6);
         spLp.bottomMargin = dp(8);
-        actionCard.addView(spStrategy, spLp);
+        actionCard.addView(strategyRow, spLp);
 
         LinearLayout runRow = new LinearLayout(this);
         runRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -419,11 +409,8 @@ public class AiRoleAnalyzerActivity extends Activity {
                             sbInfo.append("• ").append(unresolved.get(i)).append("\n");
                         }
                     }
-                    new AlertDialog.Builder(this)
-                            .setTitle("未发现脏词 · 只读核对提示")
-                            .setMessage("以下条目请按需在分配表手动核对（不会自动删除）：\n\n" + sbInfo)
-                            .setPositiveButton("知道了", null)
-                            .show();
+                    CloudThemeHelper.alert(this, "未发现脏词 · 只读核对提示",
+                            "以下条目请按需在分配表手动核对（不会自动删除）：\n\n" + sbInfo);
                     return;
                 }
                 StringBuilder preview = new StringBuilder();
@@ -435,19 +422,16 @@ public class AiRoleAnalyzerActivity extends Activity {
                 if (dirty.size() > showCount) {
                     preview.append(" 等共 ").append(dirty.size()).append(" 条");
                 }
-                new AlertDialog.Builder(this)
-                        .setTitle("发现 " + dirty.size() + " 条疑似脏词/粘连条目")
-                        .setMessage("以下条目将被安全清理（不影响正常角色）：\n\n" + preview)
-                        .setNegativeButton("取消", null)
-                        .setPositiveButton("确认清理", (d, w) ->
-                                org.nobody.multitts.cloud.SynthesisLimiter.runCriticalBackground(() -> {
-                                    int removed = BackgroundRoleAnalyzer.deleteDirtyRoleEntries(dirty);
-                                    CloudThemeHelper.safeRunOnUi(this, () -> {
-                                        reloadPoolAndRoles();
-                                        Toast.makeText(this, "已清理 " + removed + " 条脏词条目", Toast.LENGTH_LONG).show();
-                                    });
-                                }))
-                        .show();
+                CloudThemeHelper.confirm(this, "发现 " + dirty.size() + " 条疑似脏词/粘连条目",
+                        "以下条目将被安全清理（不影响正常角色）：\n\n" + preview,
+                        "确认清理",
+                        () -> org.nobody.multitts.cloud.SynthesisLimiter.runCriticalBackground(() -> {
+                            int removed = BackgroundRoleAnalyzer.deleteDirtyRoleEntries(dirty);
+                            CloudThemeHelper.safeRunOnUi(this, () -> {
+                                reloadPoolAndRoles();
+                                Toast.makeText(this, "已清理 " + removed + " 条脏词条目", Toast.LENGTH_LONG).show();
+                            });
+                        }));
             });
         });
     }
@@ -470,8 +454,8 @@ public class AiRoleAnalyzerActivity extends Activity {
             items[i] = profiles.get(i).label;
         }
         items[profiles.size()] = "打开完整 AI 服务配置...";
-        CloudThemeHelper.showChoiceDialog(this, "快速切换分析用 AI 模型",
-                "只影响本书/本机的文本分析，不动 TTS 引擎 Key", items, (d, idx) -> {
+        CloudThemeHelper.showActionList(this, "快速切换分析用 AI 模型",
+                "只影响本书/本机的文本分析，不动 TTS 引擎 Key", null, CloudThemeHelper.itemsOf(items), idx -> {
                     if (idx < profiles.size()) {
                         AiConfigHelper.applySwitchProfile(this, profiles.get(idx));
                         refreshStatus();
@@ -1037,7 +1021,7 @@ public class AiRoleAnalyzerActivity extends Activity {
             });
             return;
         }
-        int strategy = spStrategy != null ? spStrategy.getSelectedItemPosition() : org.nobody.multitts.cloud.BackgroundRoleAnalyzer.getVoicePoolStrategy(this);
+        int strategy = org.nobody.multitts.cloud.BackgroundRoleAnalyzer.getVoicePoolStrategy(this);
         org.nobody.multitts.cloud.BackgroundRoleAnalyzer.setVoicePoolStrategy(this, strategy);
         String bookKey = etBookName != null ? etBookName.getText().toString().trim() : "";
         Map<String, Integer> usageCount = org.nobody.multitts.cloud.BackgroundRoleAnalyzer.loadPerBookUsagePublic(this, bookKey);
@@ -2117,15 +2101,11 @@ public class AiRoleAnalyzerActivity extends Activity {
             }
         } catch (Throwable ignored) {
         }
-        final EditText et = CloudThemeHelper.createInput(this,
-                "一行一个，也可用逗号/顿号分隔；可写：李丽质 女、秦寿 男主、月莺（女）", clip, 6);
-        new AlertDialog.Builder(this)
-                .setTitle("粘贴补人名")
-                .setView(et)
-                .setPositiveButton("补进本书", (d, w) -> {
+        CloudThemeHelper.showInput(this, "粘贴补人名", "一行一个，也可用逗号/顿号分隔；可写：李丽质 女、秦寿 男主、月莺（女）",
+                "人名列表", clip, 6, "补进本书", text -> {
                     String book = etBookName.getText() == null ? "" : etBookName.getText().toString().trim();
                     if (TextUtils.isEmpty(book)) book = currentBookName;
-                    ClipboardRoleImporter.Result r = ClipboardRoleImporter.importNames(this, book, et.getText().toString());
+                    ClipboardRoleImporter.Result r = ClipboardRoleImporter.importNames(this, book, text == null ? "" : text);
                     Toast.makeText(this, r.message, Toast.LENGTH_LONG).show();
                     if (r.added > 0) {
                         BookHealthChecker.Report rep = BookHealthChecker.check(book, null);
@@ -2133,8 +2113,6 @@ public class AiRoleAnalyzerActivity extends Activity {
                             Toast.makeText(this, "体检：" + rep.summary(), Toast.LENGTH_LONG).show();
                         }
                     }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                }, null);
     }
 }

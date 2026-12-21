@@ -296,14 +296,229 @@ public final class CloudThemeHelper {
         return outer;
     }
 
+    // ======================= 全 App 唯一选择器 =======================
+    // 规定：列表 / 单选 / 多选 / 下拉菜单 一律走这三个方法 + createOptionRow。
+    // 禁止再用 AlertDialog.setItems / setSingleChoiceItems / setMultiChoiceItems / PopupMenu，
+    // 否则又会出现"系统白底黑字列表把 MD3 割裂"的老问题。
+
+    public interface OnPick {
+        void onPick(int index);
+    }
+
+    /** 一行选项：主标题 + 副标题 + 一枚胶囊标签 + 是否主色描边 + 右侧动作文字。 */
+    public static final class Item {
+        public final String title;
+        public final String subtitle;
+        public final String tag;
+        public final boolean accent;
+        public final String trailing;
+
+        public Item(String title) {
+            this(title, null, null, false, null);
+        }
+
+        public Item(String title, String subtitle) {
+            this(title, subtitle, null, false, null);
+        }
+
+        public Item(String title, String subtitle, String tag) {
+            this(title, subtitle, tag, false, null);
+        }
+
+        public Item(String title, String subtitle, String tag, boolean accent) {
+            this(title, subtitle, tag, accent, null);
+        }
+
+        public Item(String title, String subtitle, String tag, boolean accent, String trailing) {
+            this.title = title;
+            this.subtitle = subtitle;
+            this.tag = tag;
+            this.accent = accent;
+            this.trailing = trailing;
+        }
+    }
+
+    public static android.graphics.drawable.Drawable rowBackground(Context ctx, boolean accent) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(card(ctx));
+        bg.setCornerRadius(dp(ctx, 14));
+        bg.setStroke(dp(ctx, accent ? 2 : 1),
+                accent ? primary(ctx) : divider(ctx));
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(Color.WHITE);
+        mask.setCornerRadius(dp(ctx, 14));
+        return new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf((primary(ctx) & 0x00FFFFFF) | 0x33000000),
+                bg, mask);
+    }
+
     /**
-     * 统一 MD3 单选列表弹窗：卡片式行 + 涟漪 + 右侧箭头，长列表自动滚动。
-     * 用于替代原生 AlertDialog.setItems（原生白底黑字、无分隔、完全不像可点）。
+     * 统一选项行（唯一样式来源）。
+     *
+     * @param mode 0=动作行（右侧 ›），1=单选（选中 ✓），2=多选（✓ / ○）
      */
-    public static Dialog showChoiceDialog(final Activity activity, String title, String subtitle,
-                                          final String[] labels,
-                                          final android.content.DialogInterface.OnClickListener listener) {
-        if (!isActivityAlive(activity) || labels == null || labels.length == 0) return null;
+    public static View createOptionRow(Context ctx, Item item, int mode, boolean selected,
+                                       View.OnClickListener onClick) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        int hp = dp(ctx, 13);
+        int vp = dp(ctx, 11);
+        row.setPadding(hp, vp, hp, vp);
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setBackground(rowBackground(ctx, item != null && item.accent));
+
+        LinearLayout texts = new LinearLayout(ctx);
+        texts.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout titleLine = new LinearLayout(ctx);
+        titleLine.setOrientation(LinearLayout.HORIZONTAL);
+        titleLine.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView tvName = new TextView(ctx);
+        tvName.setText(item == null || item.title == null ? "" : item.title);
+        tvName.setTextSize(14.5f);
+        tvName.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        tvName.setTextColor(textPrimary(ctx));
+        tvName.setMaxLines(2);
+        tvName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titleLine.addView(tvName, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (item != null && item.tag != null && !item.tag.isEmpty()) {
+            TextView tvTag = new TextView(ctx);
+            tvTag.setText(item.tag);
+            tvTag.setTextSize(10.5f);
+            tvTag.setTextColor(onPrimaryContainer(ctx));
+            GradientDrawable tbg = new GradientDrawable();
+            tbg.setColor(primaryContainer(ctx));
+            tbg.setCornerRadius(dp(ctx, 9));
+            tvTag.setBackground(tbg);
+            tvTag.setPadding(dp(ctx, 7), dp(ctx, 3), dp(ctx, 7), dp(ctx, 3));
+            LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tl.leftMargin = dp(ctx, 8);
+            titleLine.addView(tvTag, tl);
+        }
+        texts.addView(titleLine);
+
+        if (item != null && item.subtitle != null && !item.subtitle.isEmpty()) {
+            TextView tvSub = new TextView(ctx);
+            tvSub.setText(item.subtitle);
+            tvSub.setTextSize(11.5f);
+            tvSub.setTextColor(textSecondary(ctx));
+            tvSub.setLineSpacing(dp(ctx, 1), 1f);
+            tvSub.setMaxLines(2);
+            tvSub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            tvSub.setPadding(0, dp(ctx, 2), 0, 0);
+            texts.addView(tvSub);
+        }
+        row.addView(texts, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (item != null && item.trailing != null && !item.trailing.isEmpty()) {
+            TextView btn = new TextView(ctx);
+            btn.setText(item.trailing);
+            btn.setTextSize(11.5f);
+            btn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            btn.setTextColor(onPrimaryContainer(ctx));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(primaryContainer(ctx));
+            bg.setCornerRadius(dp(ctx, 11));
+            btn.setBackground(bg);
+            btn.setPadding(dp(ctx, 10), dp(ctx, 6), dp(ctx, 10), dp(ctx, 6));
+            LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            bl.leftMargin = dp(ctx, 10);
+            row.addView(btn, bl);
+        } else {
+            TextView ind = new TextView(ctx);
+            ind.setTextSize(16f);
+            ind.setGravity(Gravity.CENTER);
+            ind.setMinWidth(dp(ctx, 24));
+            ind.setPadding(dp(ctx, 8), 0, 0, 0);
+            applyIndicator(ctx, ind, mode, selected);
+            row.addView(ind);
+            row.setTag(ind);
+        }
+        row.setOnClickListener(onClick);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(ctx, 9);
+        row.setLayoutParams(lp);
+        return row;
+    }
+
+    private static void applyIndicator(Context ctx, TextView tv, int mode, boolean on) {
+        if (tv == null) return;
+        if (mode == 2) {
+            tv.setText(on ? "✓" : "○");
+        } else if (mode == 1) {
+            tv.setText(on ? "✓" : "›");
+        } else {
+            tv.setText("›");
+        }
+        tv.setTextColor(on ? primary(ctx) : textSecondary(ctx));
+    }
+
+    /** 动作列表：点一行执行一件事（添加引擎、选版本、换模型…）。 */
+    public static Dialog showActionList(final Activity activity, String title, String subtitle,
+                                        String footer, java.util.List<Item> items, final OnPick onPick) {
+        return showActionList(activity, title, subtitle, footer, items, onPick, null);
+    }
+
+    /** 动作列表（带取消回调）。 */
+    public static Dialog showActionList(final Activity activity, String title, String subtitle,
+                                        String footer, java.util.List<Item> items, final OnPick onPick,
+                                        final Runnable onCancel) {
+        return buildListDialog(activity, title, subtitle, footer, items, 0, -1, null, onPick, null, null, onCancel);
+    }
+
+    /** 单选列表：返回被点中的下标。 */
+    public static Dialog showSingleChoice(final Activity activity, String title, String subtitle,
+                                          String[] labels, int checked, final OnPick onPick) {
+        return showSingleChoice(activity, title, subtitle, labels, checked, onPick, null);
+    }
+
+    /** 单选列表（带取消回调：取消后需要回上一层时用）。 */
+    public static Dialog showSingleChoice(final Activity activity, String title, String subtitle,
+                                          String[] labels, int checked, final OnPick onPick,
+                                          final Runnable onCancel) {
+        java.util.List<Item> items = new java.util.ArrayList<>();
+        if (labels != null) {
+            for (String l : labels) items.add(new Item(l));
+        }
+        return buildListDialog(activity, title, subtitle, null, items, 1, checked, null, onPick, null, null, onCancel);
+    }
+
+    /** 多选列表：勾选状态写回 checked[]，点确认后回调。 */
+    public static Dialog showMultiChoice(final Activity activity, String title, String subtitle,
+                                         String[] labels, final boolean[] checked,
+                                         String confirmLabel, final Runnable onConfirm) {
+        return showMultiChoice(activity, title, subtitle, labels, checked, confirmLabel, onConfirm, null);
+    }
+
+    /** 多选列表（带取消回调）。 */
+    public static Dialog showMultiChoice(final Activity activity, String title, String subtitle,
+                                         String[] labels, final boolean[] checked,
+                                         String confirmLabel, final Runnable onConfirm,
+                                         final Runnable onCancel) {
+        java.util.List<Item> items = new java.util.ArrayList<>();
+        if (labels != null) {
+            for (String l : labels) items.add(new Item(l));
+        }
+        return buildListDialog(activity, title, subtitle, null, items, 2, -1, checked, null, confirmLabel, onConfirm, onCancel);
+    }
+
+    private static Dialog buildListDialog(final Activity activity, String title, String subtitle, String footer,
+                                          java.util.List<Item> items, final int mode, int checkedIndex,
+                                          final boolean[] multiState, final OnPick onPick,
+                                          String confirmLabel, final Runnable onConfirm,
+                                          final Runnable onCancel) {
+        if (!isActivityAlive(activity) || items == null || items.isEmpty()) return null;
+
         LinearLayout outer = createDialogShell(activity, title, null);
 
         if (subtitle != null && !subtitle.isEmpty()) {
@@ -311,8 +526,24 @@ public final class CloudThemeHelper {
             st.setText(subtitle);
             st.setTextSize(12.5f);
             st.setTextColor(textSecondary(activity));
+            st.setLineSpacing(dp(activity, 2), 1f);
             st.setPadding(0, 0, 0, dp(activity, 10));
             outer.addView(st);
+        }
+        if (footer != null && !footer.isEmpty()) {
+            TextView ft = new TextView(activity);
+            ft.setText(footer);
+            ft.setTextSize(11.5f);
+            ft.setTextColor(onPrimaryContainer(activity));
+            GradientDrawable fbg = new GradientDrawable();
+            fbg.setColor(primaryContainer(activity));
+            fbg.setCornerRadius(dp(activity, 10));
+            ft.setBackground(fbg);
+            ft.setPadding(dp(activity, 10), dp(activity, 7), dp(activity, 10), dp(activity, 7));
+            LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            fl.bottomMargin = dp(activity, 10);
+            outer.addView(ft, fl);
         }
 
         final Dialog dialog = createMd3Dialog(activity, outer);
@@ -322,75 +553,198 @@ public final class CloudThemeHelper {
         body.setOrientation(LinearLayout.VERTICAL);
         sv.addView(body);
 
-        for (int i = 0; i < labels.length; i++) {
+        for (int i = 0; i < items.size(); i++) {
             final int idx = i;
-            body.addView(createChoiceRow(activity, labels[i], v -> {
+            final boolean on = mode == 1 ? (i == checkedIndex)
+                    : (mode == 2 && multiState != null && idx < multiState.length && multiState[idx]);
+            View row = createOptionRow(activity, items.get(i), mode, on, v -> {
+                if (mode == 2) {
+                    if (multiState != null && idx < multiState.length) {
+                        multiState[idx] = !multiState[idx];
+                        Object tag = ((View) v).getTag();
+                        if (tag instanceof TextView) {
+                            applyIndicator(activity, (TextView) tag, 2, multiState[idx]);
+                        }
+                    }
+                    return;
+                }
                 safeDismissDialog(dialog);
-                if (listener != null) listener.onClick(dialog, idx);
-            }));
+                if (onPick != null) onPick.onPick(idx);
+            });
+            body.addView(row);
         }
 
-        int maxH = (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.6f);
+        int maxH = (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.58f);
         outer.addView(sv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, maxH));
 
-        Button cancel = createPillButton(activity, "取消", false);
-        cancel.setOnClickListener(v -> safeDismissDialog(dialog));
+        if (mode == 2) {
+            Button ok = createPillButton(activity,
+                    confirmLabel == null || confirmLabel.isEmpty() ? "确定" : confirmLabel, true);
+            ok.setOnClickListener(v -> {
+                safeDismissDialog(dialog);
+                if (onConfirm != null) onConfirm.run();
+            });
+            LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            okLp.topMargin = dp(activity, 12);
+            outer.addView(ok, okLp);
+        }
+
+        Button cancel = createPillButton(activity, mode == 2 ? "取消" : "关闭", false);
+        cancel.setOnClickListener(v -> {
+            safeDismissDialog(dialog);
+            if (onCancel != null) onCancel.run();
+        });
         LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cancelLp.topMargin = dp(activity, 12);
+        cancelLp.topMargin = dp(activity, mode == 2 ? 8 : 12);
         outer.addView(cancel, cancelLp);
 
         safeShowDialog(activity, dialog);
         return dialog;
     }
 
-    /** 单选行：文字自适应换行，右侧「›」提示可点，整行涟漪。 */
-    public static View createChoiceRow(Context ctx, String label, View.OnClickListener onClick) {
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        int hp = dp(ctx, 14);
-        int vp = dp(ctx, 12);
-        row.setPadding(hp, vp, hp, vp);
-        row.setClickable(true);
-        row.setFocusable(true);
+    /* ============================ 统一提示 / 确认 / 输入 框 ============================
+     * 与选择器同一套外壳（createDialogShell + createMd3Dialog + 胶囊按钮），保证全 App 弹窗同款。
+     * 新增页面请直接调用 alert / confirm / showMessage / showInput，
+     * 不要再写 new AlertDialog.Builder(...) —— 系统 AlertDialog 在部分 ROM 上是 M2 直角样式，
+     * 且列表项在 HyperOS / ColorOS 上会出现白字或高度塌陷。
+     * ============================================================================== */
 
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(card(ctx));
-        bg.setCornerRadius(dp(ctx, 14));
-        bg.setStroke(dp(ctx, 1), divider(ctx));
+    /** 提示框动作按钮：primary=true 用主色实心（危险操作也放在 primary，由文案区分）。 */
+    public static final class MsgAction {
+        final String label;
+        final boolean primary;
+        final Runnable action;
 
-        GradientDrawable mask = new GradientDrawable();
-        mask.setColor(android.graphics.Color.WHITE);
-        mask.setCornerRadius(dp(ctx, 14));
-        row.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf((primary(ctx) & 0x00FFFFFF) | 0x33000000),
-                bg, mask));
+        public MsgAction(String label, boolean primary, Runnable action) {
+            this.label = label;
+            this.primary = primary;
+            this.action = action;
+        }
+    }
 
-        TextView tv = new TextView(ctx);
-        tv.setText(label);
-        tv.setTextSize(14f);
-        tv.setTextColor(textPrimary(ctx));
-        tv.setLineSpacing(dp(ctx, 2), 1f);
-        tv.setMaxLines(4);
-        row.addView(tv, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    public interface OnInput {
+        void onInput(String text);
+    }
 
-        TextView chevron = new TextView(ctx);
-        chevron.setText("›");
-        chevron.setTextSize(20f);
-        chevron.setTextColor(textSecondary(ctx));
-        chevron.setPadding(dp(ctx, 8), 0, 0, 0);
-        row.addView(chevron);
+    public static Dialog alert(final Activity activity, String title, String message) {
+        return alert(activity, title, message, null);
+    }
 
-        row.setOnClickListener(onClick);
+    public static Dialog alert(final Activity activity, String title, String message, final Runnable onDismiss) {
+        return showMessage(activity, title, message, new MsgAction("知道了", true, onDismiss));
+    }
 
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+    public static Dialog confirm(final Activity activity, String title, String message,
+                                 String positiveLabel, final Runnable onPositive) {
+        return confirm(activity, title, message, positiveLabel, onPositive, "取消", null);
+    }
+
+    public static Dialog confirm(final Activity activity, String title, String message,
+                                 String positiveLabel, final Runnable onPositive,
+                                 String negativeLabel, final Runnable onNegative) {
+        return showMessage(activity, title, message,
+                new MsgAction(positiveLabel == null ? "确定" : positiveLabel, true, onPositive),
+                new MsgAction(negativeLabel == null ? "取消" : negativeLabel, false, onNegative));
+    }
+
+    /** 纯文字选项 → Item 列表，省去每处 new ArrayList 样板。 */
+    public static java.util.List<Item> itemsOf(String... labels) {
+        java.util.List<Item> list = new java.util.ArrayList<>();
+        if (labels != null) {
+            for (String s : labels) {
+                if (s != null) list.add(new Item(s));
+            }
+        }
+        return list;
+    }
+
+    /** 通用消息框：正文 + 竖排胶囊按钮（按钮顺序即传入顺序，第一个在最上面）。 */
+    public static Dialog showMessage(final Activity activity, String title, String message, MsgAction... actions) {
+        if (!isActivityAlive(activity)) return null;
+        LinearLayout outer = createDialogShell(activity, title, null);
+        addMessageBody(activity, outer, message);
+        final Dialog dialog = createMd3Dialog(activity, outer);
+        if (actions != null && actions.length > 0) {
+            boolean first = true;
+            for (final MsgAction a : actions) {
+                if (a == null) continue;
+                Button b = createPillButton(activity, a.label, a.primary);
+                b.setOnClickListener(v -> {
+                    safeDismissDialog(dialog);
+                    if (a.action != null) a.action.run();
+                });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.topMargin = dp(activity, first ? 14 : 8);
+                outer.addView(b, lp);
+                first = false;
+            }
+        }
+        safeShowDialog(activity, dialog);
+        return dialog;
+    }
+
+    /** 统一输入框：标题 + 说明 + 输入区 + 保存/取消。 */
+    public static Dialog showInput(final Activity activity, String title, String message,
+                                   String hint, String initial, int minLines,
+                                   String positiveLabel, final OnInput onOk, final Runnable onCancel) {
+        if (!isActivityAlive(activity)) return null;
+        LinearLayout outer = createDialogShell(activity, title, null);
+        addMessageBody(activity, outer, message);
+        final EditText et = createInput(activity, hint, initial, Math.max(1, minLines));
+        LinearLayout.LayoutParams etLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(ctx, 9);
-        row.setLayoutParams(lp);
-        return row;
+        etLp.topMargin = dp(activity, 4);
+        outer.addView(et, etLp);
+
+        final Dialog dialog = createMd3Dialog(activity, outer);
+        Button ok = createPillButton(activity, positiveLabel == null ? "确定" : positiveLabel, true);
+        ok.setOnClickListener(v -> {
+            String val = et.getText() == null ? "" : et.getText().toString();
+            safeDismissDialog(dialog);
+            if (onOk != null) onOk.onInput(val);
+        });
+        LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        okLp.topMargin = dp(activity, 14);
+        outer.addView(ok, okLp);
+
+        Button cancel = createPillButton(activity, "取消", false);
+        cancel.setOnClickListener(v -> {
+            safeDismissDialog(dialog);
+            if (onCancel != null) onCancel.run();
+        });
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cancelLp.topMargin = dp(activity, 8);
+        outer.addView(cancel, cancelLp);
+
+        safeShowDialog(activity, dialog);
+        return dialog;
+    }
+
+    /** 正文区：短文本直接铺开，长文本限高滚动（保持系统 AlertDialog 的同样体验）。 */
+    private static void addMessageBody(Context ctx, LinearLayout outer, String message) {
+        if (message == null || message.isEmpty()) return;
+        TextView tv = new TextView(ctx);
+        tv.setText(message);
+        tv.setTextSize(13.5f);
+        tv.setTextColor(textPrimary(ctx));
+        tv.setLineSpacing(dp(ctx, 3), 1.0f);
+        if (message.length() > 420 && ctx instanceof Activity) {
+            ScrollView sv = new ScrollView(ctx);
+            sv.setVerticalScrollBarEnabled(true);
+            sv.addView(tv);
+            int maxH = (int) (((Activity) ctx).getResources().getDisplayMetrics().heightPixels * 0.46f);
+            outer.addView(sv, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+        } else {
+            outer.addView(tv, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
     }
 
     public static boolean isActivityAlive(Activity activity) {
@@ -689,15 +1043,11 @@ public final class CloudThemeHelper {
                 break;
             }
         }
-        safeShowAlert(activity, new AlertDialog.Builder(activity)
-                .setTitle("外观主题（日 / 夜间模式）")
-                .setSingleChoiceItems(items, checked, (dialog, which) -> {
-                    int chosen = modes[which];
-                    dialog.dismiss();
-                    applyNightMode(activity, chosen);
-                    if (onChanged != null) onChanged.run();
-                })
-                .setNegativeButton("取消", null));
+        // 统一单选组件（原来是原生 setSingleChoiceItems）
+        showSingleChoice(activity, "外观主题（日 / 夜间模式）", "选中后立即生效，无需重启", items, checked, idx -> {
+            applyNightMode(activity, modes[idx]);
+            if (onChanged != null) onChanged.run();
+        });
     }
 
     public static void attachSettingsNightModeButton(Object anyPref) {

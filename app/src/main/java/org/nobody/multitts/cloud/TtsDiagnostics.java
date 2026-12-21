@@ -585,19 +585,20 @@ public final class TtsDiagnostics {
         String title = (book == null || book.isEmpty())
                 ? ("哪一句听错了？（最近 " + segs.size() + " 句）")
                 : ("哪一句听错了？·《" + book + "》最近 " + segs.size() + " 句");
-        CloudThemeHelper.showChoiceDialog(activity, title,
-                "点一句 → 再选它真正是谁说的", labels,
-                (d, which) -> pickCorrectRole(activity, segs.get(which)));
+        CloudThemeHelper.showActionList(activity, title,
+                "点一句 → 再选它真正是谁说的", null, CloudThemeHelper.itemsOf(labels),
+                which -> pickCorrectRole(activity, segs.get(which)));
     }
 
     private static void pickCorrectRole(final Activity activity, final DialogueContextTracker.RecentSegment seg) {
         final List<String> roles = HostBridge.listBookRoles(seg.book);
         final List<String> options = new ArrayList<>(roles);
         options.add("其他角色（手动输入）");
-        CloudThemeHelper.showChoiceDialog(activity,
+        CloudThemeHelper.showActionList(activity,
                 "这句其实是" + (seg.role.isEmpty() ? "谁" : "（不是 " + seg.role + "）") + "说的？",
-                "保存后同一本书的后续同类句子会跟着纠正", options.toArray(new String[0]),
-                (d, which) -> {
+                "保存后同一本书的后续同类句子会跟着纠正", null,
+                CloudThemeHelper.itemsOf(options.toArray(new String[0])),
+                which -> {
                     if (which == options.size() - 1) {
                         promptManualRole(activity, seg);
                     } else {
@@ -607,24 +608,14 @@ public final class TtsDiagnostics {
     }
 
     private static void promptManualRole(final Activity activity, final DialogueContextTracker.RecentSegment seg) {
-        final android.widget.EditText et = new android.widget.EditText(activity);
-        et.setHint("角色名，如：陆长河");
-        et.setSingleLine(true);
-        int pad = CloudThemeHelper.dp(activity, 16);
-        et.setPadding(pad, pad, pad, pad);
-        new android.app.AlertDialog.Builder(activity)
-                .setTitle("手动填角色名")
-                .setView(et)
-                .setPositiveButton("确定", (d, w) -> {
-                    String name = et.getText() == null ? "" : et.getText().toString().trim();
-                    if (name.isEmpty()) {
-                        Toast.makeText(activity, "角色名不能为空", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    saveCorrection(activity, seg, name);
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        CloudThemeHelper.showInput(activity, "手动填角色名", null, "角色名，如：陆长河", "", 1, "确定", text -> {
+            String name = text == null ? "" : text.trim();
+            if (name.isEmpty()) {
+                Toast.makeText(activity, "角色名不能为空", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            saveCorrection(activity, seg, name);
+        }, null);
     }
 
     private static void saveCorrection(Activity activity, DialogueContextTracker.RecentSegment seg, String role) {

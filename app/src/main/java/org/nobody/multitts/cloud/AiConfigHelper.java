@@ -953,11 +953,7 @@ public final class AiConfigHelper {
                 final String finalRep = report.toString().trim();
                 final int fOk = okPlat;
                 CloudThemeHelper.safeRunOnUi(activity, () -> {
-                    new AlertDialog.Builder(activity)
-                            .setTitle("全部测试完成（可用 " + fOk + "/" + enabled.size() + "）")
-                            .setMessage(finalRep)
-                            .setPositiveButton("确定", null)
-                            .show();
+                    CloudThemeHelper.alert(activity, "全部测试完成（可用 " + fOk + "/" + enabled.size() + "）", finalRep);
                     if (onRefresh != null) onRefresh.run();
                 });
             });
@@ -1038,15 +1034,10 @@ public final class AiConfigHelper {
             } else {
                 actRow.addView(makeSmallActionBtn(activity, "编辑", true, () -> showStandalonePlatformEditor(activity, item, onRefresh)));
                 actRow.addView(makeSmallActionBtn(activity, "删除", true, () -> {
-                    new AlertDialog.Builder(activity)
-                            .setTitle("删除平台")
-                            .setMessage("确定移除「" + item.name + "」？")
-                            .setNegativeButton("取消", null)
-                            .setPositiveButton("删除", (d, w) -> {
-                                deleteCustomItem(activity, item.id);
-                                if (onRefresh != null) onRefresh.run();
-                            })
-                            .show();
+                    CloudThemeHelper.confirm(activity, "删除平台", "确定移除「" + item.name + "」？", "删除", () -> {
+                        deleteCustomItem(activity, item.id);
+                        if (onRefresh != null) onRefresh.run();
+                    });
                 }));
             }
             card.addView(actRow, actLp);
@@ -1117,11 +1108,7 @@ public final class AiConfigHelper {
             final int fOk = ok;
             final String msg = report.toString().trim();
             CloudThemeHelper.safeRunOnUi(activity, () -> {
-                new AlertDialog.Builder(activity)
-                        .setTitle(item.name + " · 检测完成（" + fOk + "/" + item.apiKeys.size() + " 可用）")
-                        .setMessage(msg)
-                        .setPositiveButton("确定", null)
-                        .show();
+                CloudThemeHelper.alert(activity, item.name + " · 检测完成（" + fOk + "/" + item.apiKeys.size() + " 可用）", msg);
                 if (onDone != null) onDone.run();
             });
         });
@@ -1151,148 +1138,35 @@ public final class AiConfigHelper {
 
     /**
      * 「+ 添加平台」预设选择器：自动填好 Base URL 与推荐模型。
+     * 渲染交给 CloudThemeHelper.showActionList，与「添加引擎」等所有列表弹窗同源，别再各写一套。
      */
     public static void showAddPlatformPresetDialog(final Activity activity, final Runnable onSaved) {
         if (activity == null) return;
 
-        LinearLayout outer = CloudThemeHelper.createDialogShell(activity, "添加文本分析平台", null);
-
-        TextView subtitle = new TextView(activity);
-        subtitle.setText("点任意一行即可添加，接口地址与推荐模型已自动填好");
-        subtitle.setTextSize(12.5f);
-        subtitle.setTextColor(CloudThemeHelper.textSecondary(activity));
-        subtitle.setPadding(0, 0, 0, CloudThemeHelper.dp(activity, 10));
-        outer.addView(subtitle);
-
-        final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
-        final ScrollView sv = new ScrollView(activity);
-        LinearLayout body = new LinearLayout(activity);
-        body.setOrientation(LinearLayout.VERTICAL);
-        sv.addView(body);
-
-        for (int i = 0; i < PRESETS.length; i++) {
-            final String[] p = PRESETS[i];
-            body.addView(createPresetRow(activity, p[0], p[1], p[3], false, v -> {
-                String matched = resolveKeyForPresetUrl(activity, p[2], detectCloudLlmEngines());
-                LlmPoolItem draft = new LlmPoolItem(
-                        "custom_" + UUID.randomUUID().toString().substring(0, 8),
-                        null, p[0], p[2], p[1], splitKeys(matched), true);
-                CloudThemeHelper.safeDismissDialog(dialog);
-                showStandalonePlatformEditor(activity, draft, onSaved);
-            }));
+        java.util.List<CloudThemeHelper.Item> items = new ArrayList<>();
+        for (String[] p : PRESETS) {
+            items.add(new CloudThemeHelper.Item(p[0], p[1], p[3], false, "＋ 添加"));
         }
+        items.add(new CloudThemeHelper.Item("自定义平台", "OpenAI 兼容接口",
+                "手动填写 Base URL 与模型，适配任意中转站", true, "＋ 添加"));
 
-        body.addView(createPresetRow(activity, "自定义平台", "OpenAI 兼容接口",
-                "手动填写 Base URL 与模型，适配任意中转站", true, v -> {
-                    LlmPoolItem draft = new LlmPoolItem(
-                            "custom_" + UUID.randomUUID().toString().substring(0, 8),
-                            null, "自定义平台", "", "", new ArrayList<String>(), true);
-                    CloudThemeHelper.safeDismissDialog(dialog);
-                    showStandalonePlatformEditor(activity, draft, onSaved);
-                }));
-
-        int maxH = (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.58f);
-        outer.addView(sv, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, maxH));
-
-        Button cancel = CloudThemeHelper.createPillButton(activity, "取消", false);
-        cancel.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dialog));
-        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cancelLp.topMargin = CloudThemeHelper.dp(activity, 12);
-        outer.addView(cancel, cancelLp);
-
-        CloudThemeHelper.safeShowDialog(activity, dialog);
-    }
-
-    /**
-     * 预设行：左「平台名 / 模型」右「＋ 添加」，整行可点且带涟漪反馈，说明文字做成一枚浅色胶囊标签。
-     */
-    private static View createPresetRow(final Context ctx, String name, String model, String desc,
-                                        boolean outlined, View.OnClickListener onClick) {
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        int hp = CloudThemeHelper.dp(ctx, 12);
-        int vp = CloudThemeHelper.dp(ctx, 11);
-        row.setPadding(hp, vp, hp, vp);
-        row.setClickable(true);
-        row.setFocusable(true);
-
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(CloudThemeHelper.card(ctx));
-        bg.setCornerRadius(CloudThemeHelper.dp(ctx, 14));
-        bg.setStroke(CloudThemeHelper.dp(ctx, 1),
-                outlined ? CloudThemeHelper.primary(ctx) : CloudThemeHelper.divider(ctx));
-
-        GradientDrawable mask = new GradientDrawable();
-        mask.setColor(android.graphics.Color.WHITE);
-        mask.setCornerRadius(CloudThemeHelper.dp(ctx, 14));
-        row.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(
-                        (CloudThemeHelper.primary(ctx) & 0x00FFFFFF) | 0x33000000),
-                bg, mask));
-
-        LinearLayout texts = new LinearLayout(ctx);
-        texts.setOrientation(LinearLayout.VERTICAL);
-
-        TextView tvName = new TextView(ctx);
-        tvName.setText(name);
-        tvName.setTextSize(15f);
-        tvName.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        tvName.setTextColor(CloudThemeHelper.textPrimary(ctx));
-        texts.addView(tvName);
-
-        TextView tvModel = new TextView(ctx);
-        tvModel.setText(model);
-        tvModel.setTextSize(11.5f);
-        tvModel.setTextColor(CloudThemeHelper.textSecondary(ctx));
-        tvModel.setPadding(0, CloudThemeHelper.dp(ctx, 1), 0, 0);
-        texts.addView(tvModel);
-
-        if (!TextUtils.isEmpty(desc)) {
-            TextView tvTag = new TextView(ctx);
-            tvTag.setText(desc);
-            tvTag.setTextSize(11f);
-            tvTag.setTextColor(CloudThemeHelper.onPrimaryContainer(ctx));
-            GradientDrawable tagBg = new GradientDrawable();
-            tagBg.setColor(CloudThemeHelper.primaryContainer(ctx));
-            tagBg.setCornerRadius(CloudThemeHelper.dp(ctx, 8));
-            tvTag.setBackground(tagBg);
-            int tx = CloudThemeHelper.dp(ctx, 7);
-            int ty = CloudThemeHelper.dp(ctx, 3);
-            tvTag.setPadding(tx, ty, tx, ty);
-            LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            tagLp.topMargin = CloudThemeHelper.dp(ctx, 6);
-            tvTag.setLayoutParams(tagLp);
-            texts.addView(tvTag);
-        }
-
-        row.addView(texts, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView action = new TextView(ctx);
-        action.setText("＋ 添加");
-        action.setTextSize(12.5f);
-        action.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        action.setTextColor(CloudThemeHelper.onPrimary(ctx));
-        GradientDrawable actBg = new GradientDrawable();
-        actBg.setColor(CloudThemeHelper.primary(ctx));
-        actBg.setCornerRadius(CloudThemeHelper.dp(ctx, 15));
-        action.setBackground(actBg);
-        int ax = CloudThemeHelper.dp(ctx, 10);
-        int ay = CloudThemeHelper.dp(ctx, 5);
-        action.setPadding(ax, ay, ax, ay);
-        row.addView(action);
-
-        row.setOnClickListener(onClick);
-
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = CloudThemeHelper.dp(ctx, 9);
-        row.setLayoutParams(lp);
-        return row;
+        CloudThemeHelper.showActionList(activity, "添加文本分析平台",
+                "点任意一行即可添加，接口地址与推荐模型已自动填好", null, items, index -> {
+                    if (index < 0) return;
+                    if (index < PRESETS.length) {
+                        String[] p = PRESETS[index];
+                        String matched = resolveKeyForPresetUrl(activity, p[2], detectCloudLlmEngines());
+                        LlmPoolItem draft = new LlmPoolItem(
+                                "custom_" + UUID.randomUUID().toString().substring(0, 8),
+                                null, p[0], p[2], p[1], splitKeys(matched), true);
+                        showStandalonePlatformEditor(activity, draft, onSaved);
+                    } else {
+                        LlmPoolItem draft = new LlmPoolItem(
+                                "custom_" + UUID.randomUUID().toString().substring(0, 8),
+                                null, "自定义平台", "", "", new ArrayList<String>(), true);
+                        showStandalonePlatformEditor(activity, draft, onSaved);
+                    }
+                });
     }
 
     /**

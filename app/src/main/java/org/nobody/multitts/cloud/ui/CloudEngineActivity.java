@@ -257,23 +257,25 @@ public class CloudEngineActivity extends Activity {
                 AiConfigHelper.showAddPlatformPresetDialog(this, this::reloadContent);
                 return;
             }
-            PopupMenu menu = new PopupMenu(this, fab);
+            // 统一走 CloudThemeHelper.showActionList，禁止再用 PopupMenu（系统列表样式会把 MD3 割裂）
             CloudTtsProviderType[] values = CloudTtsProviderType.values();
-            for (int i = 0; i < values.length; i++) {
-                menu.getMenu().add(0, i, i, "添加 " + values[i].displayName);
+            List<CloudThemeHelper.Item> items = new ArrayList<>();
+            for (CloudTtsProviderType t : values) {
+                String sub = !TextUtils.isEmpty(t.defaultModel) ? t.defaultModel : "模型自填";
+                items.add(new CloudThemeHelper.Item(t.displayName, sub,
+                        t.usesInstruction ? "支持指令" : null, false, "＋ 添加"));
             }
-            menu.getMenu().add(0, values.length, values.length, "添加 自定义 HTTP 协议 TTS");
-            menu.setOnMenuItemClickListener(item -> {
-                int idx = item.getItemId();
-                if (idx < values.length) {
-                    CloudTtsProviderType chosen = values[idx];
-                    AddCloudEngineBottomSheet.show(this, chosen, e -> reloadContent());
-                } else {
-                    AddCloudEngineBottomSheet.showCustomHttpDialog(this, null, e -> reloadContent());
-                }
-                return true;
-            });
-            CloudThemeHelper.safeShowPopup(this, menu);
+            items.add(new CloudThemeHelper.Item("自定义 HTTP 协议 TTS", "脚本 / 任意 HTTP 接口",
+                    "自建服务", true, "＋ 添加"));
+            CloudThemeHelper.showActionList(this, "添加语音引擎",
+                    "选一个平台，接口地址与默认模型会自动填好", null, items, idx -> {
+                        if (idx < 0) return;
+                        if (idx < values.length) {
+                            AddCloudEngineBottomSheet.show(this, values[idx], e -> reloadContent());
+                        } else {
+                            AddCloudEngineBottomSheet.showCustomHttpDialog(this, null, e -> reloadContent());
+                        }
+                    });
         });
 
         FrameLayout.LayoutParams fabLp = new FrameLayout.LayoutParams(
@@ -357,28 +359,23 @@ public class CloudEngineActivity extends Activity {
 
     public static void showCloudBackupDialog(final Activity act, final Runnable onImported) {
         if (act == null || act.isFinishing()) return;
-        new AlertDialog.Builder(act)
-                .setTitle("云端配置导入/导出")
-                .setMessage("可将当前云端 AI 引擎配置复制到剪贴板，或从剪贴板恢复。")
-                .setPositiveButton("复制到剪贴板", (d, w) -> exportCloudBackupToClipboard(act))
-                .setNeutralButton("从剪贴板恢复", (d, w) -> importCloudBackupFromClipboard(act, onImported))
-                .setNegativeButton("取消", null)
-                .show();
+        CloudThemeHelper.showMessage(act, "云端配置导入/导出",
+                "可将当前云端 AI 引擎配置复制到剪贴板，或从剪贴板恢复。",
+                new CloudThemeHelper.MsgAction("复制到剪贴板", true, () -> exportCloudBackupToClipboard(act)),
+                new CloudThemeHelper.MsgAction("从剪贴板恢复", false, () -> importCloudBackupFromClipboard(act, onImported)),
+                new CloudThemeHelper.MsgAction("取消", false, null));
     }
 
     public static void showStatsAndCacheDialog(final Activity act) {
         if (act == null || act.isFinishing()) return;
         String summary = CloudAiTtsEngine.getStatsSummary(act);
-        new AlertDialog.Builder(act)
-                .setTitle("运行监控与缓存")
-                .setMessage(summary)
-                .setPositiveButton("清空音频缓存", (d, w) -> {
+        CloudThemeHelper.showMessage(act, "运行监控与缓存", summary,
+                new CloudThemeHelper.MsgAction("清空音频缓存", true, () -> {
                     int n = CloudAiTtsEngine.clearAudioCache(act);
                     Toast.makeText(act, "已清理 " + n + " 条缓存音频", Toast.LENGTH_SHORT).show();
-                })
-                .setNeutralButton("清理孤立克隆文件", (d, w) -> cleanOrphanedCloneFilesAsync(act))
-                .setNegativeButton("关闭", null)
-                .show();
+                }),
+                new CloudThemeHelper.MsgAction("清理孤立克隆文件", false, () -> cleanOrphanedCloneFilesAsync(act)),
+                new CloudThemeHelper.MsgAction("关闭", false, null));
     }
 
     private static void cleanOrphanedCloneFilesAsync(final Activity act) {
@@ -413,33 +410,24 @@ public class CloudEngineActivity extends Activity {
     }
 
     private void showCustomAuditionDialog() {
-        final android.widget.EditText et = new android.widget.EditText(this);
         String cur = getSharedPreferences("cloud_tts_ui", MODE_PRIVATE)
                 .getString("audition_text", "你好，这是云端音色试听测试。");
-        et.setText(cur);
-        et.setPadding(dp(16), dp(12), dp(16), dp(12));
-        new AlertDialog.Builder(this)
-                .setTitle("自定义试听文本（支持长段落并发测试）")
-                .setView(et)
-                .setPositiveButton("保存", (d, w) -> {
-                    String val = et.getText().toString().trim();
+        CloudThemeHelper.showInput(this, "自定义试听文本", "支持长段落，用于并发测试整段合成", "试听文本", cur, 4, "保存",
+                text -> {
+                    String val = text == null ? "" : text.trim();
                     if (TextUtils.isEmpty(val)) val = "你好，这是云端音色试听测试。";
                     getSharedPreferences("cloud_tts_ui", MODE_PRIVATE).edit()
                             .putString("audition_text", val).apply();
                     Toast.makeText(this, "已更新试听文本", Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                }, null);
     }
 
     private static void exportCloudBackupToClipboard(final Activity act) {
-        new AlertDialog.Builder(act)
-                .setTitle("导出配置到剪贴板")
-                .setMessage("如果仅用于分享给他人，建议选择「脱敏分享」以自动隐藏 API Key。")
-                .setNegativeButton("取消", null)
-                .setNeutralButton("脱敏分享（隐藏密钥）", (d, w) -> performExportBackup(act, true))
-                .setPositiveButton("完整备份（含密钥）", (d, w) -> performExportBackup(act, false))
-                .show();
+        CloudThemeHelper.showMessage(act, "导出配置到剪贴板",
+                "如果仅用于分享给他人，建议选择「脱敏分享」以自动隐藏 API Key。",
+                new CloudThemeHelper.MsgAction("脱敏分享（隐藏密钥）", true, () -> performExportBackup(act, true)),
+                new CloudThemeHelper.MsgAction("完整备份（含密钥）", false, () -> performExportBackup(act, false)),
+                new CloudThemeHelper.MsgAction("取消", false, null));
     }
 
     private static void performExportBackup(final Activity act, final boolean redactSecrets) {
@@ -1186,23 +1174,14 @@ public class CloudEngineActivity extends Activity {
     }
 
     private void showFetchVoicesDialog(final Engine engine) {
-        final android.widget.EditText urlEt = new android.widget.EditText(this);
-        urlEt.setText(guessVoicesEndpoint(engine));
-        urlEt.setSingleLine(false);
-        urlEt.setMaxLines(3);
-        urlEt.setPadding(dp(16), dp(12), dp(16), dp(12));
-        new AlertDialog.Builder(this)
-                .setTitle("从服务端批量拉取音色")
-                .setMessage("输入音色列表 JSON 接口地址（兼容 /api/voices、/v1/voices 或 Fish Audio /model）：")
-                .setView(urlEt)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("拉取", (d, w) -> {
-                    final String ep = urlEt.getText().toString().trim();
+        CloudThemeHelper.showInput(this, "从服务端批量拉取音色",
+                "输入音色列表 JSON 接口地址（兼容 /api/voices、/v1/voices 或 Fish Audio /model）：",
+                "接口地址", guessVoicesEndpoint(engine), 2, "拉取", text -> {
+                    final String ep = text == null ? "" : text.trim();
                     if (TextUtils.isEmpty(ep)) return;
                     Toast.makeText(this, "正在拉取服务端音色...", Toast.LENGTH_SHORT).show();
                     fetchVoicesAsync(engine, ep);
-                })
-                .show();
+                }, null);
     }
 
     private void fetchVoicesAsync(final Engine engine, final String endpointUrl) {
@@ -1345,11 +1324,8 @@ public class CloudEngineActivity extends Activity {
             labels[i] = names.get(i).equals(codes.get(i)) ? codes.get(i) : (names.get(i) + " (" + codes.get(i) + ")");
             checked[i] = true;
         }
-        new AlertDialog.Builder(this)
-                .setTitle("发现 " + codes.size() + " 个服务端音色")
-                .setMultiChoiceItems(labels, checked, (d, which, isChecked) -> checked[which] = isChecked)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("一键导入", (d, w) -> {
+        // 多选统一走 CloudThemeHelper.showMultiChoice（勾选状态写回 checked[]）
+        Runnable importAction = () -> {
                     try {
                         Class<?> qc = Class.forName("Q6.c");
                         List<Speaker> list = new ArrayList<>();
@@ -1417,8 +1393,9 @@ public class CloudEngineActivity extends Activity {
                     } catch (Throwable t) {
                         Toast.makeText(this, "导入失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
                     }
-                })
-                .show();
+        };
+        CloudThemeHelper.showMultiChoice(this, "发现 " + codes.size() + " 个服务端音色",
+                "勾选要导入的音色，已存在的会自动跳过", labels, checked, "一键导入", importAction);
     }
 
     private static boolean isHttpEngine(Engine e) {
@@ -1734,27 +1711,28 @@ public class CloudEngineActivity extends Activity {
 
         TextView listBtn = makeChip("版本 (" + versions.size() + ")", cCardHigh(), cTextPrimary());
         listBtn.setOnClickListener(v -> {
-            PopupMenu pm = new PopupMenu(this, listBtn);
-            for (int i = 0; i < versions.size(); i++) {
-                Engine ve = versions.get(i);
-                pm.getMenu().add(0, i, i, !TextUtils.isEmpty(ve.name) ? ve.name : ve.code);
+            List<CloudThemeHelper.Item> items = new ArrayList<>();
+            for (Engine ve : versions) {
+                String sub = (!TextUtils.isEmpty(ve.type) ? ve.type : "http")
+                        + (!TextUtils.isEmpty(ve.url) ? " · " + ve.url : " · (脚本)");
+                items.add(new CloudThemeHelper.Item(
+                        !TextUtils.isEmpty(ve.name) ? ve.name : ve.code, sub, null, false, "详情"));
             }
-            pm.setOnMenuItemClickListener(item -> {
-                Engine chosen = versions.get(item.getItemId());
-                new AlertDialog.Builder(this)
-                        .setTitle(!TextUtils.isEmpty(chosen.name) ? chosen.name : chosen.code)
-                        .setMessage("类型：" + chosen.type + "\n代号：" + chosen.code + "\n接口：" + (!TextUtils.isEmpty(chosen.url) ? chosen.url : "(脚本)"))
-                        .setPositiveButton("编辑此版本", (d, w) -> AddCloudEngineBottomSheet.showCustomHttpDialog(this, chosen, saved -> reloadContent()))
-                        .setNeutralButton("关闭", null)
-                        .setNegativeButton("删除此版本", (d, w) -> {
+            CloudThemeHelper.showActionList(this, "选择版本", "共 " + versions.size() + " 个", null, items, idx -> {
+                if (idx < 0 || idx >= versions.size()) return;
+                Engine chosen = versions.get(idx);
+                CloudThemeHelper.showMessage(this,
+                        !TextUtils.isEmpty(chosen.name) ? chosen.name : chosen.code,
+                        "类型：" + chosen.type + "\n代号：" + chosen.code + "\n接口：" + (!TextUtils.isEmpty(chosen.url) ? chosen.url : "(脚本)"),
+                        new CloudThemeHelper.MsgAction("编辑此版本", true,
+                                () -> AddCloudEngineBottomSheet.showCustomHttpDialog(this, chosen, saved -> reloadContent())),
+                        new CloudThemeHelper.MsgAction("删除此版本", false, () -> {
                             deleteEngineViaReflection(chosen);
                             CloudTtsConfig.invalidateRuntimeEngineCache();
                             reloadContent();
-                        })
-                        .show();
-                return true;
+                        }),
+                        new CloudThemeHelper.MsgAction("关闭", false, null));
             });
-            CloudThemeHelper.safeShowPopup(this, pm);
         });
         LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2005,20 +1983,11 @@ public class CloudEngineActivity extends Activity {
                 + "\n类型：" + (!TextUtils.isEmpty(e.type) ? e.type : "inner")
                 + "\n代号：" + e.code
                 + (isHttp ? "\n接口：" + (!TextUtils.isEmpty(e.url) ? e.url : "(HTTP 脚本)") : "");
-        new AlertDialog.Builder(this)
-                .setTitle(isHttp ? "HTTP 协议 TTS 详情" : "内置 / 离线引擎详情")
-                .setMessage(msg)
-                .setPositiveButton("关闭", null)
-                .show();
+        CloudThemeHelper.alert(this, isHttp ? "HTTP 协议 TTS 详情" : "内置 / 离线引擎详情", msg);
     }
 
     private void confirmDelete(String title, String message, Runnable onConfirm) {
-        new AlertDialog.Builder(this)
-                .setTitle(title)
-                .setMessage(message)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("删除", (d, w) -> onConfirm.run())
-                .show();
+        CloudThemeHelper.confirm(this, title, message, "删除", onConfirm);
     }
 
     private TextView makeChip(String text, int bgColor, int fgColor) {

@@ -152,27 +152,27 @@ public final class AppUpdateChecker {
                         public void run() {
                             if (!CloudThemeHelper.isActivityAlive(activity)) return;
                             if (!hasNewer) {
-                                CloudThemeHelper.safeShowAlert(activity, new AlertDialog.Builder(activity)
-                                        .setTitle("已是最新版本")
-                                        .setMessage("当前版本：" + getCurrentVersionDisplay(activity)
-                                                + "\n远端最新：" + (TextUtils.isEmpty(tagName) ? "暂无 Release" : tagName))
-                                        .setNeutralButton("查看所有历史版本", (d, w) -> openUrl(activity, RELEASES_PAGE))
-                                        .setPositiveButton("确定", null));
+                                CloudThemeHelper.showMessage(activity, "已是最新版本",
+                                        "当前版本：" + getCurrentVersionDisplay(activity)
+                                                + "\n远端最新：" + (TextUtils.isEmpty(tagName) ? "暂无 Release" : tagName),
+                                        new CloudThemeHelper.MsgAction("确定", true, null),
+                                        new CloudThemeHelper.MsgAction("查看所有历史版本", false,
+                                                () -> openUrl(activity, RELEASES_PAGE)));
                                 return;
                             }
-                            AlertDialog.Builder b = new AlertDialog.Builder(activity)
-                                    .setTitle("发现新版本：" + (TextUtils.isEmpty(releaseName) ? tagName : releaseName))
-                                    .setMessage("当前版本：" + getCurrentVersionDisplay(activity)
+                            CloudThemeHelper.MsgAction primaryAction = !TextUtils.isEmpty(finalApkUrl)
+                                    ? new CloudThemeHelper.MsgAction("立即下载安装", true,
+                                            () -> downloadAndInstall(activity, finalApkUrl, finalApkName, htmlUrl))
+                                    : new CloudThemeHelper.MsgAction("前往下载页", true, () -> openUrl(activity, htmlUrl));
+                            CloudThemeHelper.showMessage(activity,
+                                    "发现新版本：" + (TextUtils.isEmpty(releaseName) ? tagName : releaseName),
+                                    "当前版本：" + getCurrentVersionDisplay(activity)
                                             + "\n远端版本：" + tagName
-                                            + "\n(同 versionCode 打包，支持随时覆盖退回旧版)\n\n" + body)
-                                    .setNegativeButton("暂不更新", null)
-                                    .setNeutralButton("浏览器打开", (d, w) -> openUrl(activity, !TextUtils.isEmpty(finalApkUrl) ? finalApkUrl : htmlUrl));
-                            if (!TextUtils.isEmpty(finalApkUrl)) {
-                                b.setPositiveButton("立即下载安装", (d, w) -> downloadAndInstall(activity, finalApkUrl, finalApkName, htmlUrl));
-                            } else {
-                                b.setPositiveButton("前往下载页", (d, w) -> openUrl(activity, htmlUrl));
-                            }
-                            CloudThemeHelper.safeShowAlert(activity, b);
+                                            + "\n(同 versionCode 打包，支持随时覆盖退回旧版)\n\n" + body,
+                                    primaryAction,
+                                    new CloudThemeHelper.MsgAction("浏览器打开", false,
+                                            () -> openUrl(activity, !TextUtils.isEmpty(finalApkUrl) ? finalApkUrl : htmlUrl)),
+                                    new CloudThemeHelper.MsgAction("暂不更新", false, null));
                         }
                     });
                 } catch (final Throwable t) {
@@ -412,17 +412,14 @@ public final class AppUpdateChecker {
     private static void downloadAndInstall(final Activity activity, final String apkUrl, final String fileName, final String fallbackPage) {
         if (!CloudThemeHelper.isActivityAlive(activity)) return;
         if (Build.VERSION.SDK_INT >= 26 && !activity.getPackageManager().canRequestPackageInstalls()) {
-            CloudThemeHelper.safeShowAlert(activity, new AlertDialog.Builder(activity)
-                    .setTitle("需要安装权限")
-                    .setMessage("请先允许 MultiTTS 安装未知应用，授权后再次点击安装。")
-                    .setPositiveButton("去授权", (d, w) -> {
+            CloudThemeHelper.confirm(activity, "需要安装权限",
+                    "请先允许 MultiTTS 安装未知应用，授权后再次点击安装。", "去授权", () -> {
                         try {
                             Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                                     Uri.parse("package:" + activity.getPackageName()));
                             activity.startActivity(intent);
                         } catch (Throwable ignored) {}
-                    })
-                    .setNegativeButton("取消", null));
+                    });
             return;
         }
 
@@ -561,11 +558,9 @@ public final class AppUpdateChecker {
                             CloudThemeHelper.safeToast(activity, "已取消下载", Toast.LENGTH_SHORT);
                             return;
                         }
-                        CloudThemeHelper.safeShowAlert(activity, new AlertDialog.Builder(activity)
-                                .setTitle("下载失败")
-                                .setMessage("直接下载出错：" + t.getMessage() + "\n你可以改用浏览器下载安装。")
-                                .setPositiveButton("浏览器下载", (d, w) -> openUrl(activity, apkUrl))
-                                .setNegativeButton("取消", null));
+                        CloudThemeHelper.confirm(activity, "下载失败",
+                                "直接下载出错：" + t.getMessage() + "\n你可以改用浏览器下载安装。",
+                                "浏览器下载", () -> openUrl(activity, apkUrl));
                     });
                 } finally {
                     connRef.set(null);
@@ -656,11 +651,9 @@ public final class AppUpdateChecker {
             String savedLoc = mediaUri != null
                     ? "系统「Download/MultiTTS」目录"
                     : (apkFile != null ? apkFile.getAbsolutePath() : "本地缓存目录");
-            CloudThemeHelper.safeShowAlert(activity, new AlertDialog.Builder(activity)
-                    .setTitle("调起安装失败")
-                    .setMessage("系统未允许直接安装：" + t.getMessage() + "\n安装包已保存到" + savedLoc + "，或点击用浏览器打开下载。")
-                    .setPositiveButton("浏览器打开", (d, w) -> openUrl(activity, !TextUtils.isEmpty(apkUrl) ? apkUrl : fallbackPage))
-                    .setNegativeButton("取消", null));
+            CloudThemeHelper.confirm(activity, "调起安装失败",
+                    "系统未允许直接安装：" + t.getMessage() + "\n安装包已保存到" + savedLoc + "，或点击用浏览器打开下载。",
+                    "浏览器打开", () -> openUrl(activity, !TextUtils.isEmpty(apkUrl) ? apkUrl : fallbackPage));
         }
     }
 
@@ -848,12 +841,10 @@ public final class AppUpdateChecker {
         bindClick(disclaimerPref, new ActivityAction() {
             @Override
             public void run(Activity act) {
-                CloudThemeHelper.safeShowAlert(act, new AlertDialog.Builder(act)
-                        .setTitle("免责声明")
-                        .setMessage("1. 本软件仅为文本转语音（TTS）工具框架，不内置或提供任何第三方付费语音服务账号与侵权内容。\n"
+                CloudThemeHelper.alert(act, "免责声明",
+                        "1. 本软件仅为文本转语音（TTS）工具框架，不内置或提供任何第三方付费语音服务账号与侵权内容。\n"
                                 + "2. 用户自行配置的云端 API Key、语音包及本地文本仅保存在设备本地，请妥善保管并遵守各服务商使用规范。\n"
-                                + "3. 本增强版已移除设置内误触“拒绝”即清空数据的危险逻辑，可放心查阅。")
-                        .setPositiveButton("我知道了", null));
+                                + "3. 本增强版已移除设置内误触“拒绝”即清空数据的危险逻辑，可放心查阅。");
             }
         });
     }

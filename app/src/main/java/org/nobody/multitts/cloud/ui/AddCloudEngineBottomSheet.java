@@ -747,13 +747,16 @@ public class AddCloudEngineBottomSheet {
         refreshDynamicViews.run();
 
         typeBtn.setOnClickListener(v -> {
-            PopupMenu menu = new PopupMenu(activity, typeBtn);
             CloudTtsProviderType[] values = CloudTtsProviderType.values();
-            for (int i = 0; i < values.length; i++) {
-                menu.getMenu().add(0, i, i, values[i].displayName);
+            java.util.List<CloudThemeHelper.Item> items = new java.util.ArrayList<>();
+            for (CloudTtsProviderType t : values) {
+                items.add(new CloudThemeHelper.Item(t.displayName,
+                        TextUtils.isEmpty(t.defaultModel) ? "模型自填" : t.defaultModel,
+                        t.usesInstruction ? "支持指令" : null));
             }
-            menu.setOnMenuItemClickListener(item -> {
-                CloudTtsProviderType selected = values[item.getItemId()];
+            CloudThemeHelper.showActionList(activity, "选择平台", "共 " + values.length + " 个云端 TTS 平台", null, items, idx -> {
+                if (idx < 0 || idx >= values.length) return;
+                CloudTtsProviderType selected = values[idx];
                 customModelMode[0] = false;
                 config.providerType = selected;
                 config.voice = selected.defaultVoice;
@@ -764,30 +767,27 @@ public class AddCloudEngineBottomSheet {
                 modelEdit.setText(selected.defaultModel);
                 voiceEdit.setText(selected.defaultVoice);
                 refreshDynamicViews.run();
-                return true;
             });
-            CloudThemeHelper.safeShowPopup(activity, menu);
         });
 
         modelSelectBtn.setOnClickListener(v -> {
             String[] choices = presetModelsFor(config.providerType);
-            PopupMenu menu = new PopupMenu(activity, modelSelectBtn);
-            for (int i = 0; i < choices.length; i++) {
-                menu.getMenu().add(0, i, i, modelMenuLabel(config.providerType, choices[i]));
+            java.util.List<CloudThemeHelper.Item> items = new java.util.ArrayList<>();
+            for (String c : choices) {
+                items.add(new CloudThemeHelper.Item(modelMenuLabel(config.providerType, c)));
             }
-            menu.getMenu().add(0, choices.length, choices.length, "自定义模型 ID...");
-            menu.setOnMenuItemClickListener(item -> {
-                int idx = item.getItemId();
-                if (idx < choices.length) {
-                    customModelMode[0] = false;
-                    config.model = choices[idx];
-                } else {
-                    customModelMode[0] = true;
-                }
-                refreshDynamicViews.run();
-                return true;
-            });
-            CloudThemeHelper.safeShowPopup(activity, menu);
+            items.add(new CloudThemeHelper.Item("自定义模型 ID…", "手动填写，不受预设限制", "自定义", true));
+            CloudThemeHelper.showActionList(activity, "选择模型",
+                    "当前平台：" + (config.providerType != null ? config.providerType.displayName : "自定义"), null, items, idx -> {
+                        if (idx < 0) return;
+                        if (idx < choices.length) {
+                            customModelMode[0] = false;
+                            config.model = choices[idx];
+                        } else {
+                            customModelMode[0] = true;
+                        }
+                        refreshDynamicViews.run();
+                    });
         });
 
         quickStyleBtn.setOnClickListener(v -> {
@@ -799,17 +799,11 @@ public class AddCloudEngineBottomSheet {
             } else {
                 styles = new String[] { "happy", "sad", "angry", "gentle", "fear", "surprise" };
             }
-            PopupMenu pm = new PopupMenu(activity, quickStyleBtn);
-            for (int i = 0; i < styles.length; i++) {
-                pm.getMenu().add(0, i, i, styles[i]);
-            }
-            pm.setOnMenuItemClickListener(item -> {
-                String chosen = styles[item.getItemId()];
-                config.style = chosen;
-                styleEdit.setText(chosen);
-                return true;
+            CloudThemeHelper.showSingleChoice(activity, "选择语气风格", "选中即写入表单", styles, -1, idx -> {
+                if (idx < 0 || idx >= styles.length) return;
+                config.style = styles[idx];
+                styleEdit.setText(styles[idx]);
             });
-            CloudThemeHelper.safeShowPopup(activity, pm);
         });
 
         aliEnrollBtn.setOnClickListener(v -> {
@@ -835,17 +829,15 @@ public class AddCloudEngineBottomSheet {
             if (presets.length == 0) {
                 return;
             }
-            PopupMenu menu = new PopupMenu(activity, quickVoiceBtn);
-            for (int i = 0; i < presets.length; i++) {
-                menu.getMenu().add(0, i, i, voiceMenuLabel(config.providerType, presets[i]));
+            java.util.List<CloudThemeHelper.Item> items = new java.util.ArrayList<>();
+            for (String p : presets) {
+                items.add(new CloudThemeHelper.Item(voiceMenuLabel(config.providerType, p)));
             }
-            menu.setOnMenuItemClickListener(item -> {
-                String chosen = presets[item.getItemId()];
-                config.voice = chosen;
-                voiceEdit.setText(chosen);
-                return true;
+            CloudThemeHelper.showActionList(activity, "选择音色", "共 " + presets.length + " 个预设音色", null, items, idx -> {
+                if (idx < 0 || idx >= presets.length) return;
+                config.voice = presets[idx];
+                voiceEdit.setText(presets[idx]);
             });
-            CloudThemeHelper.safeShowPopup(activity, menu);
         });
 
         pickAudioBtn.setOnClickListener(v -> {
@@ -1419,19 +1411,18 @@ public class AddCloudEngineBottomSheet {
             });
             if (presets.length > 0) {
                 quickBtn.setOnClickListener(v -> {
-                    PopupMenu pm = new PopupMenu(activity, quickBtn);
-                    for (int i = 0; i < presets.length; i++) {
-                        pm.getMenu().add(0, i, i, voiceMenuLabel(cfg.providerType, presets[i]));
+                    java.util.List<CloudThemeHelper.Item> vItems = new java.util.ArrayList<>();
+                    for (String pv : presets) {
+                        vItems.add(new CloudThemeHelper.Item(voiceMenuLabel(cfg.providerType, pv)));
                     }
-                    pm.setOnMenuItemClickListener(item -> {
-                        String chosen = presets[item.getItemId()];
+                    CloudThemeHelper.showActionList(activity, "选择音色", "共 " + presets.length + " 个预设音色", null, vItems, idx -> {
+                        if (idx < 0 || idx >= presets.length) return;
+                        String chosen = presets[idx];
                         spVoiceEdit.setText(chosen);
                         if (TextUtils.isEmpty(spNameEdit.getText().toString().trim())) {
                             spNameEdit.setText(chosen);
                         }
-                        return true;
                     });
-                    CloudThemeHelper.safeShowPopup(activity, pm);
                 });
             }
 
@@ -1458,16 +1449,12 @@ public class AddCloudEngineBottomSheet {
             refreshSpMode.run();
 
             mimoModeBtn.setOnClickListener(v -> {
-                PopupMenu pm = new PopupMenu(activity, mimoModeBtn);
-                pm.getMenu().add(0, 0, 0, "预设音色 (mimo-v2.5-tts)");
-                pm.getMenu().add(0, 1, 1, "声音克隆 (mimo-v2.5-tts-voiceclone)");
-                pm.getMenu().add(0, 2, 2, "音色设计 (mimo-v2.5-tts-voicedesign)");
-                pm.setOnMenuItemClickListener(item -> {
-                    mimoMode[0] = item.getItemId();
+                String[] mimoModes = {"预设音色 (mimo-v2.5-tts)", "声音克隆 (mimo-v2.5-tts-voiceclone)", "音色设计 (mimo-v2.5-tts-voicedesign)"};
+                CloudThemeHelper.showSingleChoice(activity, "音色类型", "克隆需上传参考音频，设计需填描述词", mimoModes, mimoMode[0], idx -> {
+                    if (idx < 0 || idx >= mimoModes.length) return;
+                    mimoMode[0] = idx;
                     refreshSpMode.run();
-                    return true;
                 });
-                CloudThemeHelper.safeShowPopup(activity, pm);
             });
         } else {
             if (!isHttp && cfg.providerType == CloudTtsProviderType.ALIBABA && cfg.model != null && cfg.model.trim().startsWith("qwen-audio-")) {
@@ -1487,19 +1474,18 @@ public class AddCloudEngineBottomSheet {
             if (presets.length > 0) {
                 root.addView(quickBtn, lpMarginTop(activity, 8));
                 quickBtn.setOnClickListener(v -> {
-                    PopupMenu pm = new PopupMenu(activity, quickBtn);
-                    for (int i = 0; i < presets.length; i++) {
-                        pm.getMenu().add(0, i, i, voiceMenuLabel(cfg.providerType, presets[i]));
+                    java.util.List<CloudThemeHelper.Item> vItems = new java.util.ArrayList<>();
+                    for (String pv : presets) {
+                        vItems.add(new CloudThemeHelper.Item(voiceMenuLabel(cfg.providerType, pv)));
                     }
-                    pm.setOnMenuItemClickListener(item -> {
-                        String chosen = presets[item.getItemId()];
+                    CloudThemeHelper.showActionList(activity, "选择音色", "共 " + presets.length + " 个预设音色", null, vItems, idx -> {
+                        if (idx < 0 || idx >= presets.length) return;
+                        String chosen = presets[idx];
                         spVoiceEdit.setText(chosen);
                         if (TextUtils.isEmpty(spNameEdit.getText().toString().trim())) {
                             spNameEdit.setText(chosen);
                         }
-                        return true;
                     });
-                    CloudThemeHelper.safeShowPopup(activity, pm);
                 });
             }
         }

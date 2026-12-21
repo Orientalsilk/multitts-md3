@@ -12,6 +12,8 @@ import android.provider.OpenableColumns;
 import android.text.TextUtils;
 import android.widget.Toast;
 
+import org.nobody.multitts.cloud.ui.CloudThemeHelper;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -684,39 +686,29 @@ public final class BookRoleScanner {
     public static void promptImportBookRoles(final Activity act, final Uri uri) {
         if (act == null || act.isFinishing() || uri == null) return;
         String active = AudioPostProcessCallback.getActiveBookName(act);
-        final android.widget.EditText et = new android.widget.EditText(act);
-        et.setSingleLine(true);
-        et.setHint("例如：初唐大地主");
-        if (!active.isEmpty()) et.setText(active);
-        int pad = 16;
-        et.setPadding(pad, pad, pad, pad);
-        new AlertDialog.Builder(act)
-                .setTitle("导入到哪本书？")
-                .setMessage("角色会写进「分配表」，只在本书生效；不同书的同名角色互不干扰。")
-                .setView(et)
-                .setPositiveButton("只写本书", (d, w) -> doImportAsync(act, uri, et.getText().toString(), false))
-                .setNeutralButton("本书 + 全局角色管理", (d, w) ->
-                        new AlertDialog.Builder(act)
-                                .setTitle("确定同时写全局角色管理？")
-                                .setMessage("全局规则对所有书生效，不同书的同名角色会互相覆盖，条数多了还会拖慢朗读。\n\n只有「通用模板角色」才建议写全局。")
-                                .setPositiveButton("仍然写入", (d2, w2) ->
-                                        doImportAsync(act, uri, et.getText().toString(), true))
-                                .setNegativeButton("取消", null)
-                                .show())
-                .setNegativeButton("取消", null)
-                .show();
+        CloudThemeHelper.showInput(act, "导入到哪本书？",
+                "角色会写进「分配表」，只在本书生效；不同书的同名角色互不干扰。",
+                "例如：初唐大地主", active, 1, "下一步", book -> {
+                    final String bookName = book == null ? "" : book.trim();
+                    CloudThemeHelper.showMessage(act, "选择导入范围",
+                            "全局规则对所有书生效，不同书的同名角色会互相覆盖，条数多了还会拖慢朗读。\n\n只有「通用模板角色」才建议写全局。",
+                            new CloudThemeHelper.MsgAction("只写本书", true, () -> doImportAsync(act, uri, bookName, false)),
+                            new CloudThemeHelper.MsgAction("本书 + 全局角色管理", false, () -> doImportAsync(act, uri, bookName, true)),
+                            new CloudThemeHelper.MsgAction("取消", false, null));
+                }, null);
+    }
+
+    /** 结果框关闭（含返回键）都要结束当前分析页，和原来的 setOnCancelListener 行为一致。 */
+    private static void finishOnCancel(final Activity act, final android.app.Dialog dialog) {
+        if (dialog != null) dialog.setOnCancelListener(d -> act.finish());
     }
 
     private static void doImportAsync(final Activity act, final Uri uri, final String book, final boolean alsoGlobal) {
         SynthesisLimiter.runBackground(() -> {
             final ApplyResult ar = importBookRolesFromUri(act, uri, book, alsoGlobal);
             act.runOnUiThread(() -> {
-                new AlertDialog.Builder(act)
-                        .setTitle(alsoGlobal ? "导入结果（含全局）" : "导入结果")
-                        .setMessage(ar.message)
-                        .setPositiveButton("知道了", (d, w) -> act.finish())
-                        .setOnCancelListener(d -> act.finish())
-                        .show();
+                finishOnCancel(act, CloudThemeHelper.alert(act,
+                        alsoGlobal ? "导入结果（含全局）" : "导入结果", ar.message, act::finish));
             });
         });
     }
@@ -1048,12 +1040,8 @@ public final class BookRoleScanner {
     public static void showScanResultDialog(final Activity act, final ScanResult res) {
         if (act == null || act.isFinishing()) return;
         if (res.roles.isEmpty()) {
-            new AlertDialog.Builder(act)
-                    .setTitle("全本人物分析")
-                    .setMessage(res.message + "\n未识别到高频对话人物，请确认文件为中文小说 TXT/EPUB。")
-                    .setPositiveButton("确定", (d, w) -> act.finish())
-                    .setOnCancelListener(d -> act.finish())
-                    .show();
+            finishOnCancel(act, CloudThemeHelper.alert(act, "全本人物分析",
+                    res.message + "\n未识别到高频对话人物，请确认文件为中文小说 TXT/EPUB。", act::finish));
             return;
         }
         StringBuilder preview = new StringBuilder();
@@ -1076,38 +1064,29 @@ public final class BookRoleScanner {
         act.getSharedPreferences(PREF_BOOK_ROLES_STORE, Context.MODE_PRIVATE)
                 .edit().putString(KEY_LAST_YAML, yaml).apply();
 
-        new AlertDialog.Builder(act)
-                .setTitle("全本人物分析结果")
-                .setMessage(preview.toString())
-                .setPositiveButton("写入本书分配表 (" + res.roles.size() + ")", (d, w) -> {
+        final String resultPreview = preview.toString();
+        finishOnCancel(act, CloudThemeHelper.showMessage(act, "全本人物分析结果", resultPreview,
+                new CloudThemeHelper.MsgAction("写入本书分配表 (" + res.roles.size() + ")", true, () -> {
                     SynthesisLimiter.runBackground(() -> {
                         final ApplyResult ar = applyRolesToHost(act, res.roles, res.bookName, false);
                         act.runOnUiThread(() -> {
                             AudioPostProcessCallback.setActiveBookName(act, res.bookName);
-                            new AlertDialog.Builder(act)
-                                    .setTitle("写入完成")
-                                    .setMessage(ar.message)
-                                    .setPositiveButton("完成", (d2, w2) -> act.finish())
-                                    .setNeutralButton("也写全局角色管理", (d2, w2) ->
-                                            new AlertDialog.Builder(act)
-                                                    .setTitle("确定写全局？")
-                                                    .setMessage("全局规则对所有书生效，同名角色会跨书互相覆盖。一般只把「通用模板」写全局。")
-                                                    .setPositiveButton("写入", (d3, w3) ->
-                                                            SynthesisLimiter.runBackground(() -> {
-                                                                final ApplyResult ar2 = applyRolesToHost(act, res.roles, res.bookName, true);
-                                                                act.runOnUiThread(() -> {
-                                                                    Toast.makeText(act, ar2.message, Toast.LENGTH_LONG).show();
-                                                                    act.finish();
-                                                                });
-                                                            }))
-                                                    .setNegativeButton("不用了", (d3, w3) -> act.finish())
-                                                    .show())
-                                    .setOnCancelListener(d2 -> act.finish())
-                                    .show();
+                            finishOnCancel(act, CloudThemeHelper.showMessage(act, "写入完成", ar.message,
+                                    new CloudThemeHelper.MsgAction("完成", true, act::finish),
+                                    new CloudThemeHelper.MsgAction("也写全局角色管理", false,
+                                            () -> CloudThemeHelper.confirm(act, "确定写全局？",
+                                                    "全局规则对所有书生效，同名角色会跨书互相覆盖。一般只把「通用模板」写全局。",
+                                                    "写入", () -> SynthesisLimiter.runBackground(() -> {
+                                                        final ApplyResult ar2 = applyRolesToHost(act, res.roles, res.bookName, true);
+                                                        act.runOnUiThread(() -> {
+                                                            Toast.makeText(act, ar2.message, Toast.LENGTH_LONG).show();
+                                                            act.finish();
+                                                        });
+                                                    }), "不用了", act::finish))));
                         });
                     });
-                })
-                .setNeutralButton("复制 book_roles.yaml", (d, w) -> {
+                }),
+                new CloudThemeHelper.MsgAction("复制 book_roles.yaml", false, () -> {
                     try {
                         ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
                         if (cm != null) {
@@ -1116,10 +1095,8 @@ public final class BookRoleScanner {
                         Toast.makeText(act, "已复制 book_roles.yaml（可交给 AI/qubxdeal 精校后再导入）", Toast.LENGTH_LONG).show();
                     } catch (Throwable ignored) {}
                     act.finish();
-                })
-                .setNegativeButton("取消", (d, w) -> act.finish())
-                .setOnCancelListener(d -> act.finish())
-                .show();
+                }),
+                new CloudThemeHelper.MsgAction("取消", false, act::finish)));
     }
 
     private static String readBookRolesTextFromUri(Context ctx, Uri uri) throws Exception {

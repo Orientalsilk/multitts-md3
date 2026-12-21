@@ -304,10 +304,8 @@ public final class PolyphonicDictHelper {
                 final String previewText = preview.toString().trim();
 
                 CloudThemeHelper.safeRunOnUi(act, () -> {
-                    CloudThemeHelper.safeShowAlert(act, new AlertDialog.Builder(act)
-                            .setTitle("提取到 " + finalCount + " 条纠错词")
-                            .setMessage(previewText)
-                            .setPositiveButton("写入 MultiTTS 词库", (d, w) -> {
+                    CloudThemeHelper.showMessage(act, "提取到 " + finalCount + " 条纠错词", previewText,
+                            new CloudThemeHelper.MsgAction("写入 MultiTTS 词库", true, () -> {
                                 final String entriesToAppend = yamlAppend.toString();
                                 boolean accepted = SynthesisLimiter.runCriticalBackground(() -> {
                                     boolean ok = appendToReplacesYaml(act.getApplicationContext(), entriesToAppend);
@@ -323,15 +321,15 @@ public final class PolyphonicDictHelper {
                                 if (!accepted) {
                                     Toast.makeText(act, "后台任务队列繁忙，请稍后重试", Toast.LENGTH_SHORT).show();
                                 }
-                            })
-                            .setNeutralButton("复制给 Legado", (d, w) -> {
+                            }),
+                            new CloudThemeHelper.MsgAction("复制给 Legado", false, () -> {
                                 ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
                                 if (cm != null) {
                                     cm.setPrimaryClip(ClipData.newPlainText("PolyphonicDict", preview.toString()));
                                     Toast.makeText(act, "已复制到剪贴板", Toast.LENGTH_SHORT).show();
                                 }
-                            })
-                            .setNegativeButton("取消", null));
+                            }),
+                            new CloudThemeHelper.MsgAction("取消", false, null));
                 });
             } catch (final Throwable t) {
                 CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "生成失败: " + t.getMessage(), Toast.LENGTH_SHORT));
@@ -350,8 +348,8 @@ public final class PolyphonicDictHelper {
             items[i] = profiles.get(i).label;
         }
         items[profiles.size()] = "打开完整 AI 服务配置...";
-        CloudThemeHelper.showChoiceDialog(activity, "快速切换多音字 AI 模型",
-                "按额度从高到低排列，选中后立即生效", items, (d, idx) -> {
+        CloudThemeHelper.showActionList(activity, "快速切换多音字 AI 模型",
+                "按额度从高到低排列，选中后立即生效", null, CloudThemeHelper.itemsOf(items), idx -> {
                     if (idx < profiles.size()) {
                         AiConfigHelper.applySwitchProfile(activity, profiles.get(idx));
                         if (onSwitched != null) onSwitched.run();

@@ -175,20 +175,20 @@ public final class BookHealthChecker {
         final android.app.Activity act = activity;
         final String bookName = book;
         final List<BookRoleScanner.RoleCandidate> roleList = roles;
-        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(act)
-                .setTitle("本书体检")
-                .setMessage(sb.toString().trim())
-                .setPositiveButton("知道了", null);
+        final Runnable fixClashAction = () -> {
+            int n = fixClashes(act, bookName, roleList);
+            String note = consumeFixNote();
+            String msg = n > 0 ? ("已换掉 " + n + " 处撞音，下一句起生效") : "没找到合适的替换音色，请到分配表手动选";
+            if (!note.isEmpty()) msg = msg + "；" + note;
+            android.widget.Toast.makeText(act, msg, android.widget.Toast.LENGTH_LONG).show();
+        };
         if (r.voiceClashes > 0) {
-            b.setNeutralButton("一键换掉撞音", (d, w) -> {
-                int n = fixClashes(act, bookName, roleList);
-                String note = consumeFixNote();
-                String msg = n > 0 ? ("已换掉 " + n + " 处撞音，下一句起生效") : "没找到合适的替换音色，请到分配表手动选";
-                if (!note.isEmpty()) msg = msg + "；" + note;
-                android.widget.Toast.makeText(act, msg, android.widget.Toast.LENGTH_LONG).show();
-            });
+            org.nobody.multitts.cloud.ui.CloudThemeHelper.showMessage(act, "本书体检", sb.toString().trim(),
+                    new org.nobody.multitts.cloud.ui.CloudThemeHelper.MsgAction("一键换掉撞音", true, fixClashAction),
+                    new org.nobody.multitts.cloud.ui.CloudThemeHelper.MsgAction("知道了", false, null));
+        } else {
+            org.nobody.multitts.cloud.ui.CloudThemeHelper.alert(act, "本书体检", sb.toString().trim());
         }
-        b.show();
     }
 
 
