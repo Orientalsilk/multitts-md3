@@ -46,6 +46,17 @@ public final class VoiceProbeSampler {
 
     public static volatile String lastError = "";
 
+    /** fix42：`cloud:<引擎 code>` 是**引擎级**声音池条目，采样/取 speaker 前必须剥掉前缀。 */
+    public static String stripCloudPrefix(String voiceId) {
+        if (voiceId == null) {
+            return null;
+        }
+        if (voiceId.startsWith("cloud:")) {
+            return voiceId.substring("cloud:".length());
+        }
+        return voiceId;
+    }
+
     public static boolean isProbeableCloudVoice(String voiceId) {
         if (TextUtils.isEmpty(voiceId)) return false;
         try {
@@ -66,12 +77,21 @@ public final class VoiceProbeSampler {
         Context appCtx = ctx.getApplicationContext();
         try {
             Engine engine = findEngine(voiceId);
-            if (engine == null || !CloudAiTtsEngine.shouldUseCloudEngine(engine)) {
+            if (engine == null) {
+                lastError = "engine_null";
+                return null;
+            }
+            if (!CloudAiTtsEngine.shouldUseCloudEngine(engine)) {
                 lastError = "non_cloud";
                 return null;
             }
             Speaker speaker = findSpeaker(engine, voiceId);
-            if (speaker == null) return null;
+            if (speaker == null) {
+                // fix42：这条路径原来不回填 lastError，打标汇总里只显示"采样失败 N"，
+                // 完全看不出是"根本没这个 speaker"。现在明确标出来。
+                lastError = "speaker_null";
+                return null;
+            }
             CloudAiTtsEngine tts = new CloudAiTtsEngine(appCtx, engine, speaker);
             byte[] raw;
             try {
@@ -79,10 +99,16 @@ public final class VoiceProbeSampler {
             } finally {
                 try { tts.release(); } catch (Throwable ignored) {}
             }
-            if (raw == null || raw.length == 0) return null;
+            if (raw == null || raw.length == 0) {
+                lastError = "synth_empty";
+                return null;
+            }
             int[] rate = new int[1];
             byte[] pcm = CloudAiTtsEngine.decodeCompressedAudioToPcm(appCtx, raw, rate);
-            if (pcm == null || pcm.length < 4096) return null;
+            if (pcm == null || pcm.length < 4096) {
+                lastError = "pcm_short";
+                return null;
+            }
             int sr = rate[0] > 0 ? rate[0] : 24000;
             int maxBytes = Math.min(pcm.length, (sr * 2 * MAX_PROBE_MS) / 1000);
             if (maxBytes > 0 && maxBytes < pcm.length) {
@@ -91,7 +117,8 @@ public final class VoiceProbeSampler {
                 pcm = cut;
             }
             return new Sample(pcm, sr);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            lastError = "ex:" + t.getClass().getSimpleName();
             return null;
         }
     }
@@ -188,10 +215,22 @@ public final class VoiceProbeSampler {
         try {
             List<?> res = speakersOf(engine.code);
             if (res == null) return null;
+            // fix42：`cloud:<引擎 code>` 这种**引擎级**池条目原来永远匹配不到 speaker
+            // （voiceId 带着 "cloud:" 前缀，跟 sp.id / sp.code 逐字比较必然不等），
+            // probe() 于是静默返回 null，打标就表现成"每条都采样失败、更新 0 个、下一轮还是同一批"。
+            String bare = stripCloudPrefix(voiceId);
+            Speaker first = null;
             for (Object item : res) {
                 if (!(item instanceof Speaker)) continue;
                 Speaker sp = (Speaker) item;
+                if (first == null) first = sp;
                 if (voiceId.equals(sp.id) || voiceId.equals(sp.code)) return sp;
+                if (bare != null && (bare.equals(sp.id) || bare.equals(sp.code))) return sp;
+            }
+            // 引擎级条目：池子本来就让它"自动选音"，这里用该引擎第一条 speaker 作代表去取样。
+            if (voiceId != null && voiceId.startsWith("cloud:")
+                    && engine.code.equals(bare)) {
+                return first;
             }
         } catch (Throwable ignored) {}
         return null;

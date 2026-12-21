@@ -481,6 +481,7 @@ public final class VoiceTimbreAnalyzer {
             final int total = voiceIds.size();
             int updated = 0, kwHits = 0, gemHits = 0, acHits = 0, probes = 0;
             int probeFail = 0, gemFail = 0;
+            java.util.LinkedHashMap<String, Integer> probeErrKinds = new java.util.LinkedHashMap<>();
             String gemErrSample = "";
             lastSummaryNote = "";
             final long startMs = System.currentTimeMillis();
@@ -537,6 +538,15 @@ public final class VoiceTimbreAnalyzer {
                         }
                     } else {
                         probeFail++;
+                        // fix42：把 failure 的具体原因计入汇总（engine_null / speaker_null /
+                        // synth_empty / pcm_short / ex:xxx），否则汇总只有"采样失败 N"，
+                        // 看不出是没 speaker 还是合成失败，只能靠猜。
+                        String why = VoiceProbeSampler.lastError;
+                        if (TextUtils.isEmpty(why)) {
+                            why = "unknown";
+                        }
+                        Integer c = probeErrKinds.get(why);
+                        probeErrKinds.put(why, c == null ? 1 : c + 1);
                     }
                     VoiceMetaStore.setLastProbeCursor(appCtx, vid);
                 }
@@ -555,7 +565,18 @@ public final class VoiceTimbreAnalyzer {
                 }
             }
             StringBuilder note = new StringBuilder();
-            if (probeFail > 0) note.append("采样失败 ").append(probeFail);
+            if (probeFail > 0) {
+                note.append("采样失败 ").append(probeFail);
+                if (!probeErrKinds.isEmpty()) {
+                    StringBuilder kinds = new StringBuilder("（");
+                    for (java.util.Map.Entry<String, Integer> ke : probeErrKinds.entrySet()) {
+                        if (kinds.length() > 1) kinds.append(", ");
+                        kinds.append(ke.getKey()).append("×").append(ke.getValue());
+                    }
+                    kinds.append("）");
+                    note.append(kinds);
+                }
+            }
             if (gemFail > 0 && !TextUtils.isEmpty(gemErrSample)) {
                 if (note.length() > 0) note.append("，");
                 note.append("Gemini:").append(gemErrSample);

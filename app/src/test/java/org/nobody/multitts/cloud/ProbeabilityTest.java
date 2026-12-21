@@ -1,5 +1,7 @@
 package org.nobody.multitts.cloud;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -24,5 +26,14 @@ public class ProbeabilityTest {
     public void testNoHostEnginesDoesNotThrow() {
         Set<String> r = VoiceProbeSampler.probeableCloudIds(Arrays.asList("a", "cloud:b", ""));
         assertTrue(r.isEmpty());
+    }
+
+    /** fix42：`cloud:<引擎 code>` 必须能剥成引擎 code，否则 findSpeaker 永远匹配不到 → 每条都采样失败。 */
+    @Test
+    public void testStripCloudPrefix() {
+        assertEquals("cloud_7fc25b7c", VoiceProbeSampler.stripCloudPrefix("cloud:cloud_7fc25b7c"));
+        assertEquals("xfpeiyin_Alice_1", VoiceProbeSampler.stripCloudPrefix("xfpeiyin_Alice_1"));
+        assertEquals("", VoiceProbeSampler.stripCloudPrefix("cloud:"));
+        assertNull(VoiceProbeSampler.stripCloudPrefix(null));
     }
 }
