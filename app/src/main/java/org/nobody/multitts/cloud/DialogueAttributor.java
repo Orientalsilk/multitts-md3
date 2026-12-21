@@ -82,14 +82,22 @@ public final class DialogueAttributor {
     private static final char[] CLOSE_QUOTES = {'”', '」', '』', '"', '＂'};
 
     /** cue 词，长词在前，保证“低声道”不被“道”抢先。 */
-    private static final String[] CUES = {
-            "低声道", "沉声道", "冷声道", "轻声说", "小声说", "笑着道", "苦笑道", "开口道",
-            "回答说", "反问道", "接着道", "又说", "再说", "问道", "答道", "喊道", "笑道", "哼道",
-            "冷笑道", "冷笑着", "冷笑", "苦笑着", "苦笑", "嗤笑", "讥笑道", "讥笑", "笑了笑", "笑着说", "笑着",
-            "的声音传来", "声音响起", "出声道", "喊了一声", "叫了一声",
-            "传来", "响起", "出声", "低声", "轻声", "沉声", "冷声",
-            "说", "道", "问", "答", "喊", "叫", "嚷", "吼", "嘟囔", "嘀咕", "补充", "开口", "回答", "反问"
-    };
+    private static final String[] CUES = ChineseSpeechCue.CUES;
+
+    /** 所有 cue 编成一个正则：一次扫描代替 80 次 indexOf，长词优先保证"低声道"不被"道"抢。 */
+    private static final java.util.regex.Pattern CUE_PATTERN = buildCuePattern();
+
+    private static java.util.regex.Pattern buildCuePattern() {
+        java.util.List<String> list = new java.util.ArrayList<>();
+        for (String c : CUES) if (c != null && !c.isEmpty()) list.add(c);
+        list.sort((a, b) -> b.length() - a.length());
+        StringBuilder sb = new StringBuilder("(?:");
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append('|');
+            sb.append(java.util.regex.Pattern.quote(list.get(i)));
+        }
+        return java.util.regex.Pattern.compile(sb.append(')').toString());
+    }
 
     /** 冒号前缀黑名单：目录、书信、名单、属性行不是对白。 */
     private static final Set<String> HEADER_BLACKLIST = new HashSet<>();
@@ -474,20 +482,20 @@ public final class DialogueAttributor {
         int bestEnd = -1;
         int bestLen = 0;
         int bestPos = -1;
-        for (String cue : CUES) {
-            int from = 0;
-            while (true) {
-                int p = ctx.indexOf(cue, from);
-                if (p < 0) break;
-                from = p + 1;
-                if (!cueOk(ctx, p, cue)) continue;
-                int end = p + cue.length();
-                if (end > bestEnd || (end == bestEnd && cue.length() > bestLen)) {
-                    bestEnd = end;
-                    bestLen = cue.length();
-                    bestPos = p;
-                }
+        java.util.regex.Matcher m = CUE_PATTERN.matcher(ctx);
+        int from = 0;
+        while (m.find(from)) {
+            String cue = m.group();
+            if (!cueOk(ctx, m.start(), cue)) {
+                from = m.start() + 1;      // 这一处不成立，从下一个字继续找，避免漏掉"说起道"这类重叠写法
+                continue;
             }
+            if (m.end() > bestEnd || (m.end() == bestEnd && cue.length() > bestLen)) {
+                bestEnd = m.end();
+                bestLen = cue.length();
+                bestPos = m.start();
+            }
+            from = m.end();
         }
         return bestEnd < 0 ? null : new int[]{bestPos, bestEnd};
     }
@@ -554,15 +562,17 @@ public final class DialogueAttributor {
     private static int firstCuePos(String ctx) {
         if (ctx == null || ctx.isEmpty()) return -1;
         int bestPos = Integer.MAX_VALUE;
-        for (String cue : CUES) {
-            int from = 0;
-            while (true) {
-                int p = ctx.indexOf(cue, from);
-                if (p < 0) break;
-                from = p + 1;
-                if (!cueOk(ctx, p, cue)) continue;
-                if (p < bestPos) bestPos = p;
+        java.util.regex.Matcher m = CUE_PATTERN.matcher(ctx);
+        int from = 0;
+        while (m.find(from)) {
+            String cue = m.group();
+            if (!cueOk(ctx, m.start(), cue)) {
+                from = m.start() + 1;
+                continue;
             }
+            if (m.start() < bestPos) bestPos = m.start();
+            if (bestPos == 0) break;
+            from = m.end();
         }
         return bestPos == Integer.MAX_VALUE ? -1 : bestPos;
     }

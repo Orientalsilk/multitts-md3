@@ -350,9 +350,8 @@ public final class PolyphonicDictHelper {
             items[i] = profiles.get(i).label;
         }
         items[profiles.size()] = "打开完整 AI 服务配置...";
-        new AlertDialog.Builder(activity)
-                .setTitle("快速切换多音字 AI 模型")
-                .setItems(items, (d, idx) -> {
+        CloudThemeHelper.showChoiceDialog(activity, "快速切换多音字 AI 模型",
+                "按额度从高到低排列，选中后立即生效", items, (d, idx) -> {
                     if (idx < profiles.size()) {
                         AiConfigHelper.applySwitchProfile(activity, profiles.get(idx));
                         if (onSwitched != null) onSwitched.run();
@@ -360,8 +359,7 @@ public final class PolyphonicDictHelper {
                     } else {
                         AiConfigHelper.showConfigDialog(activity, onSwitched);
                     }
-                })
-                .show();
+                });
     }
 
     public static boolean isSafePolyphonicPair(String k, String v) {

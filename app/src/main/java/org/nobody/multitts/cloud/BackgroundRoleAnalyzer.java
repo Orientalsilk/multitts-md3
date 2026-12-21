@@ -81,8 +81,7 @@ public final class BackgroundRoleAnalyzer {
             "(?:听到这(?:里)?|看到这(?:里)?|说到这(?:里)?|想[到起]这(?:里)?|闻言|见状|见此|听罢|说罢|言罢|话落|感慨|感叹|叹息|唏嘘|猜测|猜想|推测|揣测|思忖|暗忖|思索|琢磨|盘算|迟疑|犹豫|附和|解释|辩解|反驳|追问|质问|反问|询问|提醒|叮嘱|吩咐|命令|禀报|回禀|汇报|安慰|劝说|劝慰|试探|打趣|调侃|嘲讽|讥讽|抱怨|嘟囔|嘀咕|喃喃|惊呼|痛呼|怒斥|厉斥|呵斥|训斥|求饶|赔罪|道歉|谢罪|发誓|附耳|变色|失声|厉色|正色|冷色|沉色|跪头|磕头|叩首|下跪|跪下|跪倒|跪地|俯首|作揖|行礼)";
     private static final String ADV_MOD =
             "(?:(?:[\\u4e00-\\u9fa5]{1,2}[地着]|" + RAN_ADVERBS + "|" + SPEECH_MANNER_OR_ACTION_TAILS + "|又|也|却|便|就|还|都)(?:[地着])?){0,2}";
-    private static final String SPEECH_VERBS =
-            "(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|低声道|大声道|怒道|骂道|哭道|乐道|道|说|问|喊|叫|叹|喝)";
+    private static final String SPEECH_VERBS = "(?:" + ChineseSpeechCue.nameCueRegex() + ")";
 
     private static final Pattern DIALOGUE_CUE_BEFORE = Pattern.compile(
             "(?:^|[，。！？；：\\s”\"」])" + LEADING_MODIFIERS + "([\\u4e00-\\u9fa5]{2,4}?)" + LEADING_MODIFIERS + ADV_MOD + SPEECH_VERBS + "[：:，,。]?\\s*[“\"「]"
@@ -1098,6 +1097,48 @@ public final class BackgroundRoleAnalyzer {
         return getPoolVoiceGender(pool, voiceId);
     }
 
+    /** 自称体系：古言/仙侠里"本座/老夫/妾身"比"他/她"更能定性别。 */
+    private static final java.util.regex.Pattern SELF_FEMALE_CTX =
+            java.util.regex.Pattern.compile("(?:本宫|妾身|小女子|奴家|哀家|老身|奴婢|臣妾)");
+    private static final java.util.regex.Pattern SELF_MALE_CTX =
+            java.util.regex.Pattern.compile("(?:本座|老夫|本王|本侯|本官|朕|寡人|洒家|贫道|贫僧|在下|区区在下)");
+
+    /** 统计"名字 → 引号台词"里的自称性别线索，返回 {女分, 男分}。 */
+    private static int[] scoreSelfReferenceBySpeaker(String text, String name) {
+        int[] out = new int[]{0, 0};
+        if (text == null || name == null || name.isEmpty()) return out;
+        int from = 0;
+        while (true) {
+            int open = text.indexOf('“', from);
+            int open2 = text.indexOf('「', from);
+            if (open < 0 || (open2 >= 0 && open2 < open)) open = open2;
+            if (open < 0) break;
+            char closeCh = text.charAt(open) == '「' ? '」' : '”';
+            int close = text.indexOf(closeCh, open + 1);
+            if (close < 0) close = Math.min(text.length(), open + 160);
+            String line = text.substring(open + 1, close);
+            boolean fem = SELF_FEMALE_CTX.matcher(line).find();
+            boolean male = SELF_MALE_CTX.matcher(line).find();
+            if (fem || male) {
+                int back = Math.max(0, open - 16);
+                String lead = text.substring(back, open);
+                int at = lead.lastIndexOf(name);
+                if (at >= 0) {
+                    // "向/对/冲/朝/给 X 行礼道：" 里的 X 是受话人，不是说话人
+                    int k = at - 1;
+                    while (k >= 0 && Character.isWhitespace(lead.charAt(k))) k--;
+                    boolean object = k >= 0 && "向对冲着给朝和与跟同".indexOf(lead.charAt(k)) >= 0;
+                    if (!object) {
+                        if (fem) out[0] += 3;
+                        if (male) out[1] += 3;
+                    }
+                }
+            }
+            from = close + 1;
+        }
+        return out;
+    }
+
     static String inferRoleGenderFromContext(String sample, String name) {
         if (name == null || name.isEmpty()) return "unknown";
         if (sample == null) sample = "";
@@ -1115,8 +1156,15 @@ public final class BackgroundRoleAnalyzer {
                     .replace("他处", "").replace("无他", "");
             if (ROLE_FEMALE_CTX.matcher(win).find()) femScore += 2;
             if (ROLE_MALE_CTX.matcher(win).find()) maleScore += 2;
+            // 自称不在窗口里散着算，下面统一按"这几句台词是谁说的"来认领
             idx += name.length();
         }
+        // 自称只认"本人开口说的那句"：找引号台词，再回看引号前 16 字里的说话人，
+        // 避免"李丽质向秦寿行礼道：妾身…"把女性分算到秦寿头上，也避免"纳了一房小妾"这种旁白误伤
+        int[] selfScore = scoreSelfReferenceBySpeaker(sample, name);
+        femScore += selfScore[0];
+        maleScore += selfScore[1];
+
         if (femScore > maleScore) return "female";
         if (maleScore > femScore) return "male";
 

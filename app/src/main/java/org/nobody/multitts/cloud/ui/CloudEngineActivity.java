@@ -5,6 +5,7 @@ import org.nobody.multitts.cloud.EngineHealthMonitor;
 import org.nobody.multitts.cloud.SynthesisLimiter;
 import org.nobody.multitts.cloud.TtsDiagnostics;
 import org.nobody.multitts.cloud.HostBridge;
+import org.nobody.multitts.cloud.NativeAlignChecker;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -283,6 +284,8 @@ public class CloudEngineActivity extends Activity {
         root.addView(fab, fabLp);
 
         setContentView(root);
+        CloudThemeHelper.applyEdgeToEdgeInsets(this, root, topBar);
+        CloudThemeHelper.ensureNotificationPermission(this);
         reloadContent();
         migrateLegacyHugeAudioAsync();
     }
@@ -1488,6 +1491,197 @@ public class CloudEngineActivity extends Activity {
                 addEngineCard(e, sub, false, false);
             }
         }
+
+        addNativeLibAuditCard();
+    }
+
+    /**
+     * 「原生库对齐自检」卡：替换 .so 之后不用电脑、不用 readelf，当场确认新库能否在 16KB 页设备加载。
+     * 16KB 页设备上 4KB 对齐的 .so 是 dlopen 直接失败，Java 层补不了，只能换库，所以必须给一个能自查的入口。
+     */
+    private void addNativeLibAuditCard() {
+        LinearLayout card = CloudThemeHelper.createCard(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+
+        TextView nameTv = new TextView(this);
+        nameTv.setText("原生库对齐自检（.so）");
+        nameTv.setTextSize(13.5f);
+        nameTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        nameTv.setTextColor(cTextPrimary());
+
+        int page = NativeAlignChecker.devicePageSize();
+        TextView subTv = new TextView(this);
+        if (page >= NativeAlignChecker.ALIGN_16K) {
+            subTv.setText("本机内核页 16KB · 点「检测」看哪些离线 .so 会加载失败");
+            subTv.setTextColor(CloudThemeHelper.onErrorContainer(this));
+        } else if (page > 0) {
+            subTv.setText("本机内核页 " + NativeAlignChecker.humanAlign(page) + " · 换新机前先确认 16KB 兼容");
+            subTv.setTextColor(cTextSecondary());
+        } else {
+            subTv.setText("检测离线 .so 能否在 16KB 页设备加载");
+            subTv.setTextColor(cTextSecondary());
+        }
+        subTv.setTextSize(11.5f);
+        subTv.setPadding(0, dp(3), 0, 0);
+        subTv.setMaxLines(3);
+        textCol.addView(nameTv);
+        textCol.addView(subTv);
+        card.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btn = makeChip("检测", cPrimaryContainer(), cOnPrimaryContainer());
+        btn.setOnClickListener(v -> runNativeLibAudit());
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnLp.leftMargin = dp(10);
+        card.addView(btn, btnLp);
+        listContainer.addView(card);
+    }
+
+    private void runNativeLibAudit() {
+        java.io.File dir = NativeAlignChecker.nativeLibDir(this);
+        if (dir == null || !dir.isDirectory()) {
+            Toast.makeText(this, "取不到原生库目录（安装包可能未解压 .so）", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(this, "正在检测原生库…", Toast.LENGTH_SHORT).show();
+        SynthesisLimiter.runBackground(() -> {
+            final List<NativeAlignChecker.Lib> libs = NativeAlignChecker.scanInstalled(this);
+            final String report = NativeAlignChecker.buildReport(this, libs);
+            CloudThemeHelper.safeRunOnUi(this, () -> showNativeLibAuditDialog(libs, report));
+        });
+    }
+
+    private void showNativeLibAuditDialog(final List<NativeAlignChecker.Lib> libs, final String report) {
+        final int page = NativeAlignChecker.devicePageSize();
+        final int bad = NativeAlignChecker.countBad(libs);
+
+        LinearLayout outer = CloudThemeHelper.createDialogShell(this, "原生库对齐自检", null);
+
+        TextView sub = new TextView(this);
+        StringBuilder sb = new StringBuilder();
+        sb.append("内核页 ").append(page > 0 ? NativeAlignChecker.humanAlign(page) : "未知")
+                .append(" · 共 ").append(libs.size()).append(" 个 .so");
+        if (bad > 0) sb.append("，其中 ").append(bad).append(" 个仅 4KB 对齐");
+        if (bad == 0) {
+            sb.append("\n全部达标，16KB 页设备可直接加载。");
+        } else if (page >= NativeAlignChecker.ALIGN_16K) {
+            sb.append("\n本机就是 16KB 页：这些库加载必然失败，要换成 p_align ≥ 16KB 的版本。");
+        } else {
+            sb.append("\n本机 4KB 页暂不受影响；换到 Android 15/16 的 16KB 页新机会加载失败。");
+        }
+        sub.setText(sb.toString());
+        sub.setTextSize(12.5f);
+        sub.setTextColor(bad > 0 ? CloudThemeHelper.onErrorContainer(this) : cTextSecondary());
+        if (bad > 0) {
+            GradientDrawable warnBg = new GradientDrawable();
+            warnBg.setColor(CloudThemeHelper.errorContainer(this));
+            warnBg.setCornerRadius(dp(12));
+            sub.setBackground(warnBg);
+        }
+        sub.setPadding(dp(12), dp(10), dp(12), dp(10));
+        outer.addView(sub);
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, dp(8), 0, 0);
+
+        if (libs.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("原生库目录里没有 .so 文件");
+            empty.setTextSize(12.5f);
+            empty.setTextColor(cTextSecondary());
+            empty.setPadding(dp(4), dp(8), dp(4), dp(8));
+            body.addView(empty);
+        }
+
+        for (NativeAlignChecker.Lib lib : libs) {
+            if (lib == null) continue;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(4), dp(7), dp(4), dp(7));
+
+            TextView nameTv = new TextView(this);
+            nameTv.setText(lib.name != null ? lib.name : "?");
+            nameTv.setTextSize(12);
+            nameTv.setTextColor(cTextPrimary());
+            nameTv.setSingleLine(true);
+            nameTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            row.addView(nameTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView alignTv = new TextView(this);
+            alignTv.setTextSize(11);
+            alignTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            if (lib.error != null) {
+                alignTv.setText(lib.error);
+                alignTv.setTextColor(CloudThemeHelper.onErrorContainer(this));
+            } else if (lib.isOk()) {
+                alignTv.setText(NativeAlignChecker.humanAlign(lib.minAlign) + " 达标");
+                alignTv.setTextColor(CloudThemeHelper.onPrimaryContainer(this));
+            } else {
+                alignTv.setText(NativeAlignChecker.humanAlign(lib.minAlign) + " 不达标");
+                alignTv.setTextColor(CloudThemeHelper.onErrorContainer(this));
+            }
+            GradientDrawable chipBg = new GradientDrawable();
+            chipBg.setColor(lib.isOk() ? CloudThemeHelper.primaryContainer(this)
+                    : CloudThemeHelper.errorContainer(this));
+            chipBg.setCornerRadius(dp(10));
+            alignTv.setBackground(chipBg);
+            alignTv.setPadding(dp(9), dp(4), dp(9), dp(4));
+            LinearLayout.LayoutParams alignLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            alignLp.leftMargin = dp(8);
+            row.addView(alignTv, alignLp);
+
+            body.addView(row);
+        }
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(body);
+        int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.52f);
+        LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, maxH);
+        svLp.topMargin = dp(4);
+        outer.addView(sv, svLp);
+
+        final android.app.Dialog dialog = CloudThemeHelper.createMd3Dialog(this, outer);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.END);
+        LinearLayout.LayoutParams btnRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnRowLp.topMargin = dp(12);
+
+        Button copyBtn = CloudThemeHelper.createPillButton(this, "复制报告", false);
+        copyBtn.setOnClickListener(v -> {
+            try {
+                android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                        getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("MultiTTS 原生库自检", report));
+                    Toast.makeText(this, "已复制，可直接粘贴给我", Toast.LENGTH_SHORT).show();
+                }
+            } catch (Throwable t) {
+                Toast.makeText(this, "复制失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
+            }
+        });
+        btnRow.addView(copyBtn);
+
+        Button closeBtn = CloudThemeHelper.createPillButton(this, "关闭", true);
+        closeBtn.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dialog));
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        closeLp.leftMargin = dp(8);
+        btnRow.addView(closeBtn, closeLp);
+
+        outer.addView(btnRow, btnRowLp);
+
+        CloudThemeHelper.safeShowDialog(this, dialog);
     }
 
     private static String httpFamilyKey(Engine e) {

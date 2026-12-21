@@ -44,7 +44,7 @@ public final class DialogueContextTracker {
     private static final Pattern PREV_SPEECH_CUE = Pattern.compile(".*" + SPEECH_VERBS + "\\s*[：:，,。]?$");
     private static final Pattern SPEECH_CUE_ONLY = Pattern.compile(".*(?:道|说|问|答|喊|叫|叹|叫起来|喊起来|笑起来|哭起来)$");
     private static final Pattern THOUGHT_CUE = Pattern.compile(".*(?:心想|暗想|暗道|暗忖|心道|思忖|默念|嘀咕|心下|心中|脑中|心头|暗自|不禁想|想道)(?:道)?\\s*[，,：:]?$");
-    private static final Pattern CHAPTER_BREAK = Pattern.compile("^(?:第[一二三四五六七八九十百千万零0-9]+[章节回卷集篇].*|序章.*|楔子.*|尾声.*|番外.*|(?i)Chapter\\s*\\d+.*|[*=\\-—]{3,})$");
+    private static final Pattern CHAPTER_BREAK = Pattern.compile("^(?:第[一二三四五六七八九十百千万零0-9]+[章节回卷集篇].*|序章.*|序言.*|楔子.*|引子.*|前言.*|后记.*|尾声.*|番外.*|完本感言.*|作者的话.*|(?i)Chapter\\s*\\d+.*|[*=\\-—]{3,})$");
 
     private static String sSpeakerA = null;
     private static String sSpeakerB = null;
@@ -417,7 +417,7 @@ public final class DialogueContextTracker {
         java.util.Iterator<String> it = TRANSIENT_ROLE_VOICES.keySet().iterator();
         while (it.hasNext()) {
             String k = it.next();
-            if (KINSHIP_ANONYMOUS.matcher(k).matches()) {
+            if (KINSHIP_ANONYMOUS.matcher(k).matches() || ChineseSpeechCue.isAnonymousTitle(k)) {
                 it.remove();
                 TRANSIENT_ROLE_COUNTS.remove(k);
                 TRANSIENT_ROLE_GENDERS.remove(k);
@@ -592,6 +592,14 @@ public final class DialogueContextTracker {
     static void noteSegment(String text, String prevText, String role, String voice, String book) {
         if (text == null || text.trim().isEmpty()) return;
         synchronized (sRecentSegments) {
+            // 换书/换章时先清空，避免"最近 20 句"里混着上一本书的残留
+            if (!sRecentSegments.isEmpty()) {
+                String headBook = sRecentSegments.peekFirst().book;
+                String newBook = book == null ? "" : book.trim();
+                if (!headBook.isEmpty() && !newBook.isEmpty() && !headBook.equals(newBook)) {
+                    sRecentSegments.clear();
+                }
+            }
             sRecentSegments.addFirst(new RecentSegment(text, prevText, role, voice, book));
             while (sRecentSegments.size() > 20) sRecentSegments.removeLast();
         }
@@ -1272,7 +1280,7 @@ public final class DialogueContextTracker {
                 return null;
             }
         }
-        if (KINSHIP_ANONYMOUS.matcher(s).matches()) {
+        if (KINSHIP_ANONYMOUS.matcher(s).matches() || ChineseSpeechCue.isAnonymousTitle(s)) {
             String aliased = resolveTitleAliasRole(s, sSortedRoleNames);
             return aliased != null ? aliased : s;
         }
@@ -1628,6 +1636,15 @@ public final class DialogueContextTracker {
                 Field fE = fields.explicitSpeaker; // explicitSpk name
                 boolean isDialogue = fB.getBoolean(seg);
                 String segText = (String) fD.get(seg);
+                // 网文里的【系统提示】【属性面板】（本章完）（作者注）不是人物台词，
+                // 不能拿去套角色音色，否则一本修真/系统流会出现"系统用女主声音念面板"
+                if (isDialogue && isSystemNoticeText(segText)) {
+                    fB.setBoolean(seg, false);
+                    fC.setBoolean(seg, true);
+                    fE.set(seg, null);
+                    SEG_ROLE_HINTS.remove(seg);
+                    isDialogue = false;
+                }
 
                 if (!isDialogue) {
                     SEG_ROLE_HINTS.remove(seg);
@@ -1709,6 +1726,7 @@ public final class DialogueContextTracker {
                                     SEG_ROLE_HINTS.put(seg, normTag);
                                     recordActiveSpeaker(normVoice);
                                     updateQuoteCarryAfterDialogue(segText, normVoice, normTag);
+                                    noteSegment(segText, prevText, normTag, normVoice, swBook);
                                     sLastDialogueText = segText;
                                     continue;
                                 }
@@ -1745,6 +1763,7 @@ public final class DialogueContextTracker {
                             SEG_ROLE_HINTS.put(seg, specificRole);
                             recordActiveSpeaker(chosenVoice);
                             updateQuoteCarryAfterDialogue(segText, chosenVoice, specificRole);
+                            noteSegment(segText, prevText, specificRole, chosenVoice, swBook);
                             continue;
                         }
                     }
@@ -1913,6 +1932,7 @@ public final class DialogueContextTracker {
                         SEG_ROLE_HINTS.put(seg, SlidingWindowSpeakerCache.LABEL_SELF);
                         recordActiveSpeaker(selfVoiceRule);
                         updateQuoteCarryAfterDialogue(segText, selfVoiceRule, SlidingWindowSpeakerCache.LABEL_SELF);
+                        noteSegment(segText, prevText, "第一人称（我）", selfVoiceRule, swBook);
                         sLastDialogueText = segText;
                         continue;
                     }
@@ -1944,6 +1964,7 @@ public final class DialogueContextTracker {
                             fC.setBoolean(seg, false);
                             SEG_ROLE_HINTS.put(seg, transientRole);
                             recordActiveSpeaker(transientVoice);
+                            noteSegment(segText, prevText, transientRole, transientVoice, swBook);
                             updateQuoteCarryAfterDialogue(segText, transientVoice, transientRole);
                             sLastDialogueText = segText;
                             continue;
@@ -2015,8 +2036,10 @@ public final class DialogueContextTracker {
                     }
                     if (sSpeakerA != null && sSpeakerB != null && !shouldAbstainAlternation(sSceneSpeakerSet.size(), sLastDialogueSpeaker != null)) {
                         String altVoice = sLastDialogueSpeaker.equals(sSpeakerA) ? sSpeakerB : sSpeakerA;
-                        noteDecision(segText, "双人交替对切给 " + (altVoice.equals(sSpeakerA) ? "A" : "B"));
-                        noteSegment(segText, prevText, altVoice.equals(sSpeakerA) ? "A" : "B", altVoice, swBook);
+                        String altRole = roleNameForVoice(altVoice);
+                        if (isEmptyStr(altRole)) altRole = "交替对另一人";
+                        noteDecision(segText, "双人交替对切给 " + altRole);
+                        noteSegment(segText, prevText, altRole, altVoice, swBook);
                         fB.setBoolean(seg, true);
                         fE.set(seg, altVoice);
                         fC.setBoolean(seg, false);
@@ -2230,6 +2253,19 @@ public final class DialogueContextTracker {
     /**
      * 结构化检测前句是否为第一人称「我」发声引导句（排除「对我/向我/看着我/我的」等受话或定语用法）。
      */
+    /** 【系统提示】【属性面板】（作者注）（本章完）这类内容，按旁白念，不参与角色归属。 */
+    static boolean isSystemNoticeText(String text) {
+        if (text == null) return false;
+        String t = text.trim();
+        if (t.isEmpty()) return false;
+        if (t.startsWith("【") && (t.contains("】") || t.length() < 80)) return true;
+        if (t.startsWith("〖") || t.startsWith("〔")) return true;
+        if (t.startsWith("（") && t.contains("本章") && t.length() <= 20) return true;
+        if (t.startsWith("(") && t.contains("本章") && t.length() <= 20) return true;
+        if (t.contains("作者的话") || t.contains("作者注") || t.contains("求月票") || t.contains("求推荐票")) return true;
+        return false;
+    }
+
     public static boolean matchesFirstPersonSpeechCue(String prevText) {
         if (isEmptyStr(prevText)) return false;
         String t = prevText.trim();
@@ -2305,6 +2341,18 @@ public final class DialogueContextTracker {
         String v = sVoicePairByPureName.get(roleName);
         if (!isEmptyStr(v)) return v;
         return TRANSIENT_ROLE_VOICES.get(roleName);
+    }
+
+    /** 音色反查角色名：诊断页别记 "A"/"B"，这两个槽位会随着说话轮换。 */
+    static String roleNameForVoice(String voice) {
+        if (isEmptyStr(voice)) return "";
+        for (Map.Entry<String, String> e : sVoicePairByPureName.entrySet()) {
+            if (voice.equals(e.getValue()) && !isEmptyStr(e.getKey())) return e.getKey();
+        }
+        for (Map.Entry<String, String> e : TRANSIENT_ROLE_VOICES.entrySet()) {
+            if (voice.equals(e.getValue()) && !isEmptyStr(e.getKey())) return e.getKey();
+        }
+        return "";
     }
 
     private static void recordActiveSpeaker(String spk) {

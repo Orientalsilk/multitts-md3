@@ -256,6 +256,45 @@ public final class CustomVoiceDictStore {
         BackgroundRoleAnalyzer.invalidatePoolSnapshot();
     }
 
+    /** 导出"合并词典"：自定义层覆盖内置层后，按 id 输出一份可直接再导入的 YAML。 */
+    public static synchronized String exportMergedYaml(Context ctx) {
+        ensureLoaded(ctx);
+        StringBuilder sb = new StringBuilder();
+        sb.append("# MultiTTS 音色词典导出（当前生效的自定义层，可再导入）\n");
+        sb.append("# 可直接再导入，用于换设备/换账号后恢复同一套音色标注\n");
+        java.util.Map<String, Entry> merged = new java.util.LinkedHashMap<>(byId);
+        for (Entry e : merged.values()) {
+            if (e == null || e.id == null || e.id.isEmpty()) continue;
+            sb.append("- id: ").append(e.id).append('\n');
+            if (!e.name.isEmpty()) sb.append("  name: ").append(e.name).append('\n');
+            if (!e.gender.isEmpty()) sb.append("  gender: ").append(e.gender).append('\n');
+            if (!e.ageGroup.isEmpty()) sb.append("  age: ").append(e.ageGroup).append('\n');
+            if (!e.baseGroup.isEmpty()) sb.append("  base: ").append(e.baseGroup).append('\n');
+            if (!e.groups.isEmpty()) sb.append("  groups: [").append(e.groups).append("]\n");
+            if (!e.tags.isEmpty()) sb.append("  tags: [").append(e.tags).append("]\n");
+            if (!e.hint.isEmpty()) sb.append("  hint: ").append(e.hint).append('\n');
+            sb.append("  reviewed: ").append(e.reviewed).append('\n');
+        }
+        return sb.toString();
+    }
+
+    /** 导出到应用私有目录，返回绝对路径；失败返回 null。 */
+    public static synchronized String exportMergedYamlToFile(Context ctx) {
+        if (ctx == null) return null;
+        try {
+            String yaml = exportMergedYaml(ctx);
+            java.io.File dir = new java.io.File(ctx.getFilesDir(), "exports");
+            if (!dir.exists() && !dir.mkdirs()) return null;
+            java.io.File out = new java.io.File(dir, "multitts_dict_merged.yaml");
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(out);
+            fos.write(yaml.getBytes("UTF-8"));
+            fos.close();
+            return out.getAbsolutePath();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     public static String buildSampleYaml() {
         return "# 自定义音色词典模板（UTF-8，保存为 .yaml 或直接粘贴导入）\n"
                 + "# 标签限定 10 个：低沉, 清亮, 沙哑, 磁性, 温柔, 轻快, 沉稳, 威严, 冷冽, 活泼\n"

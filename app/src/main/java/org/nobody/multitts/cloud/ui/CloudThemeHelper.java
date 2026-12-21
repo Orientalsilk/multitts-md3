@@ -19,9 +19,12 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowManager;
+import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 /**
@@ -196,10 +199,69 @@ public final class CloudThemeHelper {
         Window win = dialog.getWindow();
         if (win != null) {
             win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            int w = (int) (activity.getResources().getDisplayMetrics().widthPixels * 0.94f);
+            // 输入法弹出时收缩窗口，避免 MIUI/OriginOS 上键盘盖住 Base URL 输入框
+            win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED);
+            int screenW = activity.getResources().getDisplayMetrics().widthPixels;
+            int w = (int) (screenW * 0.94f);
+            int maxW = dp(activity, 560);   // 平板/折叠屏不要拉成一条超宽横条
+            if (w > maxW && maxW < screenW) w = maxW;
             win.setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
         }
         return dialog;
+    }
+
+    /**
+     * Android 15（targetSdk 35）起强制 edge-to-edge：setStatusBarColor 变成空操作。
+     * 这里把状态栏/导航栏设为透明，并给顶栏和根布局补 Insets，保证标题栏颜色铺进状态栏、内容不被手势条压住。
+     * 低版本保持原有 setStatusBarColor 行为，不动。真实逻辑放在嵌套类里，避免老系统校验 WindowInsets.Type。
+     */
+    public static void applyEdgeToEdgeInsets(Activity activity, View root, View topBar) {
+        if (activity == null || root == null) return;
+        if (android.os.Build.VERSION.SDK_INT < 35) return;
+        try {
+            EdgeToEdge.apply(activity, root, topBar);
+        } catch (Throwable ignored) {}
+    }
+
+    private static final class EdgeToEdge {
+        static void apply(final Activity activity, final View root, final View topBar) {
+            final Window win = activity.getWindow();
+            if (win == null) return;
+            win.setStatusBarColor(Color.TRANSPARENT);
+            win.setNavigationBarColor(Color.TRANSPARENT);
+            root.setFitsSystemWindows(false);
+
+            final int rootTop = root.getPaddingTop();
+            final int rootLeft = root.getPaddingLeft();
+            final int rootRight = root.getPaddingRight();
+            final int rootBottom = root.getPaddingBottom();
+            final int[] topBarBase = topBar == null ? null : new int[]{
+                    topBar.getPaddingLeft(), topBar.getPaddingTop(),
+                    topBar.getPaddingRight(), topBar.getPaddingBottom()};
+
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                android.graphics.Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                v.setPadding(rootLeft + bars.left, rootTop, rootRight + bars.right, rootBottom + bars.bottom);
+                if (topBar != null && topBarBase != null) {
+                    topBar.setPadding(topBarBase[0], topBarBase[1] + bars.top,
+                            topBarBase[2], topBarBase[3]);
+                }
+                return insets;
+            });
+            root.requestApplyInsets();
+        }
+    }
+
+    /** Android 13+ 通知权限：不申请的话前台服务通知会被系统静默隐藏，用户以为引擎没在跑。 */
+    public static void ensureNotificationPermission(Activity activity) {
+        if (activity == null || android.os.Build.VERSION.SDK_INT < 33) return;
+        try {
+            if (activity.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+            activity.requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 0x9A01);
+        } catch (Throwable ignored) {}
     }
 
     public static LinearLayout createDialogShell(Context ctx, String title, View rightAction) {
@@ -232,6 +294,103 @@ public final class CloudThemeHelper {
         }
         outer.addView(topRow);
         return outer;
+    }
+
+    /**
+     * 统一 MD3 单选列表弹窗：卡片式行 + 涟漪 + 右侧箭头，长列表自动滚动。
+     * 用于替代原生 AlertDialog.setItems（原生白底黑字、无分隔、完全不像可点）。
+     */
+    public static Dialog showChoiceDialog(final Activity activity, String title, String subtitle,
+                                          final String[] labels,
+                                          final android.content.DialogInterface.OnClickListener listener) {
+        if (!isActivityAlive(activity) || labels == null || labels.length == 0) return null;
+        LinearLayout outer = createDialogShell(activity, title, null);
+
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView st = new TextView(activity);
+            st.setText(subtitle);
+            st.setTextSize(12.5f);
+            st.setTextColor(textSecondary(activity));
+            st.setPadding(0, 0, 0, dp(activity, 10));
+            outer.addView(st);
+        }
+
+        final Dialog dialog = createMd3Dialog(activity, outer);
+
+        ScrollView sv = new ScrollView(activity);
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(body);
+
+        for (int i = 0; i < labels.length; i++) {
+            final int idx = i;
+            body.addView(createChoiceRow(activity, labels[i], v -> {
+                safeDismissDialog(dialog);
+                if (listener != null) listener.onClick(dialog, idx);
+            }));
+        }
+
+        int maxH = (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.6f);
+        outer.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+
+        Button cancel = createPillButton(activity, "取消", false);
+        cancel.setOnClickListener(v -> safeDismissDialog(dialog));
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cancelLp.topMargin = dp(activity, 12);
+        outer.addView(cancel, cancelLp);
+
+        safeShowDialog(activity, dialog);
+        return dialog;
+    }
+
+    /** 单选行：文字自适应换行，右侧「›」提示可点，整行涟漪。 */
+    public static View createChoiceRow(Context ctx, String label, View.OnClickListener onClick) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        int hp = dp(ctx, 14);
+        int vp = dp(ctx, 12);
+        row.setPadding(hp, vp, hp, vp);
+        row.setClickable(true);
+        row.setFocusable(true);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(card(ctx));
+        bg.setCornerRadius(dp(ctx, 14));
+        bg.setStroke(dp(ctx, 1), divider(ctx));
+
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(android.graphics.Color.WHITE);
+        mask.setCornerRadius(dp(ctx, 14));
+        row.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf((primary(ctx) & 0x00FFFFFF) | 0x33000000),
+                bg, mask));
+
+        TextView tv = new TextView(ctx);
+        tv.setText(label);
+        tv.setTextSize(14f);
+        tv.setTextColor(textPrimary(ctx));
+        tv.setLineSpacing(dp(ctx, 2), 1f);
+        tv.setMaxLines(4);
+        row.addView(tv, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView chevron = new TextView(ctx);
+        chevron.setText("›");
+        chevron.setTextSize(20f);
+        chevron.setTextColor(textSecondary(ctx));
+        chevron.setPadding(dp(ctx, 8), 0, 0, 0);
+        row.addView(chevron);
+
+        row.setOnClickListener(onClick);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(ctx, 9);
+        row.setLayoutParams(lp);
+        return row;
     }
 
     public static boolean isActivityAlive(Activity activity) {

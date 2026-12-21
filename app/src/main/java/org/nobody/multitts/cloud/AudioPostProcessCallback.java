@@ -1355,6 +1355,19 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                 .getBoolean(KEY_AUTO_FALLBACK, true);
     }
 
+    /** "宁可断也不换声"：开启后主引擎失败不再偷偷换音色，直接按失败处理。 */
+    public static boolean isVoiceLockOnFailure(Context ctx) {
+        if (ctx == null) return false;
+        return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean("voice_lock_on_failure", false);
+    }
+
+    public static void setVoiceLockOnFailure(Context ctx, boolean on) {
+        if (ctx == null) return;
+        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putBoolean("voice_lock_on_failure", on).apply();
+    }
+
     public static boolean isContextEmotionEnabled(Context ctx) {
         if (ctx == null) return true;
         return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -1888,6 +1901,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         final CheckBox cbFallback = makeStyledCheck(activity, "弱网自动降级本地音色", sp.getBoolean(KEY_AUTO_FALLBACK, true));
         final CheckBox cbPrefetch = makeStyledCheck(activity, "云端预取与本地缓存", sp.getBoolean(KEY_CLOUD_PREFETCH_CACHE, true));
         final CheckBox cbSlidingLlm = makeStyledCheck(activity, "后台滑动窗口 AI 逐句归因", SlidingWindowSpeakerCache.isEnabled(activity));
+        final CheckBox cbVoiceLock = makeStyledCheck(activity, "宁可断也不换声（失败时不偷偷换音色）", isVoiceLockOnFailure(activity));
         cardRole.addView(cbAutoLoudness);
         cardRole.addView(cbEmotion);
         cardRole.addView(cbTracker);
@@ -1895,6 +1909,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         cardRole.addView(cbFallback);
         cardRole.addView(cbPrefetch);
         cardRole.addView(cbSlidingLlm);
+        cardRole.addView(cbVoiceLock);
+        cbVoiceLock.setOnCheckedChangeListener((b, checked) -> setVoiceLockOnFailure(activity, checked));
         btnPresetFast.setOnClickListener(v -> {
             cbAutoLoudness.setChecked(true);
             cbEmotion.setChecked(false);

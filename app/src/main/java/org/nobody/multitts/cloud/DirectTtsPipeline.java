@@ -1521,7 +1521,8 @@ public final class DirectTtsPipeline {
                             EngineHealthMonitor.recordFailure(jsHk, offErr);
                         }
                         if (PIPELINE_EPOCH.get() == myEpoch && !clientStopped.get()
-                                && AudioPostProcessCallback.isAutoFallbackEnabled(host.ctx)) {
+                                && AudioPostProcessCallback.isAutoFallbackEnabled(host.ctx)
+                                && !AudioPostProcessCallback.isVoiceLockOnFailure(host.ctx)) {
                             List<Speaker> fbList = findFallbackCandidates(host.ctx, plan.speaker, plan.engine, host.narrators);
                             StringBuilder fbErrAll = new StringBuilder();
                             boolean fbOk = false;
@@ -1818,7 +1819,8 @@ public final class DirectTtsPipeline {
                 // 主引擎失败且尚未写入音频：尝试自动无缝降级到本地离线/备用健康音色
                 boolean recovered = false;
                 String fallbackNote = "";
-                if (!segAudioWritten.get() && AudioPostProcessCallback.isAutoFallbackEnabled(host.ctx)) {
+                if (!segAudioWritten.get() && AudioPostProcessCallback.isAutoFallbackEnabled(host.ctx)
+                        && !AudioPostProcessCallback.isVoiceLockOnFailure(host.ctx)) {
                     List<Speaker> fbList = findFallbackCandidates(host.ctx, plan.speaker, plan.engine, host.narrators);
                     StringBuilder fbErrAll = new StringBuilder();
                     for (Speaker fbSpeaker : fbList) {

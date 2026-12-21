@@ -581,28 +581,29 @@ public final class TtsDiagnostics {
         for (int i = 0; i < segs.size(); i++) {
             labels[i] = segs.get(i).label();
         }
-        new android.app.AlertDialog.Builder(activity)
-                .setTitle("哪一句听错了？")
-                .setItems(labels, (d, which) -> pickCorrectRole(activity, segs.get(which)))
-                .setNegativeButton("取消", null)
-                .show();
+        String book = segs.get(0).book;
+        String title = (book == null || book.isEmpty())
+                ? ("哪一句听错了？（最近 " + segs.size() + " 句）")
+                : ("哪一句听错了？·《" + book + "》最近 " + segs.size() + " 句");
+        CloudThemeHelper.showChoiceDialog(activity, title,
+                "点一句 → 再选它真正是谁说的", labels,
+                (d, which) -> pickCorrectRole(activity, segs.get(which)));
     }
 
     private static void pickCorrectRole(final Activity activity, final DialogueContextTracker.RecentSegment seg) {
         final List<String> roles = HostBridge.listBookRoles(seg.book);
         final List<String> options = new ArrayList<>(roles);
         options.add("其他角色（手动输入）");
-        new android.app.AlertDialog.Builder(activity)
-                .setTitle("这句其实是" + (seg.role.isEmpty() ? "谁" : "（不是 " + seg.role + "）") + "说的？")
-                .setItems(options.toArray(new String[0]), (d, which) -> {
+        CloudThemeHelper.showChoiceDialog(activity,
+                "这句其实是" + (seg.role.isEmpty() ? "谁" : "（不是 " + seg.role + "）") + "说的？",
+                "保存后同一本书的后续同类句子会跟着纠正", options.toArray(new String[0]),
+                (d, which) -> {
                     if (which == options.size() - 1) {
                         promptManualRole(activity, seg);
                     } else {
                         saveCorrection(activity, seg, options.get(which));
                     }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                });
     }
 
     private static void promptManualRole(final Activity activity, final DialogueContextTracker.RecentSegment seg) {

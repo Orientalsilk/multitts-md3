@@ -164,6 +164,7 @@ public class CloudHelpActivity extends Activity {
                         + "• 检查更新：软件设置 → 关于 → 检查软件更新（下载中可随时取消）。");
 
         setContentView(root);
+        CloudThemeHelper.applyEdgeToEdgeInsets(this, root, topBar);
     }
 
     private void addSection(LinearLayout parent, String titleText, String bodyText) {

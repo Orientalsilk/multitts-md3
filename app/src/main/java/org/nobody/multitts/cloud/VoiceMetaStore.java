@@ -592,11 +592,11 @@ public final class VoiceMetaStore {
                 "复制 YAML 示例模板",
                 "清空自定义词典",
                 "导入图书分析人物（.txt / .epub，扫完全书再选书）",
-                "导入书本人物表（.yaml / .json / .zip，写本书分配表）"
+                "导入书本人物表（.yaml / .json / .zip，写本书分配表）",
+                "导出词典（.yaml 存到应用目录，并复制到剪贴板）"
         };
-        new android.app.AlertDialog.Builder(act)
-                .setTitle("自定义音色词典 (YAML)")
-                .setItems(items, (d, which) -> {
+        CloudThemeHelper.showChoiceDialog(act, "自定义音色词典 (YAML)",
+                "当前 " + curCnt + " 条 · 支持导入、导出与清空", items, (d, which) -> {
                     if (which == 0) {
                         try {
                             android.content.Intent i = new android.content.Intent(
@@ -666,10 +666,23 @@ public final class VoiceMetaStore {
                         } catch (Throwable t) {
                             android.widget.Toast.makeText(ctx, "无法打开人物表选择器：" + t.getMessage(), android.widget.Toast.LENGTH_SHORT).show();
                         }
+                    } else if (which == 6) {
+                        String yaml = CustomVoiceDictStore.exportMergedYaml(ctx);
+                        String path = CustomVoiceDictStore.exportMergedYamlToFile(ctx);
+                        try {
+                            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                                    ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                            if (cm != null) {
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("multitts_dict_merged.yaml", yaml));
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        android.widget.Toast.makeText(ctx,
+                                path != null ? ("已导出 " + CustomVoiceDictStore.getEntryCount(ctx) + " 条，文件：" + path + "\n内容也已复制到剪贴板")
+                                        : "已复制到剪贴板（文件写入失败）",
+                                android.widget.Toast.LENGTH_LONG).show();
                     }
-                })
-                .setNegativeButton("关闭", null)
-                .show();
+                });
     }
 
     public static int syncCustomDictAndAliasesPublic(Context ctx) {

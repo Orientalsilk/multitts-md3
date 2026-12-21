@@ -1,6 +1,8 @@
 package org.nobody.multitts.cloud.ui;
 
 import org.nobody.multitts.cloud.AudioPostProcessCallback;
+import org.nobody.multitts.cloud.BookHealthChecker;
+import org.nobody.multitts.cloud.ClipboardRoleImporter;
 import org.nobody.multitts.cloud.BackgroundRoleAnalyzer;
 import org.nobody.multitts.cloud.DialogueContextTracker;
 import org.nobody.multitts.cloud.SynthesisLimiter;
@@ -211,6 +213,12 @@ public class AiRoleAnalyzerActivity extends Activity {
         brLp2.bottomMargin = dp(8);
         inputCard.addView(bookRow, brLp2);
 
+        Button pasteRolesBtn = makeTonalButton("粘贴补人名（快速补进本书）", v -> pasteRoleNames());
+        LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        prLp.bottomMargin = dp(6);
+        inputCard.addView(pasteRolesBtn, prLp);
+
         etPreviewText = CloudThemeHelper.createInput(this, "在此粘贴小说片段，或点击上方导入 TXT / EPUB 文件...", "", 4);
         etPreviewText.setTextSize(13f);
         etPreviewText.setMaxLines(7);
@@ -340,6 +348,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         body.addView(resCard);
 
         setContentView(root);
+        CloudThemeHelper.applyEdgeToEdgeInsets(this, root, topBar);
         reloadPoolAndRoles();
     }
 
@@ -461,9 +470,8 @@ public class AiRoleAnalyzerActivity extends Activity {
             items[i] = profiles.get(i).label;
         }
         items[profiles.size()] = "打开完整 AI 服务配置...";
-        new AlertDialog.Builder(this)
-                .setTitle("快速切换分析用 AI 模型")
-                .setItems(items, (d, idx) -> {
+        CloudThemeHelper.showChoiceDialog(this, "快速切换分析用 AI 模型",
+                "只影响本书/本机的文本分析，不动 TTS 引擎 Key", items, (d, idx) -> {
                     if (idx < profiles.size()) {
                         AiConfigHelper.applySwitchProfile(this, profiles.get(idx));
                         refreshStatus();
@@ -471,8 +479,7 @@ public class AiRoleAnalyzerActivity extends Activity {
                     } else {
                         AiConfigHelper.showConfigDialog(this, this::refreshStatus);
                     }
-                })
-                .show();
+                });
     }
 
     private void refreshStatus() {
@@ -2096,5 +2103,38 @@ public class AiRoleAnalyzerActivity extends Activity {
         b.setBackground(bg);
         b.setOnClickListener(l);
         return b;
+    }
+
+    /** 粘贴补人名：从剪贴板读一串名字，直接补进当前这本书的分配表。 */
+    private void pasteRoleNames() {
+        String clip = "";
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null
+                    && cm.getPrimaryClip().getItemCount() > 0) {
+                CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                clip = cs == null ? "" : cs.toString();
+            }
+        } catch (Throwable ignored) {
+        }
+        final EditText et = CloudThemeHelper.createInput(this,
+                "一行一个，也可用逗号/顿号分隔；可写：李丽质 女、秦寿 男主、月莺（女）", clip, 6);
+        new AlertDialog.Builder(this)
+                .setTitle("粘贴补人名")
+                .setView(et)
+                .setPositiveButton("补进本书", (d, w) -> {
+                    String book = etBookName.getText() == null ? "" : etBookName.getText().toString().trim();
+                    if (TextUtils.isEmpty(book)) book = currentBookName;
+                    ClipboardRoleImporter.Result r = ClipboardRoleImporter.importNames(this, book, et.getText().toString());
+                    Toast.makeText(this, r.message, Toast.LENGTH_LONG).show();
+                    if (r.added > 0) {
+                        BookHealthChecker.Report rep = BookHealthChecker.check(book, null);
+                        if (rep.voiceClashes > 0 || rep.aliasConflicts > 0 || rep.badNames > 0) {
+                            Toast.makeText(this, "体检：" + rep.summary(), Toast.LENGTH_LONG).show();
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 }
