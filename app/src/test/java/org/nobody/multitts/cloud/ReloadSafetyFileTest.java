@@ -100,4 +100,44 @@ public class ReloadSafetyFileTest {
         assertEquals(1, (int) (Integer) m("count", File.class).invoke(null, new File(root, "voice")));
         m("deleteRec", File.class).invoke(null, root);
     }
+
+    /** fix40/41：snapshot 绝不能再把 voice/ 搬走，只能在原地备份小 yaml。 */
+    @Test
+    public void testSnapshotKeepsVoiceInPlace() throws Exception {
+        File root = new File(System.getProperty("java.io.tmpdir"), "rs_snap_" + System.nanoTime());
+        File voice = new File(root, "voice");
+        write(new File(voice, "a.wav"), "a");
+        write(new File(voice, "engines.yaml"), "engines:\n- code: microsoft\n  name: MS\n");
+        write(new File(root, "config.yaml"), "engines:\n- code: microsoft\n  name: MS\n");
+
+        m("snapshot", File.class).invoke(null, root);
+
+        // voice 必须原地还在，且一个文件都不能少
+        assertTrue(voice.isDirectory());
+        assertTrue(new File(voice, "a.wav").isFile());
+        assertTrue(new File(voice, "engines.yaml").isFile());
+        // 绝不允许出现 voice.mtbak（那是把目录搬走的证据）
+        assertFalse(new File(root, "voice.mtbak").exists());
+        // 小 yaml 的备份：根目录一份、voice 内一份
+        assertTrue(new File(root, "config.yaml.mtbak").isFile());
+        assertTrue(new File(new File(voice, ".mtbak_yamls"), "engines.yaml").isFile());
+        m("deleteRec", File.class).invoke(null, root);
+    }
+
+    /** fix41：voice 内的 engines.yaml 被写成 0 字节 → heal 用 .mtbak_yamls 还原。 */
+    @Test
+    public void testHealRestoresVoiceYamlFromBackup() throws Exception {
+        File root = new File(System.getProperty("java.io.tmpdir"), "rs_vyaml_" + System.nanoTime());
+        File voice = new File(root, "voice");
+        write(new File(voice, "engines.yaml"), "engines:\n- code: microsoft\n  name: MS\n");
+        m("snapshot", File.class).invoke(null, root);
+        // 模拟重载把 voice 内的 yaml 截成 0 字节
+        write(new File(voice, "engines.yaml"), "");
+        m("healRoot", File.class).invoke(null, root);
+        File cfg = new File(voice, "engines.yaml");
+        assertTrue(cfg.length() > 16);
+        assertEquals("engines:\n- code: microsoft\n  name: MS\n",
+                new String(java.nio.file.Files.readAllBytes(cfg.toPath()), "UTF-8"));
+        m("deleteRec", File.class).invoke(null, root);
+    }
 }

@@ -25,6 +25,10 @@ import org.json.JSONObject;
  */
 public final class VoiceTimbreAnalyzer {
 
+    /** fix38：全局单飞闸，保证同一时刻只有一轮打标在跑。 */
+    private static final java.util.concurrent.atomic.AtomicBoolean sBusy =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
     public static final String[] STANDARD_TAGS = {
             "低沉", "清亮", "沙哑", "磁性", "温柔",
             "轻快", "沉稳", "威严", "冷冽", "活泼"
@@ -461,8 +465,19 @@ public final class VoiceTimbreAnalyzer {
             if (cb != null) cb.onFinished(0, 0, 0, 0);
             return;
         }
+        // fix38：打标"单飞"。之前连点两下/两个入口各点一次，就会有两轮同时在跑，
+        // 两边的 onProgress 抢着写同一行摘要 —— 你看到的"11/12 → 9/12 → 2/12"就是这么来的。
+        if (!sBusy.compareAndSet(false, true)) {
+            try {
+                TtsDiagnostics.record("自动打标", "", "单飞", "VoiceTimbreAnalyzer", 0L, false,
+                        "已有一轮在跑，本次请求已忽略");
+            } catch (Throwable ignored) {
+            }
+            return;
+        }
         final Context appCtx = ctx.getApplicationContext();
         SynthesisLimiter.runBackground(() -> {
+          try {
             final int total = voiceIds.size();
             int updated = 0, kwHits = 0, gemHits = 0, acHits = 0, probes = 0;
             int probeFail = 0, gemFail = 0;
@@ -549,6 +564,15 @@ public final class VoiceTimbreAnalyzer {
             VoiceMetaStore.flushIfDirty(appCtx);
             BackgroundRoleAnalyzer.invalidatePoolSnapshot();
             if (cb != null) cb.onFinished(updated, gemHits, acHits, kwHits);
+          } catch (Throwable th) {
+            try {
+                TtsDiagnostics.record("自动打标", "", "异常", "VoiceTimbreAnalyzer", 0L, false, String.valueOf(th));
+            } catch (Throwable ignored) {
+            }
+            if (cb != null) cb.onFinished(0, 0, 0, 0);
+          } finally {
+            sBusy.set(false);
+          }
         });
     }
 

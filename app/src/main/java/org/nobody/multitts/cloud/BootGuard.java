@@ -52,6 +52,11 @@ public final class BootGuard extends ContentProvider {
         } catch (Throwable t) {
             Log.w(TAG, "guard: " + t);
         }
+        try {
+            EngineNameAuthority.checkAndRepairAsync();
+        } catch (Throwable t) {
+            Log.w(TAG, "engine names: " + t);
+        }
         return true;
     }
 

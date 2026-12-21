@@ -448,6 +448,86 @@ public final class HostBridge {
 
 
     /**
+     * fix38：取"这个引擎有几个音色"。
+     * <p>`Q6.c.G(code)` 读的是**内存缓存** y()，在重载/同步别名/重建缓存的间隙里会临时返回空；
+     * 原来只看 G()，于是那些引擎被当成"空引擎"从顶栏下拉里删掉 —— 这就是你看到的"火山引擎消失、
+     * ms 音色变回微软语音、重载数据又好了"。现在 G() 为空就退回库版 `Q6.c.z(code)`：
+     * 库里还有行就说明它非空；两条都取不到（null）返回 null，表示"不确定"，调用方一律保留。</p>
+     */
+    private static java.util.List<?> engineSpeakers(String code, Method viaCache) {
+        if (code == null || code.isEmpty()) {
+            return null;
+        }
+        try {
+            if (viaCache != null) {
+                Object r = viaCache.invoke(null, code);
+                if (r instanceof java.util.List && !((java.util.List<?>) r).isEmpty()) {
+                    return (java.util.List<?>) r;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Class<?> q6c = Class.forName("Q6.c");
+            Object r = q6c.getMethod("z", String.class).invoke(null, code);
+            if (r instanceof java.util.List) {
+                return (java.util.List<?>) r;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** 从 PairItem 或 Speaker 里取"显示名 + 值"，取不到返回 null。 */
+    private static String[] labelValueOf(Object item) {
+        if (item == null) {
+            return null;
+        }
+        String label = null;
+        String value = null;
+        Class<?> ic = item.getClass();
+        for (String fn : new String[]{"name", "label"}) {
+            try {
+                Object o = ic.getField(fn).get(item);
+                if (o instanceof String && !((String) o).isEmpty()) { label = (String) o; break; }
+            } catch (Throwable ignored) {}
+        }
+        for (String fn : new String[]{"value", "code", "id"}) {
+            try {
+                Object o = ic.getField(fn).get(item);
+                if (o instanceof String && !((String) o).isEmpty()) { value = (String) o; break; }
+            } catch (Throwable ignored) {}
+        }
+        if (label == null || value == null) {
+            java.util.List<String> strVals = new java.util.ArrayList<>(2);
+            for (Field f : ic.getDeclaredFields()) {
+                if (f.getType() != String.class) {
+                    continue;
+                }
+                try {
+                    f.setAccessible(true);
+                    Object fv = f.get(item);
+                    if (fv instanceof String && !((String) fv).isEmpty()) {
+                        strVals.add((String) fv);
+                    }
+                } catch (Throwable ignored) {}
+            }
+            if (label == null && !strVals.isEmpty()) {
+                label = strVals.get(0);
+            }
+            if (value == null && strVals.size() >= 2) {
+                value = strVals.get(1);
+            } else if (value == null && strVals.size() == 1) {
+                value = strVals.get(0);
+            }
+        }
+        if (label == null || value == null) {
+            return null;
+        }
+        return new String[]{label, value};
+    }
+
+    /**
      * 过滤宿主 K6.d.d() 返回的「引擎分组」列表：仅保留用户实际拥有至少 1 个音色的引擎，自动隐藏空引擎。
      */
     /**
@@ -470,39 +550,12 @@ public final class HostBridge {
                     if (cObj instanceof String) code = (String) cObj;
                 } catch (Throwable ignored) {}
                 if (code == null || code.isEmpty()) continue;
-                Object spkList = getSpeakers.invoke(null, code);
-                if (!(spkList instanceof List)) continue;
-                for (Object item : (List<?>) spkList) {
-                    if (item == null) continue;
-                    String label = null;
-                    String value = null;
-                    try {
-                        Class<?> ic = item.getClass();
-                        try {
-                            Object lObj = ic.getField("name").get(item);
-                            if (lObj instanceof String) label = (String) lObj;
-                        } catch (Throwable ignored) {}
-                        try {
-                            Object vObj = ic.getField("value").get(item);
-                            if (vObj instanceof String) value = (String) vObj;
-                        } catch (Throwable ignored) {}
-                        if (label == null || value == null) {
-                            java.util.List<String> strVals = new java.util.ArrayList<>(2);
-                            for (Field f : ic.getDeclaredFields()) {
-                                if (f.getType() == String.class) {
-                                    f.setAccessible(true);
-                                    Object fv = f.get(item);
-                                    if (fv instanceof String) strVals.add((String) fv);
-                                }
-                            }
-                            if (strVals.size() >= 2) {
-                                if (label == null) label = strVals.get(0);
-                                if (value == null) value = strVals.get(1);
-                            }
-                        }
-                    } catch (Throwable ignored) {}
-                    if (value != null && !value.isEmpty() && label != null && !label.isEmpty()) {
-                        map.put(value, label);
+                java.util.List<?> spkList = engineSpeakers(code, getSpeakers);
+                if (spkList == null) continue;
+                for (Object item : spkList) {
+                    String[] lv = labelValueOf(item);
+                    if (lv != null) {
+                        map.put(lv[1], lv[0]);
                     }
                 }
             }
@@ -565,8 +618,9 @@ public final class HostBridge {
                     if (nObj instanceof String) name = (String) nObj;
                 } catch (Throwable ignored) {}
                 if (code == null || code.isEmpty()) continue;
-                Object spkList = getSpeakers.invoke(null, code);
-                if (spkList instanceof List && !((List<?>) spkList).isEmpty()) {
+                java.util.List<?> spkList = engineSpeakers(code, getSpeakers);
+                // null = 现在判断不了（缓存正在重建），必须保留，绝不能当成"空引擎"删掉
+                if (spkList == null || !spkList.isEmpty()) {
                     availableCodes.add(code);
                     if (name != null && !name.isEmpty()) {
                         availableNames.add(name);
@@ -575,6 +629,11 @@ public final class HostBridge {
             }
             if (availableCodes.isEmpty()) return rawItems;
 
+            // fix39：chip 文本原来只来自数据库 engine 表的 name 列（K6.d.c() → engineDao().d()），
+            // 而 yaml 只在「重载数据」时 upsert、从不删多余行 —— 库里遗留的名字（如"微软语音"、
+            // "Edge接口"，yaml 里根本没有）就会反复出现在顶栏。这里用 yaml 权威名就地覆盖显示，
+            // 不写库、不阻塞；写库的修正在 EngineNameAuthority.checkAndRepairAsync() 里做。
+            java.util.Map<String, String> authNames = EngineNameAuthority.cachedNames();
             java.util.ArrayList<Object> filtered = new java.util.ArrayList<>(rawItems.size());
             for (Object item : rawItems) {
                 if (item == null) continue;
@@ -606,9 +665,36 @@ public final class HostBridge {
                     }
                 } catch (Throwable ignored) {}
 
+                // fix39：库里名字和 yaml 权威名不一致 → 就地改成权威名（只改显示，不写库）
+                if (itemCode != null && authNames != null) {
+                    String auth = authNames.get(itemCode);
+                    if (auth != null && !auth.isEmpty() && !auth.equals(itemLabel)) {
+                        try {
+                            item.getClass().getField("name").set(item, auth);
+                            itemLabel = auth;
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+
                 if ((itemCode != null && availableCodes.contains(itemCode))
                         || (itemLabel != null && availableNames.contains(itemLabel))) {
                     filtered.add(item);
+                }
+            }
+            if (!filtered.isEmpty() && filtered.size() < rawItems.size()) {
+                java.util.ArrayList<String> dropped = new java.util.ArrayList<>();
+                for (Object item : rawItems) {
+                    if (item != null && !filtered.contains(item)) {
+                        String[] lv = labelValueOf(item);
+                        dropped.add(lv == null ? "?" : lv[0]);
+                    }
+                }
+                try {
+                    TtsDiagnostics.record("顶栏引擎", "", "过滤", "HostBridge", 0L, true,
+                            "保留 " + filtered.size() + "/" + rawItems.size()
+                                    + (dropped.isEmpty() ? "" : " · 去掉 " + dropped));
+                } catch (Throwable ignored) {
                 }
             }
             return filtered.isEmpty() ? rawItems : filtered;
