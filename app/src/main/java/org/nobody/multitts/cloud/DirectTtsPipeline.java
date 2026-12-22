@@ -564,7 +564,7 @@ public final class DirectTtsPipeline {
 
     private static float resolveVolumeScale(HostParams host, Speaker speaker) {
         float hv = (host != null && host.volume >= 0.0f) ? (host.volume / 50.0f) : 1.0f;
-        float sv = (speaker != null && speaker.volume >= 0.0f) ? speaker.volume : 1.0f;
+        float sv = (speaker != null && speaker.volume > 0.0f) ? speaker.volume : 1.0f;
         return Math.max(0.0f, Math.min(3.0f, hv * sv));
     }
 
@@ -1894,8 +1894,9 @@ public final class DirectTtsPipeline {
                 long mBytes = (m != null && m.pcmBytes > 0L) ? m.pcmBytes : (cacheTee != null ? cacheTee.size() : -1L);
                 boolean mKeySwitched = m != null && m.keySwitched;
                 if (!segFailed.get() && !clientStopped.get() && !errored.get() && segAudioWritten.get()) {
-                    String prosodyTag = String.format(java.util.Locale.US, "语速=%.1f→%.2fx 音高=%.1f 音量=%.1f",
-                            host.speed, CloudAiTtsEngine.normalizeHttpSpeed(prep.cloudSpeed), prep.cloudPitch, host.volume);
+                    String prosodyTag = String.format(java.util.Locale.US, "语速=%.1f→%.2fx 音高=%.1f 音量=%.1f 增益=%.2f sr=%d",
+                            host.speed, CloudAiTtsEngine.normalizeHttpSpeed(prep.cloudSpeed), prep.cloudPitch, host.volume,
+                            resolveVolumeScale(host, plan.speaker), activeRate.get() > 0 ? activeRate.get() : fallbackRate);
                     String okNote = ("平稳".equals(emo.label) ? "" : ("情绪:" + emo.label + " · "))
                             + (extraPauseMs > 0 ? ("停顿 +" + extraPauseMs + "ms · ") : "")
                             + prosodyTag;

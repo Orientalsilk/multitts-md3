@@ -44,12 +44,15 @@ public final class DialogueAttributor {
 
         void addContext(String line) {
             if (line == null || line.isEmpty()) return;
-            for (String c : BookRoleScanner.FEMALE_CUES) if (line.contains(c)) femaleHits++;
-            for (String c : BookRoleScanner.MALE_CUES) if (line.contains(c)) maleHits++;
-            for (String c : BookRoleScanner.CHILD_CUES) if (line.contains(c)) childHits += 2;
-            for (String c : BookRoleScanner.TEEN_CUES) if (line.contains(c)) teenHits += 2;
-            for (String c : BookRoleScanner.MIDDLE_CUES) if (line.contains(c)) middleHits += 2;
-            for (String c : BookRoleScanner.ELDER_CUES) if (line.contains(c)) elderHits += 2;
+            // 仅看引号外叙述层并剔除角色自身名字，避免“武媚娘”含“娘”误判中年、对话里谈论“她/孩子”污染性别年龄
+            String cueLine = stripQuotes(line);
+            if (name != null && !name.isEmpty()) cueLine = cueLine.replace(name, "");
+            for (String c : BookRoleScanner.FEMALE_CUES) if (cueLine.contains(c)) femaleHits++;
+            for (String c : BookRoleScanner.MALE_CUES) if (cueLine.contains(c)) maleHits++;
+            for (String c : BookRoleScanner.CHILD_CUES) if (cueLine.contains(c)) childHits += 2;
+            for (String c : BookRoleScanner.TEEN_CUES) if (cueLine.contains(c)) teenHits += 2;
+            for (String c : BookRoleScanner.MIDDLE_CUES) if (cueLine.contains(c)) middleHits += 2;
+            for (String c : BookRoleScanner.ELDER_CUES) if (cueLine.contains(c)) elderHits += 2;
             if (samples.size() < 6) {
                 String s = line.trim();
                 if (s.length() > 72) s = s.substring(0, 72) + "…";
@@ -128,7 +131,15 @@ public final class DialogueAttributor {
                 "三个", "两个", "一个", "四个", "五个", "几个", "多少", "群臣", "众人", "大臣",
                 "文武", "百官", "百姓", "众人", "大家", "满朝", "皇帝", "陛下", "殿下", "臣等",
                 "就叫", "就是", "就算", "就算了", "就算有", "点点头", "摇摇头", "叹口气", "摆摆手",
-                "眨眨眼", "皱皱眉", "撇撇嘴", "笑一笑", "说一声", "问一句", "乱骂客");
+                "眨眨眼", "皱皱眉", "撇撇嘴", "笑一笑", "说一声", "问一句", "乱骂客",
+                "想要", "要是", "直接", "可以", "试图", "如实", "或者", "足以", "睁眼", "多嘴",
+                "俗话", "说来", "贺礼", "明知", "谁知", "早知", "才知", "要知", "好说", "按理",
+                "确切", "好奇", "开口", "在怎么", "哇哇大", "带着疑", "明知故", "按理来", "好说歹",
+                "倒是", "总是", "若是", "怕是", "像是", "本是", "原是", "或是", "便是", "才是",
+                "仍是", "竟是", "连忙", "赶紧", "立刻", "马上", "随即", "继续", "准备", "打算",
+                "决定", "开始", "终于", "仿佛", "似乎", "好像", "应该", "必须", "需要", "能够",
+                "愿意", "希望", "明白", "理解", "觉得", "感觉", "认为", "以为", "听说", "记得",
+                "忘记", "发现", "看到", "看见", "听到", "听见", "问道", "说道", "笑道", "答道", "喊道");
 
         Collections.addAll(NAME_TAIL_REJECT,
                 "低声", "轻声", "大声", "小声", "冷声", "沉声", "柔声", "厉声", "高声", "冷笑",
@@ -180,7 +191,7 @@ public final class DialogueAttributor {
     private static final Pattern CUE_NAME = Pattern.compile(
             "(?<![\\u4e00-\\u9fa5])([\\u4e00-\\u9fa5]{2,3})"
                     + "(?:的声音|的声音从[\\u4e00-\\u9fa5]{0,6}|的声音在[\\u4e00-\\u9fa5]{0,6})?"
-                    + "(?=低声道|沉声道|冷声道|轻声说|小声说|笑着说|苦笑道|开口道|回答说|反问道|问道|答道|喊道|笑道|哼道|说道|说|道|问|答|喊|叫|传来|响起)");
+                    + "(低声道|沉声道|冷声道|轻声说|小声说|笑着说|苦笑道|开口道|回答说|反问道|问道|答道|喊道|笑道|哼道|说道|说|道|问|答|喊|叫|传来|响起)");
 
     private final String bookName;
     private final Map<String, Integer> nameFreq = new HashMap<>();
@@ -268,6 +279,8 @@ public final class DialogueAttributor {
         String noQuote = stripQuotes(t);
         Matcher um = CUE_NAME.matcher(noQuote);
         while (um.find()) {
+            String cue = um.group(2);
+            if (!cueOk(noQuote, um.start(2), cue)) continue;
             String n = stripColonNoise(um.group(1));
             if (isLikelyName(n)) nameFreq.merge(n, 1, Integer::sum);
         }
@@ -314,6 +327,25 @@ public final class DialogueAttributor {
         report.povName = povName;
         if (!povName.isEmpty()) {
             nameFreq.merge(povName, 50, Integer::sum);
+        }
+
+        // 合并带前导连词/介词或尾部残缺动词的变体（如 当秦寿/而秦寿/可秦寿/秦寿知/秦寿来/秦寿所 → 秦寿）
+        List<String> allKeys = new ArrayList<>(nameFreq.keySet());
+        for (String k : allKeys) {
+            if (k.length() < 3) continue;
+            Integer cnt = nameFreq.get(k);
+            if (cnt == null) continue;
+            String tail = k.substring(1);
+            String head = k.substring(0, k.length() - 1);
+            if ("当而可但却于因与和把被让对向给跟为在再又则也还便就".indexOf(k.charAt(0)) >= 0
+                    && nameFreq.containsKey(tail)) {
+                nameFreq.merge(tail, cnt, Integer::sum);
+                nameFreq.remove(k);
+            } else if ("知询来所说答问道喊叫笑地着疑故歹".indexOf(k.charAt(k.length() - 1)) >= 0
+                    && nameFreq.containsKey(head)) {
+                nameFreq.merge(head, cnt, Integer::sum);
+                nameFreq.remove(k);
+            }
         }
 
         // 只保留高频名，控制匹配成本
@@ -532,11 +564,11 @@ public final class DialogueAttributor {
     private static boolean cueOk(String ctx, int p, String cue) {
         if (p <= 0) return true;
         char prev = ctx.charAt(p - 1);
-        if ("道".equals(cue) && (prev == '知' || prev == '味' || prev == '街' || prev == '频')) return false;
-        if ("说".equals(cue) && (prev == '听' || prev == '小' || prev == '演' || prev == '解' || prev == '传')) return false;
-        if ("问".equals(cue) && prev == '学') return false;
-        if ("叫".equals(cue) && prev == '名') return false;
-        if ("喊".equals(cue) && prev == '叫') return false;
+        if ("道".equals(cue) && "知味街频难".indexOf(prev) >= 0) return false;
+        if ("说".equals(cue) && "听小演解传来所".indexOf(prev) >= 0) return false;
+        if ("问".equals(cue) && "学询疑质故反责诘过".indexOf(prev) >= 0) return false;
+        if ("叫".equals(cue) && "名大尖嚎".indexOf(prev) >= 0) return false;
+        if ("喊".equals(cue) && "叫大呼呐".indexOf(prev) >= 0) return false;
         return true;
     }
 
@@ -907,6 +939,10 @@ public final class DialogueAttributor {
         while (s.length() > 2 && "对向让被把和与见听看".indexOf(s.charAt(0)) >= 0) {
             s = s.substring(1);
         }
+        while (s.length() >= 3 && "当而可但却于因跟替给为再又则也还便就".indexOf(s.charAt(0)) >= 0
+                && SURNAME_CHARS.indexOf(s.charAt(1)) >= 0) {
+            s = s.substring(1);
+        }
         return stripNameSuffix(s);
     }
 
@@ -920,16 +956,18 @@ public final class DialogueAttributor {
             char c = n.charAt(i);
             if (c < 0x4E00 || c > 0x9FFF) return false;
         }
-        if (n.endsWith("的") || n.endsWith("了") || n.endsWith("着") || n.endsWith("过")) return false;
+        if (n.endsWith("的") || n.endsWith("了") || n.endsWith("着") || n.endsWith("过")
+                || n.endsWith("地") || n.contains("着")) return false;
         char cl = n.charAt(n.length() - 1);
-        if ("里外上下中前后边间处口".indexOf(cl) >= 0) return false;
+        if ("里外上下中前后边间处口询疑故歹".indexOf(cl) >= 0) return false;
+        if (n.length() >= 3 && "知来所大".indexOf(cl) >= 0) return false;
         char c0 = n.charAt(0);
         if (c0 == '我' || c0 == '你' || c0 == '他' || c0 == '她' || c0 == '咱' || c0 == '俺') return false;
+        if (n.length() >= 3 && "当而可在".indexOf(c0) >= 0) return false;
         if (n.contains("不") || n.contains("没") || n.contains("也") || n.contains("只")
                 || n.contains("很") || n.contains("太") || n.contains("都") || n.contains("更")
                 || n.contains("最") || n.contains("竟") || n.contains("然")) return false;
-        if (n.equals("也是") || n.equals("就是") || n.equals("还是") || n.equals("只是")
-                || n.equals("这是") || n.equals("那是") || n.equals("或是") || (n.contains("是") && n.length() > 2)) return false;
+        if (n.contains("是")) return false;
         if (n.length() >= 2 && (n.startsWith("一") || n.startsWith("两") || n.startsWith("三")
                 || n.startsWith("四") || n.startsWith("五") || n.startsWith("六")
                 || n.startsWith("七") || n.startsWith("八") || n.startsWith("九")

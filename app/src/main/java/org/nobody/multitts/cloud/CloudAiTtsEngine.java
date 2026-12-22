@@ -1848,7 +1848,8 @@ public class CloudAiTtsEngine implements h {
         float clampedSpeed = Math.max(0.5f, Math.min(2.0f, normalizeHttpSpeed(speed)));
         String fishModel = !TextUtils.isEmpty(config.model) ? config.model.trim() : CloudTtsProviderType.FISHAUDIO.defaultModel;
 
-        final int fishSampleRate = 24000;
+        int spkRate = (speaker != null && speaker.sampleRate > 0) ? speaker.sampleRate : 44100;
+        final int fishSampleRate = (spkRate >= 44100) ? 44100 : (spkRate >= 32000 ? 32000 : 24000);
         JSONObject bodyObj = new JSONObject();
         bodyObj.put("text", text);
         bodyObj.put("format", "pcm");
