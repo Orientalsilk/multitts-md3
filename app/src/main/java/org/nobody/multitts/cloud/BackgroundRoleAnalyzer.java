@@ -1591,7 +1591,7 @@ public final class BackgroundRoleAnalyzer {
     public static List<YamlVoiceItem> parseVoicePoolYaml(Context ctx) {
         List<YamlVoiceItem> out = new ArrayList<>();
         if (ctx == null) return out;
-        File f = new File(ctx.getFilesDir(), "voice_pool.yaml");
+        File f = VoiceYaml.path(ctx, "voice_pool.yaml");   // fix50：宿主真实位置是 files/voice/
         if (!f.isFile() || f.length() <= 0) return out;
         try (java.io.BufferedReader br = new java.io.BufferedReader(
                 new java.io.InputStreamReader(new java.io.FileInputStream(f), java.nio.charset.StandardCharsets.UTF_8))) {

@@ -643,14 +643,13 @@ public final class VoiceMetaStore {
                         CloudThemeHelper.showInput(act, "粘贴 YAML 内容",
                                 "- id: bdetts_xinlu1\n  name: 晓萱欢快\n  gender: female\n  age: young\n  tags: [轻快, 清亮]",
                                 "YAML", "", 8, "导入并生效", yamlText -> {
-                                    CustomVoiceDictStore.ImportResult res =
-                                            CustomVoiceDictStore.importYamlText(ctx, yamlText == null ? "" : yamlText);
-                                    int synced = syncCustomDict(ctx);
-                                    applyTaggedAliasesAll(ctx);
-                                    android.widget.Toast.makeText(ctx,
-                                            res.message + (synced > 0 ? "，已同步 " + synced + " 个音色" : ""),
-                                            android.widget.Toast.LENGTH_LONG).show();
-                                    if (onChanged != null) onChanged.run();
+                                    // fix50：先算数，再弹「跳过重复项 / 覆盖安装」两个按钮
+                                    CustomVoiceDictStore.ImportPlan plan =
+                                            CustomVoiceDictStore.planImport(ctx, yamlText == null ? "" : yamlText, "粘贴 YAML");
+                                    VoiceDictImportPrompt.show(ctx, plan, res -> {
+                                        applyTaggedAliasesAll(ctx);
+                                        if (onChanged != null) onChanged.run();
+                                    });
                                 }, null);
                     } else if (which == 2) {
                         try {
@@ -1182,16 +1181,25 @@ public final class VoiceMetaStore {
         final int[] renderGen = {0};
         final Map<String, String> pendingMoves = new LinkedHashMap<>();
         renderRef[0] = () -> {
+            // fix47：刷新/打标结束时先与磁盘对齐再重算，避免"数据写了但顶部数字不动"。
+            try {
+                flushIfDirty(context);
+                ensureLoaded(context);
+                // fix50：词典文件在 files/voice/ 里，用户随时可能改 —— mtime/size 变了就重解析
+                CustomVoiceDictStore.refreshIfChanged(context);
+            } catch (Throwable ignored) {
+            }
             List<Map.Entry<String, Meta>> entries = getSortedEntries(context);
             final Map<String, Set<String>> curGroupMap = snapshotVoiceGroups();
             pendingMoves.clear();
-            int cManual = 0, cNative = 0, cGuess = 0, cDict = 0;
+            int cManual = 0, cNative = 0, cGuess = 0, cDict = 0, cTagged = 0;
             for (Map.Entry<String, Meta> e : entries) {
                 Meta m = e.getValue();
                 String s = m.source;
                 if (SRC_MANUAL.equals(s)) cManual++;
                 else if (SRC_NATIVE.equals(s)) cNative++;
                 else if (SRC_DICT.equals(s)) cDict++;
+                else if (!TextUtils.isEmpty(m.tags)) cTagged++;
                 else cGuess++;
                 String targetG = targetGroupFor(e.getKey(), m);
                 String curMismatch = pickMismatchCurrentGroup(curGroupMap.get(e.getKey()), targetG);
@@ -1210,8 +1218,8 @@ public final class VoiceMetaStore {
             fixAllBtn.setEnabled(mismatchCount > 0);
             fixAllBtn.setAlpha(mismatchCount > 0 ? 1f : 0.45f);
 
-            summary.setText("错桶 " + mismatchCount + " · 待确认 " + cGuess + " · 词典 " + cDict
-                    + " · 已校 " + cManual + " · 原生 " + cNative
+            summary.setText("错桶 " + mismatchCount + " · 待确认 " + cGuess + " · 已打标 " + cTagged
+                    + " · 词典 " + cDict + " · 已校 " + cManual + " · 原生 " + cNative
                     + "\n点条目修正属性，点右侧按钮一键切换分组");
             body.removeAllViews();
             if (entries.isEmpty()) {
@@ -1370,6 +1378,11 @@ public final class VoiceMetaStore {
             // 点一下就卡 5~10 秒 → 秒弹「MultiTTS 没有响应 / 取消·等待」。整段挪到后台线程。
             tagBtn.setEnabled(false);
             summary.setText("正在准备打标清单…");
+            // fix50：点打标前先对齐磁盘上的词典（用户刚在资源管理器里改过也立刻生效）
+            try {
+                CustomVoiceDictStore.refreshIfChanged(context);
+            } catch (Throwable ignored) {
+            }
             final Activity tagAct = unwrapActivity(context);
             new Thread(() -> {
             try {
@@ -1501,14 +1514,20 @@ public final class VoiceMetaStore {
                         public void onFinished(int updated, int geminiHits, int acousticHits, int keywordHits) {
                             CloudThemeHelper.safeRunOnUi(unwrapActivity(context), () -> {
                                 tagBtn.setEnabled(true);
+                                try {
+                                    flushIfDirty(context);
+                                } catch (Throwable ignored) {
+                                }
                                 renderRef[0].run();
                                 String extraNote = VoiceTimbreAnalyzer.lastSummaryNote;
                                 String doneMsg = "打标完成：更新 " + (updated + dictMetaFinal) + " 条"
                                         + "（标签 " + updated + "：关键词 " + keywordHits
                                         + " / Gemini " + geminiHits + " / 声学 " + acousticHits
                                         + "；词典核对 " + dictMetaFinal + "）"
-                                        + " · 词典" + (CustomVoiceDictStore.isBuiltinLayer() ? "内置" : "自建")
-                                        + CustomVoiceDictStore.getEntryCount(context) + "条/本批命中" + dictHitsFinal
+                                        + " · 词典种子" + CustomVoiceDictStore.baseEntryCount()
+                                        + "+用户" + CustomVoiceDictStore.userEntryCount()
+                                        + "（files/voice/）"
+                                        + "/本批命中" + dictHitsFinal
                                         + (!TextUtils.isEmpty(extraNote) ? " · " + extraNote : "");
                                 android.widget.Toast.makeText(context, doneMsg,
                                         android.widget.Toast.LENGTH_LONG).show();

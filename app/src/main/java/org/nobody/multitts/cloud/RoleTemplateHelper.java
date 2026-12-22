@@ -856,7 +856,7 @@ public final class RoleTemplateHelper {
                 }
             } catch (Throwable ignored) {}
             try {
-                File poolFile = new File(ctx.getFilesDir(), "voice_pool.yaml");
+                File poolFile = VoiceYaml.path(ctx, "voice_pool.yaml");   // fix50：真实位置 files/voice/
                 if (poolFile.exists()) poolFile.delete();
             } catch (Throwable ignored) {}
             HostBridge.reloadHostCaches();

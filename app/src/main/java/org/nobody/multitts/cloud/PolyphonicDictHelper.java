@@ -74,7 +74,7 @@ public final class PolyphonicDictHelper {
 
     private static int countReplacesYamlRules(Context ctx) {
         try {
-            File f = new File(ctx.getFilesDir(), "replaces.yaml");
+            File f = VoiceYaml.path(ctx, "replaces.yaml");   // fix50：真实位置 files/voice/
             if (!f.isFile()) return 0;
             byte[] buf = new byte[(int) Math.min(f.length(), 1024 * 1024)];
             try (FileInputStream fis = new FileInputStream(f)) {
@@ -372,7 +372,8 @@ public final class PolyphonicDictHelper {
     private static synchronized boolean appendToReplacesYaml(Context ctx, String entries) {
         if (ctx == null || entries == null) return false;
         try {
-            File f = new File(ctx.getFilesDir(), "replaces.yaml");
+            File f = VoiceYaml.writeTarget(ctx, "replaces.yaml");   // fix50：写回 files/voice/
+            if (f != null && !f.isFile()) { java.io.File legacy = VoiceYaml.legacyRoot(ctx, "replaces.yaml"); if (legacy != null && legacy.isFile()) f = legacy; }
             String existing = "";
             if (f.isFile()) {
                 java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream((int) Math.min(f.length(), 1024 * 1024));

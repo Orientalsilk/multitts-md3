@@ -522,7 +522,7 @@ public final class CloudBackupManager {
             } else {
                 String err = (memErr[0] != null ? memErr[0] : "") + (dbErr[0] != null ? (" | " + dbErr[0]) : "");
                 lastVoicePoolExportError = err;
-                File vpFile = new File(ctx.getFilesDir(), "voice_pool.yaml");
+                File vpFile = VoiceYaml.path(ctx, "voice_pool.yaml");   // fix50：files/voice/ 才是真实位置
                 if (vpFile.isFile() && vpFile.length() > 0 && vpFile.length() < 2 * 1024 * 1024) {
                     root.put("voicePoolYaml", readUtf8(vpFile));
                 }
@@ -646,7 +646,7 @@ public final class CloudBackupManager {
             for (String[] yf : yamlFiles) {
                 String content = root.optString(yf[0], "");
                 if (!TextUtils.isEmpty(content)) {
-                    writeUtf8(new File(ctx.getFilesDir(), yf[1]), content);
+                    writeUtf8(VoiceYaml.writeTarget(ctx, yf[1]), content);   // fix50：写回 files/voice/
                 }
             }
             lastVoicePoolRestoreCount = -1;

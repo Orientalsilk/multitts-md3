@@ -60,7 +60,9 @@ public final class EngineNameAuthority {
         }
         for (int i = ENGINE_YAML.length - 1; i >= 0; i--) {
             // 倒序：先读 engines.yaml，再由 config.yaml / config.yml 覆盖同名 code
-            File f = new File(filesDir, ENGINE_YAML[i]);
+            // fix50：宿主真实位置是 files/voice/（用户截图确认），files 根只是旧路径，两个都认
+            File f = new File(new File(filesDir, VoiceYaml.DIR_NAME), ENGINE_YAML[i]);
+            if (!f.isFile()) f = new File(filesDir, ENGINE_YAML[i]);
             if (!f.isFile()) {
                 continue;
             }

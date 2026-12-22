@@ -23,6 +23,115 @@ import java.util.Map;
 public final class CustomVoiceDictStore {
 
     private static final String FILE_NAME = "custom_voice_dict.yaml";
+    /** fix50：软件自带的 759 条落成文件，和 config.yaml / engines.yaml 同层，用户可直接编辑。 */
+    private static final String SEED_FILE = "custom_voice_dict_seed.yaml";
+    /** 种子数据版本（内置表变了就 +1，会重写种子文件）。 */
+    private static final String SEED_VERSION = "12";
+
+    /**
+     * fix47：词典必须落在**用户能看到**的目录。
+     *
+     * <p>原来写的是 {@code getFilesDir()}（内部私有 /data/user/0/.../files），
+     * 用资源管理器 / MTP 根本看不到 —— 用户在 Android/data/.../files 里当然找不到，
+     * 而宿主的 config.yaml / engines.yaml 恰恰都在 externalFilesDir。
+     * 现在统一切到 externalFilesDir（拿不到才退回内部目录），读的时候两处都认。</p>
+     */
+    static java.io.File dictDir(Context ctx) {
+        if (ctx == null) return null;
+        // fix50：宿主的 config.yaml / engines.yaml / voice_pool.yaml 全在 files/voice/，
+        // 词典也放同一层（用户截图确认过目录），不再散落在 files 根。
+        java.io.File v = VoiceYaml.dir(ctx);
+        if (v != null && v.isDirectory()) return v;
+        java.io.File inner = null;
+        try {
+            inner = ctx.getApplicationContext().getFilesDir();
+        } catch (Throwable ignored) {
+        }
+        return pickDir(v, inner);
+    }
+
+    /** 纯函数：外部可见目录可用就用它，否则退回内部目录（便于单测）。 */
+    static java.io.File pickDir(java.io.File ext, java.io.File inner) {
+        if (ext != null && ext.isDirectory()) return ext;
+        return inner;
+    }
+
+    /** 词典文件（写入目标）：{@code files/voice/custom_voice_dict.yaml}。 */
+    public static java.io.File dictFile(Context ctx) {
+        java.io.File dir = dictDir(ctx);
+        return dir == null ? null : new java.io.File(dir, FILE_NAME);
+    }
+
+    /** fix50：种子文件：{@code files/voice/custom_voice_dict_seed.yaml}。 */
+    public static java.io.File seedFile(Context ctx) {
+        java.io.File dir = dictDir(ctx);
+        return dir == null ? null : new java.io.File(dir, SEED_FILE);
+    }
+
+    /** 读取候选：voice 内正式文件 → files 根旧文件 → 内部私有旧文件。 */
+    private static java.util.List<java.io.File> readCandidates(Context ctx) {
+        return VoiceYaml.candidates(ctx, FILE_NAME);
+    }
+
+    /**
+     * fix50：种子文件首次落地（assets 里的 759 条 → 可见的 yaml）。
+     * 之后运行期以文件为准，用户在文件里改的东西直接生效；文件被删/被清空就再从 dex 重建。
+     */
+    private static void ensureSeedFile(Context ctx) {
+        try {
+            java.io.File f = seedFile(ctx);
+            if (f == null) return;
+            boolean need = !f.isFile() || f.length() < 64 || !SEED_VERSION.equals(readSeedVersion(f));
+            if (!need) return;
+            String y = BuiltinVoiceDict.yaml();
+            if (TextUtils.isEmpty(y)) return;
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(f);
+            fos.write(("# seed_version: " + SEED_VERSION + "\n"
+                    + "# 内置音色词典（软件自带 759 条）。可手工修改，改动立即生效；删除本文件会按内置表重建。\n"
+                    + y).getBytes(StandardCharsets.UTF_8));
+            fos.close();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String readSeedVersion(java.io.File f) {
+        try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(
+                new java.io.FileInputStream(f), StandardCharsets.UTF_8))) {
+            String line;
+            int n = 0;
+            while ((line = br.readLine()) != null && n++ < 3) {
+                line = line.trim();
+                int i = line.indexOf("seed_version:");
+                if (i >= 0) return line.substring(i + "seed_version:".length()).trim();
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    /** 读整个文件（UTF-8）。 */
+    private static String readText(java.io.File f) {
+        if (f == null || !f.isFile() || f.length() <= 0) return "";
+        try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = fis.read(buf)) >= 0) bos.write(buf, 0, n);
+            return bos.toString("UTF-8");
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** 文件指纹，用于「改了才重解析」。 */
+    private static String stamp(java.io.File f) {
+        if (f == null || !f.isFile()) return "-";
+        return f.length() + "@" + f.lastModified();
+    }
+
+    private static volatile String seedStamp = "-";
+    private static volatile String userStamp = "-";
+
 
     public static final class Entry {
         public final String id;          // 完整 voiceId，如 bdetts_xinlu1（推荐，零跨平台冲突）
@@ -100,46 +209,247 @@ public final class CustomVoiceDictStore {
 
     /** fix44：当前生效的词典是否来自包内内置表（用户没导入过）。 */
     private static volatile boolean builtinLayer = false;
+    /** fix48：内置层条数 / 用户层条数（内置常驻，用户层只存差异）。 */
+    private static volatile int baseCount = 0;
+    private static volatile int userCount = 0;
+    private static volatile boolean mirrorFileSkipped = false;
+    /** fix48：内置层索引缓存（只解析一次），用于"用户层只存差异"的比对。 */
+    private static volatile Map<String, Entry> baseIndex = null;
 
     public static boolean isBuiltinLayer() {
         return builtinLayer;
     }
 
+    /** fix48：内置层（dex 内嵌，常驻）条数。 */
+    public static int baseEntryCount() {
+        return baseCount;
+    }
+
+    /** fix48：用户层（external 文件里的差异条目）条数。 */
+    public static int userEntryCount() {
+        return userCount;
+    }
+
+    /** fix48：external 那份文件是不是"内置整份镜像"（旧版落盘的重复数据，已忽略）。 */
+    public static boolean isMirrorFileSkipped() {
+        return mirrorFileSkipped;
+    }
+
+    /**
+     * fix50：把 assets 读流入口交给 BuiltinVoiceDict（dex 里已不再内嵌 base64）。
+     * 重复调用安全；换 Context 时重新注入并清缓存。
+     */
+    private static void installAssetOpener(Context ctx) {
+        final Context app = ctx.getApplicationContext() == null ? ctx : ctx.getApplicationContext();
+        BuiltinVoiceDict.setOpener(new BuiltinVoiceDict.Opener() {
+            @Override
+            public java.io.InputStream open(String name) throws Exception {
+                return app.getAssets().open(name);
+            }
+        });
+    }
+
     public static synchronized void ensureLoaded(Context ctx) {
-        if (loaded || ctx == null) return;
-        File f = new File(ctx.getApplicationContext().getFilesDir(), FILE_NAME);
-        if (!f.isFile() || f.length() == 0) {
-            // fix44：用户没导入过词典 → 用包内 840 条内置表兜底。
-            // 以前这里直接 loaded = true 返回，byId 全空 → lookupCached 永远 null →
-            // 打标「关键词」一路命中 0 条，用户看到的就是「我发的词典你一点都没用」。
+        if (ctx == null) return;
+        CTX_HOLDER = ctx.getApplicationContext();
+        installAssetOpener(ctx);
+        if (loaded) return;
+        loadFromDisk(ctx);
+        loaded = true;   // 只有解析成功才算加载完成，坏文件下次还能重试
+    }
+
+    /**
+     * fix50：真实加载。
+     * <ul>
+     *   <li>种子层：{@code files/voice/custom_voice_dict_seed.yaml}（首次从 assets 落地；文件被改就以文件为准，
+     *       被删就按内置表重建）；</li>
+     *   <li>用户层：{@code files/voice/custom_voice_dict.yaml}（导入 / 手改 / 自动补全），同键覆盖种子层；</li>
+     *   <li>两份都读不到才退回 assets 内置表，保证永远有一份可用数据。</li>
+     * </ul>
+     */
+    private static synchronized void loadFromDisk(Context ctx) {
+        ensureSeedFile(ctx);
+        java.io.File sf = seedFile(ctx);
+        java.io.File uf = null;
+        for (java.io.File c : readCandidates(ctx)) {
+            if (c != null && c.isFile() && c.length() > 0) {
+                uf = c;
+                break;
+            }
+        }
+        seedStamp = stamp(sf);
+        userStamp = stamp(uf);
+
+        List<Entry> base = new ArrayList<>();
+        String seedText = readText(sf);
+        if (!TextUtils.isEmpty(seedText)) {
             try {
-                String y = BuiltinVoiceDict.yaml();
-                if (!TextUtils.isEmpty(y)) {
-                    List<Entry> list = parseYaml(y);
-                    if (!list.isEmpty()) {
-                        applyParsed(list);
-                        builtinLayer = true;
-                        loaded = true;
-                        try (FileOutputStream fos = new FileOutputStream(f)) {
-                            fos.write(serialize(list).getBytes(StandardCharsets.UTF_8));
-                        } catch (Throwable ignored) {
-                        }
-                        return;
-                    }
-                }
+                base = parseYaml(seedText);
             } catch (Throwable ignored) {
             }
-            loaded = true;
-            return;
         }
-        try (FileInputStream fis = new FileInputStream(f)) {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = fis.read(buf)) >= 0) bos.write(buf, 0, n);
-            applyParsed(parseYaml(bos.toString("UTF-8")));
-            loaded = true;   // 只有解析成功才算加载完成，坏文件下次还能重试
-        } catch (Throwable ignored) {}
+        if (base.isEmpty()) {
+            // 种子文件缺失/损坏：用 dex 里的内置表兜底（并尝试把文件重建出来，下次就读文件）
+            try {
+                String y = BuiltinVoiceDict.yaml();
+                if (!TextUtils.isEmpty(y)) base = parseYaml(y);
+            } catch (Throwable ignored) {
+            }
+            if (!base.isEmpty()) {
+                try {
+                    java.io.FileOutputStream fos = new java.io.FileOutputStream(sf);
+                    fos.write(("# seed_version: " + SEED_VERSION + "\n"
+                            + "# 内置音色词典（软件自带 840 条）。可手工修改，改动立即生效。\n"
+                            + BuiltinVoiceDict.yaml()).getBytes(StandardCharsets.UTF_8));
+                    fos.close();
+                    seedStamp = stamp(sf);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        applyParsed(base);
+        builtinLayer = !base.isEmpty();
+        baseCount = base.size();
+        baseIndex = null;
+        totalCount = base.size();
+
+        try {
+            // fix50：把真实路径写进诊断，用户在「导出诊断」里就能看到词典到底落在哪
+            TtsDiagnostics.record("词典", "加载", "", "", 0L, true,
+                    "种子=" + (sf == null ? "无" : sf.getAbsolutePath())
+                            + " (" + base.size() + " 条)"
+                            + " · 用户=" + (uf == null ? "无" : uf.getAbsolutePath()));
+        } catch (Throwable ignored) {
+        }
+        if (uf != null) {
+            List<Entry> user = new ArrayList<>();
+            try {
+                user = parseYaml(readText(uf));
+            } catch (Throwable ignored) {
+            }
+            if (isBuiltinMirror(user, base)) {
+                // 旧版把整份内置表 dump 到这里，和种子层完全重复：不重复解析、不多占一份
+                mirrorFileSkipped = true;
+                userCount = 0;
+            } else if (!user.isEmpty()) {
+                for (Entry e : user) indexEntry(e);
+                userCount = user.size();
+                totalCount = base.size() + user.size();
+            }
+        }
+    }
+
+    /**
+     * fix50：实时读取。打开校对页 / 点打标 / 导入前调一次，
+     * 只有 mtime 或 size 变了才重新解析；解析失败保留上一份内存数据，不把词典变空。
+     */
+    public static synchronized void refreshIfChanged(Context ctx) {
+        if (ctx == null) return;
+        CTX_HOLDER = ctx.getApplicationContext();
+        if (!BuiltinVoiceDict.hasOpener()) installAssetOpener(ctx);
+        java.io.File sf = seedFile(ctx);
+        java.io.File uf = null;
+        for (java.io.File c : readCandidates(ctx)) {
+            if (c != null && c.isFile() && c.length() > 0) {
+                uf = c;
+                break;
+            }
+        }
+        boolean same = stamp(sf).equals(seedStamp) && stamp(uf).equals(userStamp);
+        if (same && loaded) return;
+        if (!same) {
+            try {
+                resetIndexes();
+                loadFromDisk(ctx);
+                loaded = true;
+            } catch (Throwable ignored) {
+                loaded = true;   // 保留上一份内存数据，别让词典变空
+            }
+        } else {
+            ensureLoaded(ctx);
+        }
+    }
+
+    private static void resetIndexes() {
+        byId = new HashMap<>();
+        byEngineCode = new HashMap<>();
+        byPlatformCode = new HashMap<>();
+        byCode = new HashMap<>();
+        byNameCn = new HashMap<>();
+        totalCount = 0;
+        userCount = 0;
+        baseCount = 0;
+        mirrorFileSkipped = false;
+    }
+
+    private static synchronized Map<String, Entry> baseIndex() {
+        Map<String, Entry> m = baseIndex;
+        if (m != null) return m;
+        m = new HashMap<>();
+        try {
+            String y = readText(seedFile(CTX_HOLDER));
+            if (TextUtils.isEmpty(y)) y = BuiltinVoiceDict.yaml();
+            if (!TextUtils.isEmpty(y)) {
+                for (Entry e : parseYaml(y)) m.put(keyOf(e), e);
+            }
+        } catch (Throwable ignored) {
+        }
+        baseIndex = m;
+        return m;
+    }
+
+    /** 最近一次加载用的 Context（baseIndex 只需读种子文件）。 */
+    private static volatile Context CTX_HOLDER = null;
+
+    /** fix48：跟内置层完全一致的条目没必要再存一份到 external（省空间也不重复解析）。 */
+    private static int dropBuiltinDuplicates(Map<String, Entry> merged) {
+        Map<String, Entry> base = baseIndex();
+        if (base.isEmpty()) return 0;
+        int dropped = 0;
+        java.util.Iterator<Map.Entry<String, Entry>> it = merged.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Entry> en = it.next();
+            Entry b = base.get(en.getKey());
+            Entry u = en.getValue();
+            if (b == null || u == null) continue;
+            if (TextUtils.equals(b.gender, u.gender) && TextUtils.equals(b.ageGroup, u.ageGroup)
+                    && TextUtils.equals(b.tags, u.tags) && TextUtils.equals(b.groups, u.groups)) {
+                it.remove();
+                dropped++;
+            }
+        }
+        return dropped;
+    }
+
+    /** 这份文件是不是内置表的整份镜像（键值几乎完全一致）。 */
+    static boolean isBuiltinMirror(List<Entry> user, List<Entry> base) {
+        if (user == null || base == null || base.isEmpty()) return false;
+        if (user.size() < base.size() * 0.9) return false;
+        java.util.Map<String, Entry> bm = new HashMap<>();
+        for (Entry e : base) bm.put(keyOf(e), e);
+        int same = 0;
+        for (Entry e : user) {
+            Entry b = bm.get(keyOf(e));
+            if (b == null) continue;
+            if (TextUtils.equals(b.gender, e.gender) && TextUtils.equals(b.ageGroup, e.ageGroup)
+                    && TextUtils.equals(b.tags, e.tags)) same++;
+        }
+        return same >= (int) (user.size() * 0.9);
+    }
+
+    /** 单条写入索引（用户层覆盖内置层用）。 */
+    private static void indexEntry(Entry e) {
+        if (e == null) return;
+        if (!e.id.isEmpty()) byId.put(e.id.toLowerCase(Locale.ROOT), e);
+        if (!e.engine.isEmpty() && !e.code.isEmpty()) {
+            byEngineCode.put((e.engine + "_" + e.code).toLowerCase(Locale.ROOT), e);
+        }
+        if (!e.platform.isEmpty() && !e.code.isEmpty()) {
+            byPlatformCode.put((e.platform + ":" + e.code).toLowerCase(Locale.ROOT), e);
+        }
+        if (!e.code.isEmpty()) byCode.put(e.code.toLowerCase(Locale.ROOT), e);
+        String cn = normalizeName(e.name);
+        if (cn.length() >= 2 && !byNameCn.containsKey(cn)) byNameCn.put(cn, e);
     }
 
     public static synchronized int getEntryCount(Context ctx) {
@@ -186,27 +496,38 @@ public final class CustomVoiceDictStore {
         return autoEntries.size();
     }
 
-    /** 把自动补出来的条目落盘，方便用户直接拿去合并成正式词典。 */
+    /**
+     * fix50：自动补全的条目直接并进用户层 {@code files/voice/custom_voice_dict.yaml}（只补缺、不覆盖），
+     * 不再单独占一个 auto 文件 —— 词典就一个用户文件 + 一个种子文件，目录里一眼看得懂。
+     */
     public static synchronized void flushAuto(Context ctx) {
         if (ctx == null || autoEntries.isEmpty()) return;
         try {
-            File f = new File(ctx.getApplicationContext().getFilesDir(), AUTO_FILE);
-            FileOutputStream fos = new FileOutputStream(f);
-            StringBuilder sb = new StringBuilder();
-            sb.append("# 打标自动补全的词条（引擎 + 唯一 id 核对所得，可并入 custom_voice_dict.yaml）\n");
-            sb.append("voices:\n");
+            Map<String, Entry> seed = baseIndex();
+            Map<String, Entry> merged = readUserMap(ctx);
+            int added = 0;
             for (Entry e : autoEntries.values()) {
-                if (!e.id.isEmpty()) sb.append("- id: ").append(e.id).append('\n');
-                if (!e.engine.isEmpty()) sb.append("  engine: ").append(e.engine).append('\n');
-                if (!e.code.isEmpty()) sb.append("  code: ").append(e.code).append('\n');
-                if (!e.name.isEmpty()) sb.append("  name: ").append(e.name).append('\n');
-                if (!e.gender.isEmpty()) sb.append("  gender: ").append(e.gender).append('\n');
-                if (!e.ageGroup.isEmpty()) sb.append("  age: ").append(e.ageGroup).append('\n');
-                if (!e.groups.isEmpty()) sb.append("  groups: [").append(e.groups).append("]\n");
-                if (!e.tags.isEmpty()) sb.append("  tags: [").append(e.tags).append("]\n");
+                String k = keyOf(e);
+                if (merged.containsKey(k) || seed.containsKey(k)) continue;  // 人工/种子优先
+                merged.put(k, e);
+                added++;
             }
-            fos.write(sb.toString().getBytes(StandardCharsets.UTF_8));
-            fos.close();
+            if (added > 0) {
+                java.io.File f = dictFile(ctx);
+                if (f == null) return;
+                java.io.FileOutputStream fos = new java.io.FileOutputStream(f);
+                fos.write(serialize(new ArrayList<>(merged.values())).getBytes(StandardCharsets.UTF_8));
+                fos.close();
+                userCount = merged.size();
+                userStamp = stamp(f);
+            }
+            autoEntries.clear();
+            // 老版本留下的 auto 文件只是我们自己的中间产物，合并完就删掉，避免目录里两份数据打架
+            try {
+                java.io.File legacy = new java.io.File(dictDir(ctx), AUTO_FILE);
+                if (legacy.isFile()) legacy.delete();
+            } catch (Throwable ignored) {
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -239,6 +560,10 @@ public final class CustomVoiceDictStore {
                 // fix45：引擎前缀叫什么都无所谓，只认唯一的 code（MS / 微软语音 / microsoft 都能对上）
                 e = byCode.get(code.toLowerCase(Locale.ROOT));
                 if (e != null) return e;
+                // fix49：词典里 code 常带前缀（词典 `lingguanshan` ↔ 池子 `guanshan`），
+                // 尾部互相包含且唯一命中就认 —— 这正是「聆关山 / 关山」被当成不存在的原因。
+                e = codeFuzzyMatch(code);
+                if (e != null) return e;
             }
         }
         if (!TextUtils.isEmpty(displayName)) {
@@ -262,6 +587,26 @@ public final class CustomVoiceDictStore {
             }
         }
         return null;
+    }
+
+    /**
+     * fix49：code 尾部/包含匹配 —— 词典 `lingguanshan` 与池子 `guanshan` 视为同一条。
+     * 只在唯一命中时返回，避免 `alice` 这种短代号把整批女性音色全配错。
+     */
+    static Entry codeFuzzyMatch(String code) {
+        if (TextUtils.isEmpty(code) || code.length() < 3) return null;
+        String c = code.toLowerCase(Locale.ROOT);
+        Entry only = null;
+        int hits = 0;
+        for (Map.Entry<String, Entry> en : byCode.entrySet()) {
+            String k = en.getKey();
+            if (k.length() < 3 || k.equals(c)) continue;
+            if (!k.endsWith(c) && !c.endsWith(k)) continue;
+            only = en.getValue();
+            hits++;
+            if (hits > 1) return null;   // 多个都像就不猜
+        }
+        return hits == 1 ? only : null;
     }
 
     /** 去掉 `_1` / `_2` 这类尾部序号（只在最后一段是纯数字时剥）。 */
@@ -317,57 +662,173 @@ public final class CustomVoiceDictStore {
         return e != null ? e.baseGroup : "";
     }
 
-    public static synchronized ImportResult importYamlText(Context ctx, String rawYaml) {
-        if (ctx == null) return new ImportResult(0, 0, "上下文为空");
-        if (TextUtils.isEmpty(rawYaml) || rawYaml.trim().isEmpty()) {
-            return new ImportResult(0, 0, "YAML 内容为空");
+    /**
+     * fix50：导入预分析（不落盘）。UI 拿到 added / identical / conflicts 三个数后，
+     * 只弹「跳过重复项 / 覆盖安装」两个按钮，绝不把几百条冲突列出来（会卡死/崩）。
+     */
+    public static final class ImportPlan {
+        public final List<Entry> incoming;
+        public final int added;        // 全新条目
+        public final int identical;    // 键和值都一样的（静默去重）
+        public final int conflicts;    // 键一样、值不同的（弹窗让用户选）
+        public final int invalid;      // 解析不出来的
+        public final String sourceName;
+
+        ImportPlan(List<Entry> incoming, int added, int identical, int conflicts, int invalid, String sourceName) {
+            this.incoming = incoming;
+            this.added = added;
+            this.identical = identical;
+            this.conflicts = conflicts;
+            this.invalid = invalid;
+            this.sourceName = sourceName;
         }
-        List<Map<String, String>> rawItems = parseYamlBlocks(rawYaml);
+
+        public boolean nothingToDo() {
+            return added == 0 && conflicts == 0;
+        }
+    }
+
+    /** 预分析：只算数，不动文件。 */
+    public static synchronized ImportPlan planImport(Context ctx, String rawYaml) {
+        return planImport(ctx, rawYaml, null);
+    }
+
+    public static synchronized ImportPlan planImport(Context ctx, String rawYaml, String sourceName) {
+        if (ctx == null) return new ImportPlan(new ArrayList<>(), 0, 0, 0, 0, sourceName);
+        ensureLoaded(ctx);
         List<Entry> incoming = new ArrayList<>();
-        int skipped = 0;
-        for (Map<String, String> m : rawItems) {
+        int invalid = 0;
+        if (TextUtils.isEmpty(rawYaml) || rawYaml.trim().isEmpty()) {
+            return new ImportPlan(incoming, 0, 0, 0, 0, sourceName);
+        }
+        for (Map<String, String> m : parseYamlBlocks(rawYaml)) {
             Entry e = buildEntry(m);
-            if (e != null) {
-                incoming.add(e);
+            if (e != null) incoming.add(e);
+            else invalid++;
+        }
+        Map<String, Entry> seed = baseIndex();
+        Map<String, Entry> user = readUserMap(ctx);
+        int added = 0, identical = 0, conflicts = 0;
+        for (Entry e : incoming) {
+            String k = keyOf(e);
+            Entry old = user.get(k);
+            if (old == null) old = seed.get(k);
+            if (old == null) {
+                added++;
+            } else if (sameMeta(old, e)) {
+                identical++;
             } else {
-                skipped++;
+                conflicts++;
             }
         }
-        if (incoming.isEmpty()) {
-            return new ImportResult(0, skipped, "未解析到有效条目（请检查是否包含 id 或 engine+code）");
+        return new ImportPlan(incoming, added, identical, conflicts, invalid, sourceName);
+    }
+
+    /** 键相同且值也相同（只比会落盘的字段，避免 reviewed/hint 之类抖动被当成冲突）。 */
+    private static boolean sameMeta(Entry a, Entry b) {
+        if (a == null || b == null) return false;
+        return TextUtils.equals(a.gender, b.gender)
+                && TextUtils.equals(a.ageGroup, b.ageGroup)
+                && TextUtils.equals(a.tags, b.tags)
+                && TextUtils.equals(a.groups, b.groups)
+                && TextUtils.equals(a.name, b.name);
+    }
+
+    /** 读当前用户层（files/voice/custom_voice_dict.yaml），键 = keyOf。 */
+    private static Map<String, Entry> readUserMap(Context ctx) {
+        Map<String, Entry> m = new LinkedHashMap<>();
+        java.io.File f = dictFile(ctx);
+        if (f == null || !f.isFile()) return m;
+        try {
+            for (Entry old : parseYaml(readText(f))) m.put(keyOf(old), old);
+        } catch (Throwable ignored) {
+        }
+        return m;
+    }
+
+    /**
+     * 落盘导入结果。
+     *
+     * @param overwrite true = 「覆盖安装」：同键用新值；false = 「跳过重复项」：同键保留现值。
+     */
+    public static synchronized ImportResult applyImport(Context ctx, ImportPlan plan, boolean overwrite) {
+        if (ctx == null || plan == null) return new ImportResult(0, 0, "无导入内容");
+        if (plan.incoming.isEmpty()) {
+            return new ImportResult(0, plan.invalid, "未解析到有效条目（请检查是否包含 id 或 engine+code）");
         }
         try {
-            // 追加合并：同键（id / engine+code / platform:code）用新值覆盖，其余保留，避免第二批把第一批清掉
-            Map<String, Entry> merged = new LinkedHashMap<>();
-            File f = new File(ctx.getApplicationContext().getFilesDir(), FILE_NAME);
-            if (f.isFile()) {
-                try (FileInputStream fis = new FileInputStream(f)) {
-                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                    byte[] buf = new byte[4096];
-                    int n;
-                    while ((n = fis.read(buf)) >= 0) bos.write(buf, 0, n);
-                    for (Entry old : parseYaml(bos.toString("UTF-8"))) merged.put(keyOf(old), old);
-                } catch (Throwable ignored) {}
-            }
-            int added = 0, updated = 0;
-            for (Entry e : incoming) {
+            Map<String, Entry> seed = baseIndex();
+            Map<String, Entry> merged = readUserMap(ctx);
+            int added = 0, updated = 0, skippedDup = 0;
+            for (Entry e : plan.incoming) {
                 String k = keyOf(e);
-                if (merged.containsKey(k)) updated++;
-                else added++;
-                merged.put(k, e);
+                Entry oldUser = merged.get(k);
+                Entry oldSeed = oldUser == null ? seed.get(k) : null;
+                Entry old = oldUser != null ? oldUser : oldSeed;
+                if (old == null) {
+                    merged.put(k, e);
+                    added++;
+                } else if (sameMeta(old, e)) {
+                    skippedDup++;                       // 完全一致：静默去重
+                } else if (overwrite) {
+                    merged.put(k, e);                   // 覆盖：写用户层，种子文件不动
+                    updated++;
+                } else {
+                    skippedDup++;                       // 跳过重复项：保留现值
+                }
             }
-            try (FileOutputStream fos = new FileOutputStream(f)) {
+            int dropped = dropBuiltinDuplicates(merged);
+            userCount = merged.size();
+            try {
+                java.io.File f = dictFile(ctx);
+                if (f == null) return new ImportResult(0, plan.invalid, "词典目录不可用");
+                java.io.File tmp = new java.io.File(f.getAbsolutePath() + ".tmp");
+                java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp);
                 fos.write(serialize(new ArrayList<>(merged.values())).getBytes(StandardCharsets.UTF_8));
+                fos.flush();
+                fos.close();
+                if (!tmp.renameTo(f)) {
+                    // 某些外置存储 rename 会失败，退回直接覆盖写
+                    java.io.FileOutputStream fos2 = new java.io.FileOutputStream(f);
+                    fos2.write(serialize(new ArrayList<>(merged.values())).getBytes(StandardCharsets.UTF_8));
+                    fos2.close();
+                    tmp.delete();
+                }
+            } catch (Throwable t) {
+                return new ImportResult(0, plan.invalid, "保存失败：" + t.getMessage());
             }
             loaded = true;
-            applyParsed(new ArrayList<>(merged.values()));
+            userStamp = stamp(dictFile(ctx));
+            resetIndexes();
+            loadFromDisk(ctx);
             BackgroundRoleAnalyzer.invalidatePoolSnapshot();
-            return new ImportResult(merged.size(), skipped,
-                    "已导入：新增 " + added + " / 更新 " + updated + "，当前共 " + merged.size() + " 条"
-                            + (skipped > 0 ? "（跳过 " + skipped + " 条无效项）" : ""));
+            String head = TextUtils.isEmpty(plan.sourceName) ? "" : "[" + plan.sourceName + "] ";
+            return new ImportResult(merged.size(), skippedDup,
+                    head + (overwrite ? "已覆盖安装" : "已跳过重复项")
+                            + "：新增 " + added + " / 覆盖 " + updated + " / 跳过 " + skippedDup
+                            + (dropped > 0 ? "（其中 " + dropped + " 条与内置一致，未重复存盘）" : "")
+                            + "，当前用户层 " + merged.size() + " 条");
         } catch (Throwable t) {
-            return new ImportResult(0, skipped, "保存失败：" + t.getMessage());
+            return new ImportResult(0, plan.invalid, "导入失败：" + t.getMessage());
         }
+    }
+
+    /**
+     * 兼容旧入口：预分析 + 直接覆盖写入（没人选就按"覆盖"处理）。
+     * fix50 起 UI 改走 {@link #planImport} + {@link #applyImport}，不再经过这里。
+     */
+    public static synchronized ImportResult importYamlText(Context ctx, String rawYaml) {
+        ImportPlan plan = planImport(ctx, rawYaml);
+        if (plan.incoming.isEmpty() && plan.invalid == 0) {
+            return new ImportResult(0, 0, "YAML 内容为空");
+        }
+        return applyImport(ctx, plan, true);
+    }
+
+
+    /** 单测用：把 YAML 文本解析成条目列表（生产路径请用 lookup/ensureLoaded）。 */
+    static List<Entry> parseYamlForTest(String raw) {
+        return parseYaml(raw);
     }
 
     private static String keyOf(Entry e) {
@@ -418,15 +879,20 @@ public final class CustomVoiceDictStore {
         byId = new HashMap<>();
         byEngineCode = new HashMap<>();
         byPlatformCode = new HashMap<>();
+        byCode = new HashMap<>();
+        byNameCn = new HashMap<>();
+        autoEntries.clear();
         totalCount = 0;
-        loaded = true;
+        userCount = 0;
+        loaded = false;   // 清空用户层后重新加载，内置 840 条仍然可用
         if (ctx != null) {
             try {
-                File f = new File(ctx.getApplicationContext().getFilesDir(), FILE_NAME);
-                if (f.exists()) f.delete();
+                File f = dictFile(ctx);
+                if (f != null && f.exists()) f.delete();
             } catch (Throwable ignored) {}
         }
         BackgroundRoleAnalyzer.invalidatePoolSnapshot();
+        ensureLoaded(ctx);   // 清空后立刻回到内置层，别让词典变空
     }
 
     /** 导出"合并词典"：自定义层覆盖内置层后，按 id 输出一份可直接再导入的 YAML。 */
@@ -712,51 +1178,60 @@ public final class CustomVoiceDictStore {
         return s == null ? "" : s.trim();
     }
 
-    /**
-     * 从系统文件选择器返回的 Uri 读取并按 id 合并导入自定义词典。
-     * 支持 .yaml / .yml 文本文件，以及 .zip 压缩包（优先读取 *voice_dict*.yaml / *custom_voice_dict*.yaml / *dict*.yaml，
-     * 其次读取第一个非 config.yaml 的 .yaml/.yml，兜底读取任意 .yaml/.yml）。
-     */
-    public static ImportResult importFromUri(Context ctx, android.net.Uri uri) {
-        if (ctx == null || uri == null) {
-            return new ImportResult(0, 0, "未选择文件");
+    /** fix50：从 Uri 读出的 YAML 文本（后台线程调用，不弹窗、不落盘）。 */
+    public static final class Picked {
+        public final String name;
+        public final String yaml;
+        public final String error;
+
+        Picked(String name, String yaml, String error) {
+            this.name = name;
+            this.yaml = yaml;
+            this.error = error;
         }
+    }
+
+    public static Picked readFromUri(Context ctx, android.net.Uri uri) {
+        if (ctx == null || uri == null) return new Picked(null, null, "未选择文件");
         String fileName = queryDisplayName(ctx, uri);
         String lower = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
         try {
             byte[] raw;
             try (java.io.InputStream is = ctx.getContentResolver().openInputStream(uri)) {
-                if (is == null) return new ImportResult(0, 0, "无法打开所选文件");
+                if (is == null) return new Picked(fileName, null, "无法打开所选文件");
                 raw = readAllBytes(is, 8 * 1024 * 1024);
             }
-            if (raw.length == 0) return new ImportResult(0, 0, "所选文件为空");
+            if (raw.length == 0) return new Picked(fileName, null, "所选文件为空");
             boolean isZip = lower.endsWith(".zip")
                     || (raw.length >= 4 && raw[0] == 0x50 && raw[1] == 0x4B);
-            String yamlText;
-            String pickedName = fileName;
             if (isZip) {
                 String[] found = extractBestYamlFromZip(raw);
-                if (found == null) {
-                    return new ImportResult(0, 0, "ZIP 包内未找到 .yaml / .yml 词典文件");
-                }
-                pickedName = found[0];
-                yamlText = found[1];
-            } else {
-                yamlText = new String(raw, StandardCharsets.UTF_8);
+                if (found == null) return new Picked(fileName, null, "ZIP 包内未找到 .yaml / .yml 词典文件");
+                return new Picked(found[0], found[1], null);
             }
-            ImportResult res = importYamlText(ctx, yamlText);
-            if (res.count > 0 && !TextUtils.isEmpty(pickedName)) {
-                return new ImportResult(res.count, res.skipped, "[" + pickedName + "] " + res.message);
-            }
-            if (res.count == 0 && isZip) {
-                // 明确告诉用户挑中的是哪个文件，避免把 config.yaml / 说明文件当词典还毫无提示
-                return new ImportResult(0, res.skipped,
-                        "[" + pickedName + "] " + res.message + "（压缩包内未挑到有效词典，建议只把 *voice_dict*.yaml 打进去）");
-            }
-            return res;
+            return new Picked(fileName, new String(raw, StandardCharsets.UTF_8), null);
         } catch (Throwable t) {
-            return new ImportResult(0, 0, "读取文件失败：" + t.getMessage());
+            return new Picked(fileName, null, "读取文件失败：" + t.getMessage());
         }
+    }
+
+    /**
+     * 从系统文件选择器返回的 Uri 读取并按 id 合并导入自定义词典。
+     * 支持 .yaml / .yml 文本文件，以及 .zip 压缩包（优先读取 *voice_dict*.yaml / *custom_voice_dict*.yaml / *dict*.yaml，
+     * 其次读取第一个非 config.yaml 的 .yaml/.yml，兜底读取任意 .yaml/.yml）。
+     * <p>fix50：UI 已改走 {@link #readFromUri} + {@link #planImport} + {@link #applyImport}（会弹冲突确认），
+     * 本方法保留给老调用方，等价于"没人选就直接覆盖"。</p>
+     */
+    public static ImportResult importFromUri(Context ctx, android.net.Uri uri) {
+        Picked p = readFromUri(ctx, uri);
+        if (p.error != null) return new ImportResult(0, 0, p.error);
+        ImportPlan plan = planImport(ctx, p.yaml, p.name);
+        ImportResult res = applyImport(ctx, plan, true);
+        if (res.count == 0 && plan.incoming.isEmpty() && p.name != null) {
+            return new ImportResult(0, res.skipped, "[" + p.name + "] " + res.message
+                    + "（压缩包内未挑到有效词典，建议只把 *voice_dict*.yaml 打进去）");
+        }
+        return res;
     }
 
     private static String[] extractBestYamlFromZip(byte[] zipBytes) throws Exception {

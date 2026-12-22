@@ -672,18 +672,25 @@ public class CloudEngineActivity extends Activity {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
                 final android.net.Uri uri = data.getData();
                 org.nobody.multitts.cloud.SynthesisLimiter.runBackground(() -> {
-                    org.nobody.multitts.cloud.CustomVoiceDictStore.ImportResult res =
-                            org.nobody.multitts.cloud.CustomVoiceDictStore.importFromUri(this, uri);
-                    int synced = 0;
-                    if (res.count > 0) {
-                        synced = org.nobody.multitts.cloud.VoiceMetaStore.syncCustomDictAndAliasesPublic(this);
+                    // fix50：只读文件 + 算数，不落盘；冲突与否交给弹窗（两个按钮，不列条目）
+                    org.nobody.multitts.cloud.CustomVoiceDictStore.Picked p =
+                            org.nobody.multitts.cloud.CustomVoiceDictStore.readFromUri(this, uri);
+                    if (p.error != null) {
+                        runOnUiThread(() -> {
+                            Toast.makeText(this, p.error, Toast.LENGTH_LONG).show();
+                            finish();
+                        });
+                        return;
                     }
-                    final int fSynced = synced;
+                    org.nobody.multitts.cloud.CustomVoiceDictStore.ImportPlan plan =
+                            org.nobody.multitts.cloud.CustomVoiceDictStore.planImport(this, p.yaml, p.name);
                     runOnUiThread(() -> {
-                        Toast.makeText(this,
-                                res.message + (fSynced > 0 ? "，已同步 " + fSynced + " 个音色" : ""),
-                                Toast.LENGTH_LONG).show();
-                        finish();
+                        try {
+                            org.nobody.multitts.cloud.VoiceDictImportPrompt.show(this, plan, res -> finish());
+                        } catch (Throwable t) {
+                            Toast.makeText(this, "导入失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+                            finish();
+                        }
                     });
                 });
             } else {

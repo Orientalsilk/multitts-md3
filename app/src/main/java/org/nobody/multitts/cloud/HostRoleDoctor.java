@@ -130,7 +130,7 @@ public final class HostRoleDoctor {
      */
     public static int repairPersistedRolesYaml(Context ctx) {
         if (ctx == null) return 0;
-        File f = new File(ctx.getFilesDir(), "roles.yaml");
+        File f = VoiceYaml.path(ctx, "roles.yaml");   // fix50：真实位置 files/voice/
         if (!f.exists() || f.length() <= 0) return 0;
         List<String> lines = new ArrayList<>();
         try (BufferedReader br = new BufferedReader(
@@ -164,7 +164,7 @@ public final class HostRoleDoctor {
         }
         if (fixed == 0) return 0;
         try {
-            File bak = new File(ctx.getFilesDir(), "roles.yaml.bak");
+            File bak = new File(VoiceYaml.dir(ctx), "roles.yaml.bak");   // fix50
             copy(f, bak);
             StringBuilder sb = new StringBuilder();
             for (String l : lines) sb.append(l).append('\n');

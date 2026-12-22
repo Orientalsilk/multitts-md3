@@ -51,7 +51,10 @@ public final class ReloadSafety {
      */
     private static final String[] VOICE_YAMLS = {
             "config.yaml", "config.yml", "engines.yaml", "engines.yml",
-            "roles.yaml", "voice_pool.yaml", "replaces.yaml"
+            "roles.yaml", "voice_pool.yaml", "replaces.yaml",
+            // fix50：用户词典也在 files/voice/ 里，重载前一起快照、被清掉一起还原，
+            // 不能因为宿主「重载数据」把打标词典连带删了
+            "custom_voice_dict.yaml", "custom_voice_dict_seed.yaml", "custom_voice_dict_auto.yaml"
     };
     private static final String YAML_BAK = ".mtbak_yamls";
     /** fix41：重载前 voice/ 里实际存在几个核心 yaml（0 = "yaml 在 voice 里"这条假设不成立）。 */
@@ -560,23 +563,42 @@ public final class ReloadSafety {
     }
 
     private static void copyFile(File src, File dst) {
-        InputStream in = null;
-        OutputStream out = null;
+        File parent = dst.getParentFile();
+        if (parent != null) {
+            parent.mkdirs();
+        }
+        File tmp = new File(parent != null ? parent : dst.getAbsoluteFile().getParentFile(),
+                dst.getName() + ".mtbak_tmp");
+        FileInputStream in = null;
+        FileOutputStream out = null;
+        boolean ok = false;
         try {
-            File parent = dst.getParentFile();
-            if (parent != null) {
-                parent.mkdirs();
-            }
             in = new FileInputStream(src);
-            out = new FileOutputStream(dst);
+            out = new FileOutputStream(tmp);
             byte[] buf = new byte[16384];
             int n;
             while ((n = in.read(buf)) > 0) {
                 out.write(buf, 0, n);
             }
             out.flush();
+            try {
+                out.getFD().sync();
+            } catch (Throwable ignored) {
+            }
+            out.close();
+            out = null;
+            if (!tmp.renameTo(dst)) {
+                // 目标已存在且文件系统不允许直接覆盖时，先删再改名
+                if (dst.exists() && dst.delete() && tmp.renameTo(dst)) {
+                    ok = true;
+                } else {
+                    safeLog("copy atomic rename failed: " + tmp + " -> " + dst);
+                }
+            } else {
+                ok = true;
+            }
         } catch (Throwable t) {
-            safeLog( "copy " + src + " -> " + dst + ": " + t);
+            safeLog("copy " + src + " -> " + dst + ": " + t);
         } finally {
             try {
                 if (in != null) {
@@ -589,6 +611,12 @@ public final class ReloadSafety {
                     out.close();
                 }
             } catch (Throwable ignored) {
+            }
+            if (!ok && tmp.exists()) {
+                try {
+                    tmp.delete();
+                } catch (Throwable ignored) {
+                }
             }
         }
     }

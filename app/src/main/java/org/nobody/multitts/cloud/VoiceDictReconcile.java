@@ -34,6 +34,7 @@ final class VoiceDictReconcile {
         int dictHits;
         int autoFilled;
         int metaWritten;
+        int engineConflicts;
     }
 
     /**
@@ -66,6 +67,21 @@ final class VoiceDictReconcile {
                 if (hit != null) r.autoFilled++;
             }
             if (hit == null) continue;
+            // fix49：引擎归属一律以宿主池子为准 —— 词典里那些"挂在 bdetts 下"的讯飞配音/火山翻译条目
+            // 只是历史标错，命中后按宿主真实 engine 纠偏并落到 auto 层，下次就以对的为准。
+            try {
+                Engine host = VoiceProbeSampler.engineOf(vid);
+                if (host != null && !TextUtils.isEmpty(host.code)
+                        && !TextUtils.equals(host.code, hit.engine)) {
+                    r.engineConflicts++;
+                    Speaker sp = VoiceProbeSampler.speakerOf(host, vid);
+                    String code = sp != null && !TextUtils.isEmpty(sp.code) ? sp.code : hit.code;
+                    CustomVoiceDictStore.addAutoEntry(vid, host.code, code,
+                            TextUtils.isEmpty(hit.name) ? name : hit.name,
+                            hit.gender, hit.ageGroup, hit.groups, hit.tags);
+                }
+            } catch (Throwable ignored) {
+            }
             if (writeMeta(ctx, vid, hit)) r.metaWritten++;
         }
         try {
@@ -75,7 +91,8 @@ final class VoiceDictReconcile {
         try {
             TtsDiagnostics.record("打标", "词典核对", "", "",
                     0L, true, "核对 " + r.checked + " · 词典命中 " + r.dictHits
-                            + " · 自动补全 " + r.autoFilled + " · 写回 " + r.metaWritten);
+                            + " · 自动补全 " + r.autoFilled + " · 引擎纠偏 " + r.engineConflicts
+                            + " · 写回 " + r.metaWritten);
         } catch (Throwable ignored) {
         }
         return r;
