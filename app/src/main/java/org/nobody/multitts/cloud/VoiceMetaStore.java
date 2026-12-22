@@ -447,6 +447,44 @@ public final class VoiceMetaStore {
         } catch (Throwable ignored) {}
     }
 
+    /**
+     * 清理当前宿主数据库里已经不存在的旧版残留音色缓存（保留人工校对过的条目）。
+     * 调用方需在后台线程执行，避免主线程查询 Room 表掉帧。
+     */
+    public static synchronized int pruneOrphans(Context ctx, Set<String> liveIds) {
+        if (ctx == null || liveIds == null) return 0;
+        ensureLoaded(ctx);
+        int removed = 0;
+        List<String> toRemove = new ArrayList<>();
+        for (Map.Entry<String, Meta> e : MEM.entrySet()) {
+            String vid = e.getKey();
+            Meta m = e.getValue();
+            if (TextUtils.isEmpty(vid) || liveIds.contains(vid)) continue;
+            if (m != null && VoiceTimbreAnalyzer.SRC_MANUAL.equals(m.tagSource)) continue;
+            toRemove.add(vid);
+        }
+        if (toRemove.isEmpty()) return 0;
+        for (String vid : toRemove) {
+            MEM.remove(vid);
+            removed++;
+        }
+        sDirty = true;
+        flushIfDirty(ctx);
+        try {
+            Set<String> pe = getProbedEmptyIds(ctx);
+            if (!pe.isEmpty()) {
+                Set<String> keep = new HashSet<>(pe);
+                if (keep.removeAll(toRemove)) {
+                    ctx.getApplicationContext()
+                            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                            .edit().putStringSet(KEY_PROBED_EMPTY, keep).apply();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return removed;
+    }
+
     public static synchronized void setAutoTags(Context ctx, String voiceId, String tags, String tagSource) {
         setAutoTagsIfChanged(ctx, voiceId, tags, tagSource);
     }
@@ -1162,6 +1200,12 @@ public final class VoiceMetaStore {
         rnLp.rightMargin = CloudThemeHelper.dp(context, 6);
         actionRow.addView(restoreNameBtn, rnLp);
 
+        final Button pruneBtn = CloudThemeHelper.createPillButton(context, "清幽灵", false);
+        LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        prLp.rightMargin = CloudThemeHelper.dp(context, 6);
+        actionRow.addView(pruneBtn, prLp);
+
         CustomVoiceDictStore.ensureLoaded(context);
         final Button dictBtn = CloudThemeHelper.createPillButton(context, "YAML词典", false);
         LinearLayout.LayoutParams dtLp = new LinearLayout.LayoutParams(
@@ -1574,6 +1618,46 @@ public final class VoiceMetaStore {
                     android.widget.Toast.LENGTH_SHORT).show();
         });
         refreshBtn.setOnClickListener(v -> renderRef[0].run());
+        pruneBtn.setOnClickListener(v -> {
+            pruneBtn.setEnabled(false);
+            summary.setText("正在后台清理失效音色缓存…");
+            final Activity pAct = unwrapActivity(context);
+            new Thread(() -> {
+                try {
+                    List<Map.Entry<String, Meta>> snap = getSortedEntries(context);
+                    List<String> allIds = new ArrayList<>(snap.size());
+                    for (Map.Entry<String, Meta> e : snap) allIds.add(e.getKey());
+                    Set<String> live = VoiceProbeSampler.findExistingIds(allIds);
+                    if (live == null) {
+                        CloudThemeHelper.safeRunOnUi(pAct, () -> {
+                            pruneBtn.setEnabled(true);
+                            renderRef[0].run();
+                            android.widget.Toast.makeText(context,
+                                    "宿主引擎表暂时为空，已取消清理防止误删",
+                                    android.widget.Toast.LENGTH_SHORT).show();
+                        });
+                        return;
+                    }
+                    final int removed = pruneOrphans(context, live);
+                    CloudThemeHelper.safeRunOnUi(pAct, () -> {
+                        pruneBtn.setEnabled(true);
+                        renderRef[0].run();
+                        android.widget.Toast.makeText(context,
+                                removed > 0 ? ("已清理 " + removed + " 条失效幽灵缓存")
+                                        : "没有需要清理的失效幽灵缓存",
+                                android.widget.Toast.LENGTH_SHORT).show();
+                    });
+                } catch (Throwable t) {
+                    CloudThemeHelper.safeRunOnUi(pAct, () -> {
+                        pruneBtn.setEnabled(true);
+                        renderRef[0].run();
+                        android.widget.Toast.makeText(context,
+                                "清理失败：" + t.getClass().getSimpleName(),
+                                android.widget.Toast.LENGTH_SHORT).show();
+                    });
+                }
+            }, "mt-prune-ghosts").start();
+        });
         renderRef[0].run();
         return root;
     }

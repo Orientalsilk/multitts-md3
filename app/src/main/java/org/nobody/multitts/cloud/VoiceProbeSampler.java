@@ -338,6 +338,45 @@ public final class VoiceProbeSampler {
     /** 最近一次 probeableCloudIds() 被排除音色的具体原因汇总，供诊断页和 toast 显示。 */
     public static volatile String lastSkipSummary = "";
 
+    /**
+     * 找出当前宿主数据库里真实存在的音色 ID（供清理旧版残留幽灵缓存）。
+     * 宿主引擎表为空时返回 null，调用方必须放弃清理，防止误删全部元数据。
+     */
+    public static Set<String> findExistingIds(Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return new HashSet<>();
+        List<Object> engines = hostEngines();
+        if (engines.isEmpty()) return null;
+        Set<String> live = new HashSet<>();
+        java.util.HashMap<String, Set<String>> sets = new java.util.HashMap<>();
+        for (String vid : ids) {
+            if (TextUtils.isEmpty(vid)) continue;
+            String hint = vid.startsWith("cloud:") ? vid.substring("cloud:".length()) : null;
+            for (Object o : engines) {
+                if (!(o instanceof Engine)) continue;
+                Engine e = (Engine) o;
+                boolean hit;
+                if (!TextUtils.isEmpty(hint)) {
+                    hit = hint.equals(e.code);
+                } else {
+                    String code = e.code;
+                    if (TextUtils.isEmpty(code)) continue;
+                    Set<String> spk = sets.get(code);
+                    if (spk == null) {
+                        spk = speakerIdsOf(code);
+                        sets.put(code, spk);
+                    }
+                    String stripped = stripIndexSuffix(vid);
+                    hit = spk.contains(vid) || (!stripped.equals(vid) && spk.contains(stripped));
+                }
+                if (hit) {
+                    live.add(vid);
+                    break;
+                }
+            }
+        }
+        return live;
+    }
+
     public static Set<String> probeableCloudIds(Collection<String> ids) {
         Set<String> out = new HashSet<>();
         lastSkipSummary = "";

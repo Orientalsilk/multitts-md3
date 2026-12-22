@@ -1462,7 +1462,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         boolean pcm16 = (audioFormat == AudioFormat.ENCODING_PCM_16BIT || audioFormat == AudioFormat.ENCODING_DEFAULT);
         final float userVolScale = this.volumeScale;
         final boolean needVolScale = Math.abs(userVolScale - 1.0f) > 0.001f;
-        final int fadeInFrames = Math.max(16, (Math.max(8000, sampleRate) * 8) / 1000);
+        final int fadeInFrames = Math.max(32, (Math.max(8000, sampleRate) * 18) / 1000);
         final boolean needFadeIn = fadeInEnabled && samplesProcessed < fadeInFrames;
         if (!pcm16 || (channelCount != 1 && channelCount != 2)
                 || (!autoLoudnessRuntime && !needVolScale && !needFadeIn)) {
@@ -1555,7 +1555,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             if (needFadeIn) {
                 int absFrame = baseFrame + f;
                 if (absFrame < fadeInFrames) {
-                    g *= ((float) (absFrame + 1) / (float) fadeInFrames);
+                    double frac = (double) (absFrame + 1) / (double) fadeInFrames;
+                    g *= (float) (0.5 - 0.5 * Math.cos(Math.PI * frac));
                 }
             }
             for (int ch = 0; ch < channelCount; ch++) {
