@@ -1959,11 +1959,20 @@ public final class DialogueContextTracker {
                         sLastDialogueText = segText;
                         continue;
                     } else if (!isEmptyStr(swPreRole)
-                            && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(swPreRole)) {
+                            && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(swPreRole)
+                            && !isBarePronoun(swPreRole)
+                            && !isSelfAddressedVocative(segText, swPreRole)) {
                         String swPreVoice = resolveRoleVoiceFromCache(ctx, swBook, swPreRole);
                         if (isEmptyStr(swPreVoice)) {
                             // 补救：走带缓存初始化 + 别名解析的映射查表，避免 19 次 AI 命中白白丢掉 18 次
                             swPreVoice = resolveMappedVoiceForRole(ctx, swPreRole);
+                        }
+                        if (isEmptyStr(swPreVoice)
+                                && !SlidingWindowSpeakerCache.LABEL_SELF.equals(swPreRole)
+                                && swPreRole.trim().length() >= 2) {
+                            // fix70：AI 滑窗已识别出明确角色名（如 聂明 / 村西寡妇王）但角色库未绑定音色时，
+                            // 走临时池分配并缓存稳定音色，不再直接丢弃退回默认对话音色。
+                            swPreVoice = resolveTransientVoice(ctx, swPreRole.trim(), prevText, nextText);
                         }
                         if (!isEmptyStr(swPreVoice)) {
                             TtsDiagnostics.recordRoleHitSource(
@@ -2117,7 +2126,9 @@ public final class DialogueContextTracker {
                             sLastDialogueText = segText;
                             continue;
                         } else if (!isEmptyStr(cachedRole)
-                                && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(cachedRole)) {
+                                && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(cachedRole)
+                                && !isBarePronoun(cachedRole)
+                                && !isSelfAddressedVocative(segText, cachedRole)) {
                             String cachedVoice = resolveRoleVoiceFromCache(ctx, swBook, cachedRole);
                             if (!isEmptyStr(cachedVoice)) {
                                 fB.setBoolean(seg, true);
@@ -2136,9 +2147,15 @@ public final class DialogueContextTracker {
                     boolean altAbstain = sSpeakerA == null || sSpeakerB == null
                             || shouldAbstainAlternation(sSceneSpeakerSet.size(),
                                     sLastDialogueSpeaker != null, altConfirmed);
+                    String altVoice = !altAbstain
+                            ? (sLastDialogueSpeaker.equals(sSpeakerA) ? sSpeakerB : sSpeakerA)
+                            : null;
+                    String altRole = !altAbstain ? roleNameForVoice(altVoice) : "";
+                    if (!altAbstain && !isEmptyStr(altRole) && isSelfAddressedVocative(segText, altRole)) {
+                        altAbstain = true;
+                        TtsDiagnostics.recordRoleHitSource("弃权-交替对命中称呼对象");
+                    }
                     if (!altAbstain) {
-                        String altVoice = sLastDialogueSpeaker.equals(sSpeakerA) ? sSpeakerB : sSpeakerA;
-                        String altRole = roleNameForVoice(altVoice);
                         if (isEmptyStr(altRole)) altRole = "交替对另一人";
                         TtsDiagnostics.recordRoleHitSource("命中-双人交替");
                         noteDecision(segText, "双人交替对切给 " + altRole);
@@ -2711,13 +2728,40 @@ public final class DialogueContextTracker {
     }
 
     /** 音色反查角色名：诊断页别记 "A"/"B"，这两个槽位会随着说话轮换。 */
+    static boolean isBarePronoun(String role) {
+        if (isEmptyStr(role)) return false;
+        String r = role.trim();
+        return "我".equals(r) || "你".equals(r) || "您".equals(r)
+                || "他".equals(r) || "她".equals(r) || "它".equals(r)
+                || "我们".equals(r) || "你们".equals(r) || "他们".equals(r)
+                || "她们".equals(r) || "自己".equals(r) || "本人".equals(r);
+    }
+
+    static String stripBookRolePrefix(String raw) {
+        if (isEmptyStr(raw)) return "";
+        String s = raw.trim();
+        if (s.startsWith("《")) {
+            int plus = s.indexOf("》+");
+            if (plus > 0 && plus + 2 < s.length()) {
+                return s.substring(plus + 2).trim();
+            }
+        }
+        return s;
+    }
+
     static String roleNameForVoice(String voice) {
         if (isEmptyStr(voice)) return "";
+        String fallback = "";
         for (Map.Entry<String, String> e : sVoicePairByPureName.entrySet()) {
-            if (voice.equals(e.getValue()) && !isEmptyStr(e.getKey())) return e.getKey();
+            if (voice.equals(e.getValue()) && !isEmptyStr(e.getKey())) {
+                String k = e.getKey().trim();
+                if (!k.startsWith("《") || !k.contains("》+")) return k;
+                if (fallback.isEmpty()) fallback = stripBookRolePrefix(k);
+            }
         }
+        if (!fallback.isEmpty()) return fallback;
         for (Map.Entry<String, String> e : TRANSIENT_ROLE_VOICES.entrySet()) {
-            if (voice.equals(e.getValue()) && !isEmptyStr(e.getKey())) return e.getKey();
+            if (voice.equals(e.getValue()) && !isEmptyStr(e.getKey())) return stripBookRolePrefix(e.getKey());
         }
         return "";
     }

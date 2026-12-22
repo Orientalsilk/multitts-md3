@@ -1356,11 +1356,11 @@ public final class VoiceMetaStore {
             for (Map.Entry<String, Meta> e : entries) {
                 Meta m = e.getValue();
                 String s = m.source;
+                if (!TextUtils.isEmpty(m.tags)) cTagged++;
                 if (SRC_MANUAL.equals(s)) cManual++;
                 else if (SRC_NATIVE.equals(s)) cNative++;
                 else if (SRC_DICT.equals(s)) cDict++;
-                else if (!TextUtils.isEmpty(m.tags)) cTagged++;
-                else cGuess++;
+                else if (TextUtils.isEmpty(m.tags)) cGuess++;
                 String targetG = targetGroupFor(e.getKey(), m);
                 String curMismatch = pickMismatchCurrentGroup(curGroupMap.get(e.getKey()), targetG);
                 if (!curMismatch.isEmpty() && !targetG.isEmpty()) {
