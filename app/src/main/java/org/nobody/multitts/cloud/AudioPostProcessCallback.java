@@ -1256,6 +1256,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private float dcPrevX = 0.0f, dcPrevY = 0.0f;
     private float dcPrevXR = 0.0f, dcPrevYR = 0.0f;
     private int samplesProcessed = 0;
+    private final boolean fadeInEnabled;
     private boolean hasPendingByte = false;
     private byte pendingByte = 0;
     private final byte[] frameCarry = new byte[4];
@@ -1275,6 +1276,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     private AudioPostProcessCallback(Context ctx, SynthesisRequest req, SynthesisCallback delegate) {
         this.delegate = delegate;
+        this.fadeInEnabled = (ctx != null);
         SharedPreferences sp = ctx != null ? ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) : null;
         this.postProcessEnabled = sp != null && sp.getBoolean(KEY_POST_PROCESS_V2, false);
         this.autoLoudness = sp != null && sp.getBoolean(KEY_AUTO_LOUDNESS, true);
@@ -1461,7 +1463,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         final float userVolScale = this.volumeScale;
         final boolean needVolScale = Math.abs(userVolScale - 1.0f) > 0.001f;
         final int fadeInFrames = Math.max(16, (Math.max(8000, sampleRate) * 8) / 1000);
-        final boolean needFadeIn = samplesProcessed < fadeInFrames;
+        final boolean needFadeIn = fadeInEnabled && samplesProcessed < fadeInFrames;
         if (!pcm16 || (channelCount != 1 && channelCount != 2)
                 || (!autoLoudnessRuntime && !needVolScale && !needFadeIn)) {
             return delegate.audioAvailable(buffer, offset, length);
