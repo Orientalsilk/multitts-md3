@@ -90,6 +90,29 @@ public final class VoiceTimbreAnalyzer {
     }
 
     /** 从音色名 / 分组 / ID 中秒级提取固有风格关键词。 */
+    /** fix67：优先查自定义/种子 YAML 词典，其次内置名称库；命中时返回标准标签并由调用方记为 SRC_DICT。 */
+    static String lookupDictTags(String voiceId, String displayName) {
+        Set<String> tags = new LinkedHashSet<>();
+        CustomVoiceDictStore.Entry customHit = CustomVoiceDictStore.lookupCached(voiceId, displayName);
+        if (customHit != null && !TextUtils.isEmpty(customHit.tags)) {
+            for (String t : customHit.tags.split(",")) {
+                String v = t == null ? "" : t.trim();
+                if (isStandardTag(v)) tags.add(v);
+            }
+            if (!tags.isEmpty()) return limitTags(tags, 3);
+        }
+        VoiceNameDict.Entry dictHit = VoiceNameDict.lookup(voiceId);
+        if (dictHit == null) dictHit = VoiceNameDict.lookup(displayName);
+        if (dictHit != null && !TextUtils.isEmpty(dictHit.tags)) {
+            for (String t : dictHit.tags.split(",")) {
+                String v = t == null ? "" : t.trim();
+                if (isStandardTag(v)) tags.add(v);
+            }
+            if (!tags.isEmpty()) return limitTags(tags, 3);
+        }
+        return "";
+    }
+
     public static String extractKeywordTags(String displayName, String group, String voiceId) {
         String s = ((displayName == null ? "" : displayName) + " "
                 + (group == null ? "" : group) + " "
@@ -490,12 +513,16 @@ public final class VoiceTimbreAnalyzer {
                 final String name = nameMap != null ? nameMap.get(vid) : "";
                 final String grp = groupMap != null ? groupMap.get(vid) : "";
                 String srcUsed = SRC_KEYWORD;
-                String tags = extractKeywordTags(name, grp, vid);
-
-                boolean hitKeyword = !TextUtils.isEmpty(tags);
+                String dictTags = lookupDictTags(vid, name);
+                boolean hitDict = !TextUtils.isEmpty(dictTags);
+                String tags = hitDict ? dictTags : extractKeywordTags(name, grp, vid);
+                boolean hitKeyword = !hitDict && !TextUtils.isEmpty(tags);
+                if (hitDict) {
+                    srcUsed = SRC_DICT;
+                }
                 boolean hitGemini = false;
                 boolean hitAcoustic = false;
-                if (!hitKeyword && probeProvider != null && probes < maxProbe
+                if (!hitDict && !hitKeyword && probeProvider != null && probes < maxProbe
                         && (budgetMs <= 0 || System.currentTimeMillis() - startMs < budgetMs)) {
                     VoiceProbeSampler.Sample sample = null;
                     try {
@@ -570,7 +597,7 @@ public final class VoiceTimbreAnalyzer {
                         updated++;
                         if (hitGemini) gemHits++;
                         else if (hitAcoustic) acHits++;
-                        else if (hitKeyword) kwHits++;
+                        else if (hitDict || hitKeyword) kwHits++;
                     }
                 }
                 if (cb != null) {
