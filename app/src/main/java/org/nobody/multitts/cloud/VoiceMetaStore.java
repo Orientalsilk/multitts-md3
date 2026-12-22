@@ -472,13 +472,8 @@ public final class VoiceMetaStore {
         flushIfDirty(ctx);
         try {
             Set<String> pe = getProbedEmptyIds(ctx);
-            if (!pe.isEmpty()) {
-                Set<String> keep = new HashSet<>(pe);
-                if (keep.removeAll(toRemove)) {
-                    ctx.getApplicationContext()
-                            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                            .edit().putStringSet(KEY_PROBED_EMPTY, keep).apply();
-                }
+            if (!pe.isEmpty() && pe.removeAll(toRemove)) {
+                saveProbedEmptyIds(ctx, pe);
             }
         } catch (Throwable ignored) {
         }
