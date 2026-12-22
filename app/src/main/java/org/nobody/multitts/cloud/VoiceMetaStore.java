@@ -1384,7 +1384,9 @@ public final class VoiceMetaStore {
             body.removeAllViews();
             if (entries.isEmpty()) {
                 TextView empty = new TextView(context);
-                empty.setText("当前暂无已缓存的音色元数据。\n请先在「声音池」浏览音色或执行一次角色分析。");
+                empty.setText(!tagBtn.isEnabled()
+                        ? "正在从声音池读取音色并自动打标，请稍候…"
+                        : "当前暂无音色元数据。\n点上方「自动打标」或「刷新」即可读取声音池并匹配内置词典。");
                 empty.setTextSize(13f);
                 empty.setGravity(Gravity.CENTER);
                 empty.setTextColor(CloudThemeHelper.textSecondary(context));
@@ -1550,7 +1552,12 @@ public final class VoiceMetaStore {
             try {
             // fix64：先从声音池/宿主库补录缺失音色并合并词典，确保 MEM 为空时也能直接打标
             try {
-                seedMissingFromPool(context);
+                int seeded = seedMissingFromPool(context);
+                if (seeded > 0) {
+                    CloudThemeHelper.safeRunOnUi(tagAct, () -> {
+                        if (renderRef[0] != null) renderRef[0].run();
+                    });
+                }
             } catch (Throwable ignored) {
             }
             List<Map.Entry<String, Meta>> all = getSortedEntries(context);
@@ -1862,7 +1869,7 @@ public final class VoiceMetaStore {
         final Dialog dialog = CloudThemeHelper.createMd3Dialog(activity, outer);
         if (entries.isEmpty()) {
             TextView empty = new TextView(activity);
-            empty.setText("当前暂无已缓存的音色元数据，请先读取声音池或执行一次角色分析。");
+            empty.setText("当前暂无音色元数据，请点「自动打标」或「刷新」读取声音池并匹配词典。");
             empty.setTextSize(13f);
             empty.setGravity(Gravity.CENTER);
             empty.setTextColor(CloudThemeHelper.textSecondary(activity));

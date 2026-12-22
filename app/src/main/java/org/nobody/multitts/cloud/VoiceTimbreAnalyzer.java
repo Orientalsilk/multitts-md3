@@ -553,8 +553,11 @@ public final class VoiceTimbreAnalyzer {
                             VoiceMetaStore.markProbedEmpty(appCtx, vid);
                         }
                         try {
+                            String engLabel = !TextUtils.isEmpty(grp) ? grp : extractEngineKeyFromVoiceId(vid);
                             TtsDiagnostics.record("打标", "采样失败",
-                                    !TextUtils.isEmpty(name) ? name : vid, vid, 0L, false, why);
+                                    !TextUtils.isEmpty(name) ? name : vid,
+                                    !TextUtils.isEmpty(engLabel) ? engLabel : "-",
+                                    0L, false, why + " · id=" + vid);
                         } catch (Throwable ignored) {
                         }
                     }
@@ -640,5 +643,20 @@ public final class VoiceTimbreAnalyzer {
         }
         in.close();
         return bos.toString("UTF-8");
+    }
+
+    /** fix66：从音色 ID 提取引擎键，避免把完整 voiceId 误记到诊断日志的「引擎」列。 */
+    static String extractEngineKeyFromVoiceId(String voiceId) {
+        if (voiceId == null) return "";
+        String s = voiceId.trim();
+        if (s.isEmpty()) return "";
+        int i = s.indexOf('_');
+        if (i <= 0) return s;
+        String head = s.substring(0, i);
+        if ("cloud".equals(head) || "http".equals(head)) {
+            int j = s.indexOf('_', i + 1);
+            if (j > i + 1) return s.substring(0, j);
+        }
+        return head;
     }
 }
