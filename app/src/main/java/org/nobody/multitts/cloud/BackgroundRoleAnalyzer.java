@@ -2157,7 +2157,7 @@ public final class BackgroundRoleAnalyzer {
         return deleteDirtyRoleEntries(findDirtyRoleEntries(ctx));
     }
 
-    private static List<PoolVoice> loadPoolVoices(Context ctx) {
+    static List<PoolVoice> loadPoolVoices(Context ctx) {
         if (ctx == null) return new ArrayList<>();
         CustomVoiceDictStore.ensureLoaded(ctx);
         long curVer = POOL_VERSION.get();

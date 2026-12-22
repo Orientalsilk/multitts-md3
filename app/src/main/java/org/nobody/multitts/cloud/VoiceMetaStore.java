@@ -530,6 +530,37 @@ public final class VoiceMetaStore {
      * fix61：一键清空全部音色元数据（含人工校对/手动覆写）并复位探测缓存与游标，
      * 便于按最新 seed 词典从零重新自动打标。
      */
+    /**
+     * fix64：从当前声音池/宿主库把缺失的音色补录进 MEM，并立即合并内置 1310 条新词典。
+     * 解决升级自动清缓存或「全部重置」后，MEM 为空导致「自动打标」误报“无需重复打标”的问题。
+     */
+    public static int seedMissingFromPool(Context ctx) {
+        if (ctx == null) return 0;
+        CustomVoiceDictStore.ensureLoaded(ctx);
+        List<BackgroundRoleAnalyzer.PoolVoice> pool;
+        try {
+            pool = BackgroundRoleAnalyzer.loadPoolVoices(ctx);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+        if (pool == null || pool.isEmpty()) return 0;
+        int added = 0;
+        synchronized (VoiceMetaStore.class) {
+            ensureLoaded(ctx);
+            for (BackgroundRoleAnalyzer.PoolVoice pv : pool) {
+                if (pv == null || TextUtils.isEmpty(pv.id)) continue;
+                if (!MEM.containsKey(pv.id)) {
+                    getOrRecord(ctx, pv.id, pv.name, null, pv.gender, pv.ageGroup);
+                    added++;
+                }
+            }
+            if (added > 0) {
+                flushIfDirty(ctx);
+            }
+        }
+        return added;
+    }
+
     public static synchronized int clearAllMetaIncludingManual(Context ctx) {
         if (ctx == null) return 0;
         ensureLoaded(ctx);
@@ -1517,6 +1548,11 @@ public final class VoiceMetaStore {
             final Activity tagAct = unwrapActivity(context);
             new Thread(() -> {
             try {
+            // fix64：先从声音池/宿主库补录缺失音色并合并词典，确保 MEM 为空时也能直接打标
+            try {
+                seedMissingFromPool(context);
+            } catch (Throwable ignored) {
+            }
             List<Map.Entry<String, Meta>> all = getSortedEntries(context);
             final Map<String, Set<String>> curGroupMap = snapshotVoiceGroups();
             final Set<String> probedEmpty = getProbedEmptyIds(context);
@@ -1607,6 +1643,10 @@ public final class VoiceMetaStore {
                         android.widget.Toast.makeText(context,
                                 "本轮探测结束：已清空 " + se + " 条失败缓存，再点一次只重试这些音色"
                                         + (snc > 0 ? ("；跳过 " + snc + " 个非云端音色") : ""),
+                                android.widget.Toast.LENGTH_LONG).show();
+                    } else if (all.isEmpty()) {
+                        android.widget.Toast.makeText(context,
+                                "当前声音池未读取到任何可用音色，请先在「声音池」确认已启用音色",
                                 android.widget.Toast.LENGTH_LONG).show();
                     } else {
                         String tail = snc > 0 ? ("（另有 " + snc + " 个非云端音色不参与采样）") : "";
@@ -1710,7 +1750,18 @@ public final class VoiceMetaStore {
             });
             return true;
         });
-        refreshBtn.setOnClickListener(v -> renderRef[0].run());
+        refreshBtn.setOnClickListener(v -> {
+            final Activity rAct = unwrapActivity(context);
+            new Thread(() -> {
+                try {
+                    seedMissingFromPool(context);
+                } catch (Throwable ignored) {
+                }
+                CloudThemeHelper.safeRunOnUi(rAct, () -> {
+                    if (renderRef[0] != null) renderRef[0].run();
+                });
+            }, "mt-meta-refresh").start();
+        });
         pruneBtn.setOnClickListener(v -> {
             pruneBtn.setEnabled(false);
             summary.setText("正在后台清理失效音色缓存…");
