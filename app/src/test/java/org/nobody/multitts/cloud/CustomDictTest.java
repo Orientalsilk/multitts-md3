@@ -197,4 +197,43 @@ public class CustomDictTest {
         assertEquals(16.5f, merged.hnr, 0.01f);
         assertEquals(0.80f, merged.confidence, 0.01f);
     }
+
+    /** fix69：跨引擎重名 code（xiaoxi=水哥/小希）裸 code 兜底不串引擎，唯一 code 的兜底契约不退化。 */
+    @Test
+    public void ambiguousCodeDoesNotCrossEngine() {
+        Map<String, String> a = new HashMap<>();
+        a.put("id", "msctts_xiaoxi");
+        a.put("engine", "msctts");
+        a.put("code", "xiaoxi");
+        a.put("name", "水哥");
+        a.put("gender", "male");
+        a.put("age", "middle");
+        Map<String, String> b = new HashMap<>();
+        b.put("id", "bdetts_xiaoxi");
+        b.put("engine", "bdetts");
+        b.put("code", "xiaoxi");
+        b.put("name", "小希");
+        b.put("gender", "female");
+        b.put("age", "young");
+        Map<String, String> c = new HashMap<>();
+        c.put("id", "msctts_unique");
+        c.put("engine", "msctts");
+        c.put("code", "unique");
+        c.put("name", "唯一音");
+        c.put("gender", "male");
+        c.put("age", "young");
+        List<CustomVoiceDictStore.Entry> list = new java.util.ArrayList<>();
+        list.add(CustomVoiceDictStore.buildEntry(a));
+        list.add(CustomVoiceDictStore.buildEntry(b));
+        list.add(CustomVoiceDictStore.buildEntry(c));
+        CustomVoiceDictStore.applyParsed(list);
+
+        // 精确 id 仍按引擎命中，不互相串
+        assertEquals("msctts", CustomVoiceDictStore.lookupCached("msctts_xiaoxi", null).engine);
+        assertEquals("bdetts", CustomVoiceDictStore.lookupCached("bdetts_xiaoxi", null).engine);
+        // 未知引擎前缀 + 重名 code：不允许裸 code 兜底误配
+        assertEquals(null, CustomVoiceDictStore.lookupCached("other_xiaoxi", null));
+        // 唯一 code 的裸 code 兜底（fix45 契约）仍然可用
+        assertEquals("msctts", CustomVoiceDictStore.lookupCached("whatever_unique", null).engine);
+    }
 }

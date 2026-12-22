@@ -75,6 +75,10 @@ public final class BookRoleScanner {
     static final Set<String> TEEN_CUES = new HashSet<>();
     static final Set<String> MIDDLE_CUES = new HashSet<>();
     static final Set<String> ELDER_CUES = new HashSet<>();
+    // fix68：死亡/高龄强线索，用于 description 里没有显式 age 字段时补年龄
+    static final Set<String> DEATH_AGE_CUES = new HashSet<>();
+    // fix68：标准音色分组白名单——YAML 里的 group 若是「阵营/关系」而不是这 12 类之一，就忽略它、按性别年龄重推
+    static final Set<String> STANDARD_VOICE_GROUPS = new HashSet<>();
 
     static {
         String[] stops = {
@@ -105,6 +109,9 @@ public final class BookRoleScanner {
         Collections.addAll(TEEN_CUES, "少女", "少年", "小姑娘", "小伙", "书生", "小丫鬟");
         Collections.addAll(MIDDLE_CUES, "中年", "妇人", "妇女", "大娘", "大婶", "大叔", "大伯", "掌柜", "夫人", "母亲", "父亲", "老爹", "娘亲", "亲娘");
         Collections.addAll(ELDER_CUES, "老者", "老人", "老头", "老妇", "老太太", "老汉", "爷爷", "奶奶", "婆婆", "老爷子", "太上", "年迈", "苍老", "白发");
+        Collections.addAll(DEATH_AGE_CUES, "病逝", "临终", "逝世", "去世", "年事已高", "暮年", "高龄", "年老", "白发苍苍");
+        Collections.addAll(STANDARD_VOICE_GROUPS, "男性主角", "女性主角", "男性少年", "女性少年",
+                "男性青年", "女性青年", "男性中年", "女性中年", "男性老年", "女性老年", "儿童", "旁白");
     }
 
     private BookRoleScanner() {}
@@ -142,8 +149,10 @@ public final class BookRoleScanner {
         }
 
         public String effectiveGroup() {
+            // fix68：group 若是「阵营/关系」（如 大唐重臣与将领）而不是标准音色分组，就忽略它，
+            // 否则会把阵营名当成音色分组去匹配词典、永远匹配不到，最终退化成全员青年。
             String norm = CustomVoiceDictStore.normalizeSingleGroup(group);
-            if (!norm.isEmpty()) return norm;
+            if (STANDARD_VOICE_GROUPS.contains(norm)) return norm;
             if ("male_lead".equals(roleTier)) return "男性主角";
             if ("female_lead".equals(roleTier)) return "女性主角";
             if ("child".equals(ageGroup)) return "儿童";
@@ -527,10 +536,12 @@ public final class BookRoleScanner {
                 RoleCandidate rc = new RoleCandidate();
                 rc.name = RoleNameSanitizer.sanitize(firstJsonStr(o, "name", "role", "character"));
                 if (rc.name.isEmpty()) continue;
-                rc.roleTier = firstJsonStr(o, "role_tier", "tier", "type");
-                if (rc.roleTier.isEmpty()) rc.roleTier = "major";
                 rc.gender = normalizeGender(firstJsonStr(o, "gender", "sex"));
+                rc.roleTier = mapRoleTier(firstJsonStr(o, "role_tier", "tier", "role_type", "type"), rc.gender);
                 rc.ageGroup = normalizeAge(firstJsonStr(o, "age", "age_group", "ageGroup"));
+                if (rc.ageGroup.isEmpty()) {
+                    rc.ageGroup = inferAgeGroup(rc.name, firstJsonStr(o, "description", "desc", "bio"));
+                }
                 rc.group = CustomVoiceDictStore.normalizeSingleGroup(firstJsonStr(o, "group", "bucket", "role_group"));
                 rc.voiceId = firstJsonStr(o, "voice", "voice_id", "speakerId", "speaker_id");
                 rc.tags = VoiceTimbreAnalyzer.normalizeTagList(readJsonListOrString(o, "tags", "traits"));
@@ -599,10 +610,13 @@ public final class BookRoleScanner {
             // 书名里/外部工具里常带 * ? [ ] 与括号注释，这里先清洗；清洗后为空直接丢弃
             rc.name = RoleNameSanitizer.sanitize(name);
             if (rc.name.isEmpty()) continue;
-            rc.roleTier = firstMapStr(m, "role_tier", "tier", "type");
-            if (rc.roleTier.isEmpty()) rc.roleTier = "major";
             rc.gender = normalizeGender(firstMapStr(m, "gender", "sex"));
+            rc.roleTier = mapRoleTier(firstMapStr(m, "role_tier", "tier", "role_type", "type"), rc.gender);
             rc.ageGroup = normalizeAge(firstMapStr(m, "age", "age_group", "agegroup"));
+            if (rc.ageGroup.isEmpty()) {
+                // fix68：外部人物表常常没有显式 age，从 description + name 推断，避免全员兜底成 young
+                rc.ageGroup = inferAgeGroup(rc.name, firstMapStr(m, "description", "desc", "bio"));
+            }
             rc.group = CustomVoiceDictStore.normalizeSingleGroup(firstMapStr(m, "group", "bucket", "role_group"));
             rc.voiceId = firstMapStr(m, "voice", "voice_id", "speakerid", "speaker_id");
             String rawTags = firstMapStr(m, "tags", "traits", "style");
@@ -762,11 +776,28 @@ public final class BookRoleScanner {
                     "没有检测到可用音色：请先到「声音池」导入音色或启用一个语音引擎，再来分配");
         }
 
-        // 2) 逐个角色挑音色：优先同分组，其次同性别年龄，最后才复用
+        // 2) 逐个角色挑音色：已有绑定且音色仍可用的先保留（避免导入覆盖掉之前扫书得到的正确选角），
+        //    剩下没绑定的再按「同分组 → 同性别年龄 → 未知年龄全池打散」挑。
+        Map<String, String> existingBindings = BookHealthChecker.loadBookBindings(book);
+        Map<String, RoleTemplateHelper.SpeakerInfo> speakerById = new HashMap<>();
+        for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
+            if (sp != null && !TextUtils.isEmpty(sp.id)) speakerById.put(sp.id, sp);
+        }
+        int keptBindings = 0;
         Map<String, RoleTemplateHelper.SpeakerInfo> pickedByRole = new LinkedHashMap<>();
         Set<String> usedIds = new LinkedHashSet<>();
         int reused = 0;
         for (RoleCandidate rc : clean) {
+            String keepVoice = existingBindings.get(rc.name);
+            if (!TextUtils.isEmpty(keepVoice)) {
+                RoleTemplateHelper.SpeakerInfo kept = speakerById.get(keepVoice);
+                if (kept != null) {
+                    pickedByRole.put(rc.name, kept);
+                    usedIds.add(kept.id);
+                    keptBindings++;
+                    continue;
+                }
+            }
             RoleTemplateHelper.SpeakerInfo picked = pickSpeakerForRole(speakers, rc, usedIds);
             if (picked == null) {
                 RoleTemplateHelper.SpeakerInfo again = pickSpeakerForRole(speakers, rc, Collections.emptySet());
@@ -780,7 +811,7 @@ public final class BookRoleScanner {
             return new ApplyResult(0, 0, clean.size(), "音色池里没有匹配的角色音色，请先导入音色或到「音色元数据校对」补性别年龄");
         }
 
-        // 3) 同一本书重扫：先清掉旧绑定，否则换了音色还是按老绑定播
+        // 3) 同一本书重扫：先清掉旧绑定，否则换了音色还是按老绑定播（保留的绑定会原样重写回来，不丢）
         int cleared = 0;
         try {
             cleared = HostBridge.deleteBookVoicePairs(ctx, book);
@@ -804,6 +835,7 @@ public final class BookRoleScanner {
         if (pickedByRole.size() < clean.size()) {
             msg.append("（").append(clean.size() - pickedByRole.size()).append(" 位没找到合适音色，已跳过）");
         }
+        if (keptBindings > 0) msg.append("；保留已有绑定 ").append(keptBindings).append(" 位");
         if (cleared > 0) msg.append("；覆盖旧绑定 ").append(cleared).append(" 条");
         if (reused > 0) msg.append("；音色不够，").append(reused).append(" 位角色复用了同一音色");
         if (dropped > 0) msg.append("；跳过 ").append(dropped).append(" 个不可用名字");
@@ -964,50 +996,30 @@ public final class BookRoleScanner {
         }
         String wantGroup = rc.effectiveGroup();
         if (!TextUtils.isEmpty(wantGroup)) {
+            // fix69：命中词典分组时也走完整打分（音质/方言/起伏度/F0 撞车），不再取第一个就 return
+            List<RoleTemplateHelper.SpeakerInfo> grouped = new ArrayList<>();
             for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
                 if (usedIds.contains(sp.id)) continue;
                 CustomVoiceDictStore.Entry ce = CustomVoiceDictStore.lookupCached(sp.id, sp.name);
-                if (ce != null && ce.hasGroup(wantGroup)) {
-                    return sp;
-                }
+                if (ce != null && ce.hasGroup(wantGroup)) grouped.add(sp);
+            }
+            if (!grouped.isEmpty()) {
+                RoleTemplateHelper.SpeakerInfo picked = RoleTemplateHelper.pickSpeakerForCategory(
+                        grouped, rc.gender, rc.ageGroup, null, rc.tags);
+                if (picked != null) return picked;
             }
         }
+        // fix68：age 未知时传空串（= 不按年龄过滤、全池打散），不再强写 "young"。
+        // 第一遍只从「还没用过的音色」里挑，音色不够再放宽复用，避免 144 人挤两三个音色。
+        List<RoleTemplateHelper.SpeakerInfo> unused = new ArrayList<>();
+        for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
+            if (sp != null && !usedIds.contains(sp.id)) unused.add(sp);
+        }
+        RoleTemplateHelper.SpeakerInfo picked = RoleTemplateHelper.pickSpeakerForCategory(
+                unused, rc.gender, rc.ageGroup, null, rc.tags);
+        if (picked != null) return picked;
         return RoleTemplateHelper.pickSpeakerForCategory(
-                speakers, rc.gender, TextUtils.isEmpty(rc.ageGroup) ? "young" : rc.ageGroup, usedIds, rc.tags);
-    }
-
-    private static List<RoleTemplateHelper.SpeakerInfo> loadSpeakersForMatch(Context ctx) {
-        List<RoleTemplateHelper.SpeakerInfo> out = new ArrayList<>();
-        try {
-            Class<?> engineCls = Class.forName("org.nobody.multitts.tts.Engine");
-            Class<?> o6d = Class.forName("O6.d");
-            Object enginesObj = o6d.getField("b").get(null);
-            if (!(enginesObj instanceof List)) return out;
-            for (Object e : (List<?>) enginesObj) {
-                if (e == null) continue;
-                try {
-                    Object speakersObj = engineCls.getField("speakers").get(e);
-                    if (!(speakersObj instanceof List)) continue;
-                    for (Object spObj : (List<?>) speakersObj) {
-                        if (spObj == null) continue;
-                        RoleTemplateHelper.SpeakerInfo info = new RoleTemplateHelper.SpeakerInfo();
-                        info.id = strField(spObj, "id");
-                        info.name = strField(spObj, "name");
-                        info.group = strField(spObj, "group");
-                        info.gender = strField(spObj, "gender");
-                        if (TextUtils.isEmpty(info.id)) continue;
-                        VoiceMetaStore.Meta meta = VoiceMetaStore.getOrRecord(ctx, info.id, info.name, info.gender, "", "");
-                        if (meta != null) {
-                            if (!TextUtils.isEmpty(meta.gender)) info.gender = meta.gender;
-                            if (!TextUtils.isEmpty(meta.ageGroup)) info.ageGroup = meta.ageGroup;
-                            if (!TextUtils.isEmpty(meta.tags)) info.tags = meta.tags;
-                        }
-                        out.add(info);
-                    }
-                } catch (Throwable ignored) {}
-            }
-        } catch (Throwable ignored) {}
-        return out;
+                speakers, rc.gender, rc.ageGroup, null, rc.tags);
     }
 
     public static void runScanWithDialog(final Activity act, final Uri uri) {
@@ -1356,5 +1368,56 @@ public final class BookRoleScanner {
         if (s.equals("middle") || s.contains("中")) return "middle";
         if (s.equals("elder") || s.contains("老")) return "elder";
         return "";
+    }
+
+    /**
+     * fix68：把外部人物表的 role_type（主角/核心配角/反派配角…）映射成内部 tier。
+     * 之前解析只认 role_tier/tier/type，漏掉了 role_type，导致所有角色都默认 major。
+     */
+    private static String mapRoleTier(String raw, String gender) {
+        String s = raw == null ? "" : raw.trim();
+        if (s.isEmpty()) return "major";
+        String lower = s.toLowerCase(Locale.ROOT);
+        if (lower.equals("male_lead") || lower.equals("female_lead") || lower.equals("major") || lower.equals("minor")) {
+            return lower;
+        }
+        if (s.contains("主角")) {
+            if ("male".equals(gender)) return "male_lead";
+            if ("female".equals(gender)) return "female_lead";
+            return "major";
+        }
+        if (s.contains("核心") || s.contains("主要") || s.contains("重要")) return "major";
+        if (s.contains("配角") || s.contains("反派") || s.contains("龙套") || s.contains("次要") || s.contains("群众")) return "minor";
+        return "major";
+    }
+
+    /**
+     * fix68：age 字段缺失时，用与全本预扫一致的关键词集合，从 name + description 推断年龄段。
+     * 推断不出的返回空串，由分配逻辑按「未知年龄」在全池里打散，而不是强写 young。
+     */
+    private static String inferAgeGroup(String name, String description) {
+        String text = (name == null ? "" : name) + " " + (description == null ? "" : description);
+        int elder = cueHits(text, ELDER_CUES);
+        int middle = cueHits(text, MIDDLE_CUES);
+        int teen = cueHits(text, TEEN_CUES);
+        int child = cueHits(text, CHILD_CUES);
+        for (String c : DEATH_AGE_CUES) {
+            if (text.contains(c)) elder += 2;
+        }
+        // 「老X」名字前缀（老村长/老管家/老将军）通常偏年长
+        if (name != null && name.startsWith("老") && name.length() <= 4) elder += 2;
+        if (elder >= 2 && elder >= middle && elder >= teen && elder >= child) return "elder";
+        if (middle >= 2 && middle >= teen && middle >= child) return "middle";
+        if (child >= 2) return "child";
+        if (teen >= 2) return "teen";
+        return "";
+    }
+
+    private static int cueHits(String text, Set<String> cues) {
+        int n = 0;
+        for (String c : cues) {
+            if (text.contains(c)) n += 2;
+        }
+        return n;
     }
 }

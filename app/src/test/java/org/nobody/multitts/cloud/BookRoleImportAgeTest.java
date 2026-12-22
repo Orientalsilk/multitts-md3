@@ -1,0 +1,93 @@
+package org.nobody.multitts.cloud;
+
+import org.junit.Test;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.Assert.assertEquals;
+
+/**
+ * fix68 回归：外部人物表（book_roles.yaml）没有显式 age/voice 时，导入器不应把所有角色
+ * 硬兜底成「青年」，否则 144 人挤进 2 个青年音色。
+ *
+ * 覆盖：
+ *  1. 从 description + name 推断年龄段（老/病逝/少女/中年）；
+ *  2. role_type 正确映射主配角（之前漏读 role_type 导致主角层级丢失）；
+ *  3. group 若是「阵营」而非标准音色分组，effectiveGroup 按性别年龄重推；
+ *  4. 推断不出的年龄保持空串（= 分配时全池打散），不再写死 young。
+ */
+public class BookRoleImportAgeTest {
+
+    private static final String YAML =
+            "roles:\n" +
+            "- name: 老村长\n" +
+            "  gender: 男\n" +
+            "  group: 长乐乡核心班底\n" +
+            "  role_type: 配角\n" +
+            "  description: 长乐乡前任村长，主动退位让贤予秦寿。\n" +
+            "- name: 秦叔宝\n" +
+            "  gender: 男\n" +
+            "  group: 主角及秦家核心\n" +
+            "  role_type: 主角\n" +
+            "  description: 体弱多病，临终前逝世。\n" +
+            "- name: 小玉\n" +
+            "  gender: 女\n" +
+            "  group: 秦寿妻妾及红颜\n" +
+            "  role_type: 核心配角\n" +
+            "  description: 少女，秦寿的贴身侍女。\n" +
+            "- name: 程掌柜\n" +
+            "  gender: 男\n" +
+            "  group: 商贾、外邦与反派势力\n" +
+            "  role_type: 反派配角\n" +
+            "  description: 中年商人，多次陷害秦寿。\n" +
+            "- name: 何骞\n" +
+            "  gender: 男\n" +
+            "  group: 商贾、外邦与反派势力\n" +
+            "  role_type: 反派配角\n" +
+            "  description: 长安四大富商之一，多次陷害秦寿失败后家破人亡。\n";
+
+    private static Map<String, BookRoleScanner.RoleCandidate> index() {
+        List<BookRoleScanner.RoleCandidate> roles = BookRoleScanner.parseBookRolesText(YAML);
+        Map<String, BookRoleScanner.RoleCandidate> m = new HashMap<>();
+        for (BookRoleScanner.RoleCandidate r : roles) m.put(r.name, r);
+        return m;
+    }
+
+    @Test
+    public void parsesAllRoles() {
+        assertEquals(5, index().size());
+    }
+
+    @Test
+    public void infersAgeFromDescriptionAndName() {
+        Map<String, BookRoleScanner.RoleCandidate> m = index();
+        assertEquals("elder", m.get("老村长").ageGroup);   // 老X 名字前缀
+        assertEquals("elder", m.get("秦叔宝").ageGroup);   // 临终/逝世
+        assertEquals("teen", m.get("小玉").ageGroup);      // 少女
+        assertEquals("middle", m.get("程掌柜").ageGroup);  // 中年
+    }
+
+    @Test
+    public void unknownAgeStaysEmptyInsteadOfYoung() {
+        Map<String, BookRoleScanner.RoleCandidate> m = index();
+        assertEquals("", m.get("何骞").ageGroup);
+    }
+
+    @Test
+    public void mapsRoleTypeToTier() {
+        Map<String, BookRoleScanner.RoleCandidate> m = index();
+        assertEquals("male_lead", m.get("秦叔宝").roleTier); // 主角 + 男
+        assertEquals("major", m.get("小玉").roleTier);       // 核心配角
+        assertEquals("minor", m.get("程掌柜").roleTier);     // 反派配角
+    }
+
+    @Test
+    public void factionGroupIsNotTreatedAsVoiceGroup() {
+        Map<String, BookRoleScanner.RoleCandidate> m = index();
+        assertEquals("male", m.get("老村长").gender);
+        assertEquals("男性老年", m.get("老村长").effectiveGroup());
+        assertEquals("女性少年", m.get("小玉").effectiveGroup());
+    }
+}

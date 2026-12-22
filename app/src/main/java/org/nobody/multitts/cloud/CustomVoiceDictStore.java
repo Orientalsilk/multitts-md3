@@ -9,11 +9,13 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 用户自定义音色词典（YAML 格式，零外部依赖）。
@@ -23,7 +25,7 @@ import java.util.Map;
 public final class CustomVoiceDictStore {
 
     private static final String FILE_NAME = "custom_voice_dict.yaml";
-    /** fix50：软件自带的 seed v14（1310 条）落成文件，和 config.yaml / engines.yaml 同层，用户可直接编辑。 */
+    /** fix50：软件自带的 seed v15（1310 条）落成文件，和 config.yaml / engines.yaml 同层，用户可直接编辑。 */
     private static final String SEED_FILE = "custom_voice_dict_seed.yaml";
     /** 种子数据版本（内置表变了就 +1，会重写种子文件）。fix56：v13 合并 vcge 声学分析。 */
     private static final String SEED_VERSION = "15";
@@ -92,7 +94,15 @@ public final class CustomVoiceDictStore {
             fos.close();
             // fix60：种子升级时自动清理旧缓存（保留人工校对），并立即失效声音池快照
             BuiltinVoiceDict.invalidate();
-            VoiceMetaStore.purgeNonManualForSeedUpgrade(ctx, SEED_VERSION);
+            // fix69：这里正持着 CustomVoiceDictStore 锁，不能再同步去拿 VoiceMetaStore 锁，
+            // 否则与 syncCustomDict 的「VM 锁 → CDV.ensureLoaded」形成 AB-BA 死锁；改后台触发。
+            final String purgedVer = SEED_VERSION;
+            final android.content.Context appCtx = ctx.getApplicationContext();
+            try {
+                SynthesisLimiter.submitBackground(() ->
+                        VoiceMetaStore.purgeNonManualForSeedUpgrade(appCtx, purgedVer));
+            } catch (Throwable ignored) {
+            }
             BackgroundRoleAnalyzer.invalidatePoolSnapshot();
         } catch (Throwable ignored) {
         }
@@ -274,6 +284,8 @@ public final class CustomVoiceDictStore {
     private static volatile Map<String, Entry> byNameCn = new HashMap<>();
     /** fix45：只按「唯一 code」索引 —— 引擎显示名叫 MS 还是 微软语音都不影响，对得上 code 就算同一条。 */
     private static volatile Map<String, Entry> byCode = new HashMap<>();
+    /** fix69：跨引擎重名 code（如 xiaoxi=水哥/小希、yue=普通话/粤语）——裸 code 匹配会串引擎，必须跳过。 */
+    private static volatile Set<String> ambiguousCodes = new HashSet<>();
     private static final Map<String, Entry> autoEntries = new LinkedHashMap<>();
     private static final String AUTO_FILE = "custom_voice_dict_auto.yaml";
     private static volatile int totalCount = 0;
@@ -456,6 +468,7 @@ public final class CustomVoiceDictStore {
         byPlatformCode = new HashMap<>();
         byCode = new HashMap<>();
         byNameCn = new HashMap<>();
+        ambiguousCodes = new HashSet<>();
         totalCount = 0;
         userCount = 0;
         baseCount = 0;
@@ -528,7 +541,16 @@ public final class CustomVoiceDictStore {
         if (!e.platform.isEmpty() && !e.code.isEmpty()) {
             byPlatformCode.put((e.platform + ":" + e.code).toLowerCase(Locale.ROOT), e);
         }
-        if (!e.code.isEmpty()) byCode.put(e.code.toLowerCase(Locale.ROOT), e);
+        if (!e.code.isEmpty()) {
+            String c = e.code.toLowerCase(Locale.ROOT);
+            Entry prev = byCode.get(c);
+            if (prev != null && !TextUtils.equals(prev.engine, e.engine)) {
+                Set<String> s = new HashSet<>(ambiguousCodes);
+                s.add(c);
+                ambiguousCodes = s;
+            }
+            byCode.put(c, e);
+        }
         String cn = normalizeName(e.name);
         if (cn.length() >= 2 && !byNameCn.containsKey(cn)) byNameCn.put(cn, e);
     }
@@ -639,12 +661,16 @@ public final class CustomVoiceDictStore {
                 e = byEngineCode.get(eng + "_" + code);
                 if (e != null) return e;
                 // fix45：引擎前缀叫什么都无所谓，只认唯一的 code（MS / 微软语音 / microsoft 都能对上）
-                e = byCode.get(code.toLowerCase(Locale.ROOT));
-                if (e != null) return e;
-                // fix49：词典里 code 常带前缀（词典 `lingguanshan` ↔ 池子 `guanshan`），
-                // 尾部互相包含且唯一命中就认 —— 这正是「聆关山 / 关山」被当成不存在的原因。
-                e = codeFuzzyMatch(code);
-                if (e != null) return e;
+                // fix69：跨引擎重名 code（xiaoxi=水哥/小希、yue=普通话/粤语）跳过裸 code 回退，防串引擎
+                String codeLower = code.toLowerCase(Locale.ROOT);
+                if (!ambiguousCodes.contains(codeLower)) {
+                    e = byCode.get(codeLower);
+                    if (e != null) return e;
+                    // fix49：词典里 code 常带前缀（词典 `lingguanshan` ↔ 池子 `guanshan`），
+                    // 尾部互相包含且唯一命中就认 —— 这正是「聆关山 / 关山」被当成不存在的原因。
+                    e = codeFuzzyMatch(code);
+                    if (e != null) return e;
+                }
             }
         }
         if (!TextUtils.isEmpty(displayName)) {
@@ -1151,6 +1177,7 @@ public final class CustomVoiceDictStore {
         Map<String, Entry> newByPlat = new LinkedHashMap<>();
         Map<String, Entry> newByCn = new LinkedHashMap<>();
         Map<String, Entry> newByCode = new LinkedHashMap<>();
+        Set<String> newAmbiguous = new HashSet<>();
         int count = 0;
         for (Entry e : entries) {
             if (e == null) continue;
@@ -1166,8 +1193,15 @@ public final class CustomVoiceDictStore {
                 String k = (e.platform + ":" + e.code).toLowerCase(Locale.ROOT);
                 newByPlat.put(k, e);
             }
-            if (!e.code.isEmpty() && !newByCode.containsKey(e.code.toLowerCase(Locale.ROOT))) {
-                newByCode.put(e.code.toLowerCase(Locale.ROOT), e);
+            if (!e.code.isEmpty()) {
+                String c = e.code.toLowerCase(Locale.ROOT);
+                Entry prev = newByCode.get(c);
+                if (prev != null && !TextUtils.equals(prev.engine, e.engine)) {
+                    newAmbiguous.add(c);
+                }
+                if (!newByCode.containsKey(c)) {
+                    newByCode.put(c, e);
+                }
             }
             String cn = normalizeName(e.name);
             if (cn.length() >= 2 && !newByCn.containsKey(cn)) {
@@ -1179,6 +1213,7 @@ public final class CustomVoiceDictStore {
         byPlatformCode = new HashMap<>(newByPlat);
         byNameCn = new HashMap<>(newByCn);
         byCode = new HashMap<>(newByCode);
+        ambiguousCodes = new HashSet<>(newAmbiguous);
         totalCount = count;
     }
 
