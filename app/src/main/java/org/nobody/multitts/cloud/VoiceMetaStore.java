@@ -480,6 +480,93 @@ public final class VoiceMetaStore {
         return removed;
     }
 
+    /**
+     * fix60：内置词典 seed 版本升级时自动执行一次幂等清理：
+     * 清除所有非人工（source != manual 且 tagSource != manual）的旧推断/旧词典缓存与已探测空记录，
+     * 保留 100% 人工校对与手动覆写条目，避免旧缓存（如错误性别/幽灵音色）继续污染新词典。
+     */
+    public static synchronized int purgeNonManualForSeedUpgrade(Context ctx, String seedVersion) {
+        if (ctx == null || TextUtils.isEmpty(seedVersion)) return 0;
+        String key = "last_cleaned_seed_version";
+        android.content.SharedPreferences sp = null;
+        try {
+            sp = ctx.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+            String done = sp.getString(key, "");
+            if (seedVersion.equals(done)) return 0;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+        ensureLoaded(ctx);
+        int removed = 0;
+        List<String> toRemove = new ArrayList<>();
+        for (Map.Entry<String, Meta> e : MEM.entrySet()) {
+            Meta m = e.getValue();
+            boolean manualMeta = m != null && SRC_MANUAL.equals(m.source);
+            boolean manualTag = m != null && VoiceTimbreAnalyzer.SRC_MANUAL.equals(m.tagSource);
+            if (!manualMeta && !manualTag) {
+                toRemove.add(e.getKey());
+            }
+        }
+        for (String vid : toRemove) {
+            MEM.remove(vid);
+            removed++;
+        }
+        if (removed > 0) {
+            sDirty = true;
+            flushIfDirty(ctx);
+        }
+        try {
+            saveProbedEmptyIds(ctx, new java.util.HashSet<>());
+        } catch (Throwable ignored) {
+        }
+        try {
+            sp.edit().putString(key, seedVersion).apply();
+        } catch (Throwable ignored) {
+        }
+        return removed;
+    }
+
+    /**
+     * fix61：一键清空全部音色元数据（含人工校对/手动覆写）并复位探测缓存与游标，
+     * 便于按最新 seed 词典从零重新自动打标。
+     */
+    public static synchronized int clearAllMetaIncludingManual(Context ctx) {
+        if (ctx == null) return 0;
+        ensureLoaded(ctx);
+        int removed = MEM.size();
+        MEM.clear();
+        sDirty = true;
+        flushIfDirty(ctx);
+        clearAllProbedEmpty(ctx);
+        setLastProbeCursor(ctx, "");
+        try {
+            BackgroundRoleAnalyzer.invalidatePoolSnapshot();
+        } catch (Throwable ignored) {
+        }
+        return removed;
+    }
+
+    /** fix61：二次确认后执行「全部重置（含人工）」。 */
+    private static void confirmClearAllMetaDialog(final Context ctx, final Runnable onChanged) {
+        final android.app.Activity act = unwrapActivity(ctx);
+        if (act == null || act.isFinishing()) return;
+        String[] opts = new String[]{
+                "确认全部重置（含人工校对，无法撤销）",
+                "取消"
+        };
+        CloudThemeHelper.showActionList(act, "全部重置音色打标？",
+                "会清空所有音色的标签、性别、年龄缓存（含人工校对）、失败记录与探测游标；清空后点「自动打标」即可按新词典从头重打。",
+                null, CloudThemeHelper.itemsOf(opts), which -> {
+                    if (which == 0) {
+                        int n = clearAllMetaIncludingManual(ctx);
+                        android.widget.Toast.makeText(ctx,
+                                "已全部重置 " + n + " 条音色缓存（含人工校对），再点「自动打标」即可重打",
+                                android.widget.Toast.LENGTH_LONG).show();
+                        if (onChanged != null) onChanged.run();
+                    }
+                });
+    }
+
     public static synchronized void setAutoTags(Context ctx, String voiceId, String tags, String tagSource) {
         setAutoTagsIfChanged(ctx, voiceId, tags, tagSource);
     }
@@ -658,7 +745,8 @@ public final class VoiceMetaStore {
                 "清空自定义词典",
                 "导入图书分析人物（.txt / .epub，扫完全书再选书）",
                 "导入书本人物表（.yaml / .json / .zip，写本书分配表）",
-                "导出词典（.yaml 存到应用目录，并复制到剪贴板）"
+                "导出词典（.yaml 存到应用目录，并复制到剪贴板）",
+                "全部重置音色打标（含人工校对，从头重打）"
         };
         CloudThemeHelper.showActionList(act, "自定义音色词典 (YAML)",
                 "当前 " + curCnt + " 条 · 支持导入、导出与清空", null, CloudThemeHelper.itemsOf(items), which -> {
@@ -734,6 +822,8 @@ public final class VoiceMetaStore {
                                 path != null ? ("已导出 " + CustomVoiceDictStore.getEntryCount(ctx) + " 条，文件：" + path + "\n内容也已复制到剪贴板")
                                         : "已复制到剪贴板（文件写入失败）",
                                 android.widget.Toast.LENGTH_LONG).show();
+                    } else if (which == 7) {
+                        confirmClearAllMetaDialog(ctx, onChanged);
                     }
                 });
     }
@@ -1330,6 +1420,8 @@ public final class VoiceMetaStore {
                     if (!TextUtils.isEmpty(ce.groups)) ds.append(" · 分组 ").append(ce.groups);
                     if (!TextUtils.isEmpty(ce.gender)) ds.append(" · ").append("female".equals(ce.gender) ? "女" : "男");
                     if (!TextUtils.isEmpty(ce.ageGroup)) ds.append(" · ").append(ce.ageGroup);
+                    if (ce.quality >= 0f) ds.append(" · 声学质量 ").append(Math.round(ce.quality));
+                    if (!TextUtils.isEmpty(ce.scenes)) ds.append(" · 场景 ").append(ce.scenes);
                     if (!TextUtils.isEmpty(ce.hint)) ds.append(" · ").append(ce.hint);
                     TextView tvDict = new TextView(context);
                     tvDict.setText(ds.toString());
@@ -1611,6 +1703,12 @@ public final class VoiceMetaStore {
             android.widget.Toast.makeText(context,
                     n > 0 ? ("已还原 " + n + " 个音色的原始名称，顶栏引擎已刷新") : "当前没有已改名的特色别名",
                     android.widget.Toast.LENGTH_SHORT).show();
+        });
+        pruneBtn.setOnLongClickListener(v -> {
+            confirmClearAllMetaDialog(context, () -> {
+                if (renderRef[0] != null) renderRef[0].run();
+            });
+            return true;
         });
         refreshBtn.setOnClickListener(v -> renderRef[0].run());
         pruneBtn.setOnClickListener(v -> {

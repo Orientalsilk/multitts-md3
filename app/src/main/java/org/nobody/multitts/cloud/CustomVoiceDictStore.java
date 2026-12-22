@@ -23,10 +23,10 @@ import java.util.Map;
 public final class CustomVoiceDictStore {
 
     private static final String FILE_NAME = "custom_voice_dict.yaml";
-    /** fix50：软件自带的 759 条落成文件，和 config.yaml / engines.yaml 同层，用户可直接编辑。 */
+    /** fix50：软件自带的 seed v14（1310 条）落成文件，和 config.yaml / engines.yaml 同层，用户可直接编辑。 */
     private static final String SEED_FILE = "custom_voice_dict_seed.yaml";
-    /** 种子数据版本（内置表变了就 +1，会重写种子文件）。 */
-    private static final String SEED_VERSION = "12";
+    /** 种子数据版本（内置表变了就 +1，会重写种子文件）。fix56：v13 合并 vcge 声学分析。 */
+    private static final String SEED_VERSION = "15";
 
     /**
      * fix47：词典必须落在**用户能看到**的目录。
@@ -74,7 +74,7 @@ public final class CustomVoiceDictStore {
     }
 
     /**
-     * fix50：种子文件首次落地（assets 里的 759 条 → 可见的 yaml）。
+     * fix50：种子文件首次落地（assets 里的 seed v14 1310 条 → 可见的 yaml）。
      * 之后运行期以文件为准，用户在文件里改的东西直接生效；文件被删/被清空就再从 dex 重建。
      */
     private static void ensureSeedFile(Context ctx) {
@@ -87,9 +87,13 @@ public final class CustomVoiceDictStore {
             if (TextUtils.isEmpty(y)) return;
             java.io.FileOutputStream fos = new java.io.FileOutputStream(f);
             fos.write(("# seed_version: " + SEED_VERSION + "\n"
-                    + "# 内置音色词典（软件自带 759 条）。可手工修改，改动立即生效；删除本文件会按内置表重建。\n"
+                    + "# 内置音色词典（含 vcge 声学分析，可手工修改，改动立即生效；删除本文件会按内置表重建）。\n"
                     + y).getBytes(StandardCharsets.UTF_8));
             fos.close();
+            // fix60：种子升级时自动清理旧缓存（保留人工校对），并立即失效声音池快照
+            BuiltinVoiceDict.invalidate();
+            VoiceMetaStore.purgeNonManualForSeedUpgrade(ctx, SEED_VERSION);
+            BackgroundRoleAnalyzer.invalidatePoolSnapshot();
         } catch (Throwable ignored) {
         }
     }
@@ -148,6 +152,23 @@ public final class CustomVoiceDictStore {
         public final boolean reviewed;   // 是否已人工复核
         public final String hint;        // 听辨重点提示（可选）
 
+        // fix56：vcge 声学分析字段（schema v2，全部可选，旧词典缺省 -1 / 空串，保持向后兼容）
+        public final float quality;      // 声学质量分 0~100，未填 -1
+        public final String scenes;      // 推荐场景，逗号分隔（如 动画,儿童内容,旁白）
+        public final float rateCps;      // 实际字/秒，未填 -1
+        public final float f0Med;        // F0 中位数 Hz，未填 -1
+        public final float f0P10;        // F0 10 分位 Hz，未填 -1
+        public final float f0P90;        // F0 90 分位 Hz，未填 -1
+        public final float f0RangeSt;    // 音域跨度 st，未填 -1
+        public final float hnr;          // HNR dB，未填 -1
+        public final float jitter;       // Jitter %，未填 -1
+        public final float shimmer;      // Shimmer %，未填 -1
+        public final float f0Sd;         // F0 标准差 Hz，未填 -1
+        public final int sampleRate;     // 原始采样率 Hz，未填 0
+        public final String locale;      // 语言/口音标记，如 zh-CN / zh-TW / yue，未填空串
+        public final String dataSource;  // 声学数据来源（如 vcge），未填空串
+        public final float expressiveness; // fix59：起伏度 0~100，未填 -1
+
         Entry(String id, String engine, String platform, String code, String name,
               String gender, String ageGroup, String tags, String baseGroup,
               float confidence, boolean reviewed, String hint) {
@@ -157,6 +178,28 @@ public final class CustomVoiceDictStore {
         Entry(String id, String engine, String platform, String code, String name,
               String gender, String ageGroup, String tags, String baseGroup, String groups,
               float confidence, boolean reviewed, String hint) {
+            this(id, engine, platform, code, name, gender, ageGroup, tags, baseGroup, groups,
+                    confidence, reviewed, hint, -1f, "", -1f, -1f, -1f, -1f, -1f,
+                    -1f, -1f, -1f, -1f, 0, "", "");
+        }
+
+        Entry(String id, String engine, String platform, String code, String name,
+              String gender, String ageGroup, String tags, String baseGroup, String groups,
+              float confidence, boolean reviewed, String hint,
+              float quality, String scenes, float rateCps, float f0Med, float f0P10, float f0P90,
+              float f0RangeSt, float hnr, float jitter, float shimmer, float f0Sd,
+              int sampleRate, String locale, String dataSource) {
+            this(id, engine, platform, code, name, gender, ageGroup, tags, baseGroup, groups,
+                    confidence, reviewed, hint, quality, scenes, rateCps, f0Med, f0P10, f0P90,
+                    f0RangeSt, hnr, jitter, shimmer, f0Sd, sampleRate, locale, dataSource, -1f);
+        }
+
+        Entry(String id, String engine, String platform, String code, String name,
+              String gender, String ageGroup, String tags, String baseGroup, String groups,
+              float confidence, boolean reviewed, String hint,
+              float quality, String scenes, float rateCps, float f0Med, float f0P10, float f0P90,
+              float f0RangeSt, float hnr, float jitter, float shimmer, float f0Sd,
+              int sampleRate, String locale, String dataSource, float expressiveness) {
             this.id = safe(id);
             this.engine = safe(engine);
             this.platform = safe(platform);
@@ -170,6 +213,21 @@ public final class CustomVoiceDictStore {
             this.confidence = confidence;
             this.reviewed = reviewed;
             this.hint = safe(hint);
+            this.quality = quality;
+            this.scenes = normalizeScenes(scenes);
+            this.rateCps = rateCps;
+            this.f0Med = f0Med;
+            this.f0P10 = f0P10;
+            this.f0P90 = f0P90;
+            this.f0RangeSt = f0RangeSt;
+            this.hnr = hnr;
+            this.jitter = jitter;
+            this.shimmer = shimmer;
+            this.f0Sd = f0Sd;
+            this.sampleRate = sampleRate;
+            this.locale = safe(locale);
+            this.dataSource = safe(dataSource);
+            this.expressiveness = expressiveness;
         }
 
         public boolean hasGroup(String target) {
@@ -179,6 +237,21 @@ public final class CustomVoiceDictStore {
                 if (t.equals(normalizeSingleGroup(g))) return true;
             }
             return false;
+        }
+
+        /** fix56：推荐场景匹配（精确 token，不区分大小写）。 */
+        public boolean hasScene(String target) {
+            String t = safe(target).toLowerCase(Locale.ROOT);
+            if (t.isEmpty() || scenes.isEmpty()) return false;
+            for (String sc : scenes.split(",")) {
+                if (t.equals(sc.trim().toLowerCase(Locale.ROOT))) return true;
+            }
+            return false;
+        }
+
+        /** fix56：是否带 vcge 声学数据。 */
+        public boolean hasAcoustic() {
+            return quality >= 0f || hnr >= 0f || rateCps >= 0f || !scenes.isEmpty();
         }
     }
 
@@ -299,7 +372,7 @@ public final class CustomVoiceDictStore {
                 try {
                     java.io.FileOutputStream fos = new java.io.FileOutputStream(sf);
                     fos.write(("# seed_version: " + SEED_VERSION + "\n"
-                            + "# 内置音色词典（软件自带 840 条）。可手工修改，改动立即生效。\n"
+                            + "# 内置音色词典（含 vcge 声学分析，可手工修改，改动立即生效）。\n"
                             + BuiltinVoiceDict.yaml()).getBytes(StandardCharsets.UTF_8));
                     fos.close();
                     seedStamp = stamp(sf);
@@ -332,7 +405,14 @@ public final class CustomVoiceDictStore {
                 mirrorFileSkipped = true;
                 userCount = 0;
             } else if (!user.isEmpty()) {
-                for (Entry e : user) indexEntry(e);
+                Map<String, Entry> baseByKey = new HashMap<>();
+                for (Entry be : base) baseByKey.put(keyOf(be), be);
+                for (Entry e : user) {
+                    // fix56：旧版用户层/差异层不带声学字段，加载时从 seed 层补全，避免升级后把 vcge 字段覆盖没
+                    Entry b = baseByKey.get(keyOf(e));
+                    if (b != null) e = mergeMissingAcoustic(e, b);
+                    indexEntry(e);
+                }
                 userCount = user.size();
                 totalCount = base.size() + user.size();
             }
@@ -413,7 +493,8 @@ public final class CustomVoiceDictStore {
             Entry u = en.getValue();
             if (b == null || u == null) continue;
             if (TextUtils.equals(b.gender, u.gender) && TextUtils.equals(b.ageGroup, u.ageGroup)
-                    && TextUtils.equals(b.tags, u.tags) && TextUtils.equals(b.groups, u.groups)) {
+                    && TextUtils.equals(b.tags, u.tags) && TextUtils.equals(b.groups, u.groups)
+                    && sameAcousticCompat(b, u)) {
                 it.remove();
                 dropped++;
             }
@@ -432,7 +513,7 @@ public final class CustomVoiceDictStore {
             Entry b = bm.get(keyOf(e));
             if (b == null) continue;
             if (TextUtils.equals(b.gender, e.gender) && TextUtils.equals(b.ageGroup, e.ageGroup)
-                    && TextUtils.equals(b.tags, e.tags)) same++;
+                    && TextUtils.equals(b.tags, e.tags) && sameAcousticCompat(b, e)) same++;
         }
         return same >= (int) (user.size() * 0.9);
     }
@@ -731,7 +812,88 @@ public final class CustomVoiceDictStore {
                 && TextUtils.equals(a.ageGroup, b.ageGroup)
                 && TextUtils.equals(a.tags, b.tags)
                 && TextUtils.equals(a.groups, b.groups)
-                && TextUtils.equals(a.name, b.name);
+                && TextUtils.equals(a.name, b.name)
+                && sameConfidenceCompat(a.confidence, b.confidence)
+                && sameAcousticCompat(a, b);
+    }
+
+    /** 任一方没填才视为不一致；任一方缺省（-1/空）时按兼容处理，不把旧格式误判成冲突。 */
+    private static boolean sameConfidenceCompat(float a, float b) {
+        if (a < 0f || b < 0f) return true;
+        return sameConfidence(a, b);
+    }
+
+    /** fix56：声学字段兼容比较——只比较双方都填了的字段；旧格式缺省不算冲突。 */
+    private static boolean sameAcousticCompat(Entry a, Entry b) {
+        if (a == null || b == null) return true;
+        if (a.quality >= 0f && b.quality >= 0f && !sameFloat(a.quality, b.quality)) return false;
+        if (!a.scenes.isEmpty() && !b.scenes.isEmpty() && !TextUtils.equals(a.scenes, b.scenes)) return false;
+        if (a.rateCps >= 0f && b.rateCps >= 0f && !sameFloat(a.rateCps, b.rateCps)) return false;
+        if (a.f0Med >= 0f && b.f0Med >= 0f && !sameFloat(a.f0Med, b.f0Med)) return false;
+        if (a.f0P10 >= 0f && b.f0P10 >= 0f && !sameFloat(a.f0P10, b.f0P10)) return false;
+        if (a.f0P90 >= 0f && b.f0P90 >= 0f && !sameFloat(a.f0P90, b.f0P90)) return false;
+        if (a.f0RangeSt >= 0f && b.f0RangeSt >= 0f && !sameFloat(a.f0RangeSt, b.f0RangeSt)) return false;
+        if (a.hnr >= 0f && b.hnr >= 0f && !sameFloat(a.hnr, b.hnr)) return false;
+        if (a.jitter >= 0f && b.jitter >= 0f && !sameFloat(a.jitter, b.jitter)) return false;
+        if (a.shimmer >= 0f && b.shimmer >= 0f && !sameFloat(a.shimmer, b.shimmer)) return false;
+        if (a.f0Sd >= 0f && b.f0Sd >= 0f && !sameFloat(a.f0Sd, b.f0Sd)) return false;
+        if (a.sampleRate > 0 && b.sampleRate > 0 && a.sampleRate != b.sampleRate) return false;
+        if (!a.locale.isEmpty() && !b.locale.isEmpty() && !TextUtils.equals(a.locale, b.locale)) return false;
+        if (a.expressiveness >= 0f && b.expressiveness >= 0f && !sameFloat(a.expressiveness, b.expressiveness)) return false;
+        return true;
+    }
+
+    /** fix56：用户层旧条目覆盖 seed 时，把缺省的声学字段从 seed 条目补回来。 */
+    static Entry mergeMissingAcoustic(Entry user, Entry base) {
+        if (user == null) return base;
+        if (base == null) return user;
+        String baseGroup = user.baseGroup.isEmpty() ? base.baseGroup : user.baseGroup;
+        float confidence = user.confidence >= 0f ? user.confidence : base.confidence;
+        float quality = user.quality >= 0f ? user.quality : base.quality;
+        String scenes = user.scenes.isEmpty() ? base.scenes : user.scenes;
+        float rateCps = user.rateCps >= 0f ? user.rateCps : base.rateCps;
+        float f0Med = user.f0Med >= 0f ? user.f0Med : base.f0Med;
+        float f0P10 = user.f0P10 >= 0f ? user.f0P10 : base.f0P10;
+        float f0P90 = user.f0P90 >= 0f ? user.f0P90 : base.f0P90;
+        float f0RangeSt = user.f0RangeSt >= 0f ? user.f0RangeSt : base.f0RangeSt;
+        float hnr = user.hnr >= 0f ? user.hnr : base.hnr;
+        float jitter = user.jitter >= 0f ? user.jitter : base.jitter;
+        float shimmer = user.shimmer >= 0f ? user.shimmer : base.shimmer;
+        float f0Sd = user.f0Sd >= 0f ? user.f0Sd : base.f0Sd;
+        int sampleRate = user.sampleRate > 0 ? user.sampleRate : base.sampleRate;
+        String locale = user.locale.isEmpty() ? base.locale : user.locale;
+        String source = user.dataSource.isEmpty() ? base.dataSource : user.dataSource;
+        float expressiveness = user.expressiveness >= 0f ? user.expressiveness : base.expressiveness;
+        return new Entry(user.id, user.engine, user.platform, user.code, user.name,
+                user.gender, user.ageGroup, user.tags, baseGroup, user.groups,
+                confidence, user.reviewed, user.hint, quality, scenes, rateCps, f0Med, f0P10,
+                f0P90, f0RangeSt, hnr, jitter, shimmer, f0Sd, sampleRate, locale, source, expressiveness);
+    }
+
+    /** fix56：声学字段是否一致（导入去重/镜像检测用，避免把新增声学数据当重复丢掉）。 */
+    private static boolean sameAcoustic(Entry a, Entry b) {
+        return sameFloat(a.quality, b.quality)
+                && TextUtils.equals(a.scenes, b.scenes)
+                && sameFloat(a.rateCps, b.rateCps)
+                && sameFloat(a.f0Med, b.f0Med)
+                && sameFloat(a.f0P10, b.f0P10)
+                && sameFloat(a.f0P90, b.f0P90)
+                && sameFloat(a.f0RangeSt, b.f0RangeSt)
+                && sameFloat(a.hnr, b.hnr)
+                && sameFloat(a.jitter, b.jitter)
+                && sameFloat(a.shimmer, b.shimmer)
+                && sameFloat(a.f0Sd, b.f0Sd)
+                && a.sampleRate == b.sampleRate
+                && TextUtils.equals(a.locale, b.locale)
+                && sameFloat(a.expressiveness, b.expressiveness);
+    }
+
+    private static boolean sameFloat(float a, float b) {
+        return Math.abs(a - b) < 0.0001f;
+    }
+
+    private static boolean sameConfidence(float a, float b) {
+        return Math.abs(a - b) < 0.0001f;
     }
 
     /** 读当前用户层（files/voice/custom_voice_dict.yaml），键 = keyOf。 */
@@ -861,6 +1023,7 @@ public final class CustomVoiceDictStore {
             if (e.confidence >= 0f) sb.append("  confidence: ").append(e.confidence).append("\n");
             sb.append("  reviewed: ").append(e.reviewed).append("\n");
             if (!e.hint.isEmpty()) sb.append("  hint: ").append(quote(e.hint)).append("\n");
+            appendAcousticYaml(sb, e, "  ");
         }
         return sb.toString();
     }
@@ -884,7 +1047,7 @@ public final class CustomVoiceDictStore {
         autoEntries.clear();
         totalCount = 0;
         userCount = 0;
-        loaded = false;   // 清空用户层后重新加载，内置 840 条仍然可用
+        loaded = false;   // 清空用户层后重新加载，内置 seed v14 仍然可用
         if (ctx != null) {
             try {
                 File f = dictFile(ctx);
@@ -911,10 +1074,33 @@ public final class CustomVoiceDictStore {
             if (!e.baseGroup.isEmpty()) sb.append("  base: ").append(e.baseGroup).append('\n');
             if (!e.groups.isEmpty()) sb.append("  groups: [").append(e.groups).append("]\n");
             if (!e.tags.isEmpty()) sb.append("  tags: [").append(e.tags).append("]\n");
-            if (!e.hint.isEmpty()) sb.append("  hint: ").append(e.hint).append('\n');
+            if (!e.hint.isEmpty()) sb.append("  hint: ").append(quote(e.hint)).append('\n');
+            if (e.confidence >= 0f) sb.append("  confidence: ").append(e.confidence).append('\n');
             sb.append("  reviewed: ").append(e.reviewed).append('\n');
+            appendAcousticYaml(sb, e, "  ");
         }
         return sb.toString();
+    }
+
+    /** fix56：声学字段的 YAML 输出（serialize 与 exportMergedYaml 共用）。 */
+    private static void appendAcousticYaml(StringBuilder sb, Entry e, String indent) {
+        if (e.quality >= 0f) sb.append(indent).append("quality: ").append(e.quality).append('\n');
+        if (!e.scenes.isEmpty()) {
+            sb.append(indent).append("scenes: [").append(e.scenes.replace(",", ", ")).append("]\n");
+        }
+        if (e.rateCps >= 0f) sb.append(indent).append("rate_cps: ").append(e.rateCps).append('\n');
+        if (e.f0Med >= 0f) sb.append(indent).append("f0_med: ").append(e.f0Med).append('\n');
+        if (e.f0P10 >= 0f) sb.append(indent).append("f0_p10: ").append(e.f0P10).append('\n');
+        if (e.f0P90 >= 0f) sb.append(indent).append("f0_p90: ").append(e.f0P90).append('\n');
+        if (e.f0RangeSt >= 0f) sb.append(indent).append("f0_range_st: ").append(e.f0RangeSt).append('\n');
+        if (e.hnr >= 0f) sb.append(indent).append("hnr: ").append(e.hnr).append('\n');
+        if (e.jitter >= 0f) sb.append(indent).append("jitter: ").append(e.jitter).append('\n');
+        if (e.shimmer >= 0f) sb.append(indent).append("shimmer: ").append(e.shimmer).append('\n');
+        if (e.f0Sd >= 0f) sb.append(indent).append("f0_sd: ").append(e.f0Sd).append('\n');
+        if (e.expressiveness >= 0f) sb.append(indent).append("expressiveness: ").append(e.expressiveness).append('\n');
+        if (e.sampleRate > 0) sb.append(indent).append("sample_rate: ").append(e.sampleRate).append('\n');
+        if (!e.locale.isEmpty()) sb.append(indent).append("locale: ").append(quote(e.locale)).append('\n');
+        if (!e.dataSource.isEmpty()) sb.append(indent).append("source: ").append(quote(e.dataSource)).append('\n');
     }
 
     /** 导出到应用私有目录，返回绝对路径；失败返回 null。 */
@@ -1100,7 +1286,7 @@ public final class CustomVoiceDictStore {
             rawTags = rawTags.substring(1, rawTags.length() - 1);
         }
         String tags = VoiceTimbreAnalyzer.normalizeTagList(rawTags);
-        String baseGroup = firstNonEmpty(m, "base_group", "basegroup", "family", "same_source");
+        String baseGroup = firstNonEmpty(m, "base_group", "basegroup", "base", "family", "same_source");
         String rawGroups = firstNonEmpty(m, "groups", "group", "role_group", "role", "bucket", "buckets");
         if (rawGroups.startsWith("[") && rawGroups.endsWith("]")) {
             rawGroups = rawGroups.substring(1, rawGroups.length() - 1);
@@ -1109,7 +1295,67 @@ public final class CustomVoiceDictStore {
         float conf = parseConfidence(firstNonEmpty(m, "confidence", "conf", "score"));
         boolean reviewed = parseBool(firstNonEmpty(m, "reviewed", "verified", "manual"));
         String hint = firstNonEmpty(m, "hint", "note", "focus");
-        return new Entry(id, engine, platform, code, name, gender, age, tags, baseGroup, groups, conf, reviewed, hint);
+        float quality = parseFloat(firstNonEmpty(m, "quality", "quality_score", "acoustic_quality",
+                "声学质量分"), -1f);
+        String scenes = normalizeScenes(firstNonEmpty(m, "scenes", "scene", "recommend_scenes",
+                "推荐场景"));
+        float rateCps = parseFloat(firstNonEmpty(m, "rate_cps", "rate", "syllable_rate", "实际字/秒"), -1f);
+        float f0Med = parseFloat(firstNonEmpty(m, "f0_med", "f0_median", "f0"), -1f);
+        float f0P10 = parseFloat(firstNonEmpty(m, "f0_p10", "f0_low"), -1f);
+        float f0P90 = parseFloat(firstNonEmpty(m, "f0_p90", "f0_high"), -1f);
+        float f0RangeSt = parseFloat(firstNonEmpty(m, "f0_range_st", "f0_range", "音域跨度"), -1f);
+        float hnr = parseFloat(firstNonEmpty(m, "hnr", "hnr_db"), -1f);
+        float jitter = parseFloat(firstNonEmpty(m, "jitter", "jitter_pct"), -1f);
+        float shimmer = parseFloat(firstNonEmpty(m, "shimmer", "shimmer_pct"), -1f);
+        float f0Sd = parseFloat(firstNonEmpty(m, "f0_sd", "f0_sd_hz"), -1f);
+        int sampleRate = parseInt(firstNonEmpty(m, "sample_rate", "samplerate", "sr", "采样率"), 0);
+        String locale = firstNonEmpty(m, "locale", "language", "lang");
+        String source = firstNonEmpty(m, "source", "data_source");
+        float expressiveness = parseFloat(firstNonEmpty(m, "expressiveness", "起伏度"), -1f);
+        return new Entry(id, engine, platform, code, name, gender, age, tags, baseGroup, groups,
+                conf, reviewed, hint, quality, scenes, rateCps, f0Med, f0P10, f0P90, f0RangeSt,
+                hnr, jitter, shimmer, f0Sd, sampleRate, locale, source, expressiveness);
+    }
+
+    /** fix56：推荐场景归一（去括号、拆分中英文分隔符、去重，内部统一逗号分隔）。 */
+    static String normalizeScenes(String raw) {
+        String s = safe(raw);
+        if (s.startsWith("[") && s.endsWith("]")) s = s.substring(1, s.length() - 1);
+        if (s.isEmpty()) return "";
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        for (String part : s.split("[,，、;；/]+")) {
+            String t = safe(unquote(part));
+            if (!t.isEmpty()) out.add(t);
+        }
+        return TextUtils.join(",", out);
+    }
+
+    private static final java.util.regex.Pattern NUMBER_PATTERN =
+            java.util.regex.Pattern.compile("-?\\d+(?:\\.\\d+)?");
+
+    /** fix56：宽松数字解析，兼容 "10.2 st" / "256.7 Hz" / "16.8dB" 这类带单位文本。 */
+    private static float parseFloat(String s, float def) {
+        if (TextUtils.isEmpty(s)) return def;
+        String t = s.trim();
+        try {
+            float v = Float.parseFloat(t);
+            return Float.isNaN(v) || Float.isInfinite(v) ? def : v;
+        } catch (Throwable ignored) {
+        }
+        java.util.regex.Matcher m = NUMBER_PATTERN.matcher(t);
+        if (m.find()) {
+            try {
+                float v = Float.parseFloat(m.group());
+                return Float.isNaN(v) || Float.isInfinite(v) ? def : v;
+            } catch (Throwable ignored) {
+            }
+        }
+        return def;
+    }
+
+    private static int parseInt(String s, int def) {
+        float v = parseFloat(s, Float.NaN);
+        return Float.isNaN(v) ? def : Math.round(v);
     }
 
     private static String normalizeGender(String g) {

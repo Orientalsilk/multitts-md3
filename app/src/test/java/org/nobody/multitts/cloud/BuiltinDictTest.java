@@ -6,7 +6,7 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 /**
- * fix50：内置音色词典已从 dex 内嵌 base64 改为 assets/custom_voice_dict_seed.yaml（759 条）。
+ * fix50：内置音色词典已从 dex 内嵌 base64 改为 assets/custom_voice_dict_seed.yaml（seed v14，1310 条）。
  * 这份表是打标「关键词」一路的唯一兜底数据源，读不出来 = 关键词永远 0 条。
  * JVM 单测没有 AssetManager，这里直接读同一份 assets 文件，保证和打包进去的内容一致。
  */
@@ -59,9 +59,14 @@ public class BuiltinDictTest {
             count++;
             idx += 5;
         }
-        assertEquals("assets 种子条数与校正结果不一致", 759, count);
+        assertEquals("assets 种子条数与新表不一致", 1310, count);
         assertTrue(yaml.contains("engine: bdetts"));
         assertTrue(yaml.contains("tags: ["));
+        // fix56：合并 vcge 声学字段与在线新引擎
+        assertTrue(yaml.contains("quality:"));
+        assertTrue(yaml.contains("scenes: ["));
+        assertTrue(yaml.contains("engine: bdotts"));
+        assertTrue(yaml.contains("engine: xfpeiyin"));
     }
 
     @Test
@@ -113,7 +118,7 @@ public class BuiltinDictTest {
     public void testMirrorDetection() throws Exception {
         // 用真实内置表解析出的条目构造"整份镜像"
         java.util.List<CustomVoiceDictStore.Entry> mirror = CustomVoiceDictStore.parseYamlForTest(seedText());
-        assertEquals(759, mirror.size());
+        assertEquals(1310, mirror.size());
         assertTrue(CustomVoiceDictStore.isBuiltinMirror(mirror, mirror));
         // 只取一半条目 → 不算镜像（那是用户真正的差异层）
         java.util.List<CustomVoiceDictStore.Entry> half = new java.util.ArrayList<>(mirror.subList(0, 100));
@@ -132,5 +137,43 @@ public class BuiltinDictTest {
         CustomVoiceDictStore.addAutoEntry("huoshan_xguanshan", "huoshan", "xguanshan",
                 "另一个关山", "male", "middle", "", "");
         assertTrue(CustomVoiceDictStore.codeFuzzyMatch("guanshan") == null);
+    }
+
+    /** fix56：seed v13 合并后的典型词条字段抽查（旧字段保留 + 声学字段/在线新引擎）。 */
+    @Test
+    public void testSeedV13MergedAcousticEntry() throws Exception {
+        java.util.List<CustomVoiceDictStore.Entry> entries = CustomVoiceDictStore.parseYamlForTest(seedText());
+        CustomVoiceDictStore.Entry ycf01 = null, bd = null;
+        for (CustomVoiceDictStore.Entry e : entries) {
+            if ("bdetts_YCF01".equals(e.id)) ycf01 = e;
+            if ("bdotts_4134_112".equals(e.id)) bd = e;
+        }
+        assertTrue("原 seed 条目必须保留", ycf01 != null);
+        // 人工校正字段不被 vcge 覆盖
+        assertEquals("female", ycf01.gender);
+        assertEquals("teen", ycf01.ageGroup);
+        assertTrue("旧条目标签不能被覆盖", ycf01.tags.contains("活泼"));
+        assertTrue("旧词典历史兜底条目必须清理", !eHasLegacy(entries));
+        // 声学字段补齐
+        assertTrue(ycf01.quality > 0f);
+        assertTrue(ycf01.scenes.contains("儿童内容"));
+        assertTrue(ycf01.hnr > 0f);
+        assertEquals(24000, ycf01.sampleRate);
+        assertTrue("bdotts 在线新条目必须并入", bd != null);
+        assertEquals("bdotts", bd.engine);
+        assertEquals("4134_112", bd.code);
+        assertEquals("female", bd.gender);
+        assertEquals("teen", bd.ageGroup);
+        assertTrue(bd.quality > 0f);
+        assertTrue(bd.scenes.contains("短视频"));
+    }
+
+    private static boolean eHasLegacy(java.util.List<CustomVoiceDictStore.Entry> entries) {
+        for (CustomVoiceDictStore.Entry e : entries) {
+            if (e.id != null && (e.id.startsWith("http_sougou_") || e.id.startsWith("http_yx520_"))) {
+                return true;
+            }
+        }
+        return false;
     }
 }

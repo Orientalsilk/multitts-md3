@@ -46,6 +46,16 @@ public final class RoleTemplateHelper {
         boolean isOnline;
         boolean isNarration;
         String tags;
+        // fix56：vcge 声学软评分字段（缺省 -1 / 空串，不影响旧行为）
+        float quality = -1f;
+        float confidence = -1f;
+        String scenes = "";
+        float rateCps = -1f;
+        float hnr = -1f;
+        float jitter = -1f;
+        float shimmer = -1f;
+        String locale = "";
+        float expressiveness = -1f;
     }
 
     static final class RoleTemplateDef {
@@ -159,7 +169,14 @@ public final class RoleTemplateHelper {
             if (score < 120) continue;
 
             int tagBonus = VoiceTimbreAnalyzer.computeTagMatchScore(sp.tags, roleTraits) * 12;
-            int rankScore = score + tagBonus + ((preferredExclude == null || !preferredExclude.contains(sp.id)) ? 15 : 0);
+            double acPen = BackgroundRoleAnalyzer.acousticPenaltyFields(sp.quality, sp.confidence,
+                    sp.scenes, sp.rateCps, sp.hnr, sp.jitter, sp.shimmer,
+                    roleTraits, ageBucket, false)
+                    + BackgroundRoleAnalyzer.acousticPenaltyExtras(sp.locale, sp.expressiveness, -1f,
+                            roleTraits, ageBucket, null);
+            int acousticBonus = (int) Math.round(-acPen * 12.0);
+            int rankScore = score + tagBonus + acousticBonus
+                    + ((preferredExclude == null || !preferredExclude.contains(sp.id)) ? 15 : 0);
             if (rankScore > bestScore) {
                 bestScore = rankScore;
                 best = sp;
@@ -604,6 +621,7 @@ public final class RoleTemplateHelper {
     static List<SpeakerInfo> loadAllSpeakers(Context ctx) {
         List<SpeakerInfo> list = new ArrayList<>();
         if (ctx == null) return list;
+        CustomVoiceDictStore.ensureLoaded(ctx);
 
         // Read Speaker table ONLY as optional metadata enrichment (name/group/gender/type),
         // never as a candidate source, so disabled voices are never re-activated.
@@ -695,10 +713,23 @@ public final class RoleTemplateHelper {
                         // 用户自定义词典：人工兜底，优先级高于名称推断/内置库
                         CustomVoiceDictStore.Entry ce = CustomVoiceDictStore.lookupCached(id, name);
                         if (ce != null) {
-                            if (!TextUtils.isEmpty(ce.gender)) sp.gender = ce.gender;
-                            String cAgeLbl = VoiceMetaStore.ageGroupKeyToLabel(ce.ageGroup, sp.gender);
-                            if (!TextUtils.isEmpty(cAgeLbl)) sp.ageGroup = cAgeLbl;
+                            boolean keepGender = mm != null && !TextUtils.isEmpty(mm.gender);
+                            boolean keepAge = mm != null && !TextUtils.isEmpty(mm.ageGroup);
+                            if (!keepGender && !TextUtils.isEmpty(ce.gender)) sp.gender = ce.gender;
+                            if (!keepAge) {
+                                String cAgeLbl = VoiceMetaStore.ageGroupKeyToLabel(ce.ageGroup, sp.gender);
+                                if (!TextUtils.isEmpty(cAgeLbl)) sp.ageGroup = cAgeLbl;
+                            }
                             if (TextUtils.isEmpty(sp.name) && !TextUtils.isEmpty(ce.name)) sp.name = ce.name;
+                            sp.quality = ce.quality;
+                            sp.confidence = ce.confidence;
+                            sp.scenes = ce.scenes;
+                            sp.rateCps = ce.rateCps;
+                            sp.hnr = ce.hnr;
+                            sp.jitter = ce.jitter;
+                            sp.shimmer = ce.shimmer;
+                            sp.locale = ce.locale;
+                            sp.expressiveness = ce.expressiveness;
                         }
                         sp.isOnline = on != null ? on : (id.startsWith("cloud_") || id.startsWith("edgetts_")
                                 || id.startsWith("xfpeiyin_") || id.startsWith("bytedance_"));
@@ -741,6 +772,27 @@ public final class RoleTemplateHelper {
                     if (!TextUtils.isEmpty(mm.gender)) sp.gender = mm.gender;
                     String mAgeLbl = VoiceMetaStore.ageGroupKeyToLabel(mm.ageGroup, sp.gender);
                     if (!TextUtils.isEmpty(mAgeLbl)) sp.ageGroup = mAgeLbl;
+                }
+                // fix56：兜底 Speaker 分支同样应用自定义词典（之前漏了）
+                CustomVoiceDictStore.Entry ce = CustomVoiceDictStore.lookupCached(id, name);
+                if (ce != null) {
+                    boolean keepGender = mm != null && !TextUtils.isEmpty(mm.gender);
+                    boolean keepAge = mm != null && !TextUtils.isEmpty(mm.ageGroup);
+                    if (!keepGender && !TextUtils.isEmpty(ce.gender)) sp.gender = ce.gender;
+                    if (!keepAge) {
+                        String cAgeLbl = VoiceMetaStore.ageGroupKeyToLabel(ce.ageGroup, sp.gender);
+                        if (!TextUtils.isEmpty(cAgeLbl)) sp.ageGroup = cAgeLbl;
+                    }
+                    if (TextUtils.isEmpty(sp.name) && !TextUtils.isEmpty(ce.name)) sp.name = ce.name;
+                    sp.quality = ce.quality;
+                    sp.confidence = ce.confidence;
+                    sp.scenes = ce.scenes;
+                    sp.rateCps = ce.rateCps;
+                    sp.hnr = ce.hnr;
+                    sp.jitter = ce.jitter;
+                    sp.shimmer = ce.shimmer;
+                    sp.locale = ce.locale;
+                    sp.expressiveness = ce.expressiveness;
                 }
                 sp.isOnline = on != null ? on : (id.startsWith("cloud_") || id.startsWith("edgetts_")
                         || id.startsWith("xfpeiyin_") || id.startsWith("bytedance_"));

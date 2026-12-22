@@ -87,4 +87,114 @@ public class CustomDictTest {
         assertEquals("轻快,清亮", VoiceTimbreAnalyzer.normalizeTagList("轻快  清亮"));
         assertEquals("低沉", VoiceTimbreAnalyzer.normalizeTagList(" 低沉 "));
     }
+
+    /** fix56：schema v2 声学字段解析、宽松单位解析、序列化回读。 */
+    @Test
+    public void acousticFieldsRoundTripAndUnits() {
+        Map<String, String> m = new HashMap<>();
+        m.put("id", "vcge_test_voice");
+        m.put("engine", "vcge_test");
+        m.put("code", "voice");
+        m.put("name", "测试音色");
+        m.put("gender", "female");
+        m.put("age", "young");
+        m.put("quality", "78.6");
+        m.put("scenes", "[动画, 儿童内容, 短视频]");
+        m.put("rate_cps", "8.4字/秒");
+        m.put("f0_med", "256.7 Hz");
+        m.put("f0_p10", "184.5");
+        m.put("f0_p90", "338.8");
+        m.put("f0_range_st", "10.2 st");
+        m.put("hnr", "16.8dB");
+        m.put("jitter", "1.47");
+        m.put("shimmer", "5.48");
+        m.put("f0_sd", "66.9");
+        m.put("sample_rate", "24000");
+        m.put("locale", "zh-CN");
+        m.put("source", "vcge");
+        CustomVoiceDictStore.Entry e = CustomVoiceDictStore.buildEntry(m);
+        assertNotNull(e);
+        assertEquals("动画,儿童内容,短视频", e.scenes);
+        assertTrue(e.hasScene("儿童内容"));
+        assertTrue(!e.hasScene("儿"));
+        assertEquals(78.6f, e.quality, 0.01f);
+        assertEquals(8.4f, e.rateCps, 0.01f);
+        assertEquals(256.7f, e.f0Med, 0.01f);
+        assertEquals(184.5f, e.f0P10, 0.01f);
+        assertEquals(338.8f, e.f0P90, 0.01f);
+        assertEquals(10.2f, e.f0RangeSt, 0.01f);
+        assertEquals(16.8f, e.hnr, 0.01f);
+        assertEquals(1.47f, e.jitter, 0.01f);
+        assertEquals(5.48f, e.shimmer, 0.01f);
+        assertEquals(66.9f, e.f0Sd, 0.01f);
+        assertEquals(24000, e.sampleRate);
+        assertEquals("zh-CN", e.locale);
+        assertEquals("vcge", e.dataSource);
+        assertTrue(e.hasAcoustic());
+
+        String yaml = CustomVoiceDictStore.serialize(java.util.Collections.singletonList(e));
+        List<Map<String, String>> back = CustomVoiceDictStore.parseYamlBlocks(yaml);
+        assertEquals(1, back.size());
+        CustomVoiceDictStore.Entry r = CustomVoiceDictStore.buildEntry(back.get(0));
+        assertNotNull(r);
+        assertEquals(e.scenes, r.scenes);
+        assertEquals(e.quality, r.quality, 0.01f);
+        assertEquals(e.hnr, r.hnr, 0.01f);
+        assertEquals(e.sampleRate, r.sampleRate);
+        assertEquals("zh-CN", r.locale);
+        assertEquals("vcge", r.dataSource);
+    }
+
+    /** fix56：旧格式（无声学字段）仍按原样解析，缺失字段为 -1/空。 */
+    @Test
+    public void legacyYamlStillParsesWithoutAcousticFields() {
+        Map<String, String> m = new HashMap<>();
+        m.put("id", "old_voice");
+        m.put("gender", "male");
+        m.put("age", "middle");
+        CustomVoiceDictStore.Entry e = CustomVoiceDictStore.buildEntry(m);
+        assertNotNull(e);
+        assertEquals(-1f, e.quality, 0.0001f);
+        assertEquals(-1f, e.hnr, 0.0001f);
+        assertEquals("", e.scenes);
+        assertEquals(0, e.sampleRate);
+        assertTrue(!e.hasAcoustic());
+    }
+
+    /** fix56：旧用户层条目（无声学字段）覆盖 seed 时必须继承 seed 的 vcge 声学字段。 */
+    @Test
+    public void legacyUserEntryInheritsSeedAcousticFields() {
+        Map<String, String> bm = new HashMap<>();
+        bm.put("id", "bdetts_test");
+        bm.put("engine", "bdetts");
+        bm.put("code", "test");
+        bm.put("name", "测试");
+        bm.put("gender", "female");
+        bm.put("age", "young");
+        bm.put("quality", "80");
+        bm.put("scenes", "[动画, 儿童内容]");
+        bm.put("rate_cps", "8.1");
+        bm.put("hnr", "16.5");
+        bm.put("confidence", "0.80");
+        CustomVoiceDictStore.Entry base = CustomVoiceDictStore.buildEntry(bm);
+        Map<String, String> um = new HashMap<>();
+        um.put("id", "bdetts_test");
+        um.put("engine", "bdetts");
+        um.put("code", "test");
+        um.put("name", "测试");
+        um.put("gender", "female");
+        um.put("age", "teen");       // 用户在旧层改了年龄/标签
+        um.put("tags", "活泼");
+        CustomVoiceDictStore.Entry user = CustomVoiceDictStore.buildEntry(um);
+        assertNotNull(base);
+        assertNotNull(user);
+        CustomVoiceDictStore.Entry merged = CustomVoiceDictStore.mergeMissingAcoustic(user, base);
+        assertEquals("teen", merged.ageGroup);
+        assertEquals("活泼", merged.tags);
+        assertEquals(80f, merged.quality, 0.01f);
+        assertEquals("动画,儿童内容", merged.scenes);
+        assertEquals(8.1f, merged.rateCps, 0.01f);
+        assertEquals(16.5f, merged.hnr, 0.01f);
+        assertEquals(0.80f, merged.confidence, 0.01f);
+    }
 }

@@ -7,7 +7,7 @@ import java.util.Arrays;
  * 纯 Java 轻量 Sonic WSOLA 变速变调处理器（单声道 16-bit PCM）。
  * 用于为原生协议不支持音高/语速调节的云端引擎（如 OpenAI / Fish / 智谱 / Gemini / MiMo / Polly 等）
  * 提供与宿主 H6.b 一致的全局滑块、单音色微调与角色音调偏移对齐。
- * 当 speed == 1.0f 且 pitch == 1.0f 时零开销直通。
+ * 当 speed 与 pitch 都在 1.0 的 3% 死区内时零开销直通；只有一个维度需要处理时，另一个维度独立归一。
  */
 public final class SonicPcmProcessor {
 
@@ -47,8 +47,10 @@ public final class SonicPcmProcessor {
 
     public SonicPcmProcessor(int sampleRate, float speed, float pitch) {
         this.sampleRate = Math.max(8000, sampleRate);
-        this.speed = Math.max(0.25f, Math.min(4.0f, speed));
-        this.pitch = Math.max(0.25f, Math.min(4.0f, pitch));
+        float requestedSpeed = isSpeedIdentity(speed) ? 1.0f : speed;
+        float requestedPitch = isPitchIdentity(pitch) ? 1.0f : pitch;
+        this.speed = Math.max(0.25f, Math.min(4.0f, requestedSpeed));
+        this.pitch = Math.max(0.25f, Math.min(4.0f, requestedPitch));
         this.rate = 1.0f;
 
         this.minPeriod = this.sampleRate / SONIC_MAX_PITCH;
@@ -64,8 +66,16 @@ public final class SonicPcmProcessor {
         this.downSampleBuffer = new short[this.maxRequired];
     }
 
+    public static boolean isSpeedIdentity(float speed) {
+        return Math.abs(speed - 1.0f) < 0.03f;
+    }
+
+    public static boolean isPitchIdentity(float pitch) {
+        return Math.abs(pitch - 1.0f) < 0.03f;
+    }
+
     public static boolean isIdentity(float speed, float pitch) {
-        return Math.abs(speed - 1.0f) < 0.01f && Math.abs(pitch - 1.0f) < 0.01f;
+        return isSpeedIdentity(speed) && isPitchIdentity(pitch);
     }
 
     public byte[] processBytes(byte[] pcm, int offset, int length, boolean flush) {

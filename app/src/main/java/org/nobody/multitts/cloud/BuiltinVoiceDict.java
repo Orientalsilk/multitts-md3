@@ -6,8 +6,8 @@ import java.io.InputStream;
 /**
  * fix50：内置音色词典改为读 APK 里的 assets（不再 gzip+base64 塞 dex）。
  *
- * 数据来源：{@code assets/custom_voice_dict_seed.yaml}，759 条，按官方音色包
- * + 设备实装逐条校正过（引擎归属 / 唯一 code），剧场旧音色已剔除。
+ * 数据来源：{@code assets/custom_voice_dict_seed.yaml}，seed v15（1310 条 = 离线 845 + 在线 465，纯新表重建，已清理旧词典 20 条历史兜底），
+ * 采用 schema v2 声学字段（质量分/场景/语速/F0/HNR/Jitter/Shimmer 等），由 tools/gen_voice_seed.py 生成。
  * dex 里原来那段 base64 已整段删除，改由 {@link #setOpener} 注入 AssetManager
  * 读流；读不到返回空串，调用方（CustomVoiceDictStore）必须容忍。
  *
