@@ -1460,7 +1460,10 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         boolean pcm16 = (audioFormat == AudioFormat.ENCODING_PCM_16BIT || audioFormat == AudioFormat.ENCODING_DEFAULT);
         final float userVolScale = this.volumeScale;
         final boolean needVolScale = Math.abs(userVolScale - 1.0f) > 0.001f;
-        if (!pcm16 || (channelCount != 1 && channelCount != 2) || (!autoLoudnessRuntime && !needVolScale)) {
+        final int fadeInFrames = Math.max(16, (Math.max(8000, sampleRate) * 8) / 1000);
+        final boolean needFadeIn = samplesProcessed < fadeInFrames;
+        if (!pcm16 || (channelCount != 1 && channelCount != 2)
+                || (!autoLoudnessRuntime && !needVolScale && !needFadeIn)) {
             return delegate.audioAvailable(buffer, offset, length);
         }
 
@@ -1543,9 +1546,16 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         if (scratchBuf == null || scratchBuf.length < usable) {
             scratchBuf = new byte[usable];
         }
+        final int baseFrame = samplesProcessed;
         for (int f = 0; f < frames; f++) {
             float t = frames > 1 ? ((float) f / (float) (frames - 1)) : 1.0f;
             float g = (startGain + (endGain - startGain) * t) * userVolScale;
+            if (needFadeIn) {
+                int absFrame = baseFrame + f;
+                if (absFrame < fadeInFrames) {
+                    g *= ((float) (absFrame + 1) / (float) fadeInFrames);
+                }
+            }
             for (int ch = 0; ch < channelCount; ch++) {
                 int rel = (f * channelCount + ch) * 2;
                 int inIdx = workOff + rel;
@@ -1564,6 +1574,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                 scratchBuf[rel + 1] = (byte) ((outSample >>> 8) & 0xFF);
             }
         }
+        samplesProcessed = baseFrame + frames;
         return delegate.audioAvailable(scratchBuf, 0, usable);
     }
 

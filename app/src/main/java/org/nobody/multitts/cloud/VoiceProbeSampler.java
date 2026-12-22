@@ -437,9 +437,29 @@ public final class VoiceProbeSampler {
         }
         lastSkipSummary = sb.toString();
         if (!TextUtils.isEmpty(lastSkipSummary)) {
+            StringBuilder engInfo = new StringBuilder();
+            if (noHit > 0) {
+                for (Object o : engines) {
+                    if (!(o instanceof Engine)) continue;
+                    Engine e = (Engine) o;
+                    String ec = e.code != null ? e.code : "";
+                    if (!"xfpeiyin".equals(ec) && !"huoshan".equals(ec) && !ec.contains("volc")) continue;
+                    List<?> tbl = speakersOf(ec);
+                    int sz = tbl == null ? -1 : tbl.size();
+                    String ex = "";
+                    if (tbl != null && !tbl.isEmpty() && tbl.get(0) instanceof Speaker) {
+                        Speaker sp0 = (Speaker) tbl.get(0);
+                        ex = "例:id=" + sp0.id + ",code=" + sp0.code + ",grp=" + sp0.group + ",t=" + sp0.type;
+                    }
+                    if (engInfo.length() > 0) engInfo.append("; ");
+                    engInfo.append(ec).append("=").append(sz).append(ex.isEmpty() ? "" : "(" + ex + ")");
+                }
+            }
             try {
                 TtsDiagnostics.record("打标", "跳过原因", "-", "VoiceProbeSampler", 0L, true,
-                        lastSkipSummary + (samples.length() > 0 ? " · 样本[" + samples + "]" : ""));
+                        lastSkipSummary
+                                + (samples.length() > 0 ? " · 样本[" + samples + "]" : "")
+                                + (engInfo.length() > 0 ? " · 查表[" + engInfo + "]" : ""));
             } catch (Throwable ignored) {
             }
         }
