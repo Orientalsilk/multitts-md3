@@ -405,7 +405,18 @@ public final class SlidingWindowSpeakerCache {
                 }
                 sConsecErrs.set(0);
                 sCooldownUntilMs = 0L;
-                sLastStatus = parsed.isEmpty() ? "返回0条有效归因" : ("成功(+" + parsed.size() + "条)");
+                if (parsed.isEmpty()) {
+                    String rawSnip = resp == null ? "null" : resp.replace('\r', ' ').replace('\n', ' ').trim();
+                    if (rawSnip.length() > 140) rawSnip = rawSnip.substring(0, 140) + "…";
+                    sLastStatus = "返回0条有效归因(候选" + rolesCopy.size() + "个)";
+                    try {
+                        TtsDiagnostics.record("AI滑窗", "0条有效归因", bookKey, "SlidingWindow", 0L, false,
+                                "候选角色=" + rolesCopy.size() + " · 原文=" + rawSnip);
+                    } catch (Throwable ignored) {
+                    }
+                } else {
+                    sLastStatus = "成功(+" + parsed.size() + "条)";
+                }
                 if (!nextOverlap.isEmpty()) {
                     int from = Math.max(0, nextOverlap.size() - MAX_OVERLAP_LINES);
                     synchronized (LAST_WINDOW_OVERLAP) {

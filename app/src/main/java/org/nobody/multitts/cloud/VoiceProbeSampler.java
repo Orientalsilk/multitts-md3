@@ -335,15 +335,23 @@ public final class VoiceProbeSampler {
      * 实测主线程日志：2.7s 卡在 SQLiteConnection.setLocaleFromConfiguration、17.7s 卡在 CursorWindow.nativeCreate，
      * 就是这 555 次整表查询叠出来的。判定语义与 isProbeableCloudVoice 完全一致（首个命中的引擎说了算）。</p>
      */
+    /** 最近一次 probeableCloudIds() 被排除音色的具体原因汇总，供诊断页和 toast 显示。 */
+    public static volatile String lastSkipSummary = "";
+
     public static Set<String> probeableCloudIds(Collection<String> ids) {
         Set<String> out = new HashSet<>();
+        lastSkipSummary = "";
         if (ids == null || ids.isEmpty()) {
             return out;
         }
         List<Object> engines = hostEngines();
         if (engines.isEmpty()) {
+            lastSkipSummary = "hostEngines=0";
             return out;
         }
+        int noHit = 0, typeZero = 0, spNull = 0, notDirect = 0;
+        StringBuilder samples = new StringBuilder();
+        java.util.HashMap<String, Integer> engSkip = new java.util.HashMap<>();
         // fix37：表按引擎懒取（每个引擎最多查一次库），成员判定走 HashSet（O(1)）。
         // 仍然严格按引擎顺序找"第一个命中的引擎"，命中即定论 —— 不改变 v36 的语义。
         java.util.HashMap<String, Set<String>> sets = new java.util.HashMap<>();
@@ -351,6 +359,7 @@ public final class VoiceProbeSampler {
             if (TextUtils.isEmpty(vid)) {
                 continue;
             }
+            boolean matchedAny = false;
             String hint = vid.startsWith("cloud:") ? vid.substring("cloud:".length()) : null;
             for (Object o : engines) {
                 if (!(o instanceof Engine)) {
@@ -374,21 +383,64 @@ public final class VoiceProbeSampler {
                     hit = spk.contains(vid) || (!stripped.equals(vid) && spk.contains(stripped));
                 }
                 if (hit) {
+                    matchedAny = true;
                     try {
                         if (CloudAiTtsEngine.shouldUseCloudEngine(e)) {
                             out.add(vid);
                         } else {
-                            // fix43：内置直连引擎（讯飞配音/火山翻译/Edge/MS/小米/字节/BD）也能采样了，
-                            // 否则这批音色会被当成"非云端"直接排除在打标候选之外。
                             Speaker sp = findSpeaker(e, vid);
-                            if (sp != null && DirectTtsPipeline.canProbeDirect(e, sp)) {
+                            if (sp == null) {
+                                spNull++;
+                            } else if (DirectTtsPipeline.canProbeDirect(e, sp)) {
                                 out.add(vid);
+                            } else if (sp.type == 0) {
+                                typeZero++;
+                                String ek = e.code != null ? e.code : "?";
+                                Integer c = engSkip.get(ek + ":t0");
+                                engSkip.put(ek + ":t0", c == null ? 1 : c + 1);
+                            } else {
+                                notDirect++;
+                                String ek = e.code != null ? e.code : "?";
+                                Integer c = engSkip.get(ek);
+                                engSkip.put(ek, c == null ? 1 : c + 1);
                             }
                         }
                     } catch (Throwable ignored) {
                     }
                     break;
                 }
+            }
+            if (!matchedAny) {
+                noHit++;
+                if (samples.length() < 90) {
+                    if (samples.length() > 0) samples.append(", ");
+                    samples.append(vid);
+                }
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        if (noHit > 0) sb.append("无引擎命中×").append(noHit);
+        if (typeZero > 0) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append("type0×").append(typeZero);
+        }
+        if (notDirect > 0) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append("无直连客户端×").append(notDirect);
+        }
+        if (spNull > 0) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append("spNull×").append(spNull);
+        }
+        if (!engSkip.isEmpty()) {
+            sb.append(" ").append(engSkip.toString());
+        }
+        lastSkipSummary = sb.toString();
+        if (!TextUtils.isEmpty(lastSkipSummary)) {
+            try {
+                TtsDiagnostics.record("打标", "跳过原因", "-", "VoiceProbeSampler", 0L, true,
+                        lastSkipSummary + (samples.length() > 0 ? " · 样本[" + samples + "]" : ""));
+            } catch (Throwable ignored) {
             }
         }
         return out;
