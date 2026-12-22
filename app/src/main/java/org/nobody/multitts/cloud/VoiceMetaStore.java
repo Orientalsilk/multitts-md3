@@ -1498,6 +1498,7 @@ public final class VoiceMetaStore {
             }
             final int dictHitsFinal = dictHits;
             final int dictMetaFinal = dictMetaWritten;
+            final int skippedNonCloudFinal = skippedNonCloud;
             final List<String> ids = targetIds;
             final Map<String, String> nms = nameMap, gps = grpMap;
             CloudThemeHelper.safeRunOnUi(tagAct, () -> {
@@ -1528,6 +1529,7 @@ public final class VoiceMetaStore {
                                         + "+用户" + CustomVoiceDictStore.userEntryCount()
                                         + "（files/voice/）"
                                         + "/本批命中" + dictHitsFinal
+                                        + (skippedNonCloudFinal > 0 ? " · 跳过未入池/未入词典" + skippedNonCloudFinal : "")
                                         + (!TextUtils.isEmpty(extraNote) ? " · " + extraNote : "");
                                 android.widget.Toast.makeText(context, doneMsg,
                                         android.widget.Toast.LENGTH_LONG).show();

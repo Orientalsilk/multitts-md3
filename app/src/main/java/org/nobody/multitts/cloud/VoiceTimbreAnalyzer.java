@@ -547,6 +547,16 @@ public final class VoiceTimbreAnalyzer {
                         }
                         Integer c = probeErrKinds.get(why);
                         probeErrKinds.put(why, c == null ? 1 : c + 1);
+                        // 确定性失败（找不到引擎/找不到 speaker/空音频）不再每轮重复占配额；
+                        // 瞬态失败（timeout / direct:* / ex:*）保留待下轮重试。
+                        if ("engine_null".equals(why) || "speaker_null".equals(why) || "synth_empty".equals(why)) {
+                            VoiceMetaStore.markProbedEmpty(appCtx, vid);
+                        }
+                        try {
+                            TtsDiagnostics.record("打标", "采样失败",
+                                    !TextUtils.isEmpty(name) ? name : vid, vid, 0L, false, why);
+                        } catch (Throwable ignored) {
+                        }
                     }
                     VoiceMetaStore.setLastProbeCursor(appCtx, vid);
                 }
