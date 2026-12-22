@@ -777,7 +777,8 @@ public final class VoiceMetaStore {
                 "导入图书分析人物（.txt / .epub，扫完全书再选书）",
                 "导入书本人物表（.yaml / .json / .zip，写本书分配表）",
                 "导出词典（.yaml 存到应用目录，并复制到剪贴板）",
-                "全部重置音色打标（含人工校对，从头重打）"
+                "全部重置音色打标（含人工校对，从头重打）",
+                "一键入池（已打标未入池音色自动加入所属分组）"
         };
         CloudThemeHelper.showActionList(act, "自定义音色词典 (YAML)",
                 "当前 " + curCnt + " 条 · 支持导入、导出与清空", null, CloudThemeHelper.itemsOf(items), which -> {
@@ -855,6 +856,18 @@ public final class VoiceMetaStore {
                                 android.widget.Toast.LENGTH_LONG).show();
                     } else if (which == 7) {
                         confirmClearAllMetaDialog(ctx, onChanged);
+                    } else if (which == 8) {
+                        final Context appCtx = ctx.getApplicationContext();
+                        SynthesisLimiter.runBackground(() -> {
+                            final int added = addTaggedUnpooledToPool(appCtx);
+                            CloudThemeHelper.safeRunOnUi(act, () -> {
+                                android.widget.Toast.makeText(ctx,
+                                        added > 0 ? ("已自动将 " + added + " 条已打标音色加入所属声音池分组")
+                                                : "当前没有未入池且属性明确（性别+年龄）的已打标音色",
+                                        android.widget.Toast.LENGTH_LONG).show();
+                                if (onChanged != null) onChanged.run();
+                            });
+                        });
                     }
                 });
     }
@@ -1172,6 +1185,119 @@ public final class VoiceMetaStore {
             }
         } catch (Throwable ignored) {}
         return movedCount;
+    }
+
+    /**
+     * fix72：一键将「已明确性别+年龄，但尚未进入任何声音池分组」的音色自动加入所属标准分组。
+     * - 跳过未知性别/未知年龄占位项（如 123 / fish / tongtong）。
+     * - 不改动已在任意分组（含主角/通用/自定义分组）中的音色。
+     * - 同步写入 O6.j.f 内存池与 SQLite VoiceItem 表。
+     */
+    @SuppressWarnings("unchecked")
+    public static int addTaggedUnpooledToPool(Context ctx) {
+        if (ctx == null) return 0;
+        List<Map.Entry<String, Meta>> entries = getSortedEntries(ctx);
+        if (entries.isEmpty()) return 0;
+        Map<String, Set<String>> curGroupMap = snapshotVoiceGroups();
+        Map<String, String[]> toAdd = new LinkedHashMap<>();
+        for (Map.Entry<String, Meta> e : entries) {
+            String vid = e.getKey();
+            Meta m = e.getValue();
+            if (TextUtils.isEmpty(vid) || m == null) continue;
+            Set<String> cur = curGroupMap.get(vid);
+            if (cur != null && !cur.isEmpty()) continue;
+            String g = m.gender != null ? m.gender.trim() : "";
+            String a = m.ageGroup != null ? m.ageGroup.trim() : "";
+            if (!"male".equalsIgnoreCase(g) && !"female".equalsIgnoreCase(g)) continue;
+            if (a.isEmpty() || "unknown".equalsIgnoreCase(a)) continue;
+            String targetG = CloudBackupManager.normalizePoolGroupKey(targetGroupFor(vid, m));
+            if (!isStandardAgeBucket(targetG)) continue;
+            String nm = !TextUtils.isEmpty(m.displayName) ? m.displayName : vid;
+            toAdd.put(vid, new String[]{targetG, nm});
+        }
+        if (toAdd.isEmpty()) return 0;
+
+        int addedCount = 0;
+        Map<String, String[]> dbRows = new LinkedHashMap<>();
+        try {
+            Class<?> o6j = Class.forName("O6.j");
+            Class<?> viCls = Class.forName("org.nobody.multitts.tts.role.VoiceItem");
+            java.lang.reflect.Constructor<?> ctor = viCls.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            java.lang.reflect.Field valField = viCls.getField("value");
+            java.lang.reflect.Field grpField = viCls.getField("group");
+            java.lang.reflect.Field nameField = viCls.getField("name");
+            java.lang.reflect.Field actField = viCls.getField("activate");
+            java.lang.reflect.Field idField = viCls.getField("id");
+            java.lang.reflect.Method fillId = viCls.getMethod("fillId");
+
+            synchronized (o6j) {
+                Object mapObj = o6j.getField("f").get(null);
+                if (mapObj instanceof Map) {
+                    Map<String, List<Object>> map = (Map<String, List<Object>>) mapObj;
+                    for (Map.Entry<String, String[]> en : toAdd.entrySet()) {
+                        String voiceId = en.getKey();
+                        String targetG = en.getValue()[0];
+                        String nm = en.getValue()[1];
+                        List<Object> targetList = map.get(targetG);
+                        if (targetList == null) {
+                            targetList = new ArrayList<>();
+                            map.put(targetG, targetList);
+                        }
+                        boolean exists = false;
+                        for (Object curObj : targetList) {
+                            if (curObj != null && voiceId.equals(valField.get(curObj))) {
+                                exists = true;
+                                break;
+                            }
+                        }
+                        if (exists) continue;
+                        Object item = ctor.newInstance();
+                        valField.set(item, voiceId);
+                        grpField.set(item, targetG);
+                        nameField.set(item, nm);
+                        actField.setBoolean(item, true);
+                        fillId.invoke(item);
+                        String newId = (String) idField.get(item);
+                        if (TextUtils.isEmpty(newId)) newId = targetG + "_" + voiceId;
+                        targetList.add(item);
+                        dbRows.put(voiceId, new String[]{targetG, nm, "1", newId});
+                        addedCount++;
+                    }
+                }
+            }
+            if (!dbRows.isEmpty()) {
+                String[] dbNames = ctx.databaseList();
+                if (dbNames != null) {
+                    for (String dbName : dbNames) {
+                        if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
+                        File dbFile = ctx.getDatabasePath(dbName);
+                        if (dbFile == null || !dbFile.exists()) continue;
+                        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(
+                                dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE)) {
+                            String tbl = findVoiceItemTableByCols(db);
+                            if (tbl == null) continue;
+                            String qt = "`" + tbl.replace("`", "``") + "`";
+                            db.beginTransaction();
+                            try {
+                                for (Map.Entry<String, String[]> mv : dbRows.entrySet()) {
+                                    String voiceId = mv.getKey();
+                                    String[] info = mv.getValue();
+                                    db.execSQL("INSERT OR REPLACE INTO " + qt + " (`id`,`group`,`activate`,`name`,`value`) VALUES (?,?,?,?,?)",
+                                            new Object[]{info[3], info[0], 1, info[1], voiceId});
+                                }
+                                db.setTransactionSuccessful();
+                            } finally {
+                                db.endTransaction();
+                            }
+                            break;
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                BackgroundRoleAnalyzer.invalidatePoolSnapshot();
+            }
+        } catch (Throwable ignored) {}
+        return addedCount;
     }
 
     private static String findVoiceItemTableByCols(SQLiteDatabase db) {

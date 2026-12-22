@@ -671,6 +671,10 @@ public final class BookRoleScanner {
     }
 
     public static ApplyResult importBookRolesFromUri(Context ctx, Uri uri, String bookName, boolean alsoGlobal) {
+        return importBookRolesFromUri(ctx, uri, bookName, alsoGlobal, false);
+    }
+
+    public static ApplyResult importBookRolesFromUri(Context ctx, Uri uri, String bookName, boolean alsoGlobal, boolean overwriteExisting) {
         if (ctx == null || uri == null) return new ApplyResult(0, 0, 0, "参数无效");
         try {
             String text = readBookRolesTextFromUri(ctx, uri);
@@ -682,7 +686,7 @@ public final class BookRoleScanner {
             if (book.isEmpty()) book = AudioPostProcessCallback.getActiveBookName(ctx);
             ctx.getSharedPreferences(PREF_BOOK_ROLES_STORE, Context.MODE_PRIVATE)
                     .edit().putString(KEY_LAST_YAML, serializeBookRolesYaml(book, roles)).apply();
-            return applyRolesToHost(ctx, roles, book, alsoGlobal);
+            return applyRolesToHost(ctx, roles, book, alsoGlobal, overwriteExisting);
         } catch (Throwable t) {
             return new ApplyResult(0, 0, 0, "导入失败：" + t.getMessage());
         }
@@ -716,9 +720,9 @@ public final class BookRoleScanner {
                     final String bookName = book == null ? "" : book.trim();
                     CloudThemeHelper.showMessage(act, "选择导入范围",
                             "全局规则对所有书生效，不同书的同名角色会互相覆盖，条数多了还会拖慢朗读。\n\n只有「通用模板角色」才建议写全局。",
-                            new CloudThemeHelper.MsgAction("只写本书", true, () -> doImportAsync(act, uri, bookName, false)),
-                            new CloudThemeHelper.MsgAction("本书 + 全局角色管理", false, () -> doImportAsync(act, uri, bookName, true)),
-                            new CloudThemeHelper.MsgAction("取消", false, null));
+                            new CloudThemeHelper.MsgAction("只写本书（保留已有）", true, () -> doImportAsync(act, uri, bookName, false, false)),
+                            new CloudThemeHelper.MsgAction("只写本书（覆盖重分）", false, () -> doImportAsync(act, uri, bookName, false, true)),
+                            new CloudThemeHelper.MsgAction("本书 + 全局（保留已有）", false, () -> doImportAsync(act, uri, bookName, true, false)));
                 }, null);
     }
 
@@ -728,11 +732,16 @@ public final class BookRoleScanner {
     }
 
     private static void doImportAsync(final Activity act, final Uri uri, final String book, final boolean alsoGlobal) {
+        doImportAsync(act, uri, book, alsoGlobal, false);
+    }
+
+    private static void doImportAsync(final Activity act, final Uri uri, final String book,
+                                      final boolean alsoGlobal, final boolean overwriteExisting) {
         SynthesisLimiter.runBackground(() -> {
-            final ApplyResult ar = importBookRolesFromUri(act, uri, book, alsoGlobal);
+            final ApplyResult ar = importBookRolesFromUri(act, uri, book, alsoGlobal, overwriteExisting);
             act.runOnUiThread(() -> {
-                finishOnCancel(act, CloudThemeHelper.alert(act,
-                        alsoGlobal ? "导入结果（含全局）" : "导入结果", ar.message, act::finish));
+                String title = overwriteExisting ? "导入结果（覆盖重分）" : (alsoGlobal ? "导入结果（含全局）" : "导入结果");
+                finishOnCancel(act, CloudThemeHelper.alert(act, title, ar.message, act::finish));
             });
         });
     }
@@ -752,6 +761,11 @@ public final class BookRoleScanner {
      */
     public static ApplyResult applyRolesToHost(Context ctx, List<RoleCandidate> roles,
                                                String bookName, boolean alsoGlobal) {
+        return applyRolesToHost(ctx, roles, bookName, alsoGlobal, false);
+    }
+
+    public static ApplyResult applyRolesToHost(Context ctx, List<RoleCandidate> roles,
+                                               String bookName, boolean alsoGlobal, boolean overwriteExisting) {
         if (ctx == null || roles == null || roles.isEmpty()) {
             return new ApplyResult(0, 0, 0, "没有可写入的角色");
         }
@@ -788,7 +802,9 @@ public final class BookRoleScanner {
 
         // 2) 逐个角色挑音色：已有绑定且音色仍可用的先保留（避免导入覆盖掉之前扫书得到的正确选角），
         //    剩下没绑定的再按「同分组 → 同性别年龄 → 未知年龄全池打散」挑。
-        Map<String, String> existingBindings = BookHealthChecker.loadBookBindings(book);
+        Map<String, String> existingBindings = overwriteExisting
+                ? Collections.emptyMap()
+                : BookHealthChecker.loadBookBindings(book);
         Map<String, RoleTemplateHelper.SpeakerInfo> speakerById = new HashMap<>();
         for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
             if (sp != null && !TextUtils.isEmpty(sp.id)) speakerById.put(sp.id, sp);
@@ -875,6 +891,35 @@ public final class BookRoleScanner {
             globalTotal = HostRoleDoctor.countRules();
         }
 
+        // fix71：记录本次导入的真实池分布与策略，直接定位“为何只用到少数音色”
+        int pvOnline = 0, pvOffline = 0;
+        int mYoung = 0, mMid = 0, mOld = 0, mTeen = 0, fYoung = 0, fMid = 0, fOld = 0, fTeen = 0;
+        for (BackgroundRoleAnalyzer.PoolVoice pv : poolVoices) {
+            if (pv == null || pv.isNarration) continue;
+            if (pv.isOnline) pvOnline++; else pvOffline++;
+            String g = pv.gender != null ? pv.gender : "";
+            String a = pv.ageGroup != null ? pv.ageGroup : "";
+            if ("male".equalsIgnoreCase(g)) {
+                if (a.contains("老")) mOld++;
+                else if (a.contains("中")) mMid++;
+                else if (a.contains("少")) mTeen++;
+                else if (a.contains("青")) mYoung++;
+            } else if ("female".equalsIgnoreCase(g)) {
+                if (a.contains("老")) fOld++;
+                else if (a.contains("中")) fMid++;
+                else if (a.contains("少")) fTeen++;
+                else if (a.contains("青")) fYoung++;
+            }
+        }
+        String poolStat = "池" + poolVoices.size() + "(在" + pvOnline + "/离" + pvOffline + ")"
+                + " 策略=" + poolStrategy
+                + " 男(青" + mYoung + "/中" + mMid + "/老" + mOld + "/少" + mTeen + ")"
+                + " 女(青" + fYoung + "/中" + fMid + "/老" + fOld + "/少" + fTeen + ")"
+                + " 实选=" + usageCount.size() + "音色";
+        try {
+            TtsDiagnostics.record("导入分配", book, "池分布", "BookRoleScanner", 0L, true, poolStat);
+        } catch (Throwable ignored) {}
+
         StringBuilder msg = new StringBuilder();
         msg.append("已写入《").append(book).append("》分配表 ").append(bound).append(" 位角色");
         if (usingVoicePool) msg.append("（按声音池分配）");
@@ -884,6 +929,7 @@ public final class BookRoleScanner {
         if (keptBindings > 0) msg.append("；保留已有绑定 ").append(keptBindings).append(" 位");
         if (cleared > 0) msg.append("；覆盖旧绑定 ").append(cleared).append(" 条");
         if (reused > 0) msg.append("；音色不够，").append(reused).append(" 位角色复用了同一音色");
+        msg.append("；").append(poolStat);
         if (dropped > 0) msg.append("；跳过 ").append(dropped).append(" 个不可用名字");
         if (alsoGlobal) {
             msg.append("；另写全局角色管理 ").append(globalAdded).append(" 条（共 ").append(globalTotal).append(" 条）");

@@ -1516,7 +1516,26 @@ public final class BackgroundRoleAnalyzer {
                 pv.hnr, pv.jitter, pv.shimmer, requiredTraits, ageBucket, preferProtagonist);
         penalty += acousticPenaltyExtras(pv.locale, pv.expressiveness, pv.f0Med,
                 requiredTraits, ageBucket, usedF0s);
+        // fix73：补全“名字带方言但 locale=zh-CN”的软避让（如 男青年-方言-重庆小伙 / 女青年-方言-美丫），
+        // 避免普通话角色被方言音色抢走。
+        if (!isEmptyStr(pv.name) && isDialectVoiceName(pv.name)) {
+            String traits = requiredTraits == null ? "" : requiredTraits;
+            boolean wantDialect = traits.contains("粤") || traits.contains("台湾")
+                    || traits.contains("方言") || traits.contains("港台") || traits.contains("口音");
+            if (!wantDialect) {
+                penalty += 2.5;
+            }
+        }
         return penalty;
+    }
+
+    /** fix73：识别名字中明确标注方言/地域口音的音色（即便 locale 仍是 zh-CN）。 */
+    static boolean isDialectVoiceName(String name) {
+        if (name == null || name.isEmpty()) return false;
+        return name.contains("方言") || name.contains("重庆") || name.contains("四川")
+                || name.contains("东北") || name.contains("粤语") || name.contains("广西")
+                || name.contains("陕") || name.contains("河南") || name.contains("湖南")
+                || name.contains("湖北") || name.contains("山东") || name.contains("台湾");
     }
 
     /** fix60：供 PoolVoice 与 RoleTemplateHelper 共用的方言/起伏度/F0 撞车软惩罚。 */
