@@ -252,17 +252,6 @@ public final class VoiceProbeSampler {
     }
 
     /** 一个引擎的 speaker 表 → id/code 集合，供 O(1) 命中判定。 */
-    private static String stripIndexSuffix(String id) {
-        if (TextUtils.isEmpty(id)) return id;
-        int u = id.lastIndexOf('_');
-        if (u <= 0 || u + 1 >= id.length()) return id;
-        for (int i = u + 1; i < id.length(); i++) {
-            char c = id.charAt(i);
-            if (c < '0' || c > '9') return id;
-        }
-        return id.substring(0, u);
-    }
-
     private static Set<String> speakerIdsOf(String code) {
         Set<String> out = new HashSet<>();
         List<?> table = speakersOf(code);
@@ -276,12 +265,12 @@ public final class VoiceProbeSampler {
             Speaker sp = (Speaker) item;
             if (!TextUtils.isEmpty(sp.id)) {
                 out.add(sp.id);
-                String s = stripIndexSuffix(sp.id);
+                String s = CustomVoiceDictStore.stripIndexSuffix(sp.id);
                 if (!s.equals(sp.id)) out.add(s);
             }
             if (!TextUtils.isEmpty(sp.code)) {
                 out.add(sp.code);
-                String s = stripIndexSuffix(sp.code);
+                String s = CustomVoiceDictStore.stripIndexSuffix(sp.code);
                 if (!s.equals(sp.code)) out.add(s);
             }
         }
@@ -316,9 +305,9 @@ public final class VoiceProbeSampler {
                 if (first == null) first = sp;
                 if (voiceId.equals(sp.id) || voiceId.equals(sp.code)) return sp;
                 if (bare != null && (bare.equals(sp.id) || bare.equals(sp.code))) return sp;
-                String vBase = stripIndexSuffix(voiceId);
+                String vBase = CustomVoiceDictStore.stripIndexSuffix(voiceId);
                 if (!vBase.equals(voiceId) && (vBase.equals(sp.id) || vBase.equals(sp.code))) return sp;
-                if (sp.id != null && stripIndexSuffix(sp.id).equals(vBase)) return sp;
+                if (sp.id != null && CustomVoiceDictStore.stripIndexSuffix(sp.id).equals(vBase)) return sp;
             }
             // 引擎级条目：池子本来就让它"自动选音"，这里用该引擎第一条 speaker 作代表去取样。
             if (voiceId != null && voiceId.startsWith("cloud:")
@@ -365,7 +354,7 @@ public final class VoiceProbeSampler {
                         spk = speakerIdsOf(code);
                         sets.put(code, spk);
                     }
-                    String stripped = stripIndexSuffix(vid);
+                    String stripped = CustomVoiceDictStore.stripIndexSuffix(vid);
                     hit = spk.contains(vid) || (!stripped.equals(vid) && spk.contains(stripped));
                 }
                 if (hit) {
@@ -418,7 +407,7 @@ public final class VoiceProbeSampler {
                         spk = speakerIdsOf(code);
                         sets.put(code, spk);
                     }
-                    String stripped = stripIndexSuffix(vid);
+                    String stripped = CustomVoiceDictStore.stripIndexSuffix(vid);
                     hit = spk.contains(vid) || (!stripped.equals(vid) && spk.contains(stripped));
                 }
                 if (hit) {
