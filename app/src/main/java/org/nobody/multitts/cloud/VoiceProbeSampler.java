@@ -132,7 +132,17 @@ public final class VoiceProbeSampler {
                 return null;
             }
             int[] rate = new int[1];
-            byte[] pcm = CloudAiTtsEngine.decodeCompressedAudioToPcm(appCtx, raw, rate);
+            byte[] pcm;
+            // 与正常播放路径（CloudAiTtsEngine.deliverAudioChunkToSink）一致：
+            // 先按 WAV 头直接提取 PCM16 单声道，解不开再走压缩音频解码器。
+            // 否则 44B RIFF 头 + PCM16 会被 decodeCompressedAudioToPcm 误判成 bad_audio，导致进不了 Gemini。
+            CloudAiTtsEngine.WavData wavData = CloudAiTtsEngine.tryParseWavToPcm16Mono(raw);
+            if (wavData != null && wavData.pcm != null && wavData.pcm.length > 0) {
+                pcm = wavData.pcm;
+                rate[0] = wavData.sampleRate;
+            } else {
+                pcm = CloudAiTtsEngine.decodeCompressedAudioToPcm(appCtx, raw, rate);
+            }
             if (pcm == null || pcm.length < 4096) {
                 // fix43：pcm_short 原来完全看不出问题在哪 —— 到底是"音频太短"还是"云端返回的根本不是音频"。
                 // 这里把原始字节长度和前 16 字节的可打印头带上，一眼能看出是不是 JSON 报错体。
