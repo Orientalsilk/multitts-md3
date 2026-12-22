@@ -540,7 +540,12 @@ public final class BookRoleScanner {
                 rc.roleTier = mapRoleTier(firstJsonStr(o, "role_tier", "tier", "role_type", "type"), rc.gender);
                 rc.ageGroup = normalizeAge(firstJsonStr(o, "age", "age_group", "ageGroup"));
                 if (rc.ageGroup.isEmpty()) {
-                    rc.ageGroup = inferAgeGroup(rc.name, firstJsonStr(o, "description", "desc", "bio"));
+                    if ("male_lead".equals(rc.roleTier) || "female_lead".equals(rc.roleTier)) {
+                        // 男女主角无显式 age 时默认青年，避免简介里提及长辈/逝世线索把主角判成老年
+                        rc.ageGroup = "young";
+                    } else {
+                        rc.ageGroup = inferAgeGroup(rc.name, firstJsonStr(o, "description", "desc", "bio"));
+                    }
                 }
                 rc.group = CustomVoiceDictStore.normalizeSingleGroup(firstJsonStr(o, "group", "bucket", "role_group"));
                 rc.voiceId = firstJsonStr(o, "voice", "voice_id", "speakerId", "speaker_id");
@@ -614,8 +619,13 @@ public final class BookRoleScanner {
             rc.roleTier = mapRoleTier(firstMapStr(m, "role_tier", "tier", "role_type", "type"), rc.gender);
             rc.ageGroup = normalizeAge(firstMapStr(m, "age", "age_group", "agegroup"));
             if (rc.ageGroup.isEmpty()) {
-                // fix68：外部人物表常常没有显式 age，从 description + name 推断，避免全员兜底成 young
-                rc.ageGroup = inferAgeGroup(rc.name, firstMapStr(m, "description", "desc", "bio"));
+                if ("male_lead".equals(rc.roleTier) || "female_lead".equals(rc.roleTier)) {
+                    // 男女主角无显式 age 时默认青年，避免简介里提及长辈/逝世线索把主角判成老年
+                    rc.ageGroup = "young";
+                } else {
+                    // fix68：外部人物表常常没有显式 age，从 description + name 推断，避免全员兜底成 young
+                    rc.ageGroup = inferAgeGroup(rc.name, firstMapStr(m, "description", "desc", "bio"));
+                }
             }
             rc.group = CustomVoiceDictStore.normalizeSingleGroup(firstMapStr(m, "group", "bucket", "role_group"));
             rc.voiceId = firstMapStr(m, "voice", "voice_id", "speakerid", "speaker_id");
@@ -783,28 +793,63 @@ public final class BookRoleScanner {
         for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
             if (sp != null && !TextUtils.isEmpty(sp.id)) speakerById.put(sp.id, sp);
         }
+        // 统一分配：先按重要度排序（主角 -> 核心 -> 配角，同档按对白/提及数降序），
+        // 再把已有绑定先计入 usageCount，让新角色统一走 BackgroundRoleAnalyzer.pickBalancedVoice()。
+        List<RoleCandidate> ordered = new ArrayList<>(clean);
+        Collections.sort(ordered, (a, b) -> {
+            int pa = rolePriority(a.roleTier);
+            int pb = rolePriority(b.roleTier);
+            if (pa != pb) return Integer.compare(pa, pb);
+            if (a.dialogueHits != b.dialogueHits) return Integer.compare(b.dialogueHits, a.dialogueHits);
+            return Integer.compare(b.mentions, a.mentions);
+        });
+        List<BackgroundRoleAnalyzer.PoolVoice> poolVoices = BackgroundRoleAnalyzer.loadPoolVoices(ctx);
+        boolean usingVoicePool = false;
+        if (poolVoices != null && !poolVoices.isEmpty()) {
+            List<BackgroundRoleAnalyzer.PoolVoice> available = new ArrayList<>(poolVoices.size());
+            for (BackgroundRoleAnalyzer.PoolVoice pv : poolVoices) {
+                if (pv != null && !TextUtils.isEmpty(pv.id) && speakerById.containsKey(pv.id)) {
+                    available.add(pv);
+                }
+            }
+            if (!available.isEmpty()) {
+                poolVoices = available;
+                usingVoicePool = true;
+            }
+        }
+        if (!usingVoicePool) {
+            poolVoices = new ArrayList<>(speakers.size());
+            for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
+                if (sp != null && !TextUtils.isEmpty(sp.id)) poolVoices.add(toPoolVoice(sp));
+            }
+        }
+        int poolStrategy = BackgroundRoleAnalyzer.getVoicePoolStrategy(ctx);
+
         int keptBindings = 0;
         Map<String, RoleTemplateHelper.SpeakerInfo> pickedByRole = new LinkedHashMap<>();
-        Set<String> usedIds = new LinkedHashSet<>();
+        Map<String, Integer> usageCount = new HashMap<>();
         int reused = 0;
-        for (RoleCandidate rc : clean) {
+
+        // 先锁定已有绑定并计入 usageCount（避免后续角色撞到已占音色或相近 F0）
+        List<RoleCandidate> pending = new ArrayList<>();
+        for (RoleCandidate rc : ordered) {
             String keepVoice = existingBindings.get(rc.name);
             if (!TextUtils.isEmpty(keepVoice)) {
                 RoleTemplateHelper.SpeakerInfo kept = speakerById.get(keepVoice);
                 if (kept != null) {
                     pickedByRole.put(rc.name, kept);
-                    usedIds.add(kept.id);
+                    usageCount.put(kept.id, usageCount.getOrDefault(kept.id, 0) + 1);
                     keptBindings++;
                     continue;
                 }
             }
-            RoleTemplateHelper.SpeakerInfo picked = pickSpeakerForRole(speakers, rc, usedIds);
-            if (picked == null) {
-                RoleTemplateHelper.SpeakerInfo again = pickSpeakerForRole(speakers, rc, Collections.emptySet());
-                if (again != null) { picked = again; reused++; }
-            }
+            pending.add(rc);
+        }
+        for (RoleCandidate rc : pending) {
+            RoleTemplateHelper.SpeakerInfo picked = pickSpeakerForRoleUnified(speakers, speakerById, poolVoices, rc, usageCount, poolStrategy);
             if (picked == null) continue;
-            usedIds.add(picked.id);
+            if (usageCount.getOrDefault(picked.id, 0) > 0) reused++;
+            usageCount.put(picked.id, usageCount.getOrDefault(picked.id, 0) + 1);
             pickedByRole.put(rc.name, picked);
         }
         if (pickedByRole.isEmpty()) {
@@ -832,6 +877,7 @@ public final class BookRoleScanner {
 
         StringBuilder msg = new StringBuilder();
         msg.append("已写入《").append(book).append("》分配表 ").append(bound).append(" 位角色");
+        if (usingVoicePool) msg.append("（按声音池分配）");
         if (pickedByRole.size() < clean.size()) {
             msg.append("（").append(clean.size() - pickedByRole.size()).append(" 位没找到合适音色，已跳过）");
         }
@@ -985,8 +1031,52 @@ public final class BookRoleScanner {
         return c.getClass().getSimpleName() + (TextUtils.isEmpty(m) ? "" : (": " + m));
     }
 
-    private static RoleTemplateHelper.SpeakerInfo pickSpeakerForRole(
-            List<RoleTemplateHelper.SpeakerInfo> speakers, RoleCandidate rc, Set<String> usedIds) {
+    private static int rolePriority(String tier) {
+        if ("male_lead".equals(tier) || "female_lead".equals(tier)) return 0;
+        if ("major".equals(tier)) return 1;
+        return 2;
+    }
+
+    static BackgroundRoleAnalyzer.PoolVoice toPoolVoice(RoleTemplateHelper.SpeakerInfo sp) {
+        BackgroundRoleAnalyzer.PoolVoice pv = new BackgroundRoleAnalyzer.PoolVoice();
+        pv.id = sp.id;
+        pv.name = sp.name != null ? sp.name : "";
+        pv.group = sp.group != null ? sp.group : "";
+        pv.gender = sp.gender != null ? sp.gender : "unknown";
+        pv.ageGroup = sp.ageGroup != null ? sp.ageGroup : "通用";
+        pv.tags = sp.tags != null ? sp.tags : "";
+        pv.isOnline = sp.isOnline;
+        pv.isNarration = sp.isNarration;
+        pv.quality = sp.quality;
+        pv.confidence = sp.confidence;
+        pv.scenes = sp.scenes != null ? sp.scenes : "";
+        pv.rateCps = sp.rateCps;
+        pv.hnr = sp.hnr;
+        pv.jitter = sp.jitter;
+        pv.shimmer = sp.shimmer;
+        pv.locale = sp.locale != null ? sp.locale : "";
+        pv.expressiveness = sp.expressiveness;
+        CustomVoiceDictStore.Entry ce = CustomVoiceDictStore.lookupCached(sp.id, sp.name);
+        if (ce != null && ce.f0Med > 0f) pv.f0Med = ce.f0Med;
+        return pv;
+    }
+
+    static RoleTemplateHelper.SpeakerInfo pickSpeakerForRoleUnified(
+            List<RoleTemplateHelper.SpeakerInfo> speakers,
+            Map<String, RoleTemplateHelper.SpeakerInfo> speakerById,
+            List<BackgroundRoleAnalyzer.PoolVoice> poolVoices,
+            RoleCandidate rc,
+            Map<String, Integer> usageCount) {
+        return pickSpeakerForRoleUnified(speakers, speakerById, poolVoices, rc, usageCount, 0);
+    }
+
+    static RoleTemplateHelper.SpeakerInfo pickSpeakerForRoleUnified(
+            List<RoleTemplateHelper.SpeakerInfo> speakers,
+            Map<String, RoleTemplateHelper.SpeakerInfo> speakerById,
+            List<BackgroundRoleAnalyzer.PoolVoice> poolVoices,
+            RoleCandidate rc,
+            Map<String, Integer> usageCount,
+            int strategy) {
         if (!TextUtils.isEmpty(rc.voiceId)) {
             for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
                 if (rc.voiceId.equalsIgnoreCase(sp.id) || rc.voiceId.equalsIgnoreCase(sp.name)) {
@@ -994,32 +1084,26 @@ public final class BookRoleScanner {
                 }
             }
         }
+        boolean isLead = "male_lead".equals(rc.roleTier) || "female_lead".equals(rc.roleTier);
         String wantGroup = rc.effectiveGroup();
         if (!TextUtils.isEmpty(wantGroup)) {
-            // fix69：命中词典分组时也走完整打分（音质/方言/起伏度/F0 撞车），不再取第一个就 return
-            List<RoleTemplateHelper.SpeakerInfo> grouped = new ArrayList<>();
-            for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
-                if (usedIds.contains(sp.id)) continue;
-                CustomVoiceDictStore.Entry ce = CustomVoiceDictStore.lookupCached(sp.id, sp.name);
-                if (ce != null && ce.hasGroup(wantGroup)) grouped.add(sp);
+            List<BackgroundRoleAnalyzer.PoolVoice> grouped = new ArrayList<>();
+            for (BackgroundRoleAnalyzer.PoolVoice pv : poolVoices) {
+                CustomVoiceDictStore.Entry ce = CustomVoiceDictStore.lookupCached(pv.id, pv.name);
+                if (ce != null && ce.hasGroup(wantGroup)) grouped.add(pv);
             }
             if (!grouped.isEmpty()) {
-                RoleTemplateHelper.SpeakerInfo picked = RoleTemplateHelper.pickSpeakerForCategory(
-                        grouped, rc.gender, rc.ageGroup, null, rc.tags);
-                if (picked != null) return picked;
+                BackgroundRoleAnalyzer.PoolVoice pv = BackgroundRoleAnalyzer.pickBalancedVoice(
+                        grouped, rc.gender, rc.ageGroup, usageCount, strategy, isLead, rc.tags);
+                if (pv != null && speakerById.containsKey(pv.id)) return speakerById.get(pv.id);
             }
         }
-        // fix68：age 未知时传空串（= 不按年龄过滤、全池打散），不再强写 "young"。
-        // 第一遍只从「还没用过的音色」里挑，音色不够再放宽复用，避免 144 人挤两三个音色。
-        List<RoleTemplateHelper.SpeakerInfo> unused = new ArrayList<>();
-        for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
-            if (sp != null && !usedIds.contains(sp.id)) unused.add(sp);
-        }
-        RoleTemplateHelper.SpeakerInfo picked = RoleTemplateHelper.pickSpeakerForCategory(
-                unused, rc.gender, rc.ageGroup, null, rc.tags);
-        if (picked != null) return picked;
-        return RoleTemplateHelper.pickSpeakerForCategory(
-                speakers, rc.gender, rc.ageGroup, null, rc.tags);
+        // 统一走 BackgroundRoleAnalyzer.pickBalancedVoice()（含声音池主配角槽 / 分龄槽 / 离线在线策略 / minCnt 分桶 / familyUse / F0 半音去重 / 声学评分）
+        BackgroundRoleAnalyzer.PoolVoice pv = BackgroundRoleAnalyzer.pickBalancedVoice(
+                poolVoices, rc.gender, rc.ageGroup, usageCount, strategy, isLead, rc.tags);
+        if (pv != null && speakerById.containsKey(pv.id)) return speakerById.get(pv.id);
+        // 极少数性别/年龄无候选时回退原模板评分兜底
+        return RoleTemplateHelper.pickSpeakerForCategory(speakers, rc.gender, rc.ageGroup, null, rc.tags);
     }
 
     public static void runScanWithDialog(final Activity act, final Uri uri) {

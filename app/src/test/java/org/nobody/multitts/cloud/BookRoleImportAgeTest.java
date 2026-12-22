@@ -32,6 +32,11 @@ public class BookRoleImportAgeTest {
             "  group: 主角及秦家核心\n" +
             "  role_type: 主角\n" +
             "  description: 体弱多病，临终前逝世。\n" +
+            "- name: 钱老爷\n" +
+            "  gender: 男\n" +
+            "  group: 钱家\n" +
+            "  role_type: 配角\n" +
+            "  description: 体弱多病，临终前逝世。\n" +
             "- name: 小玉\n" +
             "  gender: 女\n" +
             "  group: 秦寿妻妾及红颜\n" +
@@ -57,14 +62,15 @@ public class BookRoleImportAgeTest {
 
     @Test
     public void parsesAllRoles() {
-        assertEquals(5, index().size());
+        assertEquals(6, index().size());
     }
 
     @Test
     public void infersAgeFromDescriptionAndName() {
         Map<String, BookRoleScanner.RoleCandidate> m = index();
         assertEquals("elder", m.get("老村长").ageGroup);   // 老X 名字前缀
-        assertEquals("elder", m.get("秦叔宝").ageGroup);   // 临终/逝世
+        assertEquals("young", m.get("秦叔宝").ageGroup);   // 男女主角无显式 age 默认青年
+        assertEquals("elder", m.get("钱老爷").ageGroup);   // 非主角临终/逝世 → 老年
         assertEquals("teen", m.get("小玉").ageGroup);      // 少女
         assertEquals("middle", m.get("程掌柜").ageGroup);  // 中年
     }

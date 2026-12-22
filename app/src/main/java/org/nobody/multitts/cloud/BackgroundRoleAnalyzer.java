@@ -1369,9 +1369,10 @@ public final class BackgroundRoleAnalyzer {
             if (preferProtagonist ? pv.isProtagonist : !pv.isProtagonist) preferred.add(pv);
         }
         List<PoolVoice> base = preferred.isEmpty() ? sameGender : preferred;
-        String ageBucket = normalizeAgeBucket(requiredAge);
+        boolean ageUnknown = isEmptyStr(requiredAge);
+        String ageBucket = ageUnknown ? "" : normalizeAgeBucket(requiredAge);
 
-        // 3. 在同性别内做儿童/成人隔离与年龄匹配
+        // 3. 在同性别内做儿童/成人隔离与年龄匹配；未知年龄保留全成人池打散，不强退回 young
         List<PoolVoice> searchPool;
         if ("child".equals(ageBucket)) {
             List<PoolVoice> childPool = new ArrayList<>();
@@ -1387,30 +1388,35 @@ public final class BackgroundRoleAnalyzer {
             searchPool = adultBase.isEmpty() ? base : adultBase;
         }
 
-        List<PoolVoice> ageMatched = Collections.emptyList();
-        if ("elder".equals(ageBucket)) {
-            ageMatched = filterByAgeKeyword(searchPool, "老年");
-            if (ageMatched.isEmpty()) ageMatched = filterByAgeKeyword(searchPool, "中年");
-        } else if ("middle".equals(ageBucket)) {
-            ageMatched = filterByAgeKeyword(searchPool, "中年");
-        } else if ("teen".equals(ageBucket)) {
-            ageMatched = filterByAgeKeyword(searchPool, "少年");
-            if (ageMatched.isEmpty()) ageMatched = filterByAgeKeyword(searchPool, "青年");
-        } else if ("young".equals(ageBucket)) {
-            ageMatched = filterByAgeKeyword(searchPool, "青年");
-        }
-
-        List<PoolVoice> finalMatch = ageMatched;
-        if (finalMatch.isEmpty()) {
-            // 年龄没命中时只允许相邻档兜底（少年↔青年、青年↔中年、中年↔老年）；
-            // 隔档以上（少年→老年、童声→青年）宁可留空，也不给听感添堵。
-            int targetAge = VoiceAgeGender.fromBucket(ageBucket);
-            finalMatch = new ArrayList<>();
-            for (PoolVoice pv : searchPool) {
-                int pvAge = VoiceAgeGender.resolve(pv.name, pv.id, pv.group, pv.gender).age;
-                if (!VoiceAgeGender.tooFar(targetAge, pvAge)) finalMatch.add(pv);
+        List<PoolVoice> finalMatch;
+        if (ageUnknown) {
+            finalMatch = new ArrayList<>(searchPool);
+        } else {
+            List<PoolVoice> ageMatched = Collections.emptyList();
+            if ("elder".equals(ageBucket)) {
+                ageMatched = filterByAgeKeyword(searchPool, "老年");
+                if (ageMatched.isEmpty()) ageMatched = filterByAgeKeyword(searchPool, "中年");
+            } else if ("middle".equals(ageBucket)) {
+                ageMatched = filterByAgeKeyword(searchPool, "中年");
+            } else if ("teen".equals(ageBucket)) {
+                ageMatched = filterByAgeKeyword(searchPool, "少年");
+                if (ageMatched.isEmpty()) ageMatched = filterByAgeKeyword(searchPool, "青年");
+            } else if ("young".equals(ageBucket)) {
+                ageMatched = filterByAgeKeyword(searchPool, "青年");
             }
-            if (finalMatch.isEmpty()) return null;
+
+            finalMatch = ageMatched;
+            if (finalMatch.isEmpty()) {
+                // 年龄没命中时只允许相邻档兜底（少年↔青年、青年↔中年、中年↔老年）；
+                // 隔档以上（少年→老年、童声→青年）宁可留空，也不给听感添堵。
+                int targetAge = VoiceAgeGender.fromBucket(ageBucket);
+                finalMatch = new ArrayList<>();
+                for (PoolVoice pv : searchPool) {
+                    int pvAge = VoiceAgeGender.resolve(pv.name, pv.id, pv.group, pv.gender).age;
+                    if (!VoiceAgeGender.tooFar(targetAge, pvAge)) finalMatch.add(pv);
+                }
+                if (finalMatch.isEmpty()) return null;
+            }
         }
         // fix62：恢复「离线优先/在线优先」硬语义（与 CloudTtsCoreTest 一致）；
         // minCnt 分桶在筛选后的网络池内均匀打散，strategy==0（混合）则跨全池打散。
