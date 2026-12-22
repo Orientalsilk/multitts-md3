@@ -160,13 +160,15 @@ public final class BookRoleScanner {
                 if ("teen".equals(ageGroup)) return "女性少年";
                 if ("middle".equals(ageGroup)) return "女性中年";
                 if ("elder".equals(ageGroup)) return "女性老年";
-                return "女性青年";
+                if ("young".equals(ageGroup)) return "女性青年";
+                return "";
             }
             if ("male".equals(gender)) {
                 if ("teen".equals(ageGroup)) return "男性少年";
                 if ("middle".equals(ageGroup)) return "男性中年";
                 if ("elder".equals(ageGroup)) return "男性老年";
-                return "男性青年";
+                if ("young".equals(ageGroup)) return "男性青年";
+                return "";
             }
             return "";
         }
@@ -1133,14 +1135,19 @@ public final class BookRoleScanner {
         boolean isLead = "male_lead".equals(rc.roleTier) || "female_lead".equals(rc.roleTier);
         String wantGroup = rc.effectiveGroup();
         if (!TextUtils.isEmpty(wantGroup)) {
-            List<BackgroundRoleAnalyzer.PoolVoice> grouped = new ArrayList<>();
+            List<BackgroundRoleAnalyzer.PoolVoice> groupedUnused = new ArrayList<>();
             for (BackgroundRoleAnalyzer.PoolVoice pv : poolVoices) {
                 CustomVoiceDictStore.Entry ce = CustomVoiceDictStore.lookupCached(pv.id, pv.name);
-                if (ce != null && ce.hasGroup(wantGroup)) grouped.add(pv);
+                if (ce != null && ce.hasGroup(wantGroup)
+                        && (usageCount == null || usageCount.getOrDefault(pv.id, 0) == 0)) {
+                    groupedUnused.add(pv);
+                }
             }
-            if (!grouped.isEmpty()) {
+            // fix74：只优先使用词典分组中「尚未占用」的音色；一旦小分组用完，
+            // 立即放开到完整声音池（避免少数带 groups 字段的用户词条饿死其余 200+ 个音色）。
+            if (!groupedUnused.isEmpty()) {
                 BackgroundRoleAnalyzer.PoolVoice pv = BackgroundRoleAnalyzer.pickBalancedVoice(
-                        grouped, rc.gender, rc.ageGroup, usageCount, strategy, isLead, rc.tags);
+                        groupedUnused, rc.gender, rc.ageGroup, usageCount, strategy, isLead, rc.tags);
                 if (pv != null && speakerById.containsKey(pv.id)) return speakerById.get(pv.id);
             }
         }

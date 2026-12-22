@@ -1422,17 +1422,21 @@ public final class VoiceMetaStore {
         rLp.leftMargin = CloudThemeHelper.dp(context, 6);
         headerRow.addView(refreshBtn, rLp);
 
-        final LinearLayout actionRow = new LinearLayout(context);
-        actionRow.setOrientation(LinearLayout.HORIZONTAL);
-        actionRow.setGravity(Gravity.CENTER_VERTICAL);
+        final android.widget.HorizontalScrollView actionScroll = new android.widget.HorizontalScrollView(context);
+        actionScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         aLp.bottomMargin = CloudThemeHelper.dp(context, 8);
-        root.addView(actionRow, aLp);
+        final LinearLayout actionRow = new LinearLayout(context);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionRow.setGravity(Gravity.CENTER_VERTICAL);
+        actionScroll.addView(actionRow, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(actionScroll, aLp);
 
-        final Button aliasBtn = CloudThemeHelper.createPillButton(context, "特征命名（原名·标签）", false);
+        final Button aliasBtn = CloudThemeHelper.createPillButton(context, "特征命名", false);
         LinearLayout.LayoutParams alLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         alLp.rightMargin = CloudThemeHelper.dp(context, 6);
         actionRow.addView(aliasBtn, alLp);
 
@@ -1452,7 +1456,13 @@ public final class VoiceMetaStore {
         final Button dictBtn = CloudThemeHelper.createPillButton(context, "YAML词典", false);
         LinearLayout.LayoutParams dtLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dtLp.rightMargin = CloudThemeHelper.dp(context, 6);
         actionRow.addView(dictBtn, dtLp);
+
+        final Button addPoolBtn = CloudThemeHelper.createPillButton(context, "一键入池", true);
+        LinearLayout.LayoutParams apLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        actionRow.addView(addPoolBtn, apLp);
 
         final ScrollView sv = new ScrollView(context);
         final LinearLayout body = new LinearLayout(context);
@@ -1861,6 +1871,22 @@ public final class VoiceMetaStore {
         dictBtn.setOnClickListener(v -> showCustomDictDialog(context, () -> {
             if (renderRef[0] != null) renderRef[0].run();
         }));
+        addPoolBtn.setOnClickListener(v -> {
+            addPoolBtn.setEnabled(false);
+            final Context appCtx = context.getApplicationContext();
+            final Activity act = unwrapActivity(context);
+            SynthesisLimiter.runBackground(() -> {
+                final int added = addTaggedUnpooledToPool(appCtx);
+                CloudThemeHelper.safeRunOnUi(act, () -> {
+                    addPoolBtn.setEnabled(true);
+                    android.widget.Toast.makeText(context,
+                            added > 0 ? ("已自动将 " + added + " 条已打标音色加入所属声音池分组")
+                                    : "当前没有未入池且属性明确（性别+年龄）的已打标音色",
+                            android.widget.Toast.LENGTH_LONG).show();
+                    if (renderRef[0] != null) renderRef[0].run();
+                });
+            });
+        });
 
         aliasBtn.setOnClickListener(v -> {
             int n = applyTaggedAliasesAll(context);
