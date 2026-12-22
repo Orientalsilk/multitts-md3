@@ -1961,6 +1961,10 @@ public final class DialogueContextTracker {
                     } else if (!isEmptyStr(swPreRole)
                             && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(swPreRole)) {
                         String swPreVoice = resolveRoleVoiceFromCache(ctx, swBook, swPreRole);
+                        if (isEmptyStr(swPreVoice)) {
+                            // 补救：走带缓存初始化 + 别名解析的映射查表，避免 19 次 AI 命中白白丢掉 18 次
+                            swPreVoice = resolveMappedVoiceForRole(ctx, swPreRole);
+                        }
                         if (!isEmptyStr(swPreVoice)) {
                             TtsDiagnostics.recordRoleHitSource(
                                     SlidingWindowSpeakerCache.LABEL_SELF.equals(swPreRole) ? "AI窗口-第一人称" : "AI窗口-角色");
@@ -1973,6 +1977,10 @@ public final class DialogueContextTracker {
                             noteSegment(segText, prevText, swPreRole, swPreVoice, swBook);
                             sLastDialogueText = segText;
                             continue;
+                        } else {
+                            // 留证据：AI 命中了角色名但音色表里找不到，别再静默丢弃
+                            TtsDiagnostics.recordRoleHitSource("AI窗口-未配音色");
+                            noteDecision(segText, "AI窗口命中但无音色=" + swPreRole);
                         }
                     }
                 }
@@ -2689,8 +2697,16 @@ public final class DialogueContextTracker {
             String selfVoice = AudioPostProcessCallback.getBookSelfVoice(ctx, bookName);
             if (!isEmptyStr(selfVoice)) return selfVoice;
         }
+        ensureVoicePairCache(ctx);
         String v = sVoicePairByPureName.get(roleName);
         if (!isEmptyStr(v)) return v;
+        if (ctx != null) {
+            String mainRole = resolveAliasToMainRole(ctx, roleName);
+            if (!isEmptyStr(mainRole) && !mainRole.equals(roleName)) {
+                v = sVoicePairByPureName.get(mainRole);
+                if (!isEmptyStr(v)) return v;
+            }
+        }
         return TRANSIENT_ROLE_VOICES.get(roleName);
     }
 
