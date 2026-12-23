@@ -281,7 +281,10 @@ public final class RoleCastingStore {
         return ok;
     }
 
-    /** 为未绑定/失效角色从声音池补音色；已有有效音色（含撞音）绝不动，避免覆盖用户选择。 */
+    /**
+     * fix110：从用户当前勾选的声音池补音色；已有有效音色（含撞音）绝不动。
+     * 不再直接从全部引擎音色里挑——必须受声音池约束，并复用 pickBalancedVoice 的主角槽/年龄/性别/防撞逻辑。
+     */
     public static AutoBindResult autoBindMissing(Context ctx, String book) {
         AutoBindResult res = new AutoBindResult();
         if (ctx == null) return res;
@@ -290,27 +293,36 @@ public final class RoleCastingStore {
         List<RoleRow> rows = listRoleRows(ctx, cleanBook);
         List<RoleTemplateHelper.SpeakerInfo> speakers = RoleTemplateHelper.loadAllSpeakers(ctx);
         if (speakers == null || speakers.isEmpty()) return res;
+        List<BackgroundRoleAnalyzer.PoolVoice> pool = BackgroundRoleAnalyzer.loadPoolVoices(ctx);
+        if (pool == null || pool.isEmpty()) return res;
         Set<String> used = new LinkedHashSet<>();
+        Map<String, Integer> usage = new LinkedHashMap<>();
+        Set<String> leadGenderDone = new LinkedHashSet<>();
         for (RoleRow row : rows) {
             if (!row.missing && row.available) {
                 String sid = resolveSpeakerId(speakers, row.voiceId);
-                if (!sid.isEmpty()) used.add(sid);
+                if (!sid.isEmpty()) {
+                    used.add(sid);
+                    usage.put(sid, usage.getOrDefault(sid, 0) + 1);
+                    markLeadGenderIfProtagonist(pool, sid, leadGenderDone);
+                }
             }
         }
+        int strategy = BackgroundRoleAnalyzer.getVoicePoolStrategy(ctx);
         for (RoleRow row : rows) {
             if (!row.missing && row.available) continue;
             String sample = (row.recentLine == null ? "" : row.recentLine) + " " + (row.aliases == null ? "" : row.aliases);
             String gender = "unknown".equals(row.genderGuess) ? "" : row.genderGuess;
             String age = BackgroundRoleAnalyzer.inferRoleAgeFromContext(sample, row.name);
-            RoleTemplateHelper.SpeakerInfo picked = RoleTemplateHelper.pickSpeakerForCategory(
-                    speakers, gender, age, used, "");
-            if (picked == null) picked = pickFallback(speakers, gender, used);
-            if (picked == null) {
+            boolean preferProtagonist = !gender.isEmpty() && leadGenderDone.add(gender);
+            String traits = VoiceTimbreAnalyzer.extractRoleTraits(row.name + " " + age);
+            String pickedId = pickVoiceIdFromPool(pool, strategy, gender, age, usage, used,
+                    preferProtagonist, traits);
+            if (pickedId.isEmpty()) {
                 res.unresolved++;
                 continue;
             }
-            if (bindRoleVoice(cleanBook, row.name, row.missing ? null : row.voiceId, picked.id)) {
-                used.add(picked.id);
+            if (bindRoleVoice(cleanBook, row.name, row.missing ? null : row.voiceId, pickedId)) {
                 res.changed++;
             } else {
                 res.unresolved++;
@@ -318,6 +330,58 @@ public final class RoleCastingStore {
         }
         HostBridge.invalidateRoleMemoryCache();
         return res;
+    }
+
+    static void markLeadGenderIfProtagonist(List<BackgroundRoleAnalyzer.PoolVoice> pool, String voiceId,
+                                            Set<String> leadGenderDone) {
+        if (pool == null || voiceId == null || voiceId.isEmpty() || leadGenderDone == null) return;
+        for (BackgroundRoleAnalyzer.PoolVoice pv : pool) {
+            if (pv == null || !voiceId.equals(pv.id)) continue;
+            if (pv.isProtagonist) {
+                String g = pv.gender == null ? "" : pv.gender.toLowerCase(Locale.US);
+                if ("male".equals(g) || "female".equals(g)) leadGenderDone.add(g);
+            }
+            return;
+        }
+    }
+
+    /**
+     * fix110：供 AnchorCastRunner 与「自动补全缺失音色」共用的选音色入口。
+     * 只从传入的声音池 pool 中挑选，优先未使用音色；同一性别首个缺少主角角色优先主槽；
+     * 实在无候选时才回退到已用音色，绝不绕回全量引擎音色表。
+     */
+    static String pickVoiceIdFromPool(List<BackgroundRoleAnalyzer.PoolVoice> pool, int strategy,
+                                      String gender, String ageBucket, Map<String, Integer> usage,
+                                      Set<String> used, boolean preferProtagonist, String roleTraits) {
+        if (pool == null || pool.isEmpty()) return "";
+        if (usage == null) usage = new LinkedHashMap<>();
+        String g = ("male".equalsIgnoreCase(gender) || "female".equalsIgnoreCase(gender)) ? gender.toLowerCase(Locale.US) : "";
+        String age = ageBucket == null ? "" : ageBucket;
+        List<BackgroundRoleAnalyzer.PoolVoice> available = new ArrayList<>();
+        for (BackgroundRoleAnalyzer.PoolVoice pv : pool) {
+            if (pv == null || pv.id == null || pv.id.isEmpty()) continue;
+            if (used != null && used.contains(pv.id)) continue;
+            available.add(pv);
+        }
+        BackgroundRoleAnalyzer.PoolVoice picked = null;
+        boolean prefer = preferProtagonist && !g.isEmpty();
+        if (!available.isEmpty()) {
+            picked = BackgroundRoleAnalyzer.pickBalancedVoice(available, g, age, usage, strategy, prefer, roleTraits);
+            if (picked == null && !age.isEmpty()) {
+                picked = BackgroundRoleAnalyzer.pickBalancedVoice(available, g, "", usage, strategy, prefer, roleTraits);
+            }
+        }
+        if (picked == null) {
+            // 池子里的同性别音色都已用完或没有年龄匹配：允许复用已用音色，但仍只在声音池内兜底
+            picked = BackgroundRoleAnalyzer.pickBalancedVoice(pool, g, age, usage, strategy, false, roleTraits);
+            if (picked == null && !age.isEmpty()) {
+                picked = BackgroundRoleAnalyzer.pickBalancedVoice(pool, g, "", usage, strategy, false, roleTraits);
+            }
+        }
+        if (picked == null || picked.id == null || picked.id.isEmpty()) return "";
+        usage.put(picked.id, usage.getOrDefault(picked.id, 0) + 1);
+        if (used != null) used.add(picked.id);
+        return picked.id;
     }
 
     private static RoleTemplateHelper.SpeakerInfo pickFallback(List<RoleTemplateHelper.SpeakerInfo> speakers,

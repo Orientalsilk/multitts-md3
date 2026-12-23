@@ -5,6 +5,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -35,6 +36,8 @@ public final class AnchorCastRunner {
     private static volatile String progressMessage = "";
     private static volatile String lastError = "";
     private static volatile Thread worker;
+    /** fix110：只弱引用当前页面监听器，页面销毁后不拖住 Activity；页面侧需持有自己的监听器强引用。 */
+    private static volatile WeakReference<AnchorCastEngine.Listener> activeListener;
 
     public static final class ApplyResult {
         public int added = 0;
@@ -156,25 +159,30 @@ public final class AnchorCastRunner {
         final String sourceText = source;
         final AnchorCastEngine.Job jobRef = job;
         final int runMode = mode;
+        final WeakReference<AnchorCastEngine.Listener> listenerRef =
+                listener == null ? null : new WeakReference<>(listener);
+        activeListener = listenerRef;
         worker = new Thread(() -> {
             final boolean[] finished = new boolean[]{false};
+            final AnchorCastEngine.Job[] terminalJob = new AnchorCastEngine.Job[1];
+            final String[] terminalErr = new String[1];
             final AnchorCastEngine.Listener wrapped = new AnchorCastEngine.Listener() {
                 @Override public void onProgress(int done, int total, String message) {
                     progressDone = done;
                     progressTotal = total;
                     progressMessage = message == null ? "" : message;
                     MAIN.post(() -> {
-                        if (listener != null) listener.onProgress(done, total, message);
+                        if (listenerRef == null || activeListener != listenerRef) return;
+                        AnchorCastEngine.Listener l = listenerRef.get();
+                        if (l != null) l.onProgress(done, total, message);
                     });
                 }
 
                 @Override public void onFinished(AnchorCastEngine.Job result) {
+                    if (finished[0]) return;
                     finished[0] = true;
                     progressMessage = result.isComplete() ? "已完成" : "部分窗失败，可重试";
-                    RUNNING.set(false);
-                    MAIN.post(() -> {
-                        if (listener != null) listener.onFinished(result);
-                    });
+                    terminalJob[0] = result;
                 }
 
                 @Override public void onError(String message) {
@@ -182,10 +190,7 @@ public final class AnchorCastRunner {
                     finished[0] = true;
                     lastError = message == null ? "" : message;
                     progressMessage = lastError;
-                    RUNNING.set(false);
-                    MAIN.post(() -> {
-                        if (listener != null) listener.onError(message);
-                    });
+                    terminalErr[0] = message;
                 }
 
                 @Override public boolean isCancelled() {
@@ -196,26 +201,68 @@ public final class AnchorCastRunner {
                 List<AnchorCastEngine.Window> windows = AnchorCastEngine.buildWindows(sourceText);
                 if (windows.isEmpty()) {
                     wrapped.onError("正文里没有找到引号台词，无法按台词归属角色；可改用本地人物分析补人名");
-                    return;
+                } else {
+                    List<String> known = new ArrayList<>(HostBridge.listBookRoles(cleanBook));
+                    for (String r : jobRef.roleCounts.keySet()) if (!known.contains(r)) known.add(r);
+                    AnchorCastEngine.run(jobRef, sourceText, windows,
+                            (sys, usr) -> AiConfigHelper.chatCompletion(appCtx, sys, usr, 4096),
+                            j -> AnchorCastStore.saveJob(appCtx, j),
+                            wrapped, runMode == MODE_RETRY_FAILED, known);
                 }
-                List<String> known = new ArrayList<>(HostBridge.listBookRoles(cleanBook));
-                for (String r : jobRef.roleCounts.keySet()) if (!known.contains(r)) known.add(r);
-                AnchorCastEngine.run(jobRef, sourceText, windows,
-                        (sys, usr) -> AiConfigHelper.chatCompletion(appCtx, sys, usr, 4096),
-                        j -> AnchorCastStore.saveJob(appCtx, j),
-                        wrapped, runMode == MODE_RETRY_FAILED, known);
             } catch (Throwable t) {
                 String msg = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
                 if (msg.length() > 180) msg = msg.substring(0, 180);
                 wrapped.onError("批量归属异常：" + msg);
             } finally {
-                RUNNING.set(false);
+                // fix110：先清 worker 再释放 RUNNING，避免上一线程还没收尾就允许新任务启动
                 worker = null;
+                RUNNING.set(false);
+            }
+            // fix110：终态回调在 RUNNING 释放之后才投递，UI 重新读取任务状态时不会误判“仍在运行”
+            final AnchorCastEngine.Job doneJob = terminalJob[0];
+            final String doneErr = terminalErr[0];
+            if (doneJob != null) {
+                MAIN.post(() -> {
+                    if (listenerRef == null || activeListener != listenerRef) return;
+                    AnchorCastEngine.Listener l = listenerRef.get();
+                    try {
+                        if (l != null) l.onFinished(doneJob);
+                    } finally {
+                        if (activeListener == listenerRef) activeListener = null;
+                    }
+                });
+            } else if (doneErr != null) {
+                MAIN.post(() -> {
+                    if (listenerRef == null || activeListener != listenerRef) return;
+                    AnchorCastEngine.Listener l = listenerRef.get();
+                    try {
+                        if (l != null) l.onError(doneErr);
+                    } finally {
+                        if (activeListener == listenerRef) activeListener = null;
+                    }
+                });
+            } else if (activeListener == listenerRef) {
+                activeListener = null;
             }
         }, "mt-anchor-cast");
         worker.setDaemon(true);
-        worker.start();
+        try {
+            worker.start();
+        } catch (Throwable t) {
+            worker = null;
+            if (activeListener == listenerRef) activeListener = null;
+            RUNNING.set(false);
+            notifyError(listener, "无法启动后台任务：" + t.getClass().getSimpleName());
+            return false;
+        }
         return true;
+    }
+
+    /** fix110：页面销毁时主动解绑监听器（只清掉自己注册的那一个，避免误清新页面的监听）。 */
+    public static void detachListener(AnchorCastEngine.Listener listener) {
+        if (listener == null) return;
+        WeakReference<AnchorCastEngine.Listener> ref = activeListener;
+        if (ref != null && ref.get() == listener) activeListener = null;
     }
 
     private static void notifyError(AnchorCastEngine.Listener listener, String msg) {
@@ -237,9 +284,14 @@ public final class AnchorCastRunner {
         List<String> sorted = AnchorCastEngine.sortedRolesByCount(job);
         Map<String, String> existing = BookHealthChecker.loadBookBindings(cleanBook);
         List<RoleTemplateHelper.SpeakerInfo> speakers = RoleTemplateHelper.loadAllSpeakers(ctx);
+        // fix110：新绑定只从用户当前勾选的声音池里挑，并复用 pickBalancedVoice 的主角槽/年龄/防撞逻辑
+        List<BackgroundRoleAnalyzer.PoolVoice> pool = BackgroundRoleAnalyzer.loadPoolVoices(ctx);
+        int strategy = BackgroundRoleAnalyzer.getVoicePoolStrategy(ctx);
         Set<String> validIds = new LinkedHashSet<>();
         Set<String> validNames = new LinkedHashSet<>();
         Set<String> used = new LinkedHashSet<>();
+        Map<String, Integer> usage = new LinkedHashMap<>();
+        Set<String> leadGenderDone = new LinkedHashSet<>();
         if (speakers != null) {
             for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
                 if (sp == null || sp.id == null || sp.id.isEmpty()) continue;
@@ -252,39 +304,51 @@ public final class AnchorCastRunner {
             if (v.isEmpty()) continue;
             if (validIds.contains(v) || validNames.contains(v.toLowerCase(java.util.Locale.US))) {
                 String sid = resolveSpeakerId(speakers, v);
-                if (!sid.isEmpty()) used.add(sid);
+                if (!sid.isEmpty()) {
+                    used.add(sid);
+                    usage.put(sid, usage.getOrDefault(sid, 0) + 1);
+                    RoleCastingStore.markLeadGenderIfProtagonist(pool, sid, leadGenderDone);
+                }
             }
         }
+        boolean poolEmpty = pool == null || pool.isEmpty();
+        if (poolEmpty) res.notes.add("声音池为空，未自动分配；请先在声音池勾选可用音色");
         String prefix = AudioPostProcessCallback.formatBookGroupPrefix(cleanBook);
+        boolean topAssigned = false;
         for (int i = 0; i < sorted.size(); i++) {
             String role = sorted.get(i);
             if (role == null) continue;
             role = AnchorCastEngine.normalizeRoleName(role);
             if (role.isEmpty() || "旁白".equals(role) || "叙述者".equals(role)) continue;
+            final boolean isTop = !topAssigned;
+            topAssigned = true;
             String old = existing.get(role);
             String oldId = resolveSpeakerId(speakers, old);
             if (!oldId.isEmpty() && validIds.contains(oldId)) {
                 res.kept++;
-                recordMeta(ctx, cleanBook, prefix, role, job, i == 0);
+                recordMeta(ctx, cleanBook, prefix, role, job, isTop);
+                continue;
+            }
+            if (poolEmpty) {
+                res.unresolved++;
                 continue;
             }
             String sample = job.samples.get(role) == null ? "" : job.samples.get(role);
             String gender = BackgroundRoleAnalyzer.inferRoleGenderFromContext(sample, role);
             String age = BackgroundRoleAnalyzer.inferRoleAgeFromContext(sample, role);
-            RoleTemplateHelper.SpeakerInfo picked = RoleTemplateHelper.pickSpeakerForCategory(
-                    speakers, gender, age, used, "");
-            if (picked == null) picked = RoleTemplateHelper.pickSpeakerForCategory(
-                    speakers, gender, age, null, "");
-            if (picked == null) picked = fallbackPick(speakers, gender, used);
-            if (picked == null || picked.id == null || picked.id.isEmpty()) {
+            boolean preferProtagonist = ("male".equals(gender) || "female".equals(gender))
+                    && leadGenderDone.add(gender);
+            String traits = VoiceTimbreAnalyzer.extractRoleTraits(role + " " + age);
+            String pickedId = RoleCastingStore.pickVoiceIdFromPool(pool, strategy, gender, age,
+                    usage, used, preferProtagonist, traits);
+            if (pickedId.isEmpty()) {
                 res.unresolved++;
                 continue;
             }
-            if (BookHealthChecker.setBookVoice(cleanBook, role, old, picked.id)) {
-                used.add(picked.id);
-                existing.put(role, picked.id);
+            if (BookHealthChecker.setBookVoice(cleanBook, role, old, pickedId)) {
+                existing.put(role, pickedId);
                 res.added++;
-                recordMeta(ctx, cleanBook, prefix, role, job, i == 0);
+                recordMeta(ctx, cleanBook, prefix, role, job, isTop);
             } else {
                 res.failed++;
                 if (res.notes.size() < 3) {
@@ -330,18 +394,4 @@ public final class AnchorCastRunner {
         return "";
     }
 
-    private static RoleTemplateHelper.SpeakerInfo fallbackPick(List<RoleTemplateHelper.SpeakerInfo> speakers,
-                                                               String gender, Set<String> used) {
-        if (speakers == null) return null;
-        RoleTemplateHelper.SpeakerInfo firstAny = null;
-        for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
-            if (sp == null || sp.id == null || sp.id.isEmpty() || sp.isNarration) continue;
-            if (used != null && used.contains(sp.id)) continue;
-            if (firstAny == null) firstAny = sp;
-            String g = sp.gender == null ? "" : sp.gender.toLowerCase(java.util.Locale.US);
-            if (!"unknown".equals(gender) && !gender.isEmpty() && g.equals(gender)) return sp;
-            if (("unknown".equals(gender) || gender.isEmpty()) && !g.isEmpty()) return sp;
-        }
-        return firstAny;
-    }
 }

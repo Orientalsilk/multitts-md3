@@ -115,6 +115,17 @@ public class AiRoleAnalyzerActivity extends Activity {
     private int existingRoleCount = 0;
     private boolean isNight;
     private String currentBookName = "";
+    /** fix110：持有监听器强引用供后台任务弱引用；页面销毁时解绑，避免拖住 Activity。 */
+    private AnchorCastEngine.Listener anchorListener;
+
+    @Override
+    protected void onDestroy() {
+        if (anchorListener != null) {
+            AnchorCastRunner.detachListener(anchorListener);
+            anchorListener = null;
+        }
+        super.onDestroy();
+    }
 
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
@@ -972,35 +983,44 @@ public class AiRoleAnalyzerActivity extends Activity {
         final String book = cleanBook;
         tvStatus.setText("① 准备整窗锚点归属：规则先判定明确旁白/说话人，AI 只处理不确定引号…");
         anchorStopBtn.setVisibility(View.VISIBLE);
-        boolean started = AnchorCastRunner.start(this, book, text, AnchorCastRunner.MODE_NEW,
-                new AnchorCastEngine.Listener() {
-                    @Override public void onProgress(int done, int total, String message) {
-                        if (isFinishing()) return;
-                        tvStatus.setText("锚点归属 " + done + "/" + total + " 窗 · " + (message == null ? "" : message));
-                    }
+        if (anchorListener != null) {
+            AnchorCastRunner.detachListener(anchorListener);
+            anchorListener = null;
+        }
+        final AnchorCastEngine.Listener listener = new AnchorCastEngine.Listener() {
+            @Override public void onProgress(int done, int total, String message) {
+                if (isFinishing() || isDestroyed()) return;
+                tvStatus.setText("锚点归属 " + done + "/" + total + " 窗 · " + (message == null ? "" : message));
+            }
 
-                    @Override public void onFinished(AnchorCastEngine.Job result) {
-                        if (isFinishing()) return;
-                        anchorStopBtn.setVisibility(View.GONE);
-                        applyAnchorJob(result, book, text);
-                    }
+            @Override public void onFinished(AnchorCastEngine.Job result) {
+                if (anchorListener == this) anchorListener = null;
+                if (isFinishing() || isDestroyed()) return;
+                anchorStopBtn.setVisibility(View.GONE);
+                applyAnchorJob(result, book, text);
+            }
 
-                    @Override public void onError(String message) {
-                        if (isFinishing()) return;
-                        anchorStopBtn.setVisibility(View.GONE);
-                        AnchorCastEngine.Job partial = AnchorCastStore.loadJob(AiRoleAnalyzerActivity.this, book);
-                        if (partial != null && partial.assignedAnchors() > 0) {
-                            tvStatus.setText("已停止/部分完成：" + (message == null ? "" : message)
-                                    + " · 已保留 " + partial.assignedAnchors() + " 句，可到「角色与配音 → AI 批量」继续或重试失败窗");
-                            applyAnchorJob(partial, book, text);
-                        } else {
-                            tvStatus.setText("锚点归属未完成：" + (message == null ? "" : message));
-                            Toast.makeText(AiRoleAnalyzerActivity.this,
-                                    (message == null ? "AI 批量归属失败" : message), Toast.LENGTH_LONG).show();
-                        }
-                    }
-                });
+            @Override public void onError(String message) {
+                if (anchorListener == this) anchorListener = null;
+                if (isFinishing() || isDestroyed()) return;
+                anchorStopBtn.setVisibility(View.GONE);
+                AnchorCastEngine.Job partial = AnchorCastStore.loadJob(AiRoleAnalyzerActivity.this, book);
+                if (partial != null && partial.assignedAnchors() > 0) {
+                    tvStatus.setText("已停止/部分完成：" + (message == null ? "" : message)
+                            + " · 已保留 " + partial.assignedAnchors() + " 句，可到「角色与配音 → AI 批量」继续或重试失败窗");
+                    applyAnchorJob(partial, book, text);
+                } else {
+                    tvStatus.setText("锚点归属未完成：" + (message == null ? "" : message));
+                    Toast.makeText(AiRoleAnalyzerActivity.this,
+                            (message == null ? "AI 批量归属失败" : message), Toast.LENGTH_LONG).show();
+                }
+            }
+        };
+        anchorListener = listener;
+        boolean started = AnchorCastRunner.start(this, book, text, AnchorCastRunner.MODE_NEW, listener);
         if (!started) {
+            if (anchorListener == listener) anchorListener = null;
+            AnchorCastRunner.detachListener(listener);
             anchorStopBtn.setVisibility(View.GONE);
         }
     }

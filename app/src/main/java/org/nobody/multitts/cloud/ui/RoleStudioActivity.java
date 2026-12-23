@@ -265,6 +265,7 @@ public class RoleStudioActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        AnchorCastRunner.detachListener(runnerListener);
         VoicePreviewPlayer.stop();
         super.onDestroy();
     }

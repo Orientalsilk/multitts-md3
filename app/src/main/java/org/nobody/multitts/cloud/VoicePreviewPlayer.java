@@ -8,9 +8,10 @@ import android.os.Handler;
 import android.os.Looper;
 
 /**
- * fix108：角色配音中心的音色试听播放器。
- * 先走 VoiceProbeSampler（支持云端与内置直连/离线直通引擎采样），再在内存里做短淡入淡出播放，
- * 避免起播/收尾咔哒声；同一时间只播一条，重复点击自动停掉上一条。
+ * fix108/109：角色配音中心的音色试听播放器。
+ * 先走 VoiceProbeSampler（云端与内置直连引擎直接采样）；离线/宿主内置音色再走 HostTtsPreview
+ * （绑定本应用 TTS 服务合成 WAV）；最后在内存里做短淡入淡出播放，避免起播/收尾咔哒声；
+ * 同一时间只播一条，重复点击自动停掉上一条。
  */
 public final class VoicePreviewPlayer {
 
@@ -68,15 +69,26 @@ public final class VoicePreviewPlayer {
         Thread t = new Thread(() -> {
             VoiceProbeSampler.Sample sample = VoiceProbeSampler.probe(appCtx, vid, say, 2600);
             if (gen != generation) return;
+            String probeErr = VoiceProbeSampler.lastError;
+            if ((sample == null || sample.pcm == null || sample.pcm.length < 2)
+                    && ("non_cloud".equals(probeErr) || probeErr.startsWith("direct:"))) {
+                // fix109：离线/宿主内置音色不再直接判“不支持试听”，改走系统 TTS 绑定本应用引擎合成
+                sample = HostTtsPreview.synthesize(appCtx, vid, say, 2600);
+                if (gen != generation) return;
+                if (sample == null || sample.pcm == null || sample.pcm.length < 2) {
+                    probeErr = "host:" + HostTtsPreview.lastError;
+                }
+            }
             if (sample == null || sample.pcm == null || sample.pcm.length < 2) {
-                String err = friendlyError(VoiceProbeSampler.lastError);
+                String err = friendlyError(probeErr);
                 lastError = err;
                 main.post(() -> {
                     if (gen == generation && callback != null) callback.onError(err);
                 });
                 return;
             }
-            final AudioTrack track = buildAndPlayFaded(sample.pcm, sample.sampleRate);
+            final VoiceProbeSampler.Sample finalSample = sample;
+            final AudioTrack track = buildAndPlayFaded(finalSample.pcm, finalSample.sampleRate);
             if (track == null) {
                 lastError = "当前设备无法创建音频播放通道";
                 main.post(() -> {
@@ -100,7 +112,7 @@ public final class VoicePreviewPlayer {
                     if (callback != null) callback.onError(lastError);
                     return;
                 }
-                int ms = Math.max(600, (int) ((long) sample.pcm.length * 1000L / (Math.max(8000, sample.sampleRate) * 2L)));
+                int ms = Math.max(600, (int) ((long) finalSample.pcm.length * 1000L / (Math.max(8000, finalSample.sampleRate) * 2L)));
                 Runnable stopper = () -> {
                     releaseTrack();
                     pendingStop = null;
@@ -117,7 +129,9 @@ public final class VoicePreviewPlayer {
         String r = raw == null ? "" : raw;
         if ("empty_id".equals(r)) return "这条角色还没有绑定音色";
         if ("engine_null".equals(r) || "speaker_null".equals(r)) return "该音色当前不可用（引擎未启用或音色已移除）";
-        if ("non_cloud".equals(r) || r.startsWith("direct:")) return "这款离线内置音色暂不支持应用内试听，绑定后回阅读器听实际效果";
+        if ("non_cloud".equals(r)) return "这款音色暂时无法试听，绑定后回阅读器听实际效果";
+        if (r.startsWith("host:")) return "离线音色试听失败，先在系统设置里确认 MultiTTS 是可用朗读引擎";
+        if (r.startsWith("direct:")) return "内置直连音色试听失败，稍后再试或换一个音色";
         if (r.startsWith("bad_audio") || "synth_empty".equals(r)) return "引擎没有返回可播放的音频，稍后再试或换一个音色";
         return "试听失败" + (r.isEmpty() ? "" : "：" + r);
     }
