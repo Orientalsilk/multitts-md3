@@ -866,9 +866,7 @@ public final class RoleTemplateHelper {
             poolCount = cnt[0];
         }
         try {
-            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-            Object res = vpCls.getMethod("load").invoke(null);
-            if (res instanceof List) pairCount = ((List<?>) res).size();
+            pairCount = HostBridge.loadAllVoicePairs().size();
         } catch (Throwable ignored) {}
         try {
             Object kObj = Class.forName("O6.d").getField("k").get(null);
@@ -945,6 +943,7 @@ public final class RoleTemplateHelper {
                 File poolFile = VoiceYaml.path(ctx, "voice_pool.yaml");   // fix50：真实位置 files/voice/
                 if (poolFile.exists()) poolFile.delete();
             } catch (Throwable ignored) {}
+            HostBridge.clearCoreVoicePool();
             HostBridge.reloadHostCaches();
         } catch (Throwable t) {
             if (outErr != null && TextUtils.isEmpty(outErr[0])) {
@@ -961,6 +960,13 @@ public final class RoleTemplateHelper {
         if (ctx == null) return 0;
         int removed = 0;
         try {
+            int ownCount = 0;
+            try {
+                org.nobody.multitts.cloud.core.CoreKernel own =
+                        org.nobody.multitts.cloud.core.CoreKernel.ensure(ctx);
+                if (own != null) ownCount = own.roles().size();
+            } catch (Throwable ignored) {}
+            HostBridge.clearCoreRoleBindings();
             try {
                 Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
                 Object res = vpCls.getMethod("load").invoke(null);
@@ -1004,6 +1010,8 @@ public final class RoleTemplateHelper {
                     }
                 }
             }
+            if (ownCount > 0 && removed == 0) removed = ownCount;
+            HostBridge.clearCoreRoleBindings();
             DialogueContextTracker.invalidateVoicePairCache();
         } catch (Throwable t) {
             if (outErr != null && TextUtils.isEmpty(outErr[0])) {
@@ -1018,6 +1026,7 @@ public final class RoleTemplateHelper {
      */
     public static int clearRoleRulesCompletely(Context ctx, String[] outErr) {
         int removed = 0;
+        HostBridge.clearCoreRoleRules();
         try {
             Class<?> o6d = Class.forName("O6.d");
             java.lang.reflect.Field kField = o6d.getField("k");

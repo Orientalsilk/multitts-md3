@@ -1055,13 +1055,14 @@ public final class DialogueContextTracker {
         Map<String, String> otherBookEntries = new LinkedHashMap<>();
         Set<String> otherBookConflicts = new LinkedHashSet<>();
         try {
-            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-            Object res = vpCls.getMethod("load").invoke(null);
-            if (res instanceof List) {
-                for (Object item : (List<?>) res) {
-                    if (item == null) continue;
-                    String p = (String) vpCls.getField("person").get(item);
-                    String v = (String) vpCls.getField("voice").get(item);
+            // fix117：改读自有 RoleBindingStore（由 HostBridge 统一迁移宿主 VoicePair）；
+            // 自有内核不可用时 HostBridge 内部自动回退宿主旧表。
+            List<String[]> pairs = HostBridge.loadAllVoicePairs();
+            if (pairs != null) {
+                for (String[] pair : pairs) {
+                    if (pair == null || pair.length < 2) continue;
+                    String p = pair[0];
+                    String v = pair[1];
                     if (isEmptyStr(p) || isEmptyStr(v)) continue;
                     String itemBook = AudioPostProcessCallback.extractBookNameFromPersonKey(p);
                     if (!itemBook.isEmpty()) {
@@ -1754,13 +1755,140 @@ public final class DialogueContextTracker {
 
     /** 自称长辈的台词如果被归到女性音色角色（如“闺女…”归给年轻女角色），说明前后文/缓存串了。 */
     static boolean speakerCueConflict(Context ctx, String text, String role, String voice) {
-        if (!looksLikeElderToDaughter(text)) return false;
+        boolean elderCue = looksLikeElderToDaughter(text);
+        String cue = inferSelfGenderCue(text);
+        if (!elderCue && isEmptyStr(cue)) return false;
         if (isEmptyStr(voice)) return false;
-        if (ctx != null) {
-            String g = BackgroundRoleAnalyzer.getPoolVoiceGender(ctx, voice);
-            if ("female".equalsIgnoreCase(g)) return true;
-        }
+        String g = ctx != null ? BackgroundRoleAnalyzer.getPoolVoiceGender(ctx, voice) : "unknown";
+        if (isEmptyStr(g) || "unknown".equalsIgnoreCase(g)) g = inferGenderByNativeRegex(role);
+        if (elderCue && "female".equalsIgnoreCase(g)) return true;
+        if ("female".equals(cue) && "male".equalsIgnoreCase(g)) return true;
+        if ("male".equals(cue) && "female".equalsIgnoreCase(g)) return true;
         return false;
+    }
+
+    /**
+     * fix116：第一人称自报性别线索（“你娘我…”“老娘…”“本夫人…”“你爹我…”“为父…”）。
+     * 这类简单场景不应交给远端 AI 猜，也更不该被上一句残留/AI 旧缓存带成异性音色。
+     */
+    static String inferSelfGenderCue(String raw) {
+        if (isEmptyStr(raw)) return "";
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '“' || c == '”' || c == '"' || c == '\'' || c == '‘' || c == '’'
+                    || c == '「' || c == '」' || c == '『' || c == '』' || Character.isWhitespace(c)) continue;
+            sb.append(c);
+        }
+        String t = sb.toString();
+        String[] femaleCues = {
+                "你娘我", "你妈我", "你母亲我", "为娘", "老娘我", "老娘", "本夫人", "姑奶奶",
+                "姐姐我", "嫂子我", "本姑娘", "本小姐", "小女子", "你姑我", "你姐我", "你嫂子我"
+        };
+        for (String c : femaleCues) if (t.contains(c)) return "female";
+        String[] maleCues = {
+                "你爹我", "你父亲我", "你老子", "老子我", "为父", "本少爷", "本公子",
+                "哥哥我", "你爷爷我", "老夫"
+        };
+        for (String c : maleCues) if (t.contains(c)) return "male";
+        return "";
+    }
+
+    static boolean voiceMatchesSelfGenderCue(Context ctx, String role, String voice, String cue) {
+        if (isEmptyStr(cue) || isEmptyStr(voice)) return false;
+        String g = ctx != null ? BackgroundRoleAnalyzer.getPoolVoiceGender(ctx, voice) : "unknown";
+        if (isEmptyStr(g) || "unknown".equalsIgnoreCase(g)) g = inferGenderByNativeRegex(role);
+        return cue.equalsIgnoreCase(g);
+    }
+
+    /** 按自称性别线索，从前后文/当前交替对/最近在场角色里找同性说话人。 */
+    private static String resolveRoleForSelfGenderCue(Context ctx, String prevRaw, String nextRaw, String cue) {
+        if (isEmptyStr(cue)) return null;
+        ensureVoicePairCache(ctx);
+        ensureNativeGenderRegexes(ctx);
+        String next = nextRaw == null ? "" : nextRaw.trim();
+        String prev = prevRaw == null ? "" : prevRaw.trim();
+        if (next.length() > 96) next = next.substring(0, 96);
+        if (prev.length() > 96) prev = prev.substring(prev.length() - 96);
+        // 1) 紧邻旁白直接点名的角色（“柳氏笑道：…”）
+        String guess = guessTransientSpeakerName(prev, next);
+        String trusted = resolveTrustedRoleForVoice(ctx, guess);
+        if (!isEmptyStr(trusted)) {
+            String v = resolveMappedVoiceForRole(ctx, trusted);
+            if (isEmptyStr(v)) v = resolveRoleVoiceFromCache(ctx, null, trusted);
+            if (!isEmptyStr(v) && voiceMatchesSelfGenderCue(ctx, trusted, v, cue)) {
+                return trusted;
+            }
+        }
+        // 2) 当前双人交替对（已去自配对）：选同性且非上一句的那一位
+        String[] pair = { sSpeakerA, sSpeakerB };
+        for (int pass = 0; pass < 2; pass++) {
+            for (String spk : pair) {
+                if (isEmptyStr(spk) || isNarrationVoiceIdOrName(spk)) continue;
+                if (pass == 0 && spk.equals(sLastPairSpeaker)) continue;
+                String role = roleNameForVoiceFromMap(sVoicePairByPureName, spk, null);
+                if (!isEmptyStr(role) && voiceMatchesSelfGenderCue(ctx, role, spk, cue)) return role;
+            }
+        }
+        // 3) 最近在场角色
+        java.util.List<String> recent = new ArrayList<>(snapshotRecentSceneRoles());
+        for (int i = recent.size() - 1; i >= 0; i--) {
+            String role = stripBookPrefix(recent.get(i));
+            String v = resolveMappedVoiceForRole(ctx, role);
+            if (isEmptyStr(v)) v = resolveRoleVoiceFromCache(ctx, null, role);
+            if (!isEmptyStr(v) && voiceMatchesSelfGenderCue(ctx, role, v, cue)) return role;
+        }
+        // 4) 前后文里出现且声线同性的已知角色，优先离对白最近的一个
+        String[] texts = { next, prev };
+        for (int ti = 0; ti < 2; ti++) {
+            String text = texts[ti];
+            if (isEmptyStr(text)) continue;
+            for (String rn : sSortedRoleNames) {
+                String pure = stripBookPrefix(rn);
+                if (isEmptyStr(pure) || pure.length() < 2) continue;
+                int idx = text.indexOf(pure);
+                if (idx < 0 || idx > 36) continue;
+                if (hasObjectMarkerBefore(text, idx) || isMentionObject(text, idx)) continue;
+                String v = resolveMappedVoiceForRole(ctx, pure);
+                if (isEmptyStr(v)) v = resolveRoleVoiceFromCache(ctx, null, pure);
+                if (!isEmptyStr(v) && voiceMatchesSelfGenderCue(ctx, pure, v, cue)) return pure;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * fix116：通用对话兜底先问本书自有角色/双人交替对，避免把已绑定角色的书又丢回宿主全局对话池，
+     * 出现第三、第四个音色乱入。返回空串时才允许调用方退回宿主全局池。
+     */
+    public static String suggestDialogueFallbackVoice(Context ctx, String text) {
+        ensureVoicePairCache(ctx);
+        // 1) 自称性别线索：从本书角色里取同性声线
+        String cue = inferSelfGenderCue(text);
+        if (!isEmptyStr(cue)) {
+            String[] pair = { sSpeakerA, sSpeakerB };
+            for (int pass = 0; pass < 2; pass++) {
+                for (String spk : pair) {
+                    if (isEmptyStr(spk) || isNarrationVoiceIdOrName(spk)) continue;
+                    if (pass == 0 && spk.equals(sLastPairSpeaker)) continue;
+                    String role = roleNameForVoiceFromMap(sVoicePairByPureName, spk, null);
+                    if (!isEmptyStr(role) && voiceMatchesSelfGenderCue(ctx, role, spk, cue)) return spk;
+                }
+            }
+            java.util.List<String> recent = new ArrayList<>(snapshotRecentSceneRoles());
+            for (int i = recent.size() - 1; i >= 0; i--) {
+                String role = stripBookPrefix(recent.get(i));
+                String v = resolveMappedVoiceForRole(ctx, role);
+                if (isEmptyStr(v)) v = resolveRoleVoiceFromCache(ctx, null, role);
+                if (!isEmptyStr(v) && voiceMatchesSelfGenderCue(ctx, role, v, cue)) return v;
+            }
+        }
+        // 2) 干净的 A/B 交替对仍有效：沿用交替相位，不引入新音色
+        if (!isEmptyStr(sSpeakerA) && !isEmptyStr(sSpeakerB) && !sSpeakerA.equals(sSpeakerB)) {
+            String next = inferNextSpeaker();
+            if (!isEmptyStr(next)) return next;
+        }
+        return "";
     }
 
     private static volatile Pattern sNativeFemaleRegex = null;
@@ -1944,9 +2072,9 @@ public final class DialogueContextTracker {
                 }
             }
             if (isEmptyStr(voice)) return null;
-            Class<?> qb = Class.forName("Q6.b");
-            Object spk = qb.getMethod("b", String.class).invoke(null, voice);
-            if (spk == null) {
+            // fix116：先走 HostBridge 统一可用性判定（Q6.b + O6.j 内存声音池），
+            // 不再因为宿主 DB 单点查空就把整本书的合法角色绑定判死。
+            if (!HostBridge.isVoiceAvailable(ctx, voice)) {
                 if (ctx != null) {
                     BackgroundRoleAnalyzer.autoRebindDeadVoiceAsync(ctx, roleName, voice);
                 }
@@ -2521,6 +2649,31 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                             updateQuoteCarryAfterDialogue(segText, elderVoice, elderRole);
                             rememberSceneRoleForVoice(elderRole, elderVoice);
                             noteSegment(segText, prevText, elderRole, elderVoice, swBook);
+                            sLastDialogueText = segText;
+                            continue;
+                        }
+                    }
+                }
+
+                // fix116：第一人称性别自称（“你娘我…”“老娘…”“为父…”）是确定性本地线索，
+                // 优先级高于 AI 旧缓存/上一句残留，直接绑定到本书同性角色声线。
+                String selfGenderCue = inferSelfGenderCue(segText);
+                if (!isEmptyStr(selfGenderCue)) {
+                    String cueRole = resolveRoleForSelfGenderCue(ctx, prevText, nextText, selfGenderCue);
+                    if (!isEmptyStr(cueRole)) {
+                        String cueVoice = resolveMappedVoiceForRole(ctx, cueRole);
+                        if (isEmptyStr(cueVoice)) cueVoice = resolveRoleVoiceFromCache(ctx, swBook, cueRole);
+                        if (!isEmptyStr(cueVoice) && !speakerCueConflict(ctx, segText, cueRole, cueVoice)) {
+                            TtsDiagnostics.recordRoleHitSource("自称线索-性别");
+                            noteDecision(segText, "自称性别（" + selfGenderCue + "）=" + cueRole);
+                            fB.setBoolean(seg, true);
+                            fC.setBoolean(seg, false);
+                            fE.set(seg, cueVoice);
+                            SEG_ROLE_HINTS.put(seg, cueRole);
+                            recordActiveSpeakerStrong(cueVoice, cueRole);
+                            updateQuoteCarryAfterDialogue(segText, cueVoice, cueRole);
+                            rememberSceneRoleForVoice(cueRole, cueVoice);
+                            noteSegment(segText, prevText, cueRole, cueVoice, swBook);
                             sLastDialogueText = segText;
                             continue;
                         }
@@ -3570,9 +3723,13 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         Integer prevTurns = sVoiceTurns.get(spk);
         if (prevTurns != null) turns = prevTurns + 1;
         sVoiceTurns.put(spk, turns);
+        // fix116：清掉历史自配对（A==B），否则后续无论怎么切都会把同一音色当两个人。
+        if (!isEmptyStr(sSpeakerA) && sSpeakerA.equals(sSpeakerB)) sSpeakerB = null;
         boolean isPairMember = spk.equals(sSpeakerA) || spk.equals(sSpeakerB);
         if (sSpeakerA == null) {
             sSpeakerA = spk;
+        } else if (spk.equals(sSpeakerA)) {
+            // fix116：同一人连说两句时不得补出 B=A 的自配对，只保持 A 位。
         } else if (sSpeakerB == null) {
             sSpeakerB = sSpeakerA;
             sSpeakerA = spk;
@@ -3614,6 +3771,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
     /** fix101：交替对的下一句归属。相位只认配对成员，夹进路人句不会把 A/B 反过来。 */
     static String inferNextSpeaker() {
         if (sSpeakerA == null || sSpeakerB == null) return null;
+        if (sSpeakerA.equals(sSpeakerB)) return null;
         String ref = !isEmptyStr(sLastPairSpeaker)
                 && (sLastPairSpeaker.equals(sSpeakerA) || sLastPairSpeaker.equals(sSpeakerB))
                 ? sLastPairSpeaker : sLastDialogueSpeaker;

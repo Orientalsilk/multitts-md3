@@ -4,6 +4,7 @@ import android.util.Log;
 
 import java.util.concurrent.RejectedExecutionHandler;
 import java.util.concurrent.ThreadPoolExecutor;
+import org.nobody.multitts.cloud.core.TtsRuntime;
 
 /**
  * 宿主线程池兜底（fix29）。
@@ -51,14 +52,13 @@ public final class PoolGuard {
             }
         };
         task = wrapped;
-        ensure();
-        if (pool != null) {
-            try {
-                pool.execute(task);
-                return;
-            } catch (Throwable t) {
-                safeLog("execute rejected (" + t.getClass().getSimpleName() + "), fallback to thread");
-            }
+        // fix117：重载/异步任务改用自有 TtsRuntime.reloadPool()，不再借宿主 h7.e.k() 的 5 线程池。
+        // 池满由 SafeFallbackHandler 兜底起守护线程，不会再把 RejectedExecutionException 抛回 UI。
+        try {
+            TtsRuntime.submitReload(task);
+            return;
+        } catch (Throwable t) {
+            safeLog("own reload pool rejected (" + t.getClass().getSimpleName() + "), fallback to thread");
         }
         spawn(task);
     }
@@ -92,16 +92,17 @@ public final class PoolGuard {
 
     /** 当前池上 handler 的类名；取不到就返回原因。启动时打进诊断页，出问题直接看这一行。 */
     public static String status() {
+        String own = "own:" + TtsRuntime.status();
         try {
             Class<?> cls = Class.forName("h7.e");
             Object pool = cls.getMethod("k").invoke(null);
             if (!(pool instanceof ThreadPoolExecutor)) {
-                return "非ThreadPoolExecutor";
+                return "非ThreadPoolExecutor · " + own;
             }
             RejectedExecutionHandler h = ((ThreadPoolExecutor) pool).getRejectedExecutionHandler();
-            return h == null ? "null" : h.getClass().getSimpleName();
+            return (h == null ? "null" : h.getClass().getSimpleName()) + " · " + own;
         } catch (Throwable t) {
-            return "取不到:" + t.getClass().getSimpleName();
+            return "取不到:" + t.getClass().getSimpleName() + " · " + own;
         }
     }
 

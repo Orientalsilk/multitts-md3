@@ -400,6 +400,17 @@ public final class DirectTtsPipeline {
         return engine != null ? engine.name : "";
     }
 
+    /** fix116：离线兜底不能再选刚失败的同一引擎（如云希 MS 失败后降级到云逸 MS，再空音频一次）。 */
+    static boolean sameEngineFamily(Engine a, Engine b) {
+        if (a == null || b == null) return false;
+        String ac = a.code != null ? a.code.trim().toLowerCase(java.util.Locale.US) : "";
+        String bc = b.code != null ? b.code.trim().toLowerCase(java.util.Locale.US) : "";
+        if (!ac.isEmpty() && ac.equals(bc)) return true;
+        String an = a.name != null ? a.name.trim().toLowerCase(java.util.Locale.US) : "";
+        String bn = b.name != null ? b.name.trim().toLowerCase(java.util.Locale.US) : "";
+        return !an.isEmpty() && an.equals(bn);
+    }
+
     static boolean isOnlineJsEngineForTest(Engine engine, Speaker speaker) {
         return isOnlineJsEngine(engine, speaker);
     }
@@ -1052,11 +1063,18 @@ public final class DirectTtsPipeline {
                             spkName = host.narrators[curL];
                         }
                     }
-                } else if (host.dialogues != null && host.dialogues.length > 0) {
-                    // fix107：无从归属的通用对话不再按 flagA 逐句轮池（同一未知角色会在几个对话音之间跳）。
-                    // 固定用当前游标指向的一个兜底对话音；明确角色走上面的 hint/explicit 分支，不受影响。
-                    int stableIdx = resolveGenericDialoguePoolIndex(curK, host.dialogues.length);
-                    if (stableIdx >= 0) spkName = host.dialogues[stableIdx];
+                } else {
+                    // fix116：先问本书自有角色/干净的 A/B 交替对，禁止已绑定角色的书掉回宿主全局对话池，
+                    // 否则两人对话会随机冒出第三、第四个音色（如“青年男应晖”）。
+                    String ownFallback = DialogueContextTracker.suggestDialogueFallbackVoice(host.ctx, segText);
+                    if (!isEmptyStr(ownFallback)) {
+                        spkName = ownFallback;
+                    } else if (host.dialogues != null && host.dialogues.length > 0) {
+                        // fix107：无从归属的通用对话不再按 flagA 逐句轮池（同一未知角色会在几个对话音之间跳）。
+                        // 固定用当前游标指向的一个兜底对话音；明确角色走上面的 hint/explicit 分支，不受影响。
+                        int stableIdx = resolveGenericDialoguePoolIndex(curK, host.dialogues.length);
+                        if (stableIdx >= 0) spkName = host.dialogues[stableIdx];
+                    }
                 }
 
                 Speaker spk = resolveSpeakerByName(spkName);
@@ -2489,6 +2507,7 @@ public final class DirectTtsPipeline {
                 if (cand == null || isEmptyStr(cand.name) || seen.contains(cand.name)) continue;
                 if (primary != null && cand.name.equals(primary.name)) continue;
                 Engine eng = resolveEngine(cand);
+                if (sameEngineFamily(primaryEngine, eng)) continue;
                 if (!CloudAiTtsEngine.shouldUseCloudEngine(eng) && !isDirectBuiltInEngine(eng, cand) && !isOnlineJsEngine(eng, cand)) {
                     out.add(cand);
                     seen.add(cand.name);
@@ -2534,7 +2553,7 @@ public final class DirectTtsPipeline {
                 }
             }
             Speaker offlineMatch = findOfflineSpeakerFromDb(ctx, primary != null ? primary.gender : 0,
-                    primary != null ? primary.name : "", narratorEx);
+                    primary != null ? primary.name : "", narratorEx, primaryEngine);
             if (offlineMatch != null) return offlineMatch;
         }
         // 2. 尝试旁白池中的健康音色
@@ -2545,6 +2564,7 @@ public final class DirectTtsPipeline {
                 if (cand == null || (primary != null && cand.name.equals(primary.name))) continue;
                 if (targetG != 0 && cand.gender != 0 && cand.gender != targetG) continue;
                 Engine eng = resolveEngine(cand);
+                if (sameEngineFamily(primaryEngine, eng)) continue;
                 if (!CloudAiTtsEngine.shouldUseCloudEngine(eng) && !isDirectBuiltInEngine(eng, cand) && !isOnlineJsEngine(eng, cand)) {
                     return cand;
                 }
@@ -2559,10 +2579,15 @@ public final class DirectTtsPipeline {
     }
 
     private static Speaker findOfflineSpeakerFromDb(Context ctx, short targetGender, String excludeName) {
-        return findOfflineSpeakerFromDb(ctx, targetGender, excludeName, null);
+        return findOfflineSpeakerFromDb(ctx, targetGender, excludeName, null, null);
     }
 
     private static Speaker findOfflineSpeakerFromDb(Context ctx, short targetGender, String excludeName, Set<String> narratorEx) {
+        return findOfflineSpeakerFromDb(ctx, targetGender, excludeName, narratorEx, null);
+    }
+
+    private static Speaker findOfflineSpeakerFromDb(Context ctx, short targetGender, String excludeName,
+                                                   Set<String> narratorEx, Engine primaryEngine) {
         String[] dbNames = ctx.databaseList();
         if (dbNames == null) return null;
         String firstNeutralKey = null;
@@ -2591,7 +2616,7 @@ public final class DirectTtsPipeline {
                                 continue;
                             }
                             Speaker s = resolveSpeakerByName(key);
-                            if (s != null) return s;
+                            if (s != null && !sameEngineFamily(primaryEngine, resolveEngine(s))) return s;
                         } else if (g == targetGender) {
                             String nLow = name != null ? name : "";
                             if (nLow.contains("女童") || nLow.contains("男童") || nLow.contains("老年")) {
@@ -2603,7 +2628,7 @@ public final class DirectTtsPipeline {
                                 continue;
                             }
                             Speaker s = resolveSpeakerByName(key);
-                            if (s != null) return s;
+                            if (s != null && !sameEngineFamily(primaryEngine, resolveEngine(s))) return s;
                         } else if (g == 0 && firstNeutralKey == null && !isNarratorVoice) {
                             firstNeutralKey = key;
                         }
@@ -2613,9 +2638,13 @@ public final class DirectTtsPipeline {
         }
         if (firstNeutralKey != null) {
             Speaker s = resolveSpeakerByName(firstNeutralKey);
-            if (s != null) return s;
+            if (s != null && !sameEngineFamily(primaryEngine, resolveEngine(s))) return s;
         }
-        return firstNarratorKey != null ? resolveSpeakerByName(firstNarratorKey) : null;
+        if (firstNarratorKey != null) {
+            Speaker s = resolveSpeakerByName(firstNarratorKey);
+            if (s != null && !sameEngineFamily(primaryEngine, resolveEngine(s))) return s;
+        }
+        return null;
     }
 
     private static String findTableWithColumns(SQLiteDatabase db, String... targetCols) {

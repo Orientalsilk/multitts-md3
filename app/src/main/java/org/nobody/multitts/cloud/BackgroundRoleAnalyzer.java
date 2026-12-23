@@ -1789,6 +1789,22 @@ public final class BackgroundRoleAnalyzer {
 
     static List<HostRoleRule> collectActiveHostRoleRules() {
         List<HostRoleRule> rules = new ArrayList<>();
+        // fix117：优先读取自有 RoleRuleStore（HostBridge 首次会从 O6.d 迁移）；
+        // 自有规则为空时才走下面的宿主兼容读取。
+        try {
+            List<org.nobody.multitts.cloud.core.RoleRuleStore.Rule> own = HostBridge.loadAllRoleRules();
+            if (own != null && !own.isEmpty()) {
+                for (org.nobody.multitts.cloud.core.RoleRuleStore.Rule r : own) {
+                    if (r == null || !r.enabled) continue;
+                    Pattern pat = compileHostRoleRegex(r.regex);
+                    String voice = !isEmptyStr(r.speakerId) ? r.speakerId.trim() : "HOST_MANUAL";
+                    if (!isEmptyStr(r.name) || pat != null) {
+                        rules.add(new HostRoleRule(r.name != null ? r.name.trim() : "", voice, pat, r.isAbstract));
+                    }
+                }
+                return rules;
+            }
+        } catch (Throwable ignored) {}
         try {
             Object roleListObj = Class.forName("O6.d").getField("k").get(null);
             if (!(roleListObj instanceof List<?>)) return rules;

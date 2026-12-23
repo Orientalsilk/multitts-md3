@@ -166,19 +166,12 @@ public final class RoleCastingStore {
         String active = AudioPostProcessCallback.getActiveBookName(ctx);
         if (!active.isEmpty()) books.add(active);
         try {
-            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-            Object res = vpCls.getMethod("load").invoke(null);
-            if (res instanceof List) {
-                List<String> others = new ArrayList<>();
-                for (Object item : (List<?>) res) {
-                    if (item == null) continue;
-                    String p = (String) vpCls.getField("person").get(item);
-                    String b = AudioPostProcessCallback.extractBookNameFromPersonKey(p);
-                    if (!b.isEmpty() && !active.equals(b)) others.add(b);
-                }
-                Collections.sort(others);
-                books.addAll(others);
+            List<String> others = new ArrayList<>();
+            for (String b : HostBridge.listBooks()) {
+                if (!b.isEmpty() && !active.equals(b)) others.add(b);
             }
+            Collections.sort(others);
+            books.addAll(others);
         } catch (Throwable ignored) {}
         return new ArrayList<>(books);
     }

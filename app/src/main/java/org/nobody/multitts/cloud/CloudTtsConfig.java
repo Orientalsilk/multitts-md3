@@ -288,6 +288,12 @@ public class CloudTtsConfig {
 
     public static void invalidateRuntimeEngineCache() {
         NEEDS_MAIN_RELOAD = true;
+        // fix117：自有引擎目录同步重载；宿主 R6.q 只作为过渡镜像清理。
+        try {
+            org.nobody.multitts.cloud.core.CoreKernel own =
+                    org.nobody.multitts.cloud.core.CoreKernel.get();
+            if (own != null) own.catalog().reload();
+        } catch (Throwable ignored) {}
         try {
             Class<?> qClass = Class.forName("R6.q");
             java.lang.reflect.Field f = qClass.getField("d");

@@ -34,6 +34,9 @@ import java.util.Locale;
 import java.util.Map;
 import org.json.JSONObject;
 import org.nobody.multitts.cloud.ui.CloudThemeHelper;
+import org.nobody.multitts.cloud.core.CoreKernel;
+import org.nobody.multitts.cloud.core.VoicePoolStore;
+import org.nobody.multitts.cloud.core.EngineCatalog;
 
 /**
  * 音色元数据持久化缓存表（voice_meta）：
@@ -1039,6 +1042,21 @@ public final class VoiceMetaStore {
 
     private static Map<String, Set<String>> snapshotVoiceGroups() {
         Map<String, Set<String>> res = new HashMap<>();
+        // fix117：自有声音池已有数据时以自有表为准，不再反射宿主 O6.j。
+        try {
+            CoreKernel own = CoreKernel.get();
+            if (own != null && own.voicePool().hasAny()) {
+                for (Map.Entry<String, List<VoicePoolStore.Entry>> en : own.voicePool().groupedEnabled().entrySet()) {
+                    String normG = CloudBackupManager.normalizePoolGroupKey(en.getKey());
+                    for (VoicePoolStore.Entry e : en.getValue()) {
+                        Set<String> gs = res.get(e.id);
+                        if (gs == null) { gs = new LinkedHashSet<>(); res.put(e.id, gs); }
+                        gs.add(normG);
+                    }
+                }
+                return res;
+            }
+        } catch (Throwable ignored) {}
         try {
             Class<?> o6j = Class.forName("O6.j");
             Class<?> viCls = Class.forName("org.nobody.multitts.tts.role.VoiceItem");
@@ -1211,6 +1229,17 @@ public final class VoiceMetaStore {
                 BackgroundRoleAnalyzer.invalidatePoolSnapshot();
             }
         } catch (Throwable ignored) {}
+        try {
+            CoreKernel own = CoreKernel.ensure(ctx);
+            if (own != null) {
+                Map<String, String> norm = new LinkedHashMap<>();
+                for (Map.Entry<String, String> mv : moves.entrySet()) {
+                    String tg = CloudBackupManager.normalizePoolGroupKey(mv.getValue());
+                    if (isStandardAgeBucket(tg)) norm.put(mv.getKey(), tg);
+                }
+                own.voicePool().moveGroups(norm);
+            }
+        } catch (Throwable ignored) {}
         return movedCount;
     }
 
@@ -1322,6 +1351,21 @@ public final class VoiceMetaStore {
                     }
                 }
                 BackgroundRoleAnalyzer.invalidatePoolSnapshot();
+            }
+        } catch (Throwable ignored) {}
+        try {
+            CoreKernel own = CoreKernel.ensure(ctx);
+            if (own != null) {
+                List<VoicePoolStore.Entry> addList = new ArrayList<>();
+                for (Map.Entry<String, String[]> en : toAdd.entrySet()) {
+                    VoicePoolStore.Entry ent = new VoicePoolStore.Entry(
+                            en.getKey(), en.getValue()[1], en.getValue()[0], true);
+                    addList.add(ent);
+                    own.catalog().putSpeaker(new EngineCatalog.SpeakerRec(
+                            en.getKey(), en.getValue()[1], "", en.getValue()[0]));
+                }
+                own.voicePool().upsertAll(addList);
+                own.catalog().flush();
             }
         } catch (Throwable ignored) {}
         return addedCount;
@@ -2319,6 +2363,13 @@ public final class VoiceMetaStore {
                 if (!pe.isEmpty() && pe.remove(vid)) saveProbedEmptyIds(ctx, pe);
             } catch (Throwable ignored) {}
         }
+        try {
+            CoreKernel own = CoreKernel.ensure(ctx);
+            if (own != null) {
+                own.voicePool().remove(vid);
+                own.catalog().removeSpeaker(vid);
+            }
+        } catch (Throwable ignored) {}
         try { HostBridge.reloadHostCaches(); } catch (Throwable ignored) {}
         try { BackgroundRoleAnalyzer.invalidatePoolSnapshot(); } catch (Throwable ignored) {}
         return removed;

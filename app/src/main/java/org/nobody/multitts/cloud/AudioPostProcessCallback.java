@@ -616,16 +616,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         String cur = getActiveBookName(ctx);
         if (!cur.isEmpty()) map.put(cur, 0);
         try {
-            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-            Object res = vpCls.getMethod("load").invoke(null);
-            if (res instanceof java.util.List) {
-                for (Object item : (java.util.List<?>) res) {
-                    if (item == null) continue;
-                    String p = (String) vpCls.getField("person").get(item);
-                    String b = extractBookNameFromPersonKey(p);
-                    if (!b.isEmpty()) {
-                        map.put(b, map.getOrDefault(b, 0) + 1);
-                    }
+            // fix117：改读自有角色绑定表（HostBridge 首次从宿主 VoicePair 迁移）
+            for (String[] pair : HostBridge.loadAllVoicePairs()) {
+                if (pair == null || pair.length < 1) continue;
+                String b = extractBookNameFromPersonKey(pair[0]);
+                if (!b.isEmpty()) {
+                    map.put(b, map.getOrDefault(b, 0) + 1);
                 }
             }
         } catch (Throwable ignored) {}
@@ -1303,11 +1299,22 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             if (rawVol >= 0.0f) {
                 initScale = rawVol <= 2.0f ? rawVol : (rawVol / 50.0f);
             } else {
-                Class<?> zaCls = Class.forName("z6.a");
-                Object za = zaCls.getField("a0").get(null);
-                if (za != null) {
-                    float hostVol = zaCls.getField("d").getFloat(za);
-                    if (hostVol >= 0.0f) initScale = hostVol / 50.0f;
+                // fix117：优先读自有 CorePreferences 的全局音量；仅在未配置时兜底宿主 z6.a。
+                float ownVol = -1.0f;
+                try {
+                    org.nobody.multitts.cloud.core.CoreKernel own =
+                            org.nobody.multitts.cloud.core.CoreKernel.get();
+                    if (own != null) ownVol = own.prefs().getFloat("global_volume", -1.0f);
+                } catch (Throwable ignored) {}
+                if (ownVol >= 0.0f) {
+                    initScale = ownVol / 50.0f;
+                } else {
+                    Class<?> zaCls = Class.forName("z6.a");
+                    Object za = zaCls.getField("a0").get(null);
+                    if (za != null) {
+                        float hostVol = zaCls.getField("d").getFloat(za);
+                        if (hostVol >= 0.0f) initScale = hostVol / 50.0f;
+                    }
                 }
             }
         } catch (Throwable ignored) {}
