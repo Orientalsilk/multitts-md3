@@ -30,6 +30,8 @@ public final class RoleCastingStore {
         public String voiceId = "";
         public String resolvedVoiceId = "";
         public String voiceName = "";
+        /** fix111：引擎/平台名单独展示，避免有的音色名带「火山翻译•」前缀、有的不带。 */
+        public String engineLabel = "";
         public String group = "";
         public String gender = "";      // male / female / ""
         public String ageLabel = "";
@@ -47,6 +49,7 @@ public final class RoleCastingStore {
     public static final class VoiceOption {
         public String id = "";
         public String name = "";
+        public String engineLabel = "";
         public String group = "";
         public String gender = "";      // male / female / ""
         public String ageGroup = "";
@@ -57,7 +60,11 @@ public final class RoleCastingStore {
 
         public String subtitle() {
             StringBuilder sb = new StringBuilder();
-            if (!TextUtils.isEmpty(group)) sb.append(group);
+            if (!TextUtils.isEmpty(engineLabel)) sb.append(engineLabel);
+            if (!TextUtils.isEmpty(group)) {
+                if (sb.length() > 0) sb.append(" · ");
+                sb.append(group);
+            }
             if (!TextUtils.isEmpty(gender)) {
                 if (sb.length() > 0) sb.append(" · ");
                 sb.append("female".equals(gender) ? "女声" : ("male".equals(gender) ? "男声" : gender));
@@ -80,6 +87,52 @@ public final class RoleCastingStore {
     }
 
     private RoleCastingStore() {}
+
+    /**
+     * fix111：宿主声音池里在线音色常把引擎名拼在显示名前面（「火山翻译•男童-云亦」「讯飞配音•老年孙憨厚」），
+     * 离线音色又没有；这里统一剥掉前缀，引擎名改由 engineLabel 单独展示。
+     */
+    public static String cleanVoiceDisplayName(String rawName) {
+        if (rawName == null) return "";
+        String raw = rawName.trim();
+        int sep = raw.indexOf('•');
+        if (sep > 0 && sep < raw.length() - 1) {
+            String prefix = raw.substring(0, sep).trim();
+            if (!prefix.isEmpty() && prefix.length() <= 32) {
+                raw = raw.substring(sep + 1).trim();
+            }
+        }
+        return raw;
+    }
+
+    /** 从原始显示名（含「引擎•」）或音色 id 推断引擎名，取不到返回空串。 */
+    public static String engineLabelFor(String voiceId, String rawName) {
+        if (rawName != null) {
+            String raw = rawName.trim();
+            int sep = raw.indexOf('•');
+            if (sep > 0 && sep < raw.length() - 1) {
+                String prefix = raw.substring(0, sep).trim();
+                if (!prefix.isEmpty() && prefix.length() <= 32) return prefix;
+            }
+        }
+        String id = voiceId == null ? "" : voiceId.trim().toLowerCase(Locale.ROOT);
+        if (id.isEmpty()) return "";
+        if (id.startsWith("xfpeiyin")) return "讯飞配音";
+        if (id.startsWith("huoshan") || id.contains("volc")) return "火山翻译";
+        if (id.startsWith("edgetts")) return "Edge";
+        if (id.startsWith("bdotts")) return "BDoTTS";
+        if (id.startsWith("bdetts")) return "字节离线";
+        if (id.startsWith("microsoft") || id.startsWith("msctts")) return "微软离线";
+        if (id.startsWith("xiaomi") || id.startsWith("xinghe")) return "小米";
+        if (id.startsWith("bytedance")) return "字节在线";
+        if (id.startsWith("http_aispeech")) return "爱吆语音";
+        if (id.startsWith("sougou")) return "搜狗";
+        if (id.startsWith("vivo")) return "vivo";
+        if (id.startsWith("ggtrans")) return "Google";
+        if (id.startsWith("baidu") || id.startsWith("bdotts")) return "百度";
+        if (id.startsWith("cloud_")) return "云端";
+        return "";
+    }
 
     public static String resolveSpeakerId(List<RoleTemplateHelper.SpeakerInfo> speakers, String voice) {
         if (speakers == null || voice == null) return "";
@@ -148,7 +201,10 @@ public final class RoleCastingStore {
             if (!seen.add(sp.id)) continue;
             VoiceOption o = new VoiceOption();
             o.id = sp.id;
-            o.name = TextUtils.isEmpty(sp.name) ? sp.id : sp.name;
+            String rawName = TextUtils.isEmpty(sp.name) ? sp.id : sp.name;
+            o.engineLabel = engineLabelFor(sp.id, rawName);
+            o.name = TextUtils.isEmpty(rawName) ? sp.id : cleanVoiceDisplayName(rawName);
+            if (TextUtils.isEmpty(o.name)) o.name = sp.id;
             o.group = sp.group == null ? "" : sp.group;
             o.tags = sp.tags == null ? "" : sp.tags;
             o.isOnline = sp.isOnline;
@@ -156,7 +212,7 @@ public final class RoleCastingStore {
             VoiceAgeGender.Info vg = VoiceAgeGender.resolve(sp.name, sp.id, sp.group, sp.gender);
             o.gender = vg.hasGender() ? vg.gender : (sp.gender == null ? "" : sp.gender);
             o.ageGroup = sp.ageGroup == null ? "" : sp.ageGroup;
-            o.searchText = (o.id + " " + o.name + " " + o.group + " " + o.gender + " " + o.ageGroup + " " + o.tags)
+            o.searchText = (o.id + " " + o.name + " " + o.engineLabel + " " + o.group + " " + o.gender + " " + o.ageGroup + " " + o.tags)
                     .toLowerCase(Locale.ROOT);
             out.add(o);
         }
@@ -195,7 +251,10 @@ public final class RoleCastingStore {
                 String sid = sp.id;
                 row.voiceId = rawVoice;
                 row.resolvedVoiceId = sid;
-                row.voiceName = TextUtils.isEmpty(sp.name) ? sp.id : sp.name;
+                String rawSpName = TextUtils.isEmpty(sp.name) ? sp.id : sp.name;
+                row.engineLabel = engineLabelFor(sp.id, rawSpName);
+                row.voiceName = cleanVoiceDisplayName(rawSpName);
+                if (TextUtils.isEmpty(row.voiceName)) row.voiceName = sp.id;
                 row.group = sp.group == null ? "" : sp.group;
                 row.tags = sp.tags == null ? "" : sp.tags;
                 VoiceAgeGender.Info vg = VoiceAgeGender.resolve(sp.name, sp.id, sp.group, sp.gender);
@@ -210,7 +269,8 @@ public final class RoleCastingStore {
                 }
                 if (voiceUseCount.getOrDefault(sid, 0) > 1) row.clash = true;
             } else {
-                row.voiceName = rawVoice;
+                row.engineLabel = engineLabelFor(rawVoice, rawVoice);
+                row.voiceName = cleanVoiceDisplayName(rawVoice);
                 if (!rawVoice.isEmpty()) row.clash = voiceUseCount.getOrDefault(rawVoice, 0) > 1;
             }
             List<String> aliases = DialogueContextTracker.getAliasesForRole(ctx, cleanBook, row.name);

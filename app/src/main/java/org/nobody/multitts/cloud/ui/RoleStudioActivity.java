@@ -550,7 +550,7 @@ public class RoleStudioActivity extends Activity {
             if (roleFilter == FILTER_CLASH && r.status != RoleCastingStore.STATUS_CLASH) continue;
             if (roleFilter == FILTER_OK && r.status != RoleCastingStore.STATUS_OK) continue;
             if (!q.isEmpty()) {
-                String hay = (r.name + " " + r.aliases + " " + r.voiceName + " " + r.group + " " + r.voiceId)
+                String hay = (r.name + " " + r.aliases + " " + r.voiceName + " " + r.engineLabel + " " + r.group + " " + r.voiceId)
                         .toLowerCase(Locale.ROOT);
                 if (!hay.contains(q)) continue;
             }
@@ -617,7 +617,8 @@ public class RoleStudioActivity extends Activity {
             voice.setTextColor(CloudThemeHelper.isNight(this) ? 0xFFFFB4AB : 0xFFB3261E);
         } else {
             StringBuilder vs = new StringBuilder("音色：").append(row.voiceName);
-            String sub = row.group;
+            String sub = row.engineLabel;
+            if (!TextUtils.isEmpty(row.group)) sub += (sub.isEmpty() ? "" : " · ") + row.group;
             if (!TextUtils.isEmpty(row.gender)) sub += (sub.isEmpty() ? "" : " · ") + ("female".equals(row.gender) ? "女声" : "男声");
             if (!TextUtils.isEmpty(row.ageLabel)) sub += (sub.isEmpty() ? "" : " · ") + row.ageLabel;
             if (!TextUtils.isEmpty(sub)) vs.append("（").append(sub).append("）");

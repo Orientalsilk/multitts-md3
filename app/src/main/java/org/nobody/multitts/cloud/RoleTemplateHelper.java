@@ -117,6 +117,37 @@ public final class RoleTemplateHelper {
         return s;
     }
 
+    /** fix112：按名称找内置抽象分类模板（如 女性少年 / 男性主角）。 */
+    static RoleTemplateDef findBuiltinTemplate(String name) {
+        if (name == null) return null;
+        String key = normalizeCategoryKey(name);
+        if (key.isEmpty()) return null;
+        for (RoleTemplateDef def : DEFAULT_ROLE_TEMPLATES) {
+            if (key.equals(normalizeCategoryKey(def.displayName)) || key.equals(normalizeCategoryKey(def.coreKey))) {
+                return def;
+            }
+        }
+        return null;
+    }
+
+    static boolean isBuiltinTemplateName(String name) {
+        return findBuiltinTemplate(name) != null;
+    }
+
+    /**
+     * 判断某条规则的正则是不是旧版内置抽象模板写进去的宽泛匹配正则。
+     * 只认我们自己的模板模式，不动用户自定义的具体角色规则。
+     */
+    static boolean isBuiltinTemplateBroadRegex(String name, String regex) {
+        RoleTemplateDef def = findBuiltinTemplate(name);
+        if (def == null || regex == null || regex.trim().isEmpty()) return false;
+        String r = regex.trim();
+        if (r.equals(def.regex)) return true;
+        // 老版本可能略有差异：带 __ALLROLE__ 占位或 OBJ_LOOKBEHIND 开头的都是模板生成
+        return r.contains("__ALLROLE__")
+                || r.startsWith("(?<!对着|向着|朝着|冲着|看着|盯着|望着|拉着|扶着|陪着|跟着|告诉|提醒|询问)");
+    }
+
     /**
      * 为「性别 + 年龄段」挑一个音色。硬规则优先于分数：
      * 1) 旁白永不进角色槽；
@@ -195,6 +226,7 @@ public final class RoleTemplateHelper {
             res.message = "上下文无效";
             return res;
         }
+        try { HostRoleDoctor.ensureHealthy(ctx); } catch (Throwable ignored) {}
         List<SpeakerInfo> speakers = loadAllSpeakers(ctx);
         if (speakers.isEmpty()) {
             res.message = "未检测到本地可用音色，请先导入或启用语音引擎";
@@ -367,7 +399,9 @@ public final class RoleTemplateHelper {
                     fMatchBefore.setBoolean(rr, true);
                     fMode.setInt(rr, 2);
                     fName.set(rr, def.displayName);
-                    fRegex.set(rr, def.regex);
+                    // fix112：内置抽象模板只做“分类默认音色槽”，不再把宽泛句正则写进宿主「角色管理」；
+                    // 留空后宿主 O6.d.c 会回填角色名本身并编译成字面匹配，不会误伤正文里的“少女/丫头/姑娘”。
+                    fRegex.set(rr, "");
                     fSpeakerId.set(rr, picked.id);
                     fSpeakerName.set(rr, spkDisplay);
 
@@ -424,7 +458,7 @@ public final class RoleTemplateHelper {
                     .append("  message: null\n")
                     .append("  mode: 2\n")
                     .append("  name: ").append(def.displayName).append("\n")
-                    .append("  regex: ").append(def.regex).append("\n")
+                    .append("  regex: \"\"\n")
                     .append("  speakerId: ").append(picked.id).append("\n")
                     .append("  speakerName: ").append(spkDisplay).append("\n");
             added++;

@@ -97,11 +97,23 @@ public final class HostRoleDoctor {
             List<?> list = (List<?>) listObj;
             java.lang.reflect.Field fName = rrCls.getField("name");
             java.lang.reflect.Field fRegex = rrCls.getField("regex");
+            java.lang.reflect.Field fAbstract = rrCls.getField("isAbstract");
+            java.lang.reflect.Method compileMethod = o6d.getMethod("c", rrCls);
             total = list.size();
             for (Object rr : list) {
                 if (rr == null) continue;
                 String name = String.valueOf(fName.get(rr));
                 String regex = (String) fRegex.get(rr);
+                boolean isAbstract = false;
+                try { isAbstract = fAbstract.getBoolean(rr); } catch (Throwable ignored) {}
+                // fix112：老版本内置抽象模板写进宿主的宽泛正则（少女/丫头/姑娘/他说道…）必须在宿主层清掉，
+                // 宿主 O6.f.a 是对整句文本做 pattern.find，不区分说话人；清空后编译成字面角色名，不再误匹配正文。
+                if (isAbstract && RoleTemplateHelper.isBuiltinTemplateBroadRegex(name, regex)) {
+                    fRegex.set(rr, "");
+                    try { compileMethod.invoke(null, rr); } catch (Throwable ignored) {}
+                    fixed++;
+                    continue;
+                }
                 String repaired = repair(regex, name);
                 if (repaired == null) continue;
                 fRegex.set(rr, repaired);
@@ -155,10 +167,20 @@ public final class HostRoleDoctor {
             }
             if (!t.startsWith("regex:")) continue;
             String regex = unquote(t.substring(6).trim());
-            String repaired = repair(regex, currentName);
-            if (repaired == null) continue;
             int indent = 0;
             while (indent < line.length() && (line.charAt(indent) == ' ' || line.charAt(indent) == '\t')) indent++;
+            if (RoleTemplateHelper.isBuiltinTemplateBroadRegex(currentName, regex)) {
+                // fix112：清理 roles.yaml 里旧版内置抽象模板的宽泛正则
+                lines.set(i, line.substring(0, indent) + "regex: \"\"");
+                fixed++;
+                continue;
+            }
+            if (RoleTemplateHelper.isBuiltinTemplateName(currentName) && (regex == null || regex.trim().isEmpty())) {
+                // 内置模板允许空正则：宿主会按字面角色名编译，不要被 repair() 又包成 \Q...\E
+                continue;
+            }
+            String repaired = repair(regex, currentName);
+            if (repaired == null) continue;
             lines.set(i, line.substring(0, indent) + "regex: " + repaired);
             fixed++;
         }

@@ -313,8 +313,12 @@ public final class DirectTtsPipeline {
                 return fallbackRate > 0 ? fallbackRate : 24000;
             }
         };
+        // fix111：直连客户端（讯飞/火山/Edge/BDo）的 speed/pitch/volume 都是宿主 0~100 口径（50=正常），
+        // 不是 0.5~2 的倍数；以前这里误传 1.0f 会把语速/音调压到最低、音量几乎静音。
+        // 试听按正常值 50 合成，再叠音色自带倍率与引擎响度归一，和正式朗读口径一致。
+        float[] prosody = probeProsodyFor(ctx, engine, speaker);
         try {
-            client.synthesizeToSink(ctx, speaker, 1.0f, 1.0f, 1.0f, text, sink);
+            client.synthesizeToSink(ctx, speaker, prosody[0], prosody[1], prosody[2], text, sink);
             if (!done.await(Math.max(1500, timeoutMs), java.util.concurrent.TimeUnit.MILLISECONDS)) {
                 probeError = "timeout";
                 try { client.cancel(); } catch (Throwable ignored) {}
@@ -332,6 +336,26 @@ public final class DirectTtsPipeline {
             return null;
         }
         return pcm;
+    }
+
+    /** fix111：直连试听的 speed/pitch/volume（0~100 口径，50=正常），叠音色倍率与引擎响度归一。 */
+    static float[] probeProsodyFor(Context ctx, Engine engine, Speaker speaker) {
+        float spkSpeedMul = (speaker != null && speaker.speed > 0.0f) ? speaker.speed : 1.0f;
+        float spkPitchMul = (speaker != null && speaker.pitch > 0.0f) ? speaker.pitch : 1.0f;
+        float spkVolMul = (speaker != null && speaker.volume > 0.0f) ? speaker.volume : 1.0f;
+        String engCode = (engine != null && engine.code != null) ? engine.code : "";
+        if (engCode.isEmpty() && speaker != null) {
+            String sid = speaker.id != null ? speaker.id.toLowerCase(java.util.Locale.US) : "";
+            if (sid.startsWith("xfpeiyin")) engCode = "xfpeiyin";
+            else if (sid.startsWith("huoshan")) engCode = "huoshan";
+            else if (sid.startsWith("edgetts")) engCode = "edgetts";
+            else if (sid.startsWith("bdotts")) engCode = "bdotts";
+        }
+        float gain = AudioGainProfile.gainFor(ctx, engCode);
+        float probeSpeed = Math.max(5.0f, Math.min(100.0f, 50.0f * spkSpeedMul));
+        float probePitch = Math.max(0.0f, Math.min(100.0f, 50.0f * spkPitchMul));
+        float probeVolume = Math.max(1.0f, Math.min(100.0f, 50.0f * spkVolMul * gain));
+        return new float[]{probeSpeed, probePitch, probeVolume};
     }
 
     /** fix43：最近一次直连采样失败原因（供打标汇总显示）。 */

@@ -1053,6 +1053,7 @@ public final class DialogueContextTracker {
         List<String[]> autoEntries = new ArrayList<>();
         Map<String, String> activeBookEntries = new LinkedHashMap<>();
         Map<String, String> otherBookEntries = new LinkedHashMap<>();
+        Set<String> otherBookConflicts = new LinkedHashSet<>();
         try {
             Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
             Object res = vpCls.getMethod("load").invoke(null);
@@ -1074,7 +1075,10 @@ public final class DialogueContextTracker {
                             continue;
                         } else {
                             map.put(p, v);
-                            if (!pure.isEmpty()) otherBookEntries.putIfAbsent(pure, v);
+                            if (!pure.isEmpty()) {
+                                String prevV = otherBookEntries.putIfAbsent(pure, v);
+                                if (prevV != null && !prevV.equals(v)) otherBookConflicts.add(pure);
+                            }
                             continue;
                         }
                     }
@@ -1089,6 +1093,8 @@ public final class DialogueContextTracker {
             }
         } catch (Throwable ignored) {}
         for (Map.Entry<String, String> e : otherBookEntries.entrySet()) {
+            // fix111：没有当前书时，多个书里同名角色指向不同音色就弃权，不能随便拿另一本书的音色顶上来。
+            if (otherBookConflicts.contains(e.getKey())) continue;
             if (!map.containsKey(e.getKey())) {
                 map.put(e.getKey(), e.getValue());
                 pureNames.add(e.getKey());
@@ -1105,9 +1111,12 @@ public final class DialogueContextTracker {
             if (!rule.isAbstract && !isEmptyStr(rule.name) && !isRegexLikeRole(rule.name)) {
                 String clean = rule.name.trim();
                 HOST_MANUAL_ROLES.add(clean);
-                if (!"HOST_MANUAL".equals(rule.speakerId)) {
-                    mergeRoleEntryWithManualPrecedence(map, isManualMap, pureNames, clean, rule.speakerId, true);
-                }
+                if ("HOST_MANUAL".equals(rule.speakerId)) continue;
+                // fix111：本书/手动分配表（VoicePair）优先于全局「角色管理」同名规则。
+                // 以前全局角色管理会覆盖本书绑定，乃至把同名角色串到另一本书/模板音色上，听感就是“角色全乱”。
+                String pureClean = stripBookRolePrefix(clean);
+                if (pureNames.contains(clean) || (!isEmptyStr(pureClean) && pureNames.contains(pureClean))) continue;
+                mergeRoleEntryWithManualPrecedence(map, isManualMap, pureNames, clean, rule.speakerId, true);
             }
         }
         // 自动清理与手动条目或角色管理规则冲突的冗余自动条目
@@ -1289,6 +1298,8 @@ public final class DialogueContextTracker {
                 al = al.substring(plusAl + 1).trim();
             }
             if (al.length() < 2 || al.equals(cleanMain)) continue;
+            // fix111：代词/泛称谓/抽象角色标签不能当别名，否则 AI 记忆里一条「他→张三」会把全书同类台词都归给张三。
+            if (isBarePronoun(al) || isAbstractHostRole(al)) continue;
             if (sVoicePairByPureName.containsKey(al) || isKnownHostManualRole(al)) continue;
             String mapKey = cleanBook.isEmpty() ? al : (cleanBook + "|" + al);
             String prev = ALIAS_TO_MAIN.putIfAbsent(mapKey, cleanMain);
@@ -1947,11 +1958,23 @@ public final class DialogueContextTracker {
         }
     }
 
+    /** 只查本书/手动分配表（含别名归并后的主角色），不回落宿主全局规则。 */
+    private static String lookupVoicePairVoiceOnly(String roleName) {
+        if (isEmptyStr(roleName)) return null;
+        String voice = sVoicePairByPureName.get(roleName);
+        if (!isEmptyStr(voice)) return voice;
+        String mainRole = resolveAliasToMainRole(null, roleName);
+        if (!isEmptyStr(mainRole)) return sVoicePairByPureName.get(mainRole);
+        return null;
+    }
+
     private static String lookupPureRoleVoiceReadOnly(String roleName) {
         if (isEmptyStr(roleName)) return null;
-        String voice = matchHostRuleVoice(roleName);
+        // fix111：先查本书/手动分配表，再退回全局「角色管理」规则；
+        // 全局规则里含有大量通用正则，先查它会把整本书的角色都套进通用模板声线。
+        String voice = sVoicePairByPureName.get(roleName);
         if (isEmptyStr(voice)) {
-            voice = sVoicePairByPureName.get(roleName);
+            voice = matchHostRuleVoice(roleName);
         }
         if (isEmptyStr(voice)) {
             voice = HostBridge.getRoleMemoryCacheIfPresent(roleName);
@@ -2132,7 +2155,30 @@ public final class DialogueContextTracker {
         if (!filterEmphasis && !trackDialogue) return;
         ensureVoicePairCache(ctx);
 
+        long now = System.currentTimeMillis();
+        if (sQuoteCarryStopMs > 0L) {
+            if (now - sQuoteCarryStopMs > QUOTE_CARRY_STOP_TTL_MS) {
+                sQuoteCarrySpeaker = null;
+                sQuoteCarryRole = null;
+            }
+            sQuoteCarryStopMs = 0L;
+        }
+        if (sLastTimeMs > 0L && (now - sLastTimeMs) > SESSION_TIMEOUT_MS) {
+            reset();
+        }
+        sLastTimeMs = now;
+
+        if (trackDialogue) {
+            // fix106：先把旁白里成对引号的台词抬成独立对话段，再走同一轮角色/音色匹配
+            splitQuotedSpeechSegments(segments);
+            if (!hasAnyDialogueSegment(segments)) {
+                splitUnquotedDialogues(segments);
+            }
+        }
+
         String swBook = ctx != null ? AudioPostProcessCallback.getActiveBookName(ctx) : "";
+        // fix111：滑动窗口 AI 必须在引号拆分之后调度，保证缓存键/前文与逐句匹配时看到的段落完全一致；
+        // 以前在拆分前调度，AI 看到的是一大段混排旁白+多句台词，拆完后的台词命中不了缓存，还容易整段归错人。
         if (ctx != null && SlidingWindowSpeakerCache.isEnabled(ctx) && AiConfigHelper.isConfigured(ctx)) {
             java.util.List<String> swBatch = new java.util.ArrayList<>();
             for (Object o : segments) {
@@ -2157,27 +2203,6 @@ public final class DialogueContextTracker {
                 boolean swFirstPerson = !isEmptyStr(AudioPostProcessCallback.getBookSelfVoice(ctx, swBook));
                 java.util.Set<String> swRecentScene = snapshotRecentSceneRoles();
                 SlidingWindowSpeakerCache.scheduleWindowAnalysis(ctx, swBook, swBatch, swRoles, swFirstPerson, swRecentScene);
-            }
-        }
-
-        long now = System.currentTimeMillis();
-        if (sQuoteCarryStopMs > 0L) {
-            if (now - sQuoteCarryStopMs > QUOTE_CARRY_STOP_TTL_MS) {
-                sQuoteCarrySpeaker = null;
-                sQuoteCarryRole = null;
-            }
-            sQuoteCarryStopMs = 0L;
-        }
-        if (sLastTimeMs > 0L && (now - sLastTimeMs) > SESSION_TIMEOUT_MS) {
-            reset();
-        }
-        sLastTimeMs = now;
-
-        if (trackDialogue) {
-            // fix106：先把旁白里成对引号的台词抬成独立对话段，再走同一轮角色/音色匹配
-            splitQuotedSpeechSegments(segments);
-            if (!hasAnyDialogueSegment(segments)) {
-                splitUnquotedDialogues(segments);
             }
         }
 
@@ -2273,6 +2298,49 @@ public final class DialogueContextTracker {
                         if (fObj instanceof String) hostRoleTag = (String) fObj;
                     } catch (Throwable ignored) {}
                     boolean treatAsAbstract = !isValidHostRoleLabel(hostRoleTag);
+                    // fix111：宿主全局「角色管理」/通用正则已给了 explicitSpk 时，若本书分配表对这个明确角色有绑定，
+                    // 以本书绑定为准覆盖宿主全局音色（否则所有台词都会走全局模板声线，角色全乱）。
+                    if (trackDialogue && !treatAsAbstract && !isEmptyStr(hostRoleTag)) {
+                        String hostRoleClean = hostRoleTag.trim();
+                        // fix112：宿主 RoleRule 的 regex 是对整句文本 Pattern.find，可能把人名/称谓在旁白里的“提及”
+                        // 当成说话人（如“张三，你来了。”李四说道 → 被宿主标成张三）。旁白里若有明确说话动词指向
+                        // 另一个已绑定角色，上下文优先级高于宿主显式标签，否则整段对话都会配错人。
+                        String ctxRole = resolveSingleSpeakerFromContext(prevText, nextText);
+                        if (!isEmptyStr(ctxRole) && !ctxRole.equals(hostRoleClean)) {
+                            String ctxVoice = resolveMappedVoiceForRole(ctx, ctxRole);
+                            if (isEmptyStr(ctxVoice) && !TRANSIENT_ROLE_VOICES.isEmpty()) {
+                                ctxVoice = TRANSIENT_ROLE_VOICES.get(ctxRole);
+                            }
+                            if (!isEmptyStr(ctxVoice)) {
+                                fB.setBoolean(seg, true);
+                                fE.set(seg, ctxVoice);
+                                fC.setBoolean(seg, false);
+                                SEG_ROLE_HINTS.put(seg, ctxRole);
+                                try {
+                                    if (fields.hostRoleTag != null) fields.hostRoleTag.set(seg, ctxRole);
+                                } catch (Throwable ignored) {}
+                                recordActiveSpeaker(ctxVoice, ctxRole);
+                                updateQuoteCarryAfterDialogue(segText, ctxVoice, ctxRole);
+                                rememberSceneRoleForVoice(ctxRole, ctxVoice);
+                                noteSegment(segText, prevText, ctxRole, ctxVoice, swBook);
+                                sLastDialogueText = segText;
+                                continue;
+                            }
+                        }
+                        String bookVoice = resolveMappedVoiceForRole(ctx, hostRoleClean);
+                        if (!isEmptyStr(bookVoice) && !bookVoice.equals(explicitSpk)) {
+                            fB.setBoolean(seg, true);
+                            fE.set(seg, bookVoice);
+                            fC.setBoolean(seg, false);
+                            SEG_ROLE_HINTS.put(seg, hostRoleClean);
+                            recordActiveSpeaker(bookVoice, hostRoleClean);
+                            updateQuoteCarryAfterDialogue(segText, bookVoice, hostRoleClean);
+                            rememberSceneRoleForVoice(hostRoleClean, bookVoice);
+                            noteSegment(segText, prevText, hostRoleClean, bookVoice, swBook);
+                            sLastDialogueText = segText;
+                            continue;
+                        }
+                    }
                     if (trackDialogue && treatAsAbstract) {
                         if (!isEmptyStr(hostRoleTag)) {
                             String normTag = BackgroundRoleAnalyzer.cleanAndNormalizeRoleName(hostRoleTag, sSortedRoleNames);
@@ -2315,7 +2383,10 @@ public final class DialogueContextTracker {
                         }
                         if (specificVoice != null && !specificVoice.isEmpty()) {
                             // 若该具体角色已被宿主「角色管理」规则命中，保留宿主原始音色，不用自动/临时音色反手覆盖
-                            boolean keepHostVoice = isKnownHostManualRole(specificRole)
+                            // fix111：若本书/手动分配表对这个角色有明确绑定，必须优先于宿主全局规则，
+                            // 不能再以“宿主角色管理命中”为由把本书绑定改回全局模板声线。
+                            boolean voicePairBound = !isEmptyStr(lookupVoicePairVoiceOnly(specificRole));
+                            boolean keepHostVoice = !voicePairBound && isKnownHostManualRole(specificRole)
                                     && explicitSpk.equals(matchHostRuleVoice(specificRole));
                             String chosenVoice = keepHostVoice ? explicitSpk : specificVoice;
                             fB.setBoolean(seg, true);
