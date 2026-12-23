@@ -168,7 +168,7 @@ public class AnchorCastFix108Test {
     }
 
     @Test
-    public void jobJsonRoundTripKeepsProgressAliasesAndStats() {
+    public void jobJsonRoundTripKeepsProgressAliasesAndStats() throws Exception {
         AnchorCastEngine.Job job = new AnchorCastEngine.Job();
         job.book = "书";
         job.totalWindows = 3;
