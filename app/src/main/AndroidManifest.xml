@@ -4,6 +4,9 @@
         <activity
             android:name="org.nobody.multitts.cloud.ui.CloudEngineActivity"
             android:exported="false" />
+        <activity
+            android:name="org.nobody.multitts.cloud.ui.RoleStudioActivity"
+            android:exported="false" />
         <service
             android:name="org.nobody.multitts.cloud.ReaderBookNotificationService"
             android:exported="true"

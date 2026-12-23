@@ -69,7 +69,18 @@ public final class VoiceProbeSampler {
 
     /** 采样失败（非 cloud 引擎 / 引擎不可用 / 合成报错）一律返回 null，并记录原因到 lastError。 */
     public static Sample probe(Context ctx, String voiceId) {
+        return probe(ctx, voiceId, PROBE_TEXT, MAX_PROBE_MS);
+    }
+
+    /**
+     * fix108：角色配音中心试听。支持传入角色样句，并按 maxProbeMs 截取前段 PCM；
+     * 空文本/超长文本自动回落，不改变自动打标既有行为。
+     */
+    public static Sample probe(Context ctx, String voiceId, String text, int maxProbeMs) {
         lastError = "";
+        String say = TextUtils.isEmpty(text) ? PROBE_TEXT : text.trim();
+        if (say.length() > 60) say = say.substring(0, 60);
+        int probeMs = maxProbeMs <= 0 ? MAX_PROBE_MS : Math.min(4000, maxProbeMs);
         if (ctx == null || TextUtils.isEmpty(voiceId)) {
             lastError = "empty_id";
             return null;
@@ -95,7 +106,7 @@ public final class VoiceProbeSampler {
                     return null;
                 }
                 byte[] directPcm = DirectTtsPipeline.probePcmBlocking(appCtx, engine, speaker,
-                        PROBE_TEXT, 8000);
+                        say, 8000);
                 if (directPcm == null) {
                     lastError = "direct:" + DirectTtsPipeline.probeError;
                     return null;
@@ -105,7 +116,7 @@ public final class VoiceProbeSampler {
                     return null;
                 }
                 int sr = 24000;
-                int maxB = Math.min(directPcm.length, (sr * 2 * MAX_PROBE_MS) / 1000);
+                int maxB = Math.min(directPcm.length, (sr * 2 * probeMs) / 1000);
                 if (maxB > 0 && maxB < directPcm.length) {
                     byte[] cut = new byte[maxB];
                     System.arraycopy(directPcm, 0, cut, 0, maxB);
@@ -123,7 +134,7 @@ public final class VoiceProbeSampler {
             CloudAiTtsEngine tts = new CloudAiTtsEngine(appCtx, engine, speaker);
             byte[] raw;
             try {
-                raw = tts.synthesizeProbePcm(1.0f, 1.0f, PROBE_TEXT);
+                raw = tts.synthesizeProbePcm(1.0f, 1.0f, say);
             } finally {
                 try { tts.release(); } catch (Throwable ignored) {}
             }
@@ -155,7 +166,7 @@ public final class VoiceProbeSampler {
                 return null;
             }
             int sr = rate[0] > 0 ? rate[0] : 24000;
-            int maxBytes = Math.min(pcm.length, (sr * 2 * MAX_PROBE_MS) / 1000);
+            int maxBytes = Math.min(pcm.length, (sr * 2 * probeMs) / 1000);
             if (maxBytes > 0 && maxBytes < pcm.length) {
                 byte[] cut = new byte[maxBytes];
                 System.arraycopy(pcm, 0, cut, 0, maxBytes);

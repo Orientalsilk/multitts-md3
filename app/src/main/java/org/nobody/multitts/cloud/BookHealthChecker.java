@@ -215,7 +215,7 @@ public final class BookHealthChecker {
         return out;
     }
 
-    private static boolean setBookVoice(String book, String role, String oldVoice, String newVoice) {
+    public static boolean setBookVoice(String book, String role, String oldVoice, String newVoice) {
         String prefix = AudioPostProcessCallback.formatBookGroupPrefix(book);
         if (prefix.isEmpty() || role == null || role.isEmpty() || newVoice == null || newVoice.isEmpty()) return false;
         String personKey = prefix + "+" + role;

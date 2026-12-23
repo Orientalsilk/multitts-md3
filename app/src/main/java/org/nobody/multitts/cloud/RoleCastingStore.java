@@ -1,0 +1,368 @@
+package org.nobody.multitts.cloud;
+
+import android.content.Context;
+import android.text.TextUtils;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * fix108：角色配音工作台的数据层。
+ * 以宿主「VoicePair 本书角色绑定」为真源，补齐音色池的名称/分组/可用性，
+ * 提供撞音检查、未绑定/失效检测、别名与最近台词摘要，以及一键补全缺失音色。
+ */
+public final class RoleCastingStore {
+
+    public static final int STATUS_OK = 0;
+    public static final int STATUS_MISSING = 1;
+    public static final int STATUS_INVALID = 2;
+    public static final int STATUS_CLASH = 3;
+
+    public static final class RoleRow {
+        public String name = "";
+        public String voiceId = "";
+        public String resolvedVoiceId = "";
+        public String voiceName = "";
+        public String group = "";
+        public String gender = "";      // male / female / ""
+        public String ageLabel = "";
+        public String tags = "";
+        public boolean available = false;
+        public boolean missing = false;
+        public boolean clash = false;
+        public String aliases = "";
+        public String recentLine = "";
+        public String genderGuess = "unknown";
+        public int status = STATUS_OK;
+        public String statusLabel = "已绑定";
+    }
+
+    public static final class VoiceOption {
+        public String id = "";
+        public String name = "";
+        public String group = "";
+        public String gender = "";      // male / female / ""
+        public String ageGroup = "";
+        public String tags = "";
+        public boolean isOnline = false;
+        public boolean isNarration = false;
+        public String searchText = "";
+
+        public String subtitle() {
+            StringBuilder sb = new StringBuilder();
+            if (!TextUtils.isEmpty(group)) sb.append(group);
+            if (!TextUtils.isEmpty(gender)) {
+                if (sb.length() > 0) sb.append(" · ");
+                sb.append("female".equals(gender) ? "女声" : ("male".equals(gender) ? "男声" : gender));
+            }
+            if (!TextUtils.isEmpty(ageGroup)) {
+                if (sb.length() > 0) sb.append(" · ");
+                sb.append(ageGroup);
+            }
+            if (isOnline) {
+                if (sb.length() > 0) sb.append(" · ");
+                sb.append("在线");
+            }
+            return sb.toString();
+        }
+    }
+
+    public static final class AutoBindResult {
+        public int changed = 0;
+        public int unresolved = 0;
+    }
+
+    private RoleCastingStore() {}
+
+    public static String resolveSpeakerId(List<RoleTemplateHelper.SpeakerInfo> speakers, String voice) {
+        if (speakers == null || voice == null) return "";
+        String v = voice.trim();
+        if (v.isEmpty()) return "";
+        for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
+            if (sp == null || sp.id == null) continue;
+            if (sp.id.equals(v)) return sp.id;
+        }
+        String lower = v.toLowerCase(Locale.US);
+        for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
+            if (sp == null || sp.id == null || sp.name == null) continue;
+            if (sp.name.trim().toLowerCase(Locale.US).equals(lower)
+                    || (sp.name + " · " + sp.group).trim().equalsIgnoreCase(v)) return sp.id;
+        }
+        return "";
+    }
+
+    public static RoleTemplateHelper.SpeakerInfo findSpeaker(List<RoleTemplateHelper.SpeakerInfo> speakers, String voice) {
+        String id = resolveSpeakerId(speakers, voice);
+        if (id.isEmpty() || speakers == null) return null;
+        for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
+            if (sp != null && id.equals(sp.id)) return sp;
+        }
+        return null;
+    }
+
+    public static List<String> listBooks(Context ctx) {
+        LinkedHashSet<String> books = new LinkedHashSet<>();
+        if (ctx == null) return new ArrayList<>();
+        String active = AudioPostProcessCallback.getActiveBookName(ctx);
+        if (!active.isEmpty()) books.add(active);
+        try {
+            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
+            Object res = vpCls.getMethod("load").invoke(null);
+            if (res instanceof List) {
+                List<String> others = new ArrayList<>();
+                for (Object item : (List<?>) res) {
+                    if (item == null) continue;
+                    String p = (String) vpCls.getField("person").get(item);
+                    String b = AudioPostProcessCallback.extractBookNameFromPersonKey(p);
+                    if (!b.isEmpty() && !active.equals(b)) others.add(b);
+                }
+                Collections.sort(others);
+                books.addAll(others);
+            }
+        } catch (Throwable ignored) {}
+        return new ArrayList<>(books);
+    }
+
+    public static String pickDefaultBook(Context ctx, String selected) {
+        String s = AudioPostProcessCallback.cleanBookName(selected);
+        if (!s.isEmpty()) return s;
+        List<String> books = listBooks(ctx);
+        return books.isEmpty() ? "" : books.get(0);
+    }
+
+    public static List<VoiceOption> listVoiceOptions(Context ctx) {
+        List<VoiceOption> out = new ArrayList<>();
+        if (ctx == null) return out;
+        List<RoleTemplateHelper.SpeakerInfo> speakers = RoleTemplateHelper.loadAllSpeakers(ctx);
+        if (speakers == null) return out;
+        Set<String> seen = new LinkedHashSet<>();
+        for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
+            if (sp == null || sp.id == null || sp.id.isEmpty() || sp.isNarration) continue;
+            if (!seen.add(sp.id)) continue;
+            VoiceOption o = new VoiceOption();
+            o.id = sp.id;
+            o.name = TextUtils.isEmpty(sp.name) ? sp.id : sp.name;
+            o.group = sp.group == null ? "" : sp.group;
+            o.tags = sp.tags == null ? "" : sp.tags;
+            o.isOnline = sp.isOnline;
+            o.isNarration = sp.isNarration;
+            VoiceAgeGender.Info vg = VoiceAgeGender.resolve(sp.name, sp.id, sp.group, sp.gender);
+            o.gender = vg.hasGender() ? vg.gender : (sp.gender == null ? "" : sp.gender);
+            o.ageGroup = sp.ageGroup == null ? "" : sp.ageGroup;
+            o.searchText = (o.id + " " + o.name + " " + o.group + " " + o.gender + " " + o.ageGroup + " " + o.tags)
+                    .toLowerCase(Locale.ROOT);
+            out.add(o);
+        }
+        Collections.sort(out, (a, b) -> {
+            int c = a.group.compareToIgnoreCase(b.group);
+            if (c != 0) return c;
+            return a.name.compareToIgnoreCase(b.name);
+        });
+        return out;
+    }
+
+    public static List<RoleRow> listRoleRows(Context ctx, String book) {
+        List<RoleRow> rows = new ArrayList<>();
+        if (ctx == null) return rows;
+        String cleanBook = AudioPostProcessCallback.cleanBookName(book);
+        if (cleanBook.isEmpty()) return rows;
+        Map<String, String> bindings = BookHealthChecker.loadBookBindings(cleanBook);
+        List<RoleTemplateHelper.SpeakerInfo> speakers = RoleTemplateHelper.loadAllSpeakers(ctx);
+        List<DialogueContextTracker.RecentSegment> recent = DialogueContextTracker.getRecentSegments();
+
+        Map<String, Integer> voiceUseCount = new HashMap<>();
+        for (String v : bindings.values()) {
+            String id = resolveSpeakerId(speakers, v);
+            String key = id.isEmpty() ? (v == null ? "" : v.trim()) : id;
+            if (!key.isEmpty()) voiceUseCount.put(key, voiceUseCount.getOrDefault(key, 0) + 1);
+        }
+        for (Map.Entry<String, String> e : bindings.entrySet()) {
+            RoleRow row = new RoleRow();
+            row.name = e.getKey() == null ? "" : e.getKey().trim();
+            String rawVoice = e.getValue() == null ? "" : e.getValue().trim();
+            row.voiceId = rawVoice;
+            row.missing = rawVoice.isEmpty();
+            RoleTemplateHelper.SpeakerInfo sp = findSpeaker(speakers, rawVoice);
+            row.available = sp != null;
+            if (sp != null) {
+                String sid = sp.id;
+                row.voiceId = rawVoice;
+                row.resolvedVoiceId = sid;
+                row.voiceName = TextUtils.isEmpty(sp.name) ? sp.id : sp.name;
+                row.group = sp.group == null ? "" : sp.group;
+                row.tags = sp.tags == null ? "" : sp.tags;
+                VoiceAgeGender.Info vg = VoiceAgeGender.resolve(sp.name, sp.id, sp.group, sp.gender);
+                row.gender = vg.hasGender() ? vg.gender : (sp.gender == null ? "" : sp.gender);
+                switch (vg.age) {
+                    case VoiceAgeGender.AGE_CHILD: row.ageLabel = "童声"; break;
+                    case VoiceAgeGender.AGE_TEEN: row.ageLabel = "少年"; break;
+                    case VoiceAgeGender.AGE_YOUNG: row.ageLabel = "青年"; break;
+                    case VoiceAgeGender.AGE_MIDDLE: row.ageLabel = "中年"; break;
+                    case VoiceAgeGender.AGE_ELDER: row.ageLabel = "老年"; break;
+                    default: row.ageLabel = sp.ageGroup == null ? "" : sp.ageGroup;
+                }
+                if (voiceUseCount.getOrDefault(sid, 0) > 1) row.clash = true;
+            } else {
+                row.voiceName = rawVoice;
+                if (!rawVoice.isEmpty()) row.clash = voiceUseCount.getOrDefault(rawVoice, 0) > 1;
+            }
+            List<String> aliases = DialogueContextTracker.getAliasesForRole(ctx, cleanBook, row.name);
+            if (!aliases.isEmpty()) row.aliases = TextUtils.join("、", aliases);
+            row.recentLine = findRecentLine(recent, cleanBook, row.name);
+            row.genderGuess = BackgroundRoleAnalyzer.inferRoleGenderFromContext(
+                    (row.recentLine == null ? "" : row.recentLine) + " " + (row.aliases == null ? "" : row.aliases), row.name);
+            if (row.missing) {
+                row.status = STATUS_MISSING;
+                row.statusLabel = "未绑定";
+            } else if (!row.available) {
+                row.status = STATUS_INVALID;
+                row.statusLabel = "音色失效";
+            } else if (row.clash) {
+                row.status = STATUS_CLASH;
+                row.statusLabel = "撞音";
+            } else {
+                row.status = STATUS_OK;
+                row.statusLabel = "已绑定";
+            }
+            rows.add(row);
+        }
+        Collections.sort(rows, (a, b) -> {
+            int sa = statusPriority(a.status), sb = statusPriority(b.status);
+            if (sa != sb) return Integer.compare(sa, sb);
+            return a.name.compareToIgnoreCase(b.name);
+        });
+        return rows;
+    }
+
+    private static int statusPriority(int status) {
+        if (status == STATUS_MISSING) return 0;
+        if (status == STATUS_INVALID) return 1;
+        if (status == STATUS_CLASH) return 2;
+        return 3;
+    }
+
+    private static String findRecentLine(List<DialogueContextTracker.RecentSegment> recent, String book, String role) {
+        if (recent == null || recent.isEmpty()) return "";
+        for (DialogueContextTracker.RecentSegment seg : recent) {
+            if (seg == null) continue;
+            if (!cleanEq(seg.book, book)) continue;
+            if (!role.equals(DialogueContextTracker.stripBookPrefix(seg.role))) continue;
+            String t = seg.text == null ? "" : seg.text.replace('\n', ' ').trim();
+            if (t.length() > 42) t = t.substring(0, 42) + "…";
+            return t;
+        }
+        return "";
+    }
+
+    private static boolean cleanEq(String a, String b) {
+        String x = AudioPostProcessCallback.cleanBookName(a);
+        String y = AudioPostProcessCallback.cleanBookName(b);
+        return x.equals(y);
+    }
+
+    public static boolean bindRoleVoice(String book, String role, String oldVoice, String newVoice) {
+        if (TextUtils.isEmpty(role) || TextUtils.isEmpty(newVoice)) return false;
+        return BookHealthChecker.setBookVoice(book, role, oldVoice, newVoice);
+    }
+
+    public static boolean clearRoleVoice(String book, String role, String voice) {
+        if (TextUtils.isEmpty(role) || TextUtils.isEmpty(voice)) return false;
+        String prefix = AudioPostProcessCallback.formatBookGroupPrefix(book);
+        if (prefix.isEmpty()) return false;
+        boolean ok = HostBridge.deleteVoicePairNoVerify(prefix + "+" + role, voice);
+        HostBridge.invalidateRoleMemoryCache();
+        return ok;
+    }
+
+    /** 为未绑定/失效角色从声音池补音色；已有有效音色（含撞音）绝不动，避免覆盖用户选择。 */
+    public static AutoBindResult autoBindMissing(Context ctx, String book) {
+        AutoBindResult res = new AutoBindResult();
+        if (ctx == null) return res;
+        String cleanBook = AudioPostProcessCallback.cleanBookName(book);
+        if (cleanBook.isEmpty()) return res;
+        List<RoleRow> rows = listRoleRows(ctx, cleanBook);
+        List<RoleTemplateHelper.SpeakerInfo> speakers = RoleTemplateHelper.loadAllSpeakers(ctx);
+        if (speakers == null || speakers.isEmpty()) return res;
+        Set<String> used = new LinkedHashSet<>();
+        for (RoleRow row : rows) {
+            if (!row.missing && row.available) {
+                String sid = resolveSpeakerId(speakers, row.voiceId);
+                if (!sid.isEmpty()) used.add(sid);
+            }
+        }
+        for (RoleRow row : rows) {
+            if (!row.missing && row.available) continue;
+            String sample = (row.recentLine == null ? "" : row.recentLine) + " " + (row.aliases == null ? "" : row.aliases);
+            String gender = "unknown".equals(row.genderGuess) ? "" : row.genderGuess;
+            String age = BackgroundRoleAnalyzer.inferRoleAgeFromContext(sample, row.name);
+            RoleTemplateHelper.SpeakerInfo picked = RoleTemplateHelper.pickSpeakerForCategory(
+                    speakers, gender, age, used, "");
+            if (picked == null) picked = pickFallback(speakers, gender, used);
+            if (picked == null) {
+                res.unresolved++;
+                continue;
+            }
+            if (bindRoleVoice(cleanBook, row.name, row.missing ? null : row.voiceId, picked.id)) {
+                used.add(picked.id);
+                res.changed++;
+            } else {
+                res.unresolved++;
+            }
+        }
+        HostBridge.invalidateRoleMemoryCache();
+        return res;
+    }
+
+    private static RoleTemplateHelper.SpeakerInfo pickFallback(List<RoleTemplateHelper.SpeakerInfo> speakers,
+                                                               String gender, Set<String> used) {
+        RoleTemplateHelper.SpeakerInfo any = null;
+        for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
+            if (sp == null || sp.id == null || sp.id.isEmpty() || sp.isNarration) continue;
+            if (used != null && used.contains(sp.id)) continue;
+            if (any == null) any = sp;
+            String g = sp.gender == null ? "" : sp.gender.toLowerCase(Locale.US);
+            if (!gender.isEmpty() && g.equals(gender)) return sp;
+        }
+        return any;
+    }
+
+    public static String guessGender(String name, String sample) {
+        try {
+            return BackgroundRoleAnalyzer.inferRoleGenderFromContext(sample == null ? "" : sample, name);
+        } catch (Throwable ignored) {
+            return "unknown";
+        }
+    }
+
+    public static String guessAgeBucket(String name, String sample) {
+        try {
+            return BackgroundRoleAnalyzer.normalizeAgeBucket(
+                    BackgroundRoleAnalyzer.inferRoleAgeFromContext(sample == null ? "" : sample, name));
+        } catch (Throwable ignored) {
+            return "young";
+        }
+    }
+
+    public static int countStatus(List<RoleRow> rows, int status) {
+        int n = 0;
+        if (rows == null) return 0;
+        for (RoleRow r : rows) if (r != null && r.status == status) n++;
+        return n;
+    }
+
+    public static String buildSummary(List<RoleRow> rows) {
+        int missing = countStatus(rows, STATUS_MISSING);
+        int invalid = countStatus(rows, STATUS_INVALID);
+        int clash = countStatus(rows, STATUS_CLASH);
+        int ok = countStatus(rows, STATUS_OK);
+        return "共 " + (rows == null ? 0 : rows.size()) + " 个角色 · 已绑定 " + ok
+                + " · 未绑定 " + missing + " · 失效 " + invalid + " · 撞音 " + clash;
+    }
+}

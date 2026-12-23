@@ -16,6 +16,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -29,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.json.JSONObject;
 import org.nobody.multitts.cloud.ui.CloudThemeHelper;
@@ -1472,12 +1474,6 @@ public final class VoiceMetaStore {
         rpLp.rightMargin = CloudThemeHelper.dp(context, 6);
         actionRow.addView(rolePairBtn, rpLp);
 
-        final Button roleFixBtn = CloudThemeHelper.createPillButton(context, "听串纠错", false);
-        LinearLayout.LayoutParams rfLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rfLp.rightMargin = CloudThemeHelper.dp(context, 6);
-        actionRow.addView(roleFixBtn, rfLp);
-
         final Button aliasBtn = CloudThemeHelper.createPillButton(context, "特征命名", false);
         LinearLayout.LayoutParams alLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1503,6 +1499,17 @@ public final class VoiceMetaStore {
         dtLp.rightMargin = CloudThemeHelper.dp(context, 6);
         actionRow.addView(dictBtn, dtLp);
 
+        // fix108：声音池搜索 + 按分组查看（声音池与角色配音选音色都不再只能在一大串平铺卡片里翻）
+        final EditText poolSearch = CloudThemeHelper.createInput(context,
+                "搜索音色名 / ID / 标签 / 分组", "", 1);
+        root.addView(poolSearch);
+        final boolean[] groupedNow = {false};
+        final Button groupModeBtn = CloudThemeHelper.createPillButton(context, "按分组查看", false);
+        LinearLayout.LayoutParams gmLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gmLp.bottomMargin = CloudThemeHelper.dp(context, 8);
+        root.addView(groupModeBtn, gmLp);
+
         final ScrollView sv = new ScrollView(context);
         final LinearLayout body = new LinearLayout(context);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -1524,7 +1531,21 @@ public final class VoiceMetaStore {
                 CustomVoiceDictStore.refreshIfChanged(context);
             } catch (Throwable ignored) {
             }
-            List<Map.Entry<String, Meta>> entries = getSortedEntries(context);
+            List<Map.Entry<String, Meta>> allEntries = getSortedEntries(context);
+            final String poolQuery = poolSearch.getText() == null ? "" : poolSearch.getText().toString().trim().toLowerCase(Locale.ROOT);
+            List<Map.Entry<String, Meta>> keptEntries = new ArrayList<>();
+            for (Map.Entry<String, Meta> e : allEntries) {
+                if (!poolQuery.isEmpty()) {
+                    Meta m = e.getValue();
+                    String g = targetGroupFor(e.getKey(), m);
+                    String hay = (e.getKey() + " " + (m.displayName == null ? "" : m.displayName) + " "
+                            + (m.alias == null ? "" : m.alias) + " " + (m.tags == null ? "" : m.tags) + " "
+                            + genderLabel(m.gender) + " " + ageLabel(m.ageGroup) + " " + g).toLowerCase(Locale.ROOT);
+                    if (!hay.contains(poolQuery)) continue;
+                }
+                keptEntries.add(e);
+            }
+            final List<Map.Entry<String, Meta>> entries = keptEntries;
             final Map<String, Set<String>> curGroupMap = snapshotVoiceGroups();
             pendingMoves.clear();
             int cManual = 0, cNative = 0, cGuess = 0, cDict = 0, cTagged = 0;
@@ -1561,7 +1582,12 @@ public final class VoiceMetaStore {
                 TextView empty = new TextView(context);
                 empty.setText(!tagBtn.isEnabled()
                         ? "正在从声音池读取音色并自动打标，请稍候…"
-                        : "当前暂无音色元数据。\n点上方「自动打标」或「刷新」即可读取声音池并匹配内置词典。");
+                        : (poolQuery.isEmpty()
+                        ? "当前暂无音色元数据。\n点上方「自动打标」或「刷新」即可读取声音池并匹配内置词典。"
+                        : "没有匹配「" + poolQuery + "」的音色，试试清空搜索。"));
+                if (!poolQuery.isEmpty()) {
+                    empty.setTextColor(CloudThemeHelper.textSecondary(context));
+                }
                 empty.setTextSize(13f);
                 empty.setGravity(Gravity.CENTER);
                 empty.setTextColor(CloudThemeHelper.textSecondary(context));
@@ -1577,6 +1603,7 @@ public final class VoiceMetaStore {
             final Runnable[] step = new Runnable[1];
             final android.os.Handler chunkHandler = new android.os.Handler(android.os.Looper.getMainLooper());
             final int myGen = ++renderGen[0];
+            final String[] lastGroup = {null};
             step[0] = () -> {
             if (myGen != renderGen[0]) return;   // 已被更新的一轮取代，立刻退出
             final int end = Math.min(cursor[0] + 25, entries.size());
@@ -1590,6 +1617,20 @@ public final class VoiceMetaStore {
                 final String targetG = targetGroupFor(voiceId, m);
                 final String curMismatch = pickMismatchCurrentGroup(curGroups, targetG);
                 final boolean hasMismatch = !curMismatch.isEmpty() && !targetG.isEmpty();
+
+                if (groupedNow[0]) {
+                    String grpLabel = targetG == null || targetG.isEmpty() ? "未分组 / 其他" : targetG;
+                    if (lastGroup[0] == null || !lastGroup[0].equals(grpLabel)) {
+                        lastGroup[0] = grpLabel;
+                        TextView gh = new TextView(context);
+                        gh.setText("▾ " + grpLabel);
+                        gh.setTextSize(13f);
+                        gh.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                        gh.setTextColor(CloudThemeHelper.primary(context));
+                        gh.setPadding(0, CloudThemeHelper.dp(context, 6), 0, CloudThemeHelper.dp(context, 4));
+                        body.addView(gh);
+                    }
+                }
 
                 LinearLayout card = CloudThemeHelper.createCard(context);
                 LinearLayout row = new LinearLayout(context);
@@ -1698,6 +1739,18 @@ public final class VoiceMetaStore {
             };
             chunkHandler.post(step[0]);
         };
+        poolSearch.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) {
+                if (renderRef[0] != null) renderRef[0].run();
+            }
+        });
+        groupModeBtn.setOnClickListener(v -> {
+            groupedNow[0] = !groupedNow[0];
+            groupModeBtn.setText(groupedNow[0] ? "按分组查看：开" : "按分组查看");
+            if (renderRef[0] != null) renderRef[0].run();
+        });
         fixAllBtn.setOnClickListener(v -> {
             if (pendingMoves.isEmpty()) return;
             final Map<String, String> snapshot = new LinkedHashMap<>(pendingMoves);
@@ -1921,17 +1974,18 @@ public final class VoiceMetaStore {
                 return;
             }
             try {
-                act.startActivity(new android.content.Intent(act,
-                        org.nobody.multitts.cloud.ui.AiRoleAnalyzerActivity.class));
+                // fix108：统一进「角色与配音中心」，其里包含配音、纠错、AI 批量与声音池
+                if (act instanceof org.nobody.multitts.cloud.ui.RoleStudioActivity) {
+                    ((org.nobody.multitts.cloud.ui.RoleStudioActivity) act).showTab(
+                            org.nobody.multitts.cloud.ui.RoleStudioActivity.TAB_ROLE);
+                } else {
+                    act.startActivity(new android.content.Intent(act,
+                            org.nobody.multitts.cloud.ui.RoleStudioActivity.class));
+                }
             } catch (Throwable t) {
                 android.widget.Toast.makeText(context, "无法打开角色与配音：" + t.getMessage(),
                         android.widget.Toast.LENGTH_SHORT).show();
             }
-        });
-        roleFixBtn.setOnClickListener(v -> {
-            final Activity act = unwrapActivity(context);
-            if (act == null) return;
-            TtsDiagnostics.showCorrectionDialog(act);
         });
 
         aliasBtn.setOnClickListener(v -> {

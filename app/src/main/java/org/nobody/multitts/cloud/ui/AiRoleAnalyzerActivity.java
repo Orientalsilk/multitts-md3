@@ -61,6 +61,10 @@ import java.util.zip.ZipInputStream;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.nobody.multitts.cloud.AiConfigHelper;
+import org.nobody.multitts.cloud.AnchorCastEngine;
+import org.nobody.multitts.cloud.AnchorCastRunner;
+import org.nobody.multitts.cloud.AnchorCastStore;
+import org.nobody.multitts.cloud.RoleCastingStore;
 
 /**
  * 智能书籍/文本人物分析与自动配音页面：
@@ -99,6 +103,8 @@ public class AiRoleAnalyzerActivity extends Activity {
     private TextView tvSourceInfo;
     private TextView tvStatus;
     private CheckBox cbBgAuto;
+    private CheckBox cbAnchorMode;
+    private TextView anchorStopBtn;
     private boolean syncingBgAuto = false;
     private EditText etPreviewText;
     private EditText etBookName;
@@ -149,7 +155,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         topBar.addView(back, backLp);
 
         TextView title = new TextView(this);
-        title.setText("智能书籍人物分析");
+        title.setText("AI 角色识别与配音");
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(CloudThemeHelper.onTopBar(this));
@@ -269,7 +275,7 @@ public class AiRoleAnalyzerActivity extends Activity {
         runRow.setOrientation(LinearLayout.HORIZONTAL);
         runRow.setPadding(0, dp(8), 0, dp(4));
 
-        Button aiRunBtn = makePrimaryButton("开始 AI + 本地混合分析", v -> runAnalysis(true));
+        Button aiRunBtn = makePrimaryButton("开始 AI 归属分析", v -> runAnalysis(true));
         LinearLayout.LayoutParams r1Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f);
         r1Lp.rightMargin = dp(8);
         runRow.addView(aiRunBtn, r1Lp);
@@ -277,6 +283,13 @@ public class AiRoleAnalyzerActivity extends Activity {
         Button localRunBtn = makeTonalButton("仅本地规则", v -> runAnalysis(false));
         runRow.addView(localRunBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f));
         actionCard.addView(runRow);
+
+        cbAnchorMode = new CheckBox(this);
+        cbAnchorMode.setText("整窗锚点归属（推荐：规则先行，AI 只判断不确定台词；9000 字/窗，可续跑/重试失败窗）");
+        cbAnchorMode.setTextSize(12.5f);
+        cbAnchorMode.setTextColor(CloudThemeHelper.textPrimary(this));
+        cbAnchorMode.setChecked(true);
+        actionCard.addView(cbAnchorMode);
 
         cbBgAuto = new CheckBox(this);
         cbBgAuto.setText("朗读时后台边读边静默分析新人物并自动入表");
@@ -306,11 +319,24 @@ public class AiRoleAnalyzerActivity extends Activity {
         });
         actionCard.addView(cbBgAuto);
 
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
         tvStatus = new TextView(this);
         tvStatus.setTextSize(12.5f);
         tvStatus.setTextColor(CloudThemeHelper.textSecondary(this));
         tvStatus.setPadding(0, dp(4), 0, 0);
-        actionCard.addView(tvStatus);
+        statusRow.addView(tvStatus, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        anchorStopBtn = makePillBtn("停止", v -> {
+            AnchorCastRunner.cancel();
+            tvStatus.setText("正在停止当前窗，已完成的部分会保留，可稍后续跑");
+        });
+        anchorStopBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams stopLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stopLp.leftMargin = dp(8);
+        statusRow.addView(anchorStopBtn, stopLp);
+        actionCard.addView(statusRow);
         body.addView(actionCard);
 
         // Card 3: Results & Apply
@@ -897,6 +923,10 @@ public class AiRoleAnalyzerActivity extends Activity {
             AiConfigHelper.showConfigDialog(this, this::refreshStatus);
             return;
         }
+        if (useAi && cbAnchorMode != null && cbAnchorMode.isChecked()) {
+            runAnchorAnalysis(text);
+            return;
+        }
         tvStatus.setText(useAi ? "① 正在请求 AI 识别角色与对话特征..." : "① 正在使用本地规则识别角色...");
         SynthesisLimiter.runBackground(() -> {
             try {
@@ -924,6 +954,93 @@ public class AiRoleAnalyzerActivity extends Activity {
                     tvStatus.setText("AI 失败已回退本地规则 (" + e.getMessage() + ")，识别 " + fallback.size() + " 位");
                 });
             }
+        });
+    }
+
+    /** fix108：整窗锚点 AI 归属，规则先行 + 只判不确定台词 + 书级记忆 + 断点续跑。 */
+    private void runAnchorAnalysis(final String text) {
+        String cleanBook = AudioPostProcessCallback.cleanBookName(currentBookName);
+        if (TextUtils.isEmpty(cleanBook)) {
+            cleanBook = AudioPostProcessCallback.cleanBookName(
+                    etBookName != null && etBookName.getText() != null ? etBookName.getText().toString() : "");
+        }
+        if (TextUtils.isEmpty(cleanBook)) {
+            Toast.makeText(this, "先在「归属书名」里填好或点「选书」，AI 批量归属才知道写到哪本书", Toast.LENGTH_LONG).show();
+            return;
+        }
+        currentBookName = cleanBook;
+        final String book = cleanBook;
+        tvStatus.setText("① 准备整窗锚点归属：规则先判定明确旁白/说话人，AI 只处理不确定引号…");
+        anchorStopBtn.setVisibility(View.VISIBLE);
+        boolean started = AnchorCastRunner.start(this, book, text, AnchorCastRunner.MODE_NEW,
+                new AnchorCastEngine.Listener() {
+                    @Override public void onProgress(int done, int total, String message) {
+                        if (isFinishing()) return;
+                        tvStatus.setText("锚点归属 " + done + "/" + total + " 窗 · " + (message == null ? "" : message));
+                    }
+
+                    @Override public void onFinished(AnchorCastEngine.Job result) {
+                        if (isFinishing()) return;
+                        anchorStopBtn.setVisibility(View.GONE);
+                        applyAnchorJob(result, book, text);
+                    }
+
+                    @Override public void onError(String message) {
+                        if (isFinishing()) return;
+                        anchorStopBtn.setVisibility(View.GONE);
+                        AnchorCastEngine.Job partial = AnchorCastStore.loadJob(AiRoleAnalyzerActivity.this, book);
+                        if (partial != null && partial.assignedAnchors() > 0) {
+                            tvStatus.setText("已停止/部分完成：" + (message == null ? "" : message)
+                                    + " · 已保留 " + partial.assignedAnchors() + " 句，可到「角色与配音 → AI 批量」继续或重试失败窗");
+                            applyAnchorJob(partial, book, text);
+                        } else {
+                            tvStatus.setText("锚点归属未完成：" + (message == null ? "" : message));
+                            Toast.makeText(AiRoleAnalyzerActivity.this,
+                                    (message == null ? "AI 批量归属失败" : message), Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+        if (!started) {
+            anchorStopBtn.setVisibility(View.GONE);
+        }
+    }
+
+    private void applyAnchorJob(final AnchorCastEngine.Job job, final String book, final String sourceText) {
+        if (job == null) return;
+        tvStatus.setText("② 正在汇总锚点归属结果并匹配声音池…");
+        SynthesisLimiter.runBackground(() -> {
+            List<AnalyzedRole> roles = new ArrayList<>();
+            List<String> ranked = AnchorCastEngine.sortedRolesByCount(job);
+            int idx = 0;
+            for (String name : ranked) {
+                AnalyzedRole r = new AnalyzedRole();
+                r.name = name;
+                int cnt = job.roleCounts.getOrDefault(name, 0);
+                r.sampleLine = job.samples.get(name) == null ? "" : job.samples.get(name);
+                r.importance = idx == 0 ? "protagonist" : (idx <= 4 && cnt >= 3 ? "supporting" : "minor");
+                for (java.util.Map.Entry<String, String> e : job.aliases.entrySet()) {
+                    String target = AnchorCastEngine.canonicalName(e.getValue(), job.aliases);
+                    if (name.equals(target) && !r.aliases.contains(e.getKey())) r.aliases.add(e.getKey());
+                }
+                String sampleForGuess = (r.sampleLine == null ? "" : r.sampleLine) + " " + TextUtils.join(" ", r.aliases);
+                r.gender = RoleCastingStore.guessGender(name, sampleForGuess);
+                r.age = RoleCastingStore.guessAgeBucket(name, sampleForGuess);
+                roles.add(r);
+                idx++;
+            }
+            assignVoicesFromPool(roles, sourceText);
+            CloudThemeHelper.safeRunOnUi(this, () -> {
+                analyzedRoles.clear();
+                analyzedRoles.addAll(roles);
+                renderRoles();
+                String msg = "锚点归属完成：识别 " + roles.size() + " 位角色，共归属 "
+                        + job.assignedAnchors() + " 句台词";
+                if (!job.failedWindows.isEmpty()) {
+                    msg += " · 还有 " + job.failedWindows.size() + " 窗失败，可到「角色与配音 → AI 批量」只重试失败窗";
+                }
+                tvStatus.setText(msg);
+                if (AnchorCastRunner.isRunning()) anchorStopBtn.setVisibility(View.VISIBLE);
+            });
         });
     }
 

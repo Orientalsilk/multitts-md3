@@ -46,6 +46,33 @@ public final class TtsDiagnostics {
     private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong> ROLE_HIT_SOURCES =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /** fix108：角色中心「听串纠错」摘要——最近归属总体与主要命中来源。 */
+    public static String buildRoleHitSummary() {
+        long total = DIALOGUE_TOTAL.get();
+        long fallback = DIALOGUE_FALLBACK_GENERIC.get();
+        long sourced = 0L;
+        for (java.util.concurrent.atomic.AtomicLong v : ROLE_HIT_SOURCES.values()) {
+            if (v != null) sourced += v.get();
+        }
+        return "对话归属 " + total + " 句 · 命中具体角色 " + Math.max(0L, sourced)
+                + " 次 · 通用对话兜底 " + fallback + " 句";
+    }
+
+    /** fix108：命中来源 Top N，给角色中心做透明摘要。 */
+    public static List<String> topRoleHitSources(int limit) {
+        List<java.util.Map.Entry<String, java.util.concurrent.atomic.AtomicLong>> list = new ArrayList<>();
+        for (java.util.Map.Entry<String, java.util.concurrent.atomic.AtomicLong> e : ROLE_HIT_SOURCES.entrySet()) {
+            if (e.getKey() != null && e.getValue() != null && e.getValue().get() > 0) list.add(e);
+        }
+        java.util.Collections.sort(list, (a, b) -> Long.compare(b.getValue().get(), a.getValue().get()));
+        List<String> out = new ArrayList<>();
+        int n = Math.min(limit, list.size());
+        for (int i = 0; i < n; i++) {
+            out.add(list.get(i).getKey() + " " + list.get(i).getValue().get());
+        }
+        return out;
+    }
+
     public static void recordRoleHitSource(String source) {
         if (source == null || source.isEmpty()) return;
         java.util.concurrent.atomic.AtomicLong c = ROLE_HIT_SOURCES.get(source);
@@ -450,7 +477,7 @@ public final class TtsDiagnostics {
         tvFixTip.setText("下面是刚念过的句子。哪句明显不是这个人，点一下选正确角色；同一本书里开头相同的句子以后直接按这个走。");
         fixCard.addView(tvFixTip);
         Button btnFix = CloudThemeHelper.createPillButton(activity, "纠正最近一句", true);
-        btnFix.setOnClickListener(v -> openCorrectionFlow(activity));
+        btnFix.setOnClickListener(v -> openCorrectionFlow(activity, null));
         LinearLayout.LayoutParams fixLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         fixLp.topMargin = CloudThemeHelper.dp(activity, 8);
@@ -588,10 +615,18 @@ public final class TtsDiagnostics {
     // ===== 听错纠正：最近 20 句 → 选正确角色 → 写入纠正表 =====
     /** 侧边栏 / 声音池直入口：直接打开「最近 20 句听串纠错」列表。 */
     public static void showCorrectionDialog(final Activity activity) {
-        openCorrectionFlow(activity);
+        openCorrectionFlow(activity, null);
     }
 
-    private static void openCorrectionFlow(final Activity activity) {
+    /** fix108：角色中心内嵌纠错入口，保存后回调刷新列表。 */
+    public static void startRoleCorrection(final Activity activity,
+                                           final DialogueContextTracker.RecentSegment seg,
+                                           final Runnable onSaved) {
+        if (activity == null || activity.isFinishing() || seg == null) return;
+        pickCorrectRole(activity, seg, onSaved);
+    }
+
+    private static void openCorrectionFlow(final Activity activity, final Runnable onSaved) {
         if (activity == null || activity.isFinishing()) return;
         final List<DialogueContextTracker.RecentSegment> segs = DialogueContextTracker.getRecentSegments();
         if (segs.isEmpty()) {
@@ -623,10 +658,12 @@ public final class TtsDiagnostics {
                 : ("哪一句听错了？·《" + book + "》最近 " + segs.size() + " 句");
         CloudThemeHelper.showActionList(activity, title,
                 "点一句 → 再选它真正是谁说的", null, CloudThemeHelper.itemsOf(labels),
-                which -> pickCorrectRole(activity, segs.get(which)));
+                which -> pickCorrectRole(activity, segs.get(which), onSaved));
     }
 
-    private static void pickCorrectRole(final Activity activity, final DialogueContextTracker.RecentSegment seg) {
+    private static void pickCorrectRole(final Activity activity,
+                                        final DialogueContextTracker.RecentSegment seg,
+                                        final Runnable onSaved) {
         final List<String> roles = HostBridge.listBookRoles(seg.book);
         final List<String> options = new ArrayList<>(roles);
         options.add("其他角色（手动输入）");
@@ -647,21 +684,23 @@ public final class TtsDiagnostics {
                 subtitle, options.toArray(new String[0]), checked,
                 which -> {
                     if (which == options.size() - 1) {
-                        promptManualRole(activity, seg);
+                        promptManualRole(activity, seg, onSaved);
                     } else {
-                        saveCorrection(activity, seg, options.get(which));
+                        saveCorrection(activity, seg, options.get(which), onSaved);
                     }
                 });
     }
 
-    private static void promptManualRole(final Activity activity, final DialogueContextTracker.RecentSegment seg) {
+    private static void promptManualRole(final Activity activity,
+                                         final DialogueContextTracker.RecentSegment seg,
+                                         final Runnable onSaved) {
         CloudThemeHelper.showInput(activity, "手动填角色名", null, "角色名，如：陆长河", "", 1, "确定", text -> {
             String name = text == null ? "" : text.trim();
             if (name.isEmpty()) {
                 Toast.makeText(activity, "角色名不能为空", Toast.LENGTH_SHORT).show();
                 return;
             }
-            saveCorrection(activity, seg, name);
+            saveCorrection(activity, seg, name, onSaved);
         }, null);
     }
 
@@ -676,7 +715,8 @@ public final class TtsDiagnostics {
         }
     }
 
-    private static void saveCorrection(Activity activity, DialogueContextTracker.RecentSegment seg, String role) {
+    private static void saveCorrection(Activity activity, DialogueContextTracker.RecentSegment seg,
+                                       String role, Runnable onSaved) {
         int r = RoleCorrectionStore.put(activity, seg.book, seg.text, seg.prevText, role);
         if (r == RoleCorrectionStore.SAVED) {
             // 回显即时刷新：纠正表已经写了，但"最近 20 句"读的是内存环形缓冲，不刷就还显示旧角色
@@ -690,6 +730,7 @@ public final class TtsDiagnostics {
                     shortLine ? ("已记住：" + role + "（短句，只按上一句的上下文生效）")
                               : ("已记住：" + role + "（同书同句以后按这个走）"),
                     Toast.LENGTH_LONG).show();
+            if (onSaved != null) onSaved.run();
         } else if (r == RoleCorrectionStore.TOO_SHORT_NO_CONTEXT) {
             Toast.makeText(activity, "这句太短又没有上文可对照，记了会误伤全书，先不记", Toast.LENGTH_LONG).show();
         } else {

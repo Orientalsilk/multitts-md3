@@ -874,7 +874,7 @@ public final class AppUpdateChecker {
         bindClick(analyzeRolePref, new ActivityAction() {
             @Override
             public void run(Activity act) {
-                act.startActivity(new Intent(act, org.nobody.multitts.cloud.ui.AiRoleAnalyzerActivity.class));
+                act.startActivity(new Intent(act, org.nobody.multitts.cloud.ui.RoleStudioActivity.class));
             }
         });
         bindClick(audioPref, new ActivityAction() {

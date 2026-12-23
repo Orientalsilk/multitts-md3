@@ -98,29 +98,22 @@ public final class CloudDrawerHelper {
             });
         }
 
+        // fix108：角色相关入口整合为一个「角色与配音中心」，不再把纠错/声音池入口散在侧边栏
+        try {
+            MenuItem staleFix = menu.findItem(ID_ROLE_FIX);
+            if (staleFix != null) menu.removeItem(ID_ROLE_FIX);
+        } catch (Throwable ignored) {}
+
         MenuItem mRole = menu.findItem(ID_ROLE_ANALYZER);
         if (mRole == null) {
-            mRole = menu.add(toolsGroup, ID_ROLE_ANALYZER, 0, "角色与配音分配");
+            mRole = menu.add(toolsGroup, ID_ROLE_ANALYZER, 0, "角色与配音");
             setDrawableByName(activity, mRole, "ic_person");
         } else {
-            mRole.setTitle("角色与配音分配");
+            mRole.setTitle("角色与配音");
         }
         mRole.setOnMenuItemClickListener(item -> {
             closeDrawers(navView);
-            activity.startActivity(new Intent(activity, AiRoleAnalyzerActivity.class));
-            return true;
-        });
-
-        MenuItem mRoleFix = menu.findItem(ID_ROLE_FIX);
-        if (mRoleFix == null) {
-            mRoleFix = menu.add(toolsGroup, ID_ROLE_FIX, 0, "听串了？角色纠错");
-            setDrawableByName(activity, mRoleFix, "ic_text_analyze");
-        } else {
-            mRoleFix.setTitle("听串了？角色纠错");
-        }
-        mRoleFix.setOnMenuItemClickListener(item -> {
-            closeDrawers(navView);
-            TtsDiagnostics.showCorrectionDialog(activity);
+            activity.startActivity(new Intent(activity, RoleStudioActivity.class));
             return true;
         });
 
@@ -136,8 +129,8 @@ public final class CloudDrawerHelper {
         }
 
         if (insertAnchorIdx >= 0) {
-            // fix107：角色入口排在最前，其次纠错，再是词典与合成设置
-            moveItemsBeforeAnchor(menu, insertAnchorIdx, mRole, mRoleFix, mPoly, mAudio);
+            // fix108：角色中心置顶，其后是词典与合成设置（听串纠错已并入角色中心）
+            moveItemsBeforeAnchor(menu, insertAnchorIdx, mRole, mPoly, mAudio);
         }
     }
 

@@ -1307,6 +1307,36 @@ public final class DialogueContextTracker {
         }
     }
 
+    /** fix108：读取某角色在当前书下已记住的别名，供角色配音卡片展示。 */
+    public static java.util.List<String> getAliasesForRole(Context ctx, String bookName, String mainRole) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        String cleanMain = stripBookPrefix(mainRole);
+        if (cleanMain.isEmpty()) return out;
+        ensureAliasMapLoaded(ctx);
+        String cleanBook = AudioPostProcessCallback.cleanBookName(bookName);
+        java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+        synchronized (ALIAS_TO_MAIN) {
+            for (Map.Entry<String, String> e : ALIAS_TO_MAIN.entrySet()) {
+                if (e.getKey() == null || e.getValue() == null) continue;
+                if (!cleanMain.equals(stripBookPrefix(e.getValue()))) continue;
+                String k = e.getKey();
+                String al;
+                int bar = k.indexOf('|');
+                if (bar > 0) {
+                    String kb = k.substring(0, bar);
+                    if (!cleanBook.isEmpty() && !cleanBook.equals(kb)) continue;
+                    al = k.substring(bar + 1);
+                } else {
+                    al = k;
+                }
+                al = al.trim();
+                if (al.length() >= 2 && !al.equals(cleanMain)) seen.add(al);
+            }
+        }
+        out.addAll(seen);
+        return out;
+    }
+
     public static String resolveAliasToMainRole(Context ctx, String roleCandidate) {
         String book = ctx != null ? AudioPostProcessCallback.getActiveBookName(ctx) : "";
         return resolveAliasToMainRole(ctx, book, roleCandidate);
