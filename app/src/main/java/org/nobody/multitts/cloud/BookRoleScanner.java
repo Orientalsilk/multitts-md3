@@ -60,6 +60,8 @@ public final class BookRoleScanner {
 
     private static final String PREF_BOOK_ROLES_STORE = "book_roles_store_v1";
     private static final String KEY_LAST_YAML = "last_book_roles_yaml";
+    /** fix126：按书缓存人物表里的性别/重要度/别名，重新分析/自动补音色时不再靠猜。 */
+    private static final String PREF_BOOK_META_STORE = "book_role_meta_v1";
 
     // 说明：v76 里 PAT_SPEAKER_BEFORE_QUOTE / PAT_SPEAKER_AFTER_QUOTE 两个正则定义了却从未被引用，
     // 容易让人误以为"旁白说话人锚点"在生效。这里删除死代码，真正生效的是 DialogueAttributor 的
@@ -113,6 +115,202 @@ public final class BookRoleScanner {
         Collections.addAll(DEATH_AGE_CUES, "病逝", "临终", "逝世", "去世", "年事已高", "暮年", "高龄", "年老", "白发苍苍");
         Collections.addAll(STANDARD_VOICE_GROUPS, "男性主角", "女性主角", "男性少年", "女性少年",
                 "男性青年", "女性青年", "男性中年", "女性中年", "男性老年", "女性老年", "儿童", "旁白");
+    }
+
+    /** fix126：可从 book_roles 表/上次 AI 分析持久读取的稳定人物元数据。 */
+    public static final class RoleMeta {
+        public String name = "";
+        public String gender = "";
+        public String ageGroup = "";
+        public String importance = "supporting";
+        public List<String> aliases = new ArrayList<>();
+        public boolean isProtagonist() { return "protagonist".equalsIgnoreCase(importance); }
+    }
+
+    public static String rolePriorityToImportance(String roleTier) {
+        if ("male_lead".equals(roleTier) || "female_lead".equals(roleTier)) return "protagonist";
+        if ("major".equals(roleTier)) return "supporting";
+        return "minor";
+    }
+
+    private static String importanceToRolePriority(String importance) {
+        if ("protagonist".equalsIgnoreCase(importance)) return "major";
+        if ("minor".equalsIgnoreCase(importance)) return "minor";
+        return "major";
+    }
+
+    public static RoleMeta metaFromCandidate(RoleCandidate rc) {
+        RoleMeta rm = new RoleMeta();
+        if (rc == null) return rm;
+        rm.name = rc.name == null ? "" : rc.name.trim();
+        rm.gender = rc.gender == null ? "" : rc.gender.trim().toLowerCase(java.util.Locale.ROOT);
+        rm.ageGroup = rc.ageGroup == null ? "" : rc.ageGroup.trim().toLowerCase(java.util.Locale.ROOT);
+        rm.importance = rolePriorityToImportance(rc.roleTier);
+        if (rc.aliases != null) rm.aliases.addAll(rc.aliases);
+        return rm;
+    }
+
+    /** fix126：保存当前书的人物元数据（性别/主角层级/别名），供重新分析与自动补音色复用。 */
+    public static void saveRoleMeta(Context ctx, String book, List<RoleCandidate> roles) {
+        if (ctx == null || roles == null || roles.isEmpty()) return;
+        String cleanBook = AudioPostProcessCallback.cleanBookName(book);
+        if (cleanBook.isEmpty()) return;
+        List<RoleMeta> metas = new ArrayList<>();
+        for (RoleCandidate rc : roles) {
+            if (rc == null || TextUtils.isEmpty(rc.name)) continue;
+            metas.add(metaFromCandidate(rc));
+        }
+        saveRoleMetaList(ctx, cleanBook, metas);
+    }
+
+    public static void saveRoleMetaList(Context ctx, String book, List<RoleMeta> metas) {
+        if (ctx == null || metas == null || metas.isEmpty()) return;
+        String cleanBook = AudioPostProcessCallback.cleanBookName(book);
+        if (cleanBook.isEmpty()) return;
+        try {
+            JSONObject root = new JSONObject();
+            for (RoleMeta rm : metas) {
+                if (rm == null || TextUtils.isEmpty(rm.name)) continue;
+                JSONObject o = new JSONObject();
+                o.put("gender", rm.gender == null ? "" : rm.gender);
+                o.put("age", rm.ageGroup == null ? "" : rm.ageGroup);
+                o.put("importance", rm.importance == null ? "supporting" : rm.importance);
+                JSONArray arr = new JSONArray();
+                if (rm.aliases != null) for (String a : rm.aliases) if (!TextUtils.isEmpty(a)) arr.put(a);
+                o.put("aliases", arr);
+                root.put(rm.name, o);
+            }
+            if (root.length() == 0) return;
+            ctx.getApplicationContext().getSharedPreferences(PREF_BOOK_META_STORE, Context.MODE_PRIVATE)
+                    .edit().putString("book:" + cleanBook, root.toString()).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    /** fix126：读取当前书元数据；没有缓存时尝试从上次导入的 book_roles.yaml 自动迁移。 */
+    public static Map<String, RoleMeta> loadRoleMeta(Context ctx, String book) {
+        Map<String, RoleMeta> out = new LinkedHashMap<>();
+        if (ctx == null) return out;
+        String cleanBook = AudioPostProcessCallback.cleanBookName(book);
+        if (cleanBook.isEmpty()) return out;
+        try {
+            String json = ctx.getApplicationContext().getSharedPreferences(PREF_BOOK_META_STORE, Context.MODE_PRIVATE)
+                    .getString("book:" + cleanBook, "");
+            if (!TextUtils.isEmpty(json)) {
+                JSONObject root = new JSONObject(json);
+                java.util.Iterator<String> it = root.keys();
+                while (it.hasNext()) {
+                    String name = it.next();
+                    JSONObject o = root.optJSONObject(name);
+                    if (o == null) continue;
+                    RoleMeta rm = new RoleMeta();
+                    rm.name = name;
+                    rm.gender = o.optString("gender", "");
+                    rm.ageGroup = o.optString("age", "");
+                    rm.importance = o.optString("importance", "supporting");
+                    JSONArray arr = o.optJSONArray("aliases");
+                    if (arr != null) for (int i = 0; i < arr.length(); i++) {
+                        String a = arr.optString(i, "");
+                        if (!TextUtils.isEmpty(a) && !a.equals(name)) rm.aliases.add(a);
+                    }
+                    out.put(name, rm);
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (!out.isEmpty()) return out;
+        // 升级后一次性迁移：用户之前导入过 book_roles.yaml，但旧版没保存主角层级/别名；直接按书名匹配恢复
+        try {
+            String lastYaml = ctx.getApplicationContext().getSharedPreferences(PREF_BOOK_ROLES_STORE, Context.MODE_PRIVATE)
+                    .getString(KEY_LAST_YAML, "");
+            if (!TextUtils.isEmpty(lastYaml)) {
+                String yamlBook = extractBookNameFromYaml(lastYaml);
+                if (cleanBook.equals(yamlBook)) {
+                    List<RoleCandidate> roles = parseBookRolesText(lastYaml);
+                    for (RoleCandidate rc : roles) {
+                        if (rc == null || TextUtils.isEmpty(rc.name)) continue;
+                        out.put(rc.name, metaFromCandidate(rc));
+                    }
+                    if (!out.isEmpty()) {
+                        List<RoleMeta> metas = new ArrayList<>(out.values());
+                        saveRoleMetaList(ctx, cleanBook, metas);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    public static RoleMeta findRoleMeta(Map<String, RoleMeta> metas, String name, List<String> aliases) {
+        if (metas == null || metas.isEmpty()) return null;
+        if (!TextUtils.isEmpty(name)) {
+            RoleMeta rm = metas.get(name.trim());
+            if (rm != null) return rm;
+        }
+        if (aliases != null) {
+            for (String a : aliases) {
+                if (TextUtils.isEmpty(a)) continue;
+                RoleMeta rm = metas.get(a.trim());
+                if (rm != null) return rm;
+            }
+        }
+        if (!TextUtils.isEmpty(name)) {
+            for (RoleMeta rm : metas.values()) {
+                if (rm == null) continue;
+                if (!TextUtils.isEmpty(name) && rm.aliases != null && rm.aliases.contains(name.trim())) return rm;
+                if (aliases != null) for (String a : aliases) {
+                    if (!TextUtils.isEmpty(a) && rm.aliases != null && rm.aliases.contains(a.trim())) return rm;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** fix126：把人物表的别名和性别/主角标签写进 DialogueContextTracker，避免主角换个别名就换音色。 */
+    public static void syncRoleMetaToTracker(Context ctx, String book, List<RoleCandidate> roles) {
+        if (ctx == null || roles == null || roles.isEmpty()) return;
+        String cleanBook = AudioPostProcessCallback.cleanBookName(book);
+        if (cleanBook.isEmpty()) return;
+        String prefix = AudioPostProcessCallback.formatBookGroupPrefix(cleanBook);
+        try {
+            for (RoleCandidate rc : roles) {
+                if (rc == null || TextUtils.isEmpty(rc.name)) continue;
+                if (rc.aliases != null && !rc.aliases.isEmpty()) {
+                    DialogueContextTracker.recordRoleAliases(ctx, cleanBook, rc.name, rc.aliases, true);
+                }
+                boolean isProt = "male_lead".equals(rc.roleTier) || "female_lead".equals(rc.roleTier);
+                if (isProt || !TextUtils.isEmpty(rc.gender) || !TextUtils.isEmpty(rc.ageGroup)) {
+                    String key = prefix.isEmpty() ? rc.name : (prefix + "+" + rc.name);
+                    DialogueContextTracker.recordRoleAbstractLabel(ctx, key,
+                            DialogueContextTracker.formatAbstractRoleLabel(rc.gender, rc.ageGroup, isProt));
+                }
+            }
+            DialogueContextTracker.invalidateVoicePairCache();
+        } catch (Throwable ignored) {}
+    }
+
+    /** 从已保存的 RoleMeta 恢复别名映射（修复旧版导入过但没登记别名的主角）。 */
+    public static int syncSavedAliasesToTracker(Context ctx, String book) {
+        if (ctx == null) return 0;
+        String cleanBook = AudioPostProcessCallback.cleanBookName(book);
+        if (cleanBook.isEmpty()) return 0;
+        Map<String, RoleMeta> metas = loadRoleMeta(ctx, cleanBook);
+        if (metas.isEmpty()) return 0;
+        String prefix = AudioPostProcessCallback.formatBookGroupPrefix(cleanBook);
+        int n = 0;
+        try {
+            for (RoleMeta rm : metas.values()) {
+                if (rm == null || TextUtils.isEmpty(rm.name)) continue;
+                if (rm.aliases != null && !rm.aliases.isEmpty()) {
+                    DialogueContextTracker.recordRoleAliases(ctx, cleanBook, rm.name, rm.aliases, true);
+                    n++;
+                }
+                String key = prefix.isEmpty() ? rm.name : (prefix + "+" + rm.name);
+                boolean isProt = rm.isProtagonist();
+                DialogueContextTracker.recordRoleAbstractLabel(ctx, key,
+                        DialogueContextTracker.formatAbstractRoleLabel(rm.gender, rm.ageGroup, isProt));
+            }
+            if (n > 0) DialogueContextTracker.invalidateVoicePairCache();
+        } catch (Throwable ignored) {}
+        return n;
     }
 
     private BookRoleScanner() {}
@@ -691,8 +889,9 @@ public final class BookRoleScanner {
             String book = AudioPostProcessCallback.cleanBookName(bookName);
             if (book.isEmpty()) book = extractBookNameFromYaml(text);
             if (book.isEmpty()) book = AudioPostProcessCallback.getActiveBookName(ctx);
-            ctx.getSharedPreferences(PREF_BOOK_ROLES_STORE, Context.MODE_PRIVATE)
+            ctx.getApplicationContext().getSharedPreferences(PREF_BOOK_ROLES_STORE, Context.MODE_PRIVATE)
                     .edit().putString(KEY_LAST_YAML, serializeBookRolesYaml(book, roles)).apply();
+            saveRoleMeta(ctx, book, roles);
             return applyRolesToHost(ctx, roles, book, alsoGlobal, overwriteExisting);
         } catch (Throwable t) {
             return new ApplyResult(0, 0, 0, "导入失败：" + t.getMessage());
@@ -704,7 +903,7 @@ public final class BookRoleScanner {
         if (TextUtils.isEmpty(text)) return "";
         for (String line : text.split("\r?\n")) {
             String t = line.trim();
-            if (t.startsWith("book:") || t.startsWith("书名:")) {
+            if (t.startsWith("book:") || t.startsWith("书名:") || t.startsWith("book_title:")) {
                 String v = unquote(t.substring(t.indexOf(':') + 1).trim());
                 v = v.replace("《", "").replace("》", "").trim();
                 return AudioPostProcessCallback.cleanBookName(v);
@@ -909,6 +1108,9 @@ public final class BookRoleScanner {
 
         // 4) 写入按书隔离的分配表
         int bound = writeBookVoicePairs(book, pickedByRole);
+        // fix126：别名/主角层级必须同步进上下文追踪；否则主角叫“秦寿”/“唐潇”/“小秦子”时会各自被塞不同音色
+        saveRoleMeta(ctx, book, clean);
+        syncRoleMetaToTracker(ctx, book, clean);
 
         // 5) 可选：同时写全局角色管理
         int globalAdded = 0;

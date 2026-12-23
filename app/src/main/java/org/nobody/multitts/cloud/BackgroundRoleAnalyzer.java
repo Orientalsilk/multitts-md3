@@ -169,28 +169,28 @@ public final class BackgroundRoleAnalyzer {
         return s.length() >= 2 ? s : n;
     }
 
-    static final class PoolVoice {
-        String id;
-        String name = "";
-        String group = "";
-        String gender = "unknown";
-        String ageGroup = "通用";
-        String tags = "";
-        boolean isOnline;
-        boolean isNarration;
-        boolean isProtagonist;
+    public static final class PoolVoice {
+        public String id;
+        public String name = "";
+        public String group = "";
+        public String gender = "unknown";
+        public String ageGroup = "通用";
+        public String tags = "";
+        public boolean isOnline;
+        public boolean isNarration;
+        public boolean isProtagonist;
         // fix56：来自自定义词典（vcge 声学分析）的候选质量信息；旧词典缺省 -1 / 空串。
-        float quality = -1f;
-        float confidence = -1f;
-        String scenes = "";
-        float rateCps = -1f;
-        float hnr = -1f;
-        float jitter = -1f;
-        float shimmer = -1f;
+        public float quality = -1f;
+        public float confidence = -1f;
+        public String scenes = "";
+        public float rateCps = -1f;
+        public float hnr = -1f;
+        public float jitter = -1f;
+        public float shimmer = -1f;
         // fix59：方言避让 / F0 撞车避让 / 起伏度适配字段（缺省 -1 / 空串）
-        float f0Med = -1f;
-        float expressiveness = -1f;
-        String locale = "";
+        public float f0Med = -1f;
+        public float expressiveness = -1f;
+        public String locale = "";
 
         PoolVoice copyWithId(String newId) {
             PoolVoice c = new PoolVoice();
@@ -1288,6 +1288,36 @@ public final class BackgroundRoleAnalyzer {
         return "young";
     }
 
+    /**
+     * fix126：用全文里角色名/别名附近窗口补判性别。锚点归属/只取 24 字样句时常常看不到「他/她」，
+     * 只靠一句台词就会把男主判成未知，随后在男女混合池里被随机分成女声。
+     */
+    public static String inferRoleGenderFromText(String sourceText, String name, java.util.List<String> aliases) {
+        if (isEmptyStr(name) || isEmptyStr(sourceText)) return "unknown";
+        StringBuilder sample = new StringBuilder();
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        keys.add(name);
+        if (aliases != null) {
+            for (String a : aliases) {
+                if (!isEmptyStr(a) && !keys.contains(a)) keys.add(a);
+            }
+        }
+        for (String key : keys) {
+            int pos = 0, hits = 0;
+            while (pos < sourceText.length() && hits < 24 && sample.length() < 8000) {
+                int idx = sourceText.indexOf(key, pos);
+                if (idx < 0) break;
+                int st = Math.max(0, idx - 60);
+                int en = Math.min(sourceText.length(), idx + key.length() + 100);
+                sample.append(sourceText, st, en).append('\n');
+                pos = idx + key.length();
+                hits++;
+            }
+        }
+        if (sample.length() == 0) return "unknown";
+        return inferRoleGenderFromContext(sample.toString(), name);
+    }
+
     public static String inferRoleAgeFromContext(String sample, String name) {
         if (name == null || name.isEmpty()) return "young";
         if (name.matches(".*(?:幼童|孩童|小童|童子|男童|女童|娃娃|小宝|萌宝|奶娃|小孩|小儿).*")) return "child";
@@ -2305,7 +2335,7 @@ public final class BackgroundRoleAnalyzer {
         return deleteDirtyRoleEntries(findDirtyRoleEntries(ctx));
     }
 
-    static List<PoolVoice> loadPoolVoices(Context ctx) {
+    public static List<PoolVoice> loadPoolVoices(Context ctx) {
         if (ctx == null) return new ArrayList<>();
         CustomVoiceDictStore.ensureLoaded(ctx);
         long curVer = POOL_VERSION.get();

@@ -42,6 +42,8 @@ public final class RoleCastingStore {
         public String aliases = "";
         public String recentLine = "";
         public String genderGuess = "unknown";
+        /** fix126：来自人物表/上次分析的主角标记，自动补音色时只有主角才优先拿主角槽。 */
+        public boolean isProtagonist = false;
         public int status = STATUS_OK;
         public String statusLabel = "已绑定";
     }
@@ -85,6 +87,8 @@ public final class RoleCastingStore {
         public int changed = 0;
         public int unresolved = 0;
     }
+
+    private static final Set<String> sAliasSynced = Collections.synchronizedSet(new LinkedHashSet<String>());
 
     private RoleCastingStore() {}
 
@@ -232,6 +236,11 @@ public final class RoleCastingStore {
         Map<String, String> bindings = BookHealthChecker.loadBookBindings(cleanBook);
         List<RoleTemplateHelper.SpeakerInfo> speakers = RoleTemplateHelper.loadAllSpeakers(ctx);
         List<DialogueContextTracker.RecentSegment> recent = DialogueContextTracker.getRecentSegments();
+        // fix126：旧版导入人物表没登记别名，这里补一次，主角别名不再各配一个临时随机声
+        if (sAliasSynced.add(cleanBook)) {
+            try { BookRoleScanner.syncSavedAliasesToTracker(ctx, cleanBook); } catch (Throwable ignored) {}
+        }
+        Map<String, BookRoleScanner.RoleMeta> roleMetas = BookRoleScanner.loadRoleMeta(ctx, cleanBook);
 
         Map<String, Integer> voiceUseCount = new HashMap<>();
         for (String v : bindings.values()) {
@@ -278,6 +287,15 @@ public final class RoleCastingStore {
             row.recentLine = findRecentLine(recent, cleanBook, row.name);
             row.genderGuess = BackgroundRoleAnalyzer.inferRoleGenderFromContext(
                     (row.recentLine == null ? "" : row.recentLine) + " " + (row.aliases == null ? "" : row.aliases), row.name);
+            BookRoleScanner.RoleMeta rm = BookRoleScanner.findRoleMeta(roleMetas, row.name, null);
+            if (rm != null) {
+                if (!TextUtils.isEmpty(rm.gender)) row.genderGuess = rm.gender;
+                row.isProtagonist = rm.isProtagonist();
+            }
+            if (!row.isProtagonist) {
+                String probe = row.name == null ? "" : row.name;
+                row.isProtagonist = probe.contains("主角") || probe.contains("男主") || probe.contains("女主");
+            }
             if (row.missing) {
                 row.status = STATUS_MISSING;
                 row.statusLabel = "未绑定";
@@ -357,24 +375,40 @@ public final class RoleCastingStore {
         if (pool == null || pool.isEmpty()) return res;
         Set<String> used = new LinkedHashSet<>();
         Map<String, Integer> usage = new LinkedHashMap<>();
-        Set<String> leadGenderDone = new LinkedHashSet<>();
+        // fix126：主角槽只能给真正的主角；旧逻辑按“未绑定+名字排序”谁在前谁拿主槽，
+        // 导致配角抢走男主声、真正主角每次补全拿到不同普通男声（听感上主角音色乱跳/偶发女声）。
+        Set<String> leadSlotUsedByGender = new LinkedHashSet<>();
+        Set<String> protagonistDoneByGender = new LinkedHashSet<>();
         for (RoleRow row : rows) {
             if (!row.missing && row.available) {
                 String sid = resolveSpeakerId(speakers, row.voiceId);
                 if (!sid.isEmpty()) {
                     used.add(sid);
                     usage.put(sid, usage.getOrDefault(sid, 0) + 1);
-                    markLeadGenderIfProtagonist(pool, sid, leadGenderDone);
+                    BackgroundRoleAnalyzer.PoolVoice pv = findPoolVoice(pool, sid);
+                    if (pv != null && pv.isProtagonist) {
+                        String g = pv.gender == null ? "" : pv.gender.toLowerCase(Locale.US);
+                        if ("male".equals(g) || "female".equals(g)) {
+                            leadSlotUsedByGender.add(g);
+                            if (row.isProtagonist) protagonistDoneByGender.add(g);
+                        }
+                    }
+                    if (row.isProtagonist) {
+                        String g = row.genderGuess == null ? "" : row.genderGuess.toLowerCase(Locale.US);
+                        if ("male".equals(g) || "female".equals(g)) protagonistDoneByGender.add(g);
+                    }
                 }
             }
         }
+        List<RoleRow> pending = orderForAutoBind(rows);
         int strategy = BackgroundRoleAnalyzer.getVoicePoolStrategy(ctx);
-        for (RoleRow row : rows) {
-            if (!row.missing && row.available) continue;
+        for (RoleRow row : pending) {
             String sample = (row.recentLine == null ? "" : row.recentLine) + " " + (row.aliases == null ? "" : row.aliases);
             String gender = "unknown".equals(row.genderGuess) ? "" : row.genderGuess;
             String age = BackgroundRoleAnalyzer.inferRoleAgeFromContext(sample, row.name);
-            boolean preferProtagonist = !gender.isEmpty() && leadGenderDone.add(gender);
+            boolean preferProtagonist = row.isProtagonist && !gender.isEmpty()
+                    && !leadSlotUsedByGender.contains(gender)
+                    && !protagonistDoneByGender.contains(gender);
             String traits = VoiceTimbreAnalyzer.extractRoleTraits(row.name + " " + age);
             String pickedId = pickVoiceIdFromPool(pool, strategy, gender, age, usage, used,
                     preferProtagonist, traits);
@@ -387,9 +421,35 @@ public final class RoleCastingStore {
             } else {
                 res.unresolved++;
             }
+            if (row.isProtagonist && !gender.isEmpty()) protagonistDoneByGender.add(gender);
+            BackgroundRoleAnalyzer.PoolVoice pickedPv = findPoolVoice(pool, pickedId);
+            if (pickedPv != null && pickedPv.isProtagonist) {
+                String g = pickedPv.gender == null ? "" : pickedPv.gender.toLowerCase(Locale.US);
+                if ("male".equals(g) || "female".equals(g)) leadSlotUsedByGender.add(g);
+            }
         }
         HostBridge.invalidateRoleMemoryCache();
         return res;
+    }
+
+    /** fix126：待补全角色里主角永远排最前，其余保持原有缺失优先/稳定顺序。 */
+    static List<RoleRow> orderForAutoBind(List<RoleRow> rows) {
+        List<RoleRow> pending = new ArrayList<>();
+        if (rows != null) {
+            for (RoleRow row : rows) {
+                if (row != null && (row.missing || !row.available)) pending.add(row);
+            }
+        }
+        Collections.sort(pending, (a, b) -> Boolean.compare(b.isProtagonist, a.isProtagonist));
+        return pending;
+    }
+
+    private static BackgroundRoleAnalyzer.PoolVoice findPoolVoice(List<BackgroundRoleAnalyzer.PoolVoice> pool, String id) {
+        if (pool == null || id == null || id.isEmpty()) return null;
+        for (BackgroundRoleAnalyzer.PoolVoice pv : pool) {
+            if (pv != null && id.equals(pv.id)) return pv;
+        }
+        return null;
     }
 
     static void markLeadGenderIfProtagonist(List<BackgroundRoleAnalyzer.PoolVoice> pool, String voiceId,

@@ -1320,6 +1320,15 @@ public final class DialogueContextTracker {
     }
 
     public static void recordRoleAliases(Context ctx, String bookName, String mainRole, java.util.Collection<String> aliases) {
+        recordRoleAliases(ctx, bookName, mainRole, aliases, false);
+    }
+
+    /**
+     * fix126：authoritative=true 时以人物表为准覆盖旧别名映射，并允许覆盖旧的同名独立声线绑定。
+     * 解决“唐潇/小秦子早年被单独配过音色，后来导入正确人物表别名也改不回来”的顽固错配。
+     */
+    public static void recordRoleAliases(Context ctx, String bookName, String mainRole,
+                                         java.util.Collection<String> aliases, boolean authoritative) {
         if (ctx == null || isEmptyStr(mainRole) || aliases == null || aliases.isEmpty()) return;
         String cleanMain = mainRole.trim();
         int plusMain = cleanMain.indexOf('+');
@@ -1341,10 +1350,10 @@ public final class DialogueContextTracker {
             if (al.length() < 2 || al.equals(cleanMain)) continue;
             // fix111：代词/泛称谓/抽象角色标签不能当别名，否则 AI 记忆里一条「他→张三」会把全书同类台词都归给张三。
             if (isBarePronoun(al) || isAbstractHostRole(al)) continue;
-            if (sVoicePairByPureName.containsKey(al) || isKnownHostManualRole(al)) continue;
+            if (!authoritative && (sVoicePairByPureName.containsKey(al) || isKnownHostManualRole(al))) continue;
             String mapKey = cleanBook.isEmpty() ? al : (cleanBook + "|" + al);
-            String prev = ALIAS_TO_MAIN.putIfAbsent(mapKey, cleanMain);
-            if (prev == null) changed = true;
+            String prev = authoritative ? ALIAS_TO_MAIN.put(mapKey, cleanMain) : ALIAS_TO_MAIN.putIfAbsent(mapKey, cleanMain);
+            if (authoritative ? !cleanMain.equals(prev) : prev == null) changed = true;
         }
         if (changed) {
             try {
@@ -1389,9 +1398,31 @@ public final class DialogueContextTracker {
         return out;
     }
 
+    static void putAliasForTest(String key, String mainRole) {
+        ALIAS_TO_MAIN.put(key, mainRole);
+    }
+
+    static String lookupAliasMainRoleForTest(String book, String role) {
+        return lookupAliasMainRole(null, book, role);
+    }
+
     public static String resolveAliasToMainRole(Context ctx, String roleCandidate) {
         String book = ctx != null ? AudioPostProcessCallback.getActiveBookName(ctx) : "";
         return resolveAliasToMainRole(ctx, book, roleCandidate);
+    }
+
+    /** fix126：只查已登记别名（含本书作用域），不把称谓启发式当别名，供真实声线解析优先使用。 */
+    private static String lookupAliasMainRole(Context ctx, String bookName, String roleCandidate) {
+        if (isEmptyStr(roleCandidate)) return null;
+        ensureAliasMapLoaded(ctx);
+        String cand = roleCandidate.trim();
+        String cleanBook = AudioPostProcessCallback.cleanBookName(bookName);
+        if (!cleanBook.isEmpty()) {
+            String scoped = ALIAS_TO_MAIN.get(cleanBook + "|" + cand);
+            if (!isEmptyStr(scoped)) return scoped;
+        }
+        String mapped = ALIAS_TO_MAIN.get(cand);
+        return !isEmptyStr(mapped) ? mapped : null;
     }
 
     public static String resolveAliasToMainRole(Context ctx, String bookName, String roleCandidate) {
@@ -2104,7 +2135,15 @@ public final class DialogueContextTracker {
         if (isEmptyStr(roleName)) return null;
         ensureVoicePairCache(ctx);
         try {
-            String voice = lookupPureRoleVoiceReadOnly(roleName);
+            String voice = null;
+            // fix126：已登记别名优先于独立角色行，避免旧版本给主角别名单独绑的音色继续乱跳
+            if (ctx != null) {
+                String aliasMain = lookupAliasMainRole(ctx, AudioPostProcessCallback.getActiveBookName(ctx), roleName);
+                if (!isEmptyStr(aliasMain) && !aliasMain.equals(roleName)) {
+                    voice = lookupPureRoleVoiceReadOnly(aliasMain);
+                }
+            }
+            if (isEmptyStr(voice)) voice = lookupPureRoleVoiceReadOnly(roleName);
             if (isEmptyStr(voice) && ctx != null) {
                 String mainRole = resolveAliasToMainRole(ctx, roleName);
                 if (!isEmptyStr(mainRole) && !mainRole.equals(roleName)) {
@@ -2127,11 +2166,18 @@ public final class DialogueContextTracker {
     }
 
     /** 只查本书/手动分配表（含别名归并后的主角色），不回落宿主全局规则。 */
-    private static String lookupVoicePairVoiceOnly(String roleName) {
+    private static String lookupVoicePairVoiceOnly(Context ctx, String roleName) {
         if (isEmptyStr(roleName)) return null;
+        if (ctx != null) {
+            String aliasMain = lookupAliasMainRole(ctx, AudioPostProcessCallback.getActiveBookName(ctx), roleName);
+            if (!isEmptyStr(aliasMain)) {
+                String av = sVoicePairByPureName.get(aliasMain);
+                if (!isEmptyStr(av)) return av;
+            }
+        }
         String voice = sVoicePairByPureName.get(roleName);
         if (!isEmptyStr(voice)) return voice;
-        String mainRole = resolveAliasToMainRole(null, roleName);
+        String mainRole = resolveAliasToMainRole(ctx, roleName);
         if (!isEmptyStr(mainRole)) return sVoicePairByPureName.get(mainRole);
         return null;
     }
@@ -2553,7 +2599,7 @@ public final class DialogueContextTracker {
                             // 若该具体角色已被宿主「角色管理」规则命中，保留宿主原始音色，不用自动/临时音色反手覆盖
                             // fix111：若本书/手动分配表对这个角色有明确绑定，必须优先于宿主全局规则，
                             // 不能再以“宿主角色管理命中”为由把本书绑定改回全局模板声线。
-                            boolean voicePairBound = !isEmptyStr(lookupVoicePairVoiceOnly(specificRole));
+                            boolean voicePairBound = !isEmptyStr(lookupVoicePairVoiceOnly(ctx, specificRole));
                             boolean keepHostVoice = !voicePairBound && isKnownHostManualRole(specificRole)
                                     && explicitSpk.equals(matchHostRuleVoice(specificRole));
                             String chosenVoice = keepHostVoice ? explicitSpk : specificVoice;
@@ -3670,7 +3716,15 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
             if (!isEmptyStr(selfVoice)) return selfVoice;
         }
         ensureVoicePairCache(ctx);
-        String v = sVoicePairByPureName.get(roleName);
+        String v = null;
+        if (ctx != null) {
+            String aliasBook = !isEmptyStr(bookName) ? bookName : AudioPostProcessCallback.getActiveBookName(ctx);
+            String aliasMain = lookupAliasMainRole(ctx, aliasBook, roleName);
+            if (!isEmptyStr(aliasMain) && !aliasMain.equals(roleName)) {
+                v = sVoicePairByPureName.get(aliasMain);
+            }
+        }
+        if (isEmptyStr(v)) v = sVoicePairByPureName.get(roleName);
         if (!isEmptyStr(v)) return v;
         if (ctx != null) {
             String mainRole = resolveAliasToMainRole(ctx, roleName);
