@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout android:background="@color/md3_surface" android:fitsSystemWindows="true" android:orientation="vertical" android:layout_width="match_parent" android:layout_height="match_parent"
+  xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
+    <com.google.android.material.appbar.AppBarLayout android:background="@color/md3_surface" android:layout_width="match_parent" android:layout_height="wrap_content" app:elevation="0.0dp">
+        <androidx.appcompat.widget.Toolbar android:id="@id/toolbar" android:background="@color/md3_surface" android:layout_width="match_parent" android:layout_height="?actionBarSize" app:popupTheme="@style/Theme.MultiTTS.PopupOverlay" app:theme="@style/Theme.MultiTTS.AppBarOverlay" />
+    </com.google.android.material.appbar.AppBarLayout>
+    <androidx.recyclerview.widget.RecyclerView android:id="@id/log_content" android:paddingTop="6.0dp" android:layout_width="match_parent" android:layout_height="match_parent" app:layout_behavior="@string/appbar_scrolling_view_behavior" />
+</LinearLayout>

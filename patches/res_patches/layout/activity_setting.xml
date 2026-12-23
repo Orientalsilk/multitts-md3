@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout android:background="@color/md3_surface" android:fitsSystemWindows="true" android:orientation="vertical" android:layout_width="match_parent" android:layout_height="match_parent"
+  xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
+    <androidx.appcompat.widget.Toolbar android:id="@id/toolbar" android:background="@color/md3_surface" android:layout_width="match_parent" android:layout_height="?actionBarSize" app:popupTheme="@style/Theme.MultiTTS.PopupOverlay" app:theme="@style/Theme.MultiTTS.AppBarOverlay" />
+    <FrameLayout android:id="@id/settings" android:layout_width="match_parent" android:layout_height="match_parent" />
+</LinearLayout>

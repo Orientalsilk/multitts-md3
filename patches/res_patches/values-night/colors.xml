@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="md3_surface">#101415</color>
+    <color name="md3_card">#1A2022</color>
+    <color name="md3_card_high">#252D30</color>
+    <color name="md3_primary">#76D1D4</color>
+    <color name="md3_primary_container">#143A3D</color>
+    <color name="md3_on_primary_container">#BCEBEB</color>
+    <color name="md3_on_surface">#E4EAEB</color>
+    <color name="md3_on_surface_variant">#98A4A6</color>
+    <color name="md3_outline_variant">#2C3538</color>
+</resources>
