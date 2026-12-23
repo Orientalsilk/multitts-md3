@@ -1439,13 +1439,19 @@ public final class BackgroundRoleAnalyzer {
                     int targetAge = VoiceAgeGender.fromBucket(ageBucket);
                     for (PoolVoice pv : slot) {
                         if (pv == null) continue;
-                        String ageHintGroup = (pv.ageGroup != null && !pv.ageGroup.trim().isEmpty())
-                                ? pv.ageGroup : pv.group;
-                        int pvAge = VoiceAgeGender.resolve(pv.name, pv.id, ageHintGroup, pv.gender).age;
+                        int pvAge = resolvePoolVoiceAge(pv);
                         if (pvAge >= 0 && !VoiceAgeGender.tooFar(targetAge, pvAge)) ageOk.add(pv);
                     }
                 }
                 if (!ageOk.isEmpty()) slot = ageOk;
+            } else if (ageUnknown) {
+                // fix99：与非主角未知年龄口径对齐，槽内同时有非老年与老年主角声时，先排除老年主角声
+                List<PoolVoice> nonElder = new ArrayList<>();
+                for (PoolVoice pv : slot) {
+                    if (pv == null) continue;
+                    if (resolvePoolVoiceAge(pv) != VoiceAgeGender.AGE_ELDER) nonElder.add(pv);
+                }
+                if (!nonElder.isEmpty()) slot = nonElder;
             }
             finalMatch = slot;
         } else if (ageUnknown) {
@@ -1579,6 +1585,16 @@ public final class BackgroundRoleAnalyzer {
             }
         }
         return best;
+    }
+
+    /** fix99：读取池音色年龄（优先 ageGroup / group 标签，缺失再走 VoiceAgeGender.resolve）。 */
+    private static int resolvePoolVoiceAge(PoolVoice pv) {
+        if (pv == null) return VoiceAgeGender.AGE_UNKNOWN;
+        int fromAgeGroup = VoiceAgeGender.ageFromLabel(pv.ageGroup);
+        if (fromAgeGroup >= 0) return fromAgeGroup;
+        int fromGroup = VoiceAgeGender.ageFromLabel(pv.group);
+        if (fromGroup >= 0) return fromGroup;
+        return VoiceAgeGender.resolve(pv.name, pv.id, pv.group, pv.gender).age;
     }
 
     /** fix97：年龄档 → 池内关键词（与 filterByAgeKeyword 同一套词）。 */

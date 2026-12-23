@@ -134,4 +134,15 @@ public class SceneEntityAndLeadAgeTest {
         // 槽内无老年时应依据 ageGroup 选中相邻的中年声，跳过青年和未知年龄条目
         assertEquals("v_m", p.id);
     }
+
+    @Test
+    public void leadWithUnknownAgeSkipsElderProtagonistVoice() {
+        BackgroundRoleAnalyzer.PoolVoice young = pv("lead_y", "主角A", "male", "男性青年", true);
+        BackgroundRoleAnalyzer.PoolVoice elder = pv("lead_e", "主角B", "male", "男性老年", true);
+        List<BackgroundRoleAnalyzer.PoolVoice> pool = Arrays.asList(elder, young);
+        BackgroundRoleAnalyzer.PoolVoice p = BackgroundRoleAnalyzer.pickBalancedVoice(
+                pool, "male", "", new HashMap<>(), 0, true, "");
+        assertNotNull(p);
+        assertEquals("lead_y", p.id);
+    }
 }
