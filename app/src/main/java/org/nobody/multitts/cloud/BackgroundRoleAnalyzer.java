@@ -1399,7 +1399,12 @@ public final class BackgroundRoleAnalyzer {
         }
 
         List<PoolVoice> finalMatch;
-        if (ageUnknown) {
+        boolean matchedProtagonistSlot = preferProtagonist && !preferred.isEmpty();
+        if (matchedProtagonistSlot) {
+            // fix91：明确命中了声音池里的主角分组（如「女性主角」「男性主角」）时，
+            // 直接保留该主角槽候选，不再因为分组名里不含「青年」字样而被 filterByAgeKeyword 误杀掉。
+            finalMatch = new ArrayList<>(searchPool);
+        } else if (ageUnknown) {
             // fix85：未知年龄不再把老年音色混进同一池里硬轮转。
             // 外部人物表普遍没写年龄（本书 144 个角色只有 1 条写了岁数），
             // 纯按次数打散会把这些角色（含 28 岁的少妇、主要角色）分到老年声上；

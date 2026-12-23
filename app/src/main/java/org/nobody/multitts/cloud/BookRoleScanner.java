@@ -1114,6 +1114,18 @@ public final class BookRoleScanner {
         return pv;
     }
 
+    /**
+     * fix91：声音池自身分组匹配（如「女性主角」→「女性主角」、「男性中年」→「男性中年」），
+     * 与词典 groups 字段并列生效，让「打标后拉分组」真正参与角色分配。
+     */
+    static boolean matchesPoolGroup(String pvGroup, String wantGroup) {
+        if (pvGroup == null || wantGroup == null) return false;
+        String pg = pvGroup.trim();
+        String wg = wantGroup.trim();
+        if (pg.isEmpty() || wg.isEmpty()) return false;
+        return pg.equalsIgnoreCase(wg);
+    }
+
     static RoleTemplateHelper.SpeakerInfo pickSpeakerForRoleUnified(
             List<RoleTemplateHelper.SpeakerInfo> speakers,
             Map<String, RoleTemplateHelper.SpeakerInfo> speakerById,
@@ -1142,8 +1154,11 @@ public final class BookRoleScanner {
         if (!TextUtils.isEmpty(wantGroup)) {
             List<BackgroundRoleAnalyzer.PoolVoice> groupedUnused = new ArrayList<>();
             for (BackgroundRoleAnalyzer.PoolVoice pv : poolVoices) {
-                CustomVoiceDictStore.Entry ce = CustomVoiceDictStore.lookupCached(pv.id, pv.name);
-                if (ce != null && ce.hasGroup(wantGroup)
+                if (pv == null) continue;
+                boolean poolGrpMatch = matchesPoolGroup(pv.group, wantGroup);
+                CustomVoiceDictStore.Entry ce = poolGrpMatch ? null : CustomVoiceDictStore.lookupCached(pv.id, pv.name);
+                boolean dictGrpMatch = ce != null && ce.hasGroup(wantGroup);
+                if ((poolGrpMatch || dictGrpMatch)
                         && (usageCount == null || usageCount.getOrDefault(pv.id, 0) == 0)) {
                     groupedUnused.add(pv);
                 }
