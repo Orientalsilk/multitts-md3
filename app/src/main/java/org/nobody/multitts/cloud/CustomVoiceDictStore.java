@@ -240,11 +240,33 @@ public final class CustomVoiceDictStore {
             this.expressiveness = expressiveness;
         }
 
+        /** fix121：词典 groups 若和明确 gender/age 冲突（如男性中年硬标男性老年），不能覆盖元数据去抢角色；儿童组兼容男童/女童。 */
+        private boolean groupAllowedByMeta(String group) {
+            if (group == null) return false;
+            boolean reqMale = group.contains("男");
+            boolean reqFemale = group.contains("女");
+            if (reqMale && !reqFemale && !gender.isEmpty() && !"male".equalsIgnoreCase(gender)) return false;
+            if (reqFemale && !reqMale && !gender.isEmpty() && !"female".equalsIgnoreCase(gender)) return false;
+            String reqAge = "";
+            if (group.contains("童")) reqAge = "child";
+            else if (group.contains("少年")) reqAge = "teen";
+            else if (group.contains("青年")) reqAge = "young";
+            else if (group.contains("中年")) reqAge = "middle";
+            else if (group.contains("老年")) reqAge = "elder";
+            if (!reqAge.isEmpty() && !ageGroup.isEmpty() && !reqAge.equalsIgnoreCase(ageGroup)) return false;
+            return true;
+        }
+
         public boolean hasGroup(String target) {
-            String t = normalizeSingleGroup(target);
+            String raw = safe(target);
+            String t = normalizeSingleGroup(raw);
             if (t.isEmpty() || groups.isEmpty()) return false;
+            // fix121：normalizeSingleGroup 会把男童/女童统一成“儿童”，这里先用原值做性别校验，
+            // 避免男童音色被女童组误命中。
+            if (raw.contains("童") && !groupAllowedByMeta(raw)) return false;
             for (String g : groups.split("[,，]+")) {
-                if (t.equals(normalizeSingleGroup(g))) return true;
+                String ng = normalizeSingleGroup(g);
+                if (t.equals(ng) && groupAllowedByMeta(raw)) return true;
             }
             return false;
         }
@@ -874,6 +896,12 @@ public final class CustomVoiceDictStore {
         if (user == null) return base;
         if (base == null) return user;
         String baseGroup = user.baseGroup.isEmpty() ? base.baseGroup : user.baseGroup;
+        String name = user.name.isEmpty() ? base.name : user.name;
+        String gender = user.gender.isEmpty() ? base.gender : user.gender;
+        String ageGroup = user.ageGroup.isEmpty() ? base.ageGroup : user.ageGroup;
+        String tags = user.tags.isEmpty() ? base.tags : user.tags;
+        String groups = user.groups.isEmpty() ? base.groups : user.groups;
+        String hint = user.hint.isEmpty() ? base.hint : user.hint;
         float confidence = user.confidence >= 0f ? user.confidence : base.confidence;
         float quality = user.quality >= 0f ? user.quality : base.quality;
         String scenes = user.scenes.isEmpty() ? base.scenes : user.scenes;
@@ -890,9 +918,9 @@ public final class CustomVoiceDictStore {
         String locale = user.locale.isEmpty() ? base.locale : user.locale;
         String source = user.dataSource.isEmpty() ? base.dataSource : user.dataSource;
         float expressiveness = user.expressiveness >= 0f ? user.expressiveness : base.expressiveness;
-        return new Entry(user.id, user.engine, user.platform, user.code, user.name,
-                user.gender, user.ageGroup, user.tags, baseGroup, user.groups,
-                confidence, user.reviewed, user.hint, quality, scenes, rateCps, f0Med, f0P10,
+        return new Entry(user.id, user.engine, user.platform, user.code, name,
+                gender, ageGroup, tags, baseGroup, groups,
+                confidence, user.reviewed, hint, quality, scenes, rateCps, f0Med, f0P10,
                 f0P90, f0RangeSt, hnr, jitter, shimmer, f0Sd, sampleRate, locale, source, expressiveness);
     }
 
@@ -1574,6 +1602,39 @@ public final class CustomVoiceDictStore {
             bos.write(buf, 0, n);
         }
         return bos.toByteArray();
+    }
+
+    /** fix121：hint 只作听辨建议，不参与任何自动分配；显示前把与 gender 矛盾的句式换掉，避免“女声条目提示青年男声”误导用户。 */
+    public static boolean hintConflictsGender(String gender, String hint) {
+        if (hint == null || hint.trim().isEmpty()) return false;
+        boolean maleHint = hint.contains("男声") || hint.contains("青年男") || hint.contains("成年男")
+                || hint.contains("老年男") || hint.contains("男童") || hint.contains("男中音") || hint.contains("男低音");
+        boolean femaleHint = hint.contains("女声") || hint.contains("少女") || hint.contains("女童")
+                || hint.contains("女中音") || hint.contains("女高音") || hint.contains("御姐");
+        String g = gender == null ? "" : gender.trim().toLowerCase(Locale.ROOT);
+        if ("female".equals(g)) return maleHint;
+        if ("male".equals(g)) return femaleHint;
+        return false;
+    }
+
+    public static String displayHint(String gender, String ageGroup, String hint) {
+        if (hint == null) return "";
+        String s = hint.trim();
+        if (s.isEmpty()) return "";
+        String g = gender == null ? "" : gender.trim().toLowerCase(Locale.ROOT);
+        boolean conflict = hintConflictsGender(g, s);
+        if ("female".equals(g)) {
+            s = s.replaceAll("确认(?:青年|成年|老年|少年)?男声(?:厚度)?", "声线偏低，建议试听确认")
+                    .replaceAll("青年男声|成年男声|老年男声|少年男声", "偏低音区")
+                    .replace("男声", "偏低音区");
+        } else if ("male".equals(g)) {
+            s = s.replace("确认偏少女还是成年女声", "确认是少年还是成年男声")
+                    .replace("确认是童声还是高音女声", "确认是童声还是少年男声")
+                    .replace("偏少女还是成年女声", "少年还是成年男声")
+                    .replace("高音女声", "少年男声")
+                    .replace("女声", "偏高音区");
+        }
+        return conflict ? ("提示与性别不一致，建议试听（仅作听辨参考）：" + s) : s;
     }
 
     public static String normalizeSingleGroup(String raw) {

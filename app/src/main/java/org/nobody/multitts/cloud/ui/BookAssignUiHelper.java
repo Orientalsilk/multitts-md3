@@ -206,6 +206,41 @@ public final class BookAssignUiHelper {
         });
     }
 
+    /** fix121：旧版按书分组把书名写进 O6.g.b，宿主编辑弹窗却把 b 当抽象角色，导致打开后空白。 */
+    private static boolean isBookPrefix(String prefix) {
+        return prefix != null && prefix.startsWith("《") && prefix.endsWith("》") && prefix.length() >= 3;
+    }
+
+    /** fix121：按书分组条目在编辑弹窗中应展示的“声线角色”；非按书分组返回原 abstract 值。 */
+    public static String editGroupText(Context ctx, Object o6g) {
+        if (o6g == null) return "";
+        String prefix = extractPrefix(o6g).trim();
+        if (!isBookPrefix(prefix)) return prefix;
+        String personKey = prefix + "+" + extractPureName(o6g).trim();
+        String label = DialogueContextTracker.getRoleAbstractLabel(ctx, personKey);
+        if (TextUtils.isEmpty(label)) label = inferAbstractLabelFromVoice(extractVoiceName(o6g));
+        return TextUtils.isEmpty(label) ? "🧑通用角色" : label;
+    }
+
+    /** fix121：编辑弹窗里给按书分组条目回填“声线抽象角色”，避免“抽象角色”空白像没入组。 */
+    public static void applyEditGroupText(Context ctx, Object o6g, TextView tv) {
+        if (tv == null || o6g == null) return;
+        String prefix = extractPrefix(o6g).trim();
+        if (!isBookPrefix(prefix)) return;
+        String label = editGroupText(ctx, o6g);
+        if (!TextUtils.isEmpty(label)) tv.setText(label);
+        tv.setHint("所属分组：" + prefix);
+    }
+
+    /** fix121：按书分组条目保存时必须保留书名前缀，不能把抽象角色写回 O6.g.b 把角色移出本书分组。 */
+    public static String resolveEditGroupOnSave(Object o6g, String picked) {
+        if (o6g != null) {
+            String prefix = extractPrefix(o6g).trim();
+            if (isBookPrefix(prefix)) return prefix;
+        }
+        return picked == null ? "" : picked;
+    }
+
     public static void bindItemPrefixView(TextView tv, final Object o6g) {
         if (tv == null) return;
         ensureGroupedAfterHostRefresh(tv);

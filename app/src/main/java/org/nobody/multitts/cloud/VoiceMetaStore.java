@@ -1009,7 +1009,7 @@ public final class VoiceMetaStore {
      * 目标分组：元数据里年龄为空时，再从音色名/名称库补一次，
      * 免得名字里明明写着「老年/青年」却因为没打标而归不了组。
      */
-    private static String targetGroupFor(String voiceId, Meta m) {
+    static String targetGroupFor(String voiceId, Meta m) {
         if (m == null) return "";
         String g = m.gender;
         String ageKey = m.ageGroup;
@@ -1018,6 +1018,23 @@ public final class VoiceMetaStore {
             if (vg.hasAge()) {
                 if (vg.hasGender()) g = vg.gender;
                 ageKey = VoiceAgeGender.bucketKey(vg.age);
+            }
+        }
+        // fix121：元数据缺年龄时，用词典 groups 里的唯一标准桶兜底（如 女性青年/男性老年），
+        // 避免用户 YAML 里已有明确分组却因为 age 空着永远进不了男女分词组。
+        if (TextUtils.isEmpty(ageKey)) {
+            CustomVoiceDictStore.Entry ce = CustomVoiceDictStore.lookupCached(voiceId, m.displayName);
+            if (ce != null && !TextUtils.isEmpty(ce.groups)) {
+                for (String raw : ce.groups.split("[,，]+")) {
+                    String norm = CloudBackupManager.normalizePoolGroupKey(
+                            CustomVoiceDictStore.normalizeSingleGroup(raw));
+                    if (!isStandardAgeBucket(norm)) continue;
+                    if (!TextUtils.isEmpty(g) && !TextUtils.isEmpty(ce.gender)
+                            && !g.equalsIgnoreCase(ce.gender)) continue;
+                    ageKey = ageLabelToKey(norm);
+                    if (TextUtils.isEmpty(g) && !TextUtils.isEmpty(ce.gender)) g = ce.gender;
+                    break;
+                }
             }
         }
         return mapToStandardPoolGroup(g, ageKey);
@@ -1717,7 +1734,10 @@ public final class VoiceMetaStore {
                     if (!TextUtils.isEmpty(ce.ageGroup)) ds.append(" · ").append(ce.ageGroup);
                     if (ce.quality >= 0f) ds.append(" · 声学质量 ").append(Math.round(ce.quality));
                     if (!TextUtils.isEmpty(ce.scenes)) ds.append(" · 场景 ").append(ce.scenes);
-                    if (!TextUtils.isEmpty(ce.hint)) ds.append(" · ").append(ce.hint);
+                    if (!TextUtils.isEmpty(ce.hint)) {
+                        String shownHint = CustomVoiceDictStore.displayHint(ce.gender, ce.ageGroup, ce.hint);
+                        if (!TextUtils.isEmpty(shownHint)) ds.append(" · [听辨建议/不参与分配] ").append(shownHint);
+                    }
                     TextView tvDict = new TextView(context);
                     tvDict.setText(ds.toString());
                     tvDict.setTextSize(11f);
