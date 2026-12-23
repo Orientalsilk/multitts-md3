@@ -48,4 +48,30 @@ public class PoolGroupMatchingTest {
         assertNotNull(picked);
         assertEquals("ms_xiaoxiao", picked.id);
     }
+
+    @Test
+    public void inferAgeFromGroupMapsBucketsWithoutExactAge() {
+        assertEquals("teen", BookRoleScanner.inferAgeFromGroup("女性少年"));
+        assertEquals("elder", BookRoleScanner.inferAgeFromGroup("男性老年"));
+        assertEquals("middle", BookRoleScanner.inferAgeFromGroup("女性中年"));
+        assertEquals("child", BookRoleScanner.inferAgeFromGroup("女童"));
+        assertEquals("young", BookRoleScanner.inferAgeFromGroup("女性主角"));
+        assertEquals("", BookRoleScanner.inferAgeFromGroup("未知"));
+    }
+
+    @Test
+    public void matchesPoolGroupSupportsNormalizedAliases() {
+        assertTrue(BookRoleScanner.matchesPoolGroup("女主", "女性主角"));
+        assertTrue(BookRoleScanner.matchesPoolGroup("男主", "男性主角"));
+        assertFalse(BookRoleScanner.matchesPoolGroup("女主", "男性主角"));
+    }
+
+    @Test
+    public void inferAgeFromGroupRejectsAmbiguousSubstringsAndSupportsAliases() {
+        assertEquals("", BookRoleScanner.inferAgeFromGroup("少妇"));
+        assertEquals("", BookRoleScanner.inferAgeFromGroup("少爷"));
+        assertEquals("", BookRoleScanner.inferAgeFromGroup("中老年"));
+        assertEquals("young", BookRoleScanner.inferAgeFromGroup("男主"));
+        assertEquals("young", BookRoleScanner.inferAgeFromGroup("女主"));
+    }
 }

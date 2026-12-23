@@ -77,6 +77,6 @@ public class VoiceRoleDedupTest {
         }
         assertEquals("秦寿", AudioPostProcessCallback.stripBookPrefix("《初唐大地主》 + 秦寿"));
         assertEquals("秦寿", AudioPostProcessCallback.stripBookPrefix("【初唐大地主】＋秦寿"));
-        assertEquals("", AudioPostProcessCallback.stripBookPrefix("秦寿"));
+        assertEquals("秦寿", AudioPostProcessCallback.stripBookPrefix("秦寿"));
     }
 }

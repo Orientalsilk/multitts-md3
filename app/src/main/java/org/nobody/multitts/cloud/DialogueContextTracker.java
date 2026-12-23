@@ -48,8 +48,9 @@ public final class DialogueContextTracker {
 
     private static String sSpeakerA = null;
     private static String sSpeakerB = null;
-    private static final java.util.Set<String> sSceneSpeakerSet = new java.util.LinkedHashSet<>();
-    /** fix89：用最近 N 句活跃对白的滑窗统计在场人数，避免一章跨多场后永久触发「同场景6人以上」。 */
+    /** fix93：归属异常日志限流时间戳，避免热循环刷屏同时杜绝静默吞异常。 */
+    private static volatile long sLastAttrErrLogMs = 0L;
+    /** fix89/fix93：用最近 N 句活跃对白的滑窗统计在场去重角色/音色数，避免整章累计死锁。 */
     private static final int SCENE_SPEAKER_WINDOW_SIZE = 10;
     private static final java.util.ArrayDeque<String> sSceneSpeakerWindow = new java.util.ArrayDeque<>();
     /** fix88：记录当前场景每个音色最近实际归属到的纯角色名，解决共用音色时反查串名与滑窗缺人名的问题。 */
@@ -422,7 +423,6 @@ public final class DialogueContextTracker {
     private static void resetSceneAlternation() {
         sSpeakerA = null;
         sSpeakerB = null;
-        sSceneSpeakerSet.clear();
         sSceneSpeakerWindow.clear();
         sLastRoleByVoice.clear();
         sLastDialogueSpeaker = null;
@@ -663,9 +663,6 @@ public final class DialogueContextTracker {
         }
         for (String v : RECENT_SPEAKERS) {
             String r = sLastRoleByVoice.get(v);
-            if (isConcreteCharacterRole(r)) out.add(r);
-        }
-        for (String r : sLastRoleByVoice.values()) {
             if (isConcreteCharacterRole(r)) out.add(r);
         }
         return out;
@@ -1888,7 +1885,7 @@ public final class DialogueContextTracker {
                                     fE.set(seg, normVoice);
                                     fC.setBoolean(seg, false);
                                     SEG_ROLE_HINTS.put(seg, normTag);
-                                    recordActiveSpeaker(normVoice);
+                                    recordActiveSpeaker(normVoice, normTag);
                                     updateQuoteCarryAfterDialogue(segText, normVoice, normTag);
                                     noteSegment(segText, prevText, normTag, normVoice, swBook);
                                     sLastDialogueText = segText;
@@ -1925,7 +1922,7 @@ public final class DialogueContextTracker {
                             fE.set(seg, chosenVoice);
                             fC.setBoolean(seg, false);
                             SEG_ROLE_HINTS.put(seg, specificRole);
-                            recordActiveSpeaker(chosenVoice);
+                            recordActiveSpeaker(chosenVoice, specificRole);
                             updateQuoteCarryAfterDialogue(segText, chosenVoice, specificRole);
                             rememberSceneRoleForVoice(specificRole, chosenVoice);
 noteSegment(segText, prevText, specificRole, chosenVoice, swBook);
@@ -1951,7 +1948,7 @@ noteSegment(segText, prevText, specificRole, chosenVoice, swBook);
                                     TRANSIENT_ROLE_VOICES.putIfAbsent(cleanHostRole, finalVoice);
                                 }
                             }
-                            recordActiveSpeaker(finalVoice);
+                            recordActiveSpeaker(finalVoice, !treatAsAbstract ? hostRoleTag.trim() : explicitSpk);
                             updateQuoteCarryAfterDialogue(segText, finalVoice, !treatAsAbstract ? hostRoleTag.trim() : explicitSpk);
                             sLastDialogueText = segText;
                             TtsDiagnostics.incExplicitEPreserved();
@@ -2023,7 +2020,7 @@ noteSegment(segText, prevText, specificRole, chosenVoice, swBook);
                         fE.set(seg, correctedVoice);
                         fC.setBoolean(seg, false);
                         SEG_ROLE_HINTS.put(seg, correctedRole);
-                        recordActiveSpeaker(correctedVoice);
+                        recordActiveSpeaker(correctedVoice, correctedRole);
                         updateQuoteCarryAfterDialogue(segText, correctedVoice, correctedRole);
                         rememberSceneRoleForVoice(correctedRole, correctedVoice);
 noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
@@ -2072,7 +2069,7 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                             fC.setBoolean(seg, false);
                             fE.set(seg, swPreVoice);
                             SEG_ROLE_HINTS.put(seg, swPreRole);
-                            recordActiveSpeaker(swPreVoice);
+                            recordActiveSpeaker(swPreVoice, swPreRole);
                             updateQuoteCarryAfterDialogue(segText, swPreVoice, swPreRole);
                             rememberSceneRoleForVoice(swPreRole, swPreVoice);
 noteSegment(segText, prevText, swPreRole, swPreVoice, swBook);
@@ -2114,7 +2111,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                     fE.set(seg, mappedVoice);
                     fC.setBoolean(seg, false);
                     SEG_ROLE_HINTS.put(seg, matchedRole);
-                    recordActiveSpeaker(mappedVoice);
+                    recordActiveSpeaker(mappedVoice, matchedRole);
                     updateQuoteCarryAfterDialogue(segText, mappedVoice, matchedRole);
                     sLastDialogueText = segText;
                     continue;
@@ -2163,7 +2160,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                             fE.set(seg, transientVoice);
                             fC.setBoolean(seg, false);
                             SEG_ROLE_HINTS.put(seg, transientRole);
-                            recordActiveSpeaker(transientVoice);
+                            recordActiveSpeaker(transientVoice, transientRole);
                             noteSegment(segText, prevText, transientRole, transientVoice, swBook);
                             updateQuoteCarryAfterDialogue(segText, transientVoice, transientRole);
                             sLastDialogueText = segText;
@@ -2200,7 +2197,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                             fE.set(seg, addressedVoice);
                             fC.setBoolean(seg, false);
                             SEG_ROLE_HINTS.put(seg, addressedRole);
-                            recordActiveSpeaker(addressedVoice);
+                            recordActiveSpeaker(addressedVoice, addressedRole);
                             sLastDialogueText = segText;
                             continue;
                         }
@@ -2228,7 +2225,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                                 fC.setBoolean(seg, false);
                                 fE.set(seg, cachedVoice);
                                 SEG_ROLE_HINTS.put(seg, cachedRole);
-                                recordActiveSpeaker(cachedVoice);
+                                recordActiveSpeaker(cachedVoice, cachedRole);
                                 updateQuoteCarryAfterDialogue(segText, cachedVoice, cachedRole);
                                 noteSegment(segText, prevText, cachedRole, cachedVoice, swBook);
                                 sLastDialogueText = segText;
@@ -2256,7 +2253,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                         fB.setBoolean(seg, true);
                         fE.set(seg, altVoice);
                         fC.setBoolean(seg, false);
-                        recordActiveSpeaker(altVoice);
+                        recordActiveSpeaker(altVoice, altRole);
                         updateQuoteCarryAfterDialogue(segText, altVoice, null);
                         sLastDialogueText = segText;
                         continue;
@@ -2266,7 +2263,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                         if (sLastDialogueSpeaker == null) {
                             TtsDiagnostics.recordRoleHitSource("弃权-没有前句说话人");
                         } else if (countRecentSceneSpeakers() >= 6) {
-                            TtsDiagnostics.recordRoleHitSource("弃权-同场景6人以上");
+                            TtsDiagnostics.recordRoleHitSource("弃权-同场景6+音色或角色");
                         } else if (!altConfirmed) {
                             TtsDiagnostics.recordRoleHitSource("弃权-A/B有不确认音色");
                         }
@@ -2284,7 +2281,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                             fE.set(seg, postVoice);
                             fC.setBoolean(seg, false);
                             SEG_ROLE_HINTS.put(seg, postRole);
-                            recordActiveSpeaker(postVoice);
+                            recordActiveSpeaker(postVoice, postRole);
                             updateQuoteCarryAfterDialogue(segText, postVoice, postRole);
                             sUnclosedGenericDialogue = false;
                             sLastDialogueText = segText;
@@ -2309,7 +2306,9 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                     // 走宿主原生/全离线等分支时前面没有记过，这里补一笔，保证诊断页能看到
                     noteSegment(segText, prevText, SEG_ROLE_HINTS.get(seg), finalSpk, swBook);
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                recordAttrErrorRateLimited("归属异常", swBook, t);
+            }
         }
         // 块级补位：宿主切出来的连续对话块里，只要块内有 1~2 个已定说话人，
         // 就把中间没定的按交替补齐；一块里出现 3 种以上音色（真群戏）不补。
@@ -2317,7 +2316,9 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         // 逐句扫描时拿不到后面的锚点，只能等这一轮全扫完再回头填。
         try {
             fillDialogueRuns(segments, ctx, swBook);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            recordAttrErrorRateLimited("块级补位异常", swBook, t);
+        }
         STATE_VERSION.incrementAndGet();
     }
 
@@ -2921,6 +2922,20 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         return isConcreteCharacterRole(sceneRole) ? sceneRole : "";
     }
 
+    private static void recordAttrErrorRateLimited(String stage, String book, Throwable t) {
+        long errNow = System.currentTimeMillis();
+        if (errNow - sLastAttrErrLogMs < 5000L) return;
+        sLastAttrErrLogMs = errNow;
+        String msg = t.getMessage() != null ? t.getMessage() : "unknown";
+        StackTraceElement[] st = t.getStackTrace();
+        if (st != null && st.length > 0) {
+            msg = msg + " @ " + st[0].getFileName() + ":" + st[0].getLineNumber();
+        }
+        try {
+            TtsDiagnostics.record(stage, t.getClass().getSimpleName(), book, "DialogueTracker", 0L, false, msg);
+        } catch (Throwable ignored) {}
+    }
+
     static int countRecentSceneSpeakers() {
         return new java.util.HashSet<>(sSceneSpeakerWindow).size();
     }
@@ -2929,15 +2944,23 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         recordActiveSpeaker(spk);
     }
 
+    static void recordActiveSpeakerForTest(String spk, String role) {
+        recordActiveSpeaker(spk, role);
+    }
+
     static void resetSceneWindowForTest() {
         sSceneSpeakerWindow.clear();
-        sSceneSpeakerSet.clear();
     }
 
     private static void recordActiveSpeaker(String spk) {
+        recordActiveSpeaker(spk, sLastRoleByVoice.get(spk));
+    }
+
+    private static void recordActiveSpeaker(String spk, String role) {
         if (isEmptyStr(spk) || isNarrationVoiceIdOrName(spk)) return;
-        sSceneSpeakerSet.add(spk);
-        sSceneSpeakerWindow.addLast(spk);
+        // fix95：入窗时直接存已解析的实体键（纯角色名优先，否则音色 ID），避免共用音色被后写覆盖导致计数永远是 1
+        String entity = isConcreteCharacterRole(role) ? stripBookPrefix(role) : spk;
+        sSceneSpeakerWindow.addLast(entity);
         while (sSceneSpeakerWindow.size() > SCENE_SPEAKER_WINDOW_SIZE) {
             sSceneSpeakerWindow.removeFirst();
         }

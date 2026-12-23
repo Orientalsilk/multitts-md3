@@ -156,6 +156,12 @@ public final class CloudPcmCache {
 
     public static String buildKey(String speakerId, float speed, float pitch, int sampleRate,
                                   String styleHint, String instructionHint, String text) {
+        return buildKey(speakerId, speed, pitch, sampleRate, styleHint, instructionHint, text, 1000);
+    }
+
+    /** fix94/fix95：纳入 volumePermille（0.1% 精度），避免旁白 0.90 与对白 1.00 或调音量后互相踩缓存。 */
+    public static String buildKey(String speakerId, float speed, float pitch, int sampleRate,
+                                  String styleHint, String instructionHint, String text, int volumePermille) {
         String normText = normalizeTextForKey(text);
         if (normText.isEmpty() || normText.length() > 2500) return null;
         try {
@@ -167,6 +173,7 @@ public final class CloudPcmCache {
             // reuse PCM generated with a visibly different speed or pitch.
             raw.append(Math.round(speed * 100f)).append('|')
                     .append(Math.round(pitch * 100f)).append('|')
+                    .append(volumePermille).append('|')
                     .append(sampleRate).append('|');
             appendLenField(raw, styleHint);
             appendLenField(raw, instructionHint);

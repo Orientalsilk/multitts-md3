@@ -826,13 +826,34 @@ public final class BookRoleScanner {
             if (a.dialogueHits != b.dialogueHits) return Integer.compare(b.dialogueHits, a.dialogueHits);
             return Integer.compare(b.mentions, a.mentions);
         });
+        java.util.Set<String> ambiguousNames = new java.util.HashSet<>();
+        Map<String, RoleTemplateHelper.SpeakerInfo> speakerByName = buildUniqueSpeakerByNameMap(speakers, ambiguousNames);
         List<BackgroundRoleAnalyzer.PoolVoice> poolVoices = BackgroundRoleAnalyzer.loadPoolVoices(ctx);
         boolean usingVoicePool = false;
+        int droppedPoolVoices = 0;
+        List<String> droppedMissing = new ArrayList<>();
+        List<String> droppedAmbiguous = new ArrayList<>();
         if (poolVoices != null && !poolVoices.isEmpty()) {
             List<BackgroundRoleAnalyzer.PoolVoice> available = new ArrayList<>(poolVoices.size());
             for (BackgroundRoleAnalyzer.PoolVoice pv : poolVoices) {
-                if (pv != null && !TextUtils.isEmpty(pv.id) && speakerById.containsKey(pv.id)) {
-                    available.add(pv);
+                if (pv == null || TextUtils.isEmpty(pv.id)) continue;
+                RoleTemplateHelper.SpeakerInfo resolved = resolveSpeakerForPoolVoice(speakerById, speakerByName, pv);
+                if (resolved != null) {
+                    // fix93：仅在唯一显示名兜底命中时复制对象，不原地改写缓存里的 pv.id
+                    if (!speakerById.containsKey(pv.id) && !TextUtils.isEmpty(resolved.id)) {
+                        available.add(pv.copyWithId(resolved.id));
+                    } else {
+                        available.add(pv);
+                    }
+                } else {
+                    droppedPoolVoices++;
+                    String label = !TextUtils.isEmpty(pv.name) ? pv.name : pv.id;
+                    String normName = !TextUtils.isEmpty(pv.name) ? pv.name.trim().toLowerCase(Locale.ROOT) : "";
+                    if (!normName.isEmpty() && ambiguousNames.contains(normName)) {
+                        if (droppedAmbiguous.size() < 3) droppedAmbiguous.add(label);
+                    } else {
+                        if (droppedMissing.size() < 3) droppedMissing.add(label);
+                    }
                 }
             }
             if (!available.isEmpty()) {
@@ -899,10 +920,14 @@ public final class BookRoleScanner {
         }
 
         // fix71：记录本次导入的真实池分布与策略，直接定位“为何只用到少数音色”
-        int pvOnline = 0, pvOffline = 0;
+        int pvOnline = 0, pvOffline = 0, protF = 0, protM = 0;
         int mYoung = 0, mMid = 0, mOld = 0, mTeen = 0, fYoung = 0, fMid = 0, fOld = 0, fTeen = 0;
         for (BackgroundRoleAnalyzer.PoolVoice pv : poolVoices) {
             if (pv == null || pv.isNarration) continue;
+            if (pv.isProtagonist) {
+                if ("female".equalsIgnoreCase(pv.gender)) protF++;
+                else if ("male".equalsIgnoreCase(pv.gender)) protM++;
+            }
             if (pv.isOnline) pvOnline++; else pvOffline++;
             String g = pv.gender != null ? pv.gender : "";
             String a = pv.ageGroup != null ? pv.ageGroup : "";
@@ -922,6 +947,8 @@ public final class BookRoleScanner {
                 + " 策略=" + poolStrategy
                 + " 男(青" + mYoung + "/中" + mMid + "/老" + mOld + "/少" + mTeen + ")"
                 + " 女(青" + fYoung + "/中" + fMid + "/老" + fOld + "/少" + fTeen + ")"
+                + " 主槽(女" + protF + "/男" + protM + ")"
+                + formatDroppedSummary(droppedPoolVoices, droppedMissing, droppedAmbiguous)
                 + " 实选=" + usageCount.size() + "音色";
         try {
             TtsDiagnostics.record("导入分配", book, "池分布", "BookRoleScanner", 0L, true, poolStat);
@@ -1118,10 +1145,93 @@ public final class BookRoleScanner {
      * fix91：声音池自身分组匹配（如「女性主角」→「女性主角」、「男性中年」→「男性中年」），
      * 与词典 groups 字段并列生效，让「打标后拉分组」真正参与角色分配。
      */
+    /** fix92：ID 精确匹配失败时按规范化显示名兜底，防止宿主侧与声音池侧 ID 格式差异导致音色被静默丢弃。 */
+    static RoleTemplateHelper.SpeakerInfo resolveSpeakerForPoolVoice(
+            Map<String, RoleTemplateHelper.SpeakerInfo> speakerById,
+            Map<String, RoleTemplateHelper.SpeakerInfo> speakerByName,
+            BackgroundRoleAnalyzer.PoolVoice pv) {
+        if (pv == null) return null;
+        if (speakerById != null && !TextUtils.isEmpty(pv.id) && speakerById.containsKey(pv.id)) {
+            return speakerById.get(pv.id);
+        }
+        if (speakerByName != null && !TextUtils.isEmpty(pv.name)) {
+            String key = pv.name.trim().toLowerCase(Locale.ROOT);
+            RoleTemplateHelper.SpeakerInfo byName = speakerByName.get(key);
+            if (byName != null) return byName;
+        }
+        return null;
+    }
+
+    /** fix93：仅保留显示名唯一的条目供兜底反查，重名一律剔除，避免 putIfAbsent 随机命中第一个。 */
+    static Map<String, RoleTemplateHelper.SpeakerInfo> buildUniqueSpeakerByNameMap(
+            List<RoleTemplateHelper.SpeakerInfo> speakers) {
+        return buildUniqueSpeakerByNameMap(speakers, new java.util.HashSet<>());
+    }
+
+    static Map<String, RoleTemplateHelper.SpeakerInfo> buildUniqueSpeakerByNameMap(
+            List<RoleTemplateHelper.SpeakerInfo> speakers, java.util.Set<String> ambiguousOut) {
+        Map<String, RoleTemplateHelper.SpeakerInfo> unique = new HashMap<>();
+        java.util.Set<String> ambiguous = ambiguousOut != null ? ambiguousOut : new java.util.HashSet<>();
+        if (speakers == null) return unique;
+        for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
+            if (sp == null || TextUtils.isEmpty(sp.name)) continue;
+            String key = sp.name.trim().toLowerCase(Locale.ROOT);
+            if (ambiguous.contains(key)) continue;
+            if (unique.containsKey(key)) {
+                unique.remove(key);
+                ambiguous.add(key);
+            } else {
+                unique.put(key, sp);
+            }
+        }
+        return unique;
+    }
+
+    static String formatDroppedSummary(int total, List<String> missing, List<String> ambiguous) {
+        if (total <= 0) return "";
+        List<String> parts = new ArrayList<>();
+        if (missing != null && !missing.isEmpty()) parts.add("缺失:" + TextUtils.join(",", missing));
+        if (ambiguous != null && !ambiguous.isEmpty()) parts.add("重名:" + TextUtils.join(",", ambiguous));
+        return " 丢弃=" + total + (parts.isEmpty() ? "" : "(" + TextUtils.join("; ", parts) + ")");
+    }
+
+    /** fix93：改为与 STANDARD_VOICE_GROUPS 对齐的精确归一表，杜绝「少妇/少爷/中老年」子串误判及「男主/女主」不对称。 */
+    static String inferAgeFromGroup(String group) {
+        if (group == null) return "";
+        String norm = CustomVoiceDictStore.normalizeSingleGroup(group);
+        if (norm.isEmpty()) return "";
+        switch (norm) {
+            case "儿童":
+            case "男童":
+            case "女童":
+                return "child";
+            case "男性少年":
+            case "女性少年":
+                return "teen";
+            case "男性青年":
+            case "女性青年":
+            case "男性主角":
+            case "女性主角":
+                return "young";
+            case "男性中年":
+            case "女性中年":
+                return "middle";
+            case "男性老年":
+            case "女性老年":
+                return "elder";
+            default:
+                return "";
+        }
+    }
+
+    /**
+     * fix91/fix93：声音池自身分组匹配，两侧统一过 normalizeSingleGroup() 归一，
+     * 兼容「女主 ↔ 女性主角」「男主 ↔ 男性主角」等别名。
+     */
     static boolean matchesPoolGroup(String pvGroup, String wantGroup) {
         if (pvGroup == null || wantGroup == null) return false;
-        String pg = pvGroup.trim();
-        String wg = wantGroup.trim();
+        String pg = CustomVoiceDictStore.normalizeSingleGroup(pvGroup);
+        String wg = CustomVoiceDictStore.normalizeSingleGroup(wantGroup);
         if (pg.isEmpty() || wg.isEmpty()) return false;
         return pg.equalsIgnoreCase(wg);
     }
@@ -1151,6 +1261,7 @@ public final class BookRoleScanner {
         }
         boolean isLead = "male_lead".equals(rc.roleTier) || "female_lead".equals(rc.roleTier);
         String wantGroup = rc.effectiveGroup();
+        String effAge = !TextUtils.isEmpty(rc.ageGroup) ? rc.ageGroup : inferAgeFromGroup(wantGroup);
         if (!TextUtils.isEmpty(wantGroup)) {
             List<BackgroundRoleAnalyzer.PoolVoice> groupedUnused = new ArrayList<>();
             for (BackgroundRoleAnalyzer.PoolVoice pv : poolVoices) {
@@ -1167,16 +1278,16 @@ public final class BookRoleScanner {
             // 立即放开到完整声音池（避免少数带 groups 字段的用户词条饿死其余 200+ 个音色）。
             if (!groupedUnused.isEmpty()) {
                 BackgroundRoleAnalyzer.PoolVoice pv = BackgroundRoleAnalyzer.pickBalancedVoice(
-                        groupedUnused, rc.gender, rc.ageGroup, usageCount, strategy, isLead, rc.tags);
+                        groupedUnused, rc.gender, effAge, usageCount, strategy, isLead, rc.tags);
                 if (pv != null && speakerById.containsKey(pv.id)) return speakerById.get(pv.id);
             }
         }
         // 统一走 BackgroundRoleAnalyzer.pickBalancedVoice()（含声音池主配角槽 / 分龄槽 / 离线在线策略 / minCnt 分桶 / familyUse / F0 半音去重 / 声学评分）
         BackgroundRoleAnalyzer.PoolVoice pv = BackgroundRoleAnalyzer.pickBalancedVoice(
-                poolVoices, rc.gender, rc.ageGroup, usageCount, strategy, isLead, rc.tags);
+                poolVoices, rc.gender, effAge, usageCount, strategy, isLead, rc.tags);
         if (pv != null && speakerById.containsKey(pv.id)) return speakerById.get(pv.id);
         // 极少数性别/年龄无候选时回退原模板评分兜底
-        return RoleTemplateHelper.pickSpeakerForCategory(speakers, rc.gender, rc.ageGroup, null, rc.tags);
+        return RoleTemplateHelper.pickSpeakerForCategory(speakers, rc.gender, effAge, null, rc.tags);
     }
 
     public static void runScanWithDialog(final Activity act, final Uri uri) {

@@ -1086,7 +1086,8 @@ public final class DirectTtsPipeline {
                 this.cacheKey = CloudPcmCache.buildKey(spkKey, keySpeed, keyPitch, keySr,
                         isShortFiller ? "" : edgeStyleKey,
                         isShortFiller ? "" : emo.instructionHint,
-                        plan.text);
+                        plan.text,
+                        Math.round(this.effVolume * 10f));
             } else {
                 this.cacheKey = null;
             }

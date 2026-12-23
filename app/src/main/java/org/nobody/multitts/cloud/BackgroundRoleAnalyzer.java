@@ -191,6 +191,30 @@ public final class BackgroundRoleAnalyzer {
         float f0Med = -1f;
         float expressiveness = -1f;
         String locale = "";
+
+        PoolVoice copyWithId(String newId) {
+            PoolVoice c = new PoolVoice();
+            c.id = newId;
+            c.name = this.name;
+            c.group = this.group;
+            c.gender = this.gender;
+            c.ageGroup = this.ageGroup;
+            c.tags = this.tags;
+            c.isOnline = this.isOnline;
+            c.isNarration = this.isNarration;
+            c.isProtagonist = this.isProtagonist;
+            c.quality = this.quality;
+            c.confidence = this.confidence;
+            c.scenes = this.scenes;
+            c.rateCps = this.rateCps;
+            c.hnr = this.hnr;
+            c.jitter = this.jitter;
+            c.shimmer = this.shimmer;
+            c.f0Med = this.f0Med;
+            c.expressiveness = this.expressiveness;
+            c.locale = this.locale;
+            return c;
+        }
     }
 
     /** fix56：把自定义词典里的性别/年龄（含 vcge 合并结果）和声学字段注入候选音色。 */
@@ -1403,7 +1427,27 @@ public final class BackgroundRoleAnalyzer {
         if (matchedProtagonistSlot) {
             // fix91：明确命中了声音池里的主角分组（如「女性主角」「男性主角」）时，
             // 直接保留该主角槽候选，不再因为分组名里不含「青年」字样而被 filterByAgeKeyword 误杀掉。
-            finalMatch = new ArrayList<>(searchPool);
+            // fix97：但角色**显式写了年龄**时（中年男主、老年主角、少年主角），必须先在槽内按年龄筛一遍，
+            // 否则会无视导入表的 age，把 40 岁的男主塞回青年主角声。
+            List<PoolVoice> slot = new ArrayList<>(searchPool);
+            if (!ageUnknown && !"child".equals(ageBucket)) {
+                List<PoolVoice> ageOk = new ArrayList<>();
+                String kw = ageKeywordOf(ageBucket);
+                if (!kw.isEmpty()) ageOk.addAll(filterByAgeKeyword(slot, kw));
+                if (ageOk.isEmpty()) {
+                    // 槽内没有精确档时只放宽到相邻档（少年↔青年、青年↔中年、中年↔老年）
+                    int targetAge = VoiceAgeGender.fromBucket(ageBucket);
+                    for (PoolVoice pv : slot) {
+                        if (pv == null) continue;
+                        String ageHintGroup = (pv.ageGroup != null && !pv.ageGroup.trim().isEmpty())
+                                ? pv.ageGroup : pv.group;
+                        int pvAge = VoiceAgeGender.resolve(pv.name, pv.id, ageHintGroup, pv.gender).age;
+                        if (pvAge >= 0 && !VoiceAgeGender.tooFar(targetAge, pvAge)) ageOk.add(pv);
+                    }
+                }
+                if (!ageOk.isEmpty()) slot = ageOk;
+            }
+            finalMatch = slot;
         } else if (ageUnknown) {
             // fix85：未知年龄不再把老年音色混进同一池里硬轮转。
             // 外部人物表普遍没写年龄（本书 144 个角色只有 1 条写了岁数），
@@ -1535,6 +1579,15 @@ public final class BackgroundRoleAnalyzer {
             }
         }
         return best;
+    }
+
+    /** fix97：年龄档 → 池内关键词（与 filterByAgeKeyword 同一套词）。 */
+    private static String ageKeywordOf(String ageBucket) {
+        if ("elder".equals(ageBucket)) return "老年";
+        if ("middle".equals(ageBucket)) return "中年";
+        if ("teen".equals(ageBucket)) return "少年";
+        if ("young".equals(ageBucket)) return "青年";
+        return "";
     }
 
     /**
