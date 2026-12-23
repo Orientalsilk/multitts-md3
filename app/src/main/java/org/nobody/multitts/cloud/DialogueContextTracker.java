@@ -79,6 +79,8 @@ public final class DialogueContextTracker {
     private static final long QUOTE_CARRY_STOP_TTL_MS = 60_000L;
     private static volatile long sQuoteCarryStopMs = 0L;
     private static String sQuoteCarrySpeaker = null;
+    /** fix90：上一句走通用对话兜底（fE=null）但引号未闭合时，下一段闭合尾句继续保持对话而不退回旁白。 */
+    private static boolean sUnclosedGenericDialogue = false;
     private static String sQuoteCarryRole = null;
     private static String sLastNarrationText = null;
     private static long sLastTimeMs = 0L;
@@ -426,6 +428,7 @@ public final class DialogueContextTracker {
         sLastDialogueSpeaker = null;
         sQuoteCarrySpeaker = null;
         sQuoteCarryRole = null;
+        sUnclosedGenericDialogue = false;
         RECENT_SPEAKERS.clear();
     }
 
@@ -785,6 +788,7 @@ public final class DialogueContextTracker {
         sLastDialogueText = null;
         sQuoteCarrySpeaker = null;
         sQuoteCarryRole = null;
+        sUnclosedGenericDialogue = false;
         sLastNarrationText = null;
         sLastTimeMs = 0L;
         RECENT_SPEAKERS.clear();
@@ -1992,6 +1996,21 @@ noteSegment(segText, prevText, specificRole, chosenVoice, swBook);
                     continue;
                 }
 
+                // 0b) 上一段走通用对话兜底（fE=null）但引号未闭合，且本段闭合收尾 -> 保持对话，不再退回旁白
+                if (sUnclosedGenericDialogue && !startsWithOpenQuote(segText) && endsWithCloseQuote(segText)) {
+                    fB.setBoolean(seg, true);
+                    fC.setBoolean(seg, true);
+                    fE.set(seg, null);
+                    sUnclosedGenericDialogue = false;
+                    sLastDialogueText = segText;
+                    TtsDiagnostics.recordRoleHitSource("跨段引号延续-通用");
+                    noteDecision(segText, "跨段引号延续，保持对话");
+                    continue;
+                }
+                if (sUnclosedGenericDialogue && startsWithOpenQuote(segText)) {
+                    sUnclosedGenericDialogue = false;
+                }
+
                 // 0) 用户纠正过的句子（必须排在 AI 滑窗之前，否则人工纠正会被 AI 缓存盖掉）：同书同开头直接按纠正结果走，优先级最高
                 String correctedRole = RoleCorrectionStore.get(ctx, swBook, segText, prevText);
                 if (!isEmptyStr(correctedRole)) {
@@ -2253,9 +2272,28 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                         }
                     }
                     if (startsWithOpenQuote(segText) && segText != null && segText.trim().length() >= 4) {
+                        // fix90：即将掉回通用兜底前，先回看紧跟的后置旁白句首主语（如「秦寿悲戚戚吟出一首…」）
+                        String postRole = extractLeadingNarrationSubject(nextText, sSortedRoleNames);
+                        String postVoice = !isEmptyStr(postRole) ? resolveRoleVoiceFromCache(ctx, swBook, postRole) : null;
+                        if (!isEmptyStr(postVoice) && !isNarrationVoiceIdOrName(postVoice)) {
+                            TtsDiagnostics.recordRoleHitSource("后置旁白回看");
+                            noteDecision(segText, "后置旁白回看给 " + postRole);
+                            rememberSceneRoleForVoice(postRole, postVoice);
+                            noteSegment(segText, prevText, postRole, postVoice, swBook);
+                            fB.setBoolean(seg, true);
+                            fE.set(seg, postVoice);
+                            fC.setBoolean(seg, false);
+                            SEG_ROLE_HINTS.put(seg, postRole);
+                            recordActiveSpeaker(postVoice);
+                            updateQuoteCarryAfterDialogue(segText, postVoice, postRole);
+                            sUnclosedGenericDialogue = false;
+                            sLastDialogueText = segText;
+                            continue;
+                        }
                         fB.setBoolean(seg, true);
                         fC.setBoolean(seg, true);
                         fE.set(seg, null);
+                        sUnclosedGenericDialogue = computeQuoteStackBalance(segText) > 0;
                         sLastDialogueText = segText;
                         continue;
                     }
@@ -2560,6 +2598,40 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         if (t.isEmpty()) return false;
         char c = t.charAt(0);
         return c == '“' || c == '「' || c == '『' || c == '"';
+    }
+
+    static boolean endsWithCloseQuote(String s) {
+        if (s == null) return false;
+        String t = s.trim();
+        if (t.isEmpty()) return false;
+        char c = t.charAt(t.length() - 1);
+        return c == '”' || c == '」' || c == '』' || c == '"';
+    }
+
+    /**
+     * fix90：后置旁白主语回看（仅用于无归属对白即将退回通用兜底时）。
+     * 要求旁白不是引导下一句的冒号句，且角色名出现在句首 0~10 字内，取最靠前的一个。
+     */
+    static String extractLeadingNarrationSubject(String nextText, java.util.Collection<String> candidateRoles) {
+        if (isEmptyStr(nextText) || candidateRoles == null || candidateRoles.isEmpty()) return null;
+        if (isIntroducesNextNarration(nextText)) return null;
+        String t = nextText.trim();
+        if (t.isEmpty() || startsWithOpenQuote(t)) return null;
+        String bestRole = null;
+        int bestIdx = Integer.MAX_VALUE;
+        int bestLen = -1;
+        for (String rn : candidateRoles) {
+            String pure = stripBookPrefix(rn);
+            if (isEmptyStr(pure) || pure.length() < 2) continue;
+            int idx = t.indexOf(pure);
+            if (idx < 0 || idx > 10) continue;
+            if (idx < bestIdx || (idx == bestIdx && pure.length() > bestLen)) {
+                bestIdx = idx;
+                bestLen = pure.length();
+                bestRole = pure;
+            }
+        }
+        return bestRole;
     }
 
     static int countOpenQuotes(String s) {
