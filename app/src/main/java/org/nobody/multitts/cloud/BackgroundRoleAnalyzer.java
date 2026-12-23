@@ -2342,7 +2342,7 @@ public final class BackgroundRoleAnalyzer {
             }
         }
 
-        java.util.Set<String> seenIds = new java.util.HashSet<>();
+        Map<String, PoolVoice> seenById = new HashMap<>();
         // 1. 优先读取宿主内存中的官版声音池（O6.j.g / O6.j.f）
         try {
             Class<?> ojCls = Class.forName("O6.j");
@@ -2376,12 +2376,20 @@ public final class BackgroundRoleAnalyzer {
                             String gField = (String) viCls.getField("group").get(vi);
                             if (!isEmptyStr(gField)) vGrp = gField;
                         } catch (Throwable ignored) {}
-                        if (isEmptyStr(val) || !seenIds.add(val)) continue;
+                        if (isEmptyStr(val)) continue;
+                        String dispName = !isEmptyStr(vName) ? vName : spkNameMap.get(val);
+                        String safeName = !isEmptyStr(dispName) ? dispName : "";
+                        String safeGrp = !isEmptyStr(vGrp) ? vGrp : "";
+                        String protGrp = safeGrp.contains("主角") ? safeGrp : (mapGroup.contains("主角") ? mapGroup : "");
+                        PoolVoice dup = seenById.get(val);
+                        if (dup != null) {
+                            mergeProtagonistSlot(dup, !protGrp.isEmpty() ? protGrp : safeGrp, safeName);
+                            continue;
+                        }
                         PoolVoice pv = new PoolVoice();
                         pv.id = val;
-                        String dispName = !isEmptyStr(vName) ? vName : spkNameMap.get(val);
-                        pv.name = !isEmptyStr(dispName) ? dispName : "";
-                        pv.group = !isEmptyStr(vGrp) ? vGrp : "";
+                        pv.name = safeName;
+                        pv.group = !protGrp.isEmpty() ? protGrp : safeGrp;
                         int dbg = dbGenderMap.containsKey(val) ? dbGenderMap.get(val) : 0;
                         pv.gender = spkGender.containsKey(val) ? spkGender.get(val) : inferVoiceGender(!isEmptyStr(dispName) ? dispName : val, pv.group, dbg);
                         String ma1 = spkManualAge.get(val);
@@ -2392,8 +2400,9 @@ public final class BackgroundRoleAnalyzer {
                         pv.isNarration = isNarrationVoice(pv.name + " " + val, pv.group);
                         pv.tags = VoiceMetaStore.getCachedTags(ctx, pv.id);
                         if (isEmptyStr(pv.tags)) pv.tags = VoiceTimbreAnalyzer.extractKeywordTags(pv.name, pv.group, pv.id);
-                        pv.isProtagonist = pv.group.contains("主角") || pv.name.contains("主角");
+                        pv.isProtagonist = !protGrp.isEmpty() || pv.name.contains("主角");
                         applyDictionaryInfo(pv, ctx);
+                        seenById.put(val, pv);
                         list.add(pv);
                     }
                 }
@@ -2439,12 +2448,18 @@ public final class BackgroundRoleAnalyzer {
                                 if ("id".equals(idCol) && !isEmptyStr(grp) && val.startsWith(grp + "+")) {
                                     val = val.substring(grp.length() + 1);
                                 }
-                                if (!seenIds.add(val)) continue;
+                                String dispName = !isEmptyStr(dbNameVal) ? dbNameVal : spkNameMap.get(val);
+                                String safeName = !isEmptyStr(dispName) ? dispName : "";
+                                String safeGrp = grp != null ? grp : "";
+                                PoolVoice dup = seenById.get(val);
+                                if (dup != null) {
+                                    mergeProtagonistSlot(dup, safeGrp, safeName);
+                                    continue;
+                                }
                                 PoolVoice pv = new PoolVoice();
                                 pv.id = val;
-                                String dispName = !isEmptyStr(dbNameVal) ? dbNameVal : spkNameMap.get(val);
-                                pv.name = !isEmptyStr(dispName) ? dispName : "";
-                                pv.group = grp != null ? grp : "";
+                                pv.name = safeName;
+                                pv.group = safeGrp;
                                 pv.gender = spkGender.containsKey(val) ? spkGender.get(val) : inferVoiceGender(!isEmptyStr(dispName) ? dispName : val, grp, 0);
                                 String ma2 = spkManualAge.get(val);
                                 pv.ageGroup = !isEmptyStr(ma2) ? VoiceMetaStore.ageGroupKeyToLabel(ma2, pv.gender)
@@ -2456,6 +2471,7 @@ public final class BackgroundRoleAnalyzer {
                                 if (isEmptyStr(pv.tags)) pv.tags = VoiceTimbreAnalyzer.extractKeywordTags(pv.name, pv.group, pv.id);
                                 pv.isProtagonist = pv.group.contains("主角") || pv.name.contains("主角");
                                 applyDictionaryInfo(pv, ctx);
+                                seenById.put(val, pv);
                                 list.add(pv);
                             }
                         } catch (Throwable ignored) {}
@@ -2469,11 +2485,18 @@ public final class BackgroundRoleAnalyzer {
         if (list.isEmpty()) {
             List<YamlVoiceItem> yamlItems = parseVoicePoolYaml(ctx);
             for (YamlVoiceItem yi : yamlItems) {
-                if (isEmptyStr(yi.id) || !seenIds.add(yi.id)) continue;
+                if (isEmptyStr(yi.id)) continue;
+                String safeName = yi.name != null ? yi.name : "";
+                String safeGrp = yi.group != null ? yi.group : "";
+                PoolVoice dup = seenById.get(yi.id);
+                if (dup != null) {
+                    mergeProtagonistSlot(dup, safeGrp, safeName);
+                    continue;
+                }
                 PoolVoice pv = new PoolVoice();
                 pv.id = yi.id;
-                pv.name = yi.name != null ? yi.name : "";
-                pv.group = yi.group != null ? yi.group : "";
+                pv.name = safeName;
+                pv.group = safeGrp;
                 int dbg = dbGenderMap.containsKey(yi.id) ? dbGenderMap.get(yi.id) : 0;
                 pv.gender = spkGender.containsKey(yi.id) ? spkGender.get(yi.id) : inferVoiceGender(yi.name, yi.group, dbg);
                 String ma3 = spkManualAge.get(pv.id);
@@ -2486,6 +2509,7 @@ public final class BackgroundRoleAnalyzer {
                 if (isEmptyStr(pv.tags)) pv.tags = VoiceTimbreAnalyzer.extractKeywordTags(pv.name, pv.group, pv.id);
                 pv.isProtagonist = pv.group.contains("主角") || pv.name.contains("主角");
                 applyDictionaryInfo(pv, ctx);
+                seenById.put(yi.id, pv);
                 list.add(pv);
             }
         }
@@ -2497,6 +2521,27 @@ public final class BackgroundRoleAnalyzer {
         }
         return list;
     }
+    /**
+     * fix100：同一音色 ID 同时勾选在普通分组与主角分组（如「女性少年」+「女性主角」）时，
+     * 保留主角标记与主角分组，避免先遍历到普通分组后被 seenById 去重吃掉主槽（如主槽(女0/男1)）。
+     */
+    static void mergeProtagonistSlot(PoolVoice existing, String otherGroup, String otherName) {
+        if (existing == null) return;
+        String g = otherGroup != null ? otherGroup : "";
+        String n = otherName != null ? otherName : "";
+        boolean otherIsProt = g.contains("主角") || n.contains("主角");
+        if (otherIsProt && !existing.isProtagonist) {
+            existing.isProtagonist = true;
+            if (g.contains("主角")) {
+                existing.group = g;
+            }
+        }
+        if (otherIsProt && (isEmptyStr(existing.gender) || "unknown".equals(existing.gender))) {
+            if (g.contains("女")) existing.gender = "female";
+            else if (g.contains("男")) existing.gender = "male";
+        }
+    }
+
     public static boolean isNarrationVoice(String name, String group) {
         String s = ((name != null ? name : "") + " " + (group != null ? group : ""));
         return s.contains("旁白") || s.contains("解说") || s.contains("叙述");

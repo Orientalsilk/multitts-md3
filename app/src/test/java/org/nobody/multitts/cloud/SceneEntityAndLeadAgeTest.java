@@ -145,4 +145,13 @@ public class SceneEntityAndLeadAgeTest {
         assertNotNull(p);
         assertEquals("lead_y", p.id);
     }
+
+    @Test
+    public void duplicateVoiceInNormalAndProtagonistGroupUpgradesToProtagonist() {
+        BackgroundRoleAnalyzer.PoolVoice existing = pv("ms_xiaoxiao", "MS · 女主晓晓", "female", "女性少年", false);
+        existing.group = "女性少年";
+        BackgroundRoleAnalyzer.mergeProtagonistSlot(existing, "女性主角", "MS · 女主晓晓");
+        assertEquals(true, existing.isProtagonist);
+        assertEquals("女性主角", existing.group);
+    }
 }
