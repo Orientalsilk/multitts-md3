@@ -191,6 +191,50 @@ public final class VoiceProbeSampler {
         }
     }
 
+    /** fix119：按 voiceId 反查宿主真实引擎显示名，供声音池/元数据列表显示（不再一律叫“云端”）。 */
+    public static String engineNameOfVoice(String voiceId) {
+        if (TextUtils.isEmpty(voiceId)) return "";
+        try {
+            Engine e = findEngine(voiceId.trim());
+            if (e != null && !TextUtils.isEmpty(e.name)) return e.name.trim();
+            List<Object> engines = hostEngines();
+            for (Object o : engines) {
+                if (!(o instanceof Engine)) continue;
+                Engine en = (Engine) o;
+                if (TextUtils.isEmpty(en.name)) continue;
+                if (voiceId.equalsIgnoreCase(en.name)) return en.name.trim();
+                if (en.code != null && !en.code.isEmpty()
+                        && (voiceId.equals(en.code) || voiceId.startsWith(en.code + "_"))) {
+                    return en.name.trim();
+                }
+            }
+        } catch (Throwable ignored) {}
+        // fix120：宿主 K6.d 暂不可用时用自有 EngineCatalog 兜底，保证云端音色仍能显示真实引擎名。
+        try {
+            org.nobody.multitts.cloud.core.CoreKernel ck =
+                    org.nobody.multitts.cloud.core.CoreKernel.get();
+            if (ck != null) {
+                String vid = voiceId.trim();
+                org.nobody.multitts.cloud.core.EngineCatalog.SpeakerRec sp = ck.catalog().findSpeaker(vid);
+                if (sp != null && sp.engineCode != null && !sp.engineCode.isEmpty()) {
+                    org.nobody.multitts.cloud.core.EngineCatalog.EngineRec er = ck.catalog().findEngine(sp.engineCode);
+                    if (er != null && !TextUtils.isEmpty(er.name)) return er.name.trim();
+                }
+                String code = vid;
+                if (code.startsWith("cloud:")) code = code.substring("cloud:".length());
+                if (code.startsWith("cloud_")) {
+                    int second = code.indexOf('_', "cloud_".length());
+                    if (second > "cloud_".length()) code = code.substring(0, second);
+                    org.nobody.multitts.cloud.core.EngineCatalog.EngineRec er = ck.catalog().findEngine(code);
+                    if (er != null && !TextUtils.isEmpty(er.name)) return er.name.trim();
+                }
+                org.nobody.multitts.cloud.core.EngineCatalog.EngineRec byName = ck.catalog().findEngine(vid);
+                if (byName != null && !TextUtils.isEmpty(byName.name)) return byName.name.trim();
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
     /** fix45：同上，拿某引擎下的 speaker（内部已做 cloud: 前缀与 `_序号` 容错）。 */
     public static Speaker speakerOf(Engine engine, String voiceId) {
         try {
@@ -210,6 +254,17 @@ public final class VoiceProbeSampler {
             }
             return null;
         }
+        // fix119：cloud_<8位id>_<voice>_1 这类池子 id 直接靠 engine.code 前缀归属，
+        // 不再要求先遍历 Q6.c 全表才能识别云端引擎。
+        for (Object o : engines) {
+            if (!(o instanceof Engine)) continue;
+            Engine e = (Engine) o;
+            if (e.code != null && !e.code.isEmpty()
+                    && (voiceId.equals(e.code) || voiceId.startsWith(e.code + "_")
+                        || voiceId.startsWith(e.code + ":"))) {
+                return e;
+            }
+        }
         for (Object o : engines) {
             if (!(o instanceof Engine)) continue;
             Engine e = (Engine) o;
@@ -228,6 +283,16 @@ public final class VoiceProbeSampler {
     private static volatile long sEnginesAt;
     private static final java.util.HashMap<String, Object[]> sSpeakers = new java.util.HashMap<>();
     private static final java.util.HashMap<String, Long> sSpeakerNullAt = new java.util.HashMap<>();
+
+    /** fix119：新增/删除云端引擎或 Speaker 后立即失效探针 5 秒缓存，避免刚加的引擎显示不可用。 */
+    public static void invalidateCache() {
+        sEngines = null;
+        sEnginesAt = 0L;
+        synchronized (sSpeakers) {
+            sSpeakers.clear();
+            sSpeakerNullAt.clear();
+        }
+    }
 
     private static List<?> speakersOf(String code) {
         long now = System.currentTimeMillis();
@@ -315,9 +380,13 @@ public final class VoiceProbeSampler {
                 Speaker sp = (Speaker) item;
                 if (first == null) first = sp;
                 if (voiceId.equals(sp.id) || HostTtsPreview.matchesVoiceId(sp.id, voiceId)) return sp;
-                if (voiceId.equals(sp.code)) return sp;
+                if (voiceId.equals(sp.code) || HostTtsPreview.matchesVoiceId(sp.code, voiceId)) return sp;
+                if (voiceId.equalsIgnoreCase(sp.name)) return sp;
+                if (sp.code != null && sp.code.endsWith("_" + voiceId)) return sp;
+                if (sp.id != null && sp.id.endsWith("_" + voiceId)) return sp;
                 if (bare != null && (bare.equals(sp.id) || bare.equals(sp.code))) return sp;
                 if (bare != null && HostTtsPreview.matchesVoiceId(sp.id, bare)) return sp;
+                if (bare != null && HostTtsPreview.matchesVoiceId(sp.code, bare)) return sp;
             }
             // 引擎级条目：池子本来就让它"自动选音"，这里用该引擎第一条 speaker 作代表去取样。
             if (voiceId != null && voiceId.startsWith("cloud:")

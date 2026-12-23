@@ -67,9 +67,11 @@ public final class EngineCatalog {
     }
 
     public synchronized void reload() {
+        JSONObject root = store == null ? new JSONObject() : store.load(FILE);
+        // fix120：文件暂时不可读/被写坏时保留内存里的目录，不能把 engines/speakers 直接清成 0。
+        if (root.length() == 0 && (!engines.isEmpty() || !speakers.isEmpty())) return;
         engines.clear();
         speakers.clear();
-        JSONObject root = store == null ? new JSONObject() : store.load(FILE);
         JSONArray ea = root.optJSONArray("engines");
         if (ea != null) {
             for (int i = 0; i < ea.length(); i++) {
@@ -148,6 +150,41 @@ public final class EngineCatalog {
                 copy.enabled = s.enabled;
                 copy.sampleRate = s.sampleRate;
                 copy.type = s.type;
+                speakers.put(copy.id, copy);
+            }
+        }
+        flush();
+    }
+
+    /**
+     * fix118：用声音池快照替换 Speaker 目录时，按 id 保留旧目录里的引擎归属与声学元数据。
+     * 宿主 VoiceItem 只有 value/name/group/activate，直接替换会把 cloud_xxx 等音色的 engineCode 清空，
+     * 导致顶栏引擎过滤/可用性判断把整个云端引擎误判成不可用。
+     */
+    public synchronized void replaceAllSpeakersPreserving(List<SpeakerRec> list) {
+        LinkedHashMap<String, SpeakerRec> old = new LinkedHashMap<>(speakers);
+        speakers.clear();
+        if (list != null) {
+            for (SpeakerRec s : list) {
+                if (s == null || s.id == null || s.id.trim().isEmpty()) continue;
+                String id = s.id.trim();
+                SpeakerRec prev = old.get(id);
+                SpeakerRec copy = new SpeakerRec(id, s.name, s.engineCode, s.group);
+                copy.gender = s.gender;
+                copy.ageGroup = s.ageGroup;
+                copy.online = s.online;
+                copy.enabled = s.enabled;
+                copy.sampleRate = s.sampleRate;
+                copy.type = s.type;
+                if (prev != null) {
+                    if (copy.engineCode == null || copy.engineCode.isEmpty()) copy.engineCode = prev.engineCode;
+                    if (copy.gender == null || copy.gender.isEmpty()) copy.gender = prev.gender;
+                    if (copy.ageGroup == null || copy.ageGroup.isEmpty()) copy.ageGroup = prev.ageGroup;
+                    if (copy.group == null || copy.group.isEmpty()) copy.group = prev.group;
+                    if (copy.sampleRate == 24000 && prev.sampleRate != 0) copy.sampleRate = prev.sampleRate;
+                    if (copy.type == 1 && prev.type != 0) copy.type = prev.type;
+                    if (!copy.online && prev.online) copy.online = true;
+                }
                 speakers.put(copy.id, copy);
             }
         }

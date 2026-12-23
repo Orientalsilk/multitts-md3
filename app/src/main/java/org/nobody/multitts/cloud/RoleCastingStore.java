@@ -130,6 +130,13 @@ public final class RoleCastingStore {
         if (id.startsWith("vivo")) return "vivo";
         if (id.startsWith("ggtrans")) return "Google";
         if (id.startsWith("baidu")) return "百度";
+        // fix119：cloud_/自定义云端音色反查宿主真实引擎名（如“智谱 GLM-TTS”“Fish Audio”），
+        // 查不到才退回宽泛的“云端”；其它未知 id 也先反查一次，避免显示“未知引擎”。
+        String realEngine = "";
+        try {
+            realEngine = VoiceProbeSampler.engineNameOfVoice(voiceId);
+        } catch (Throwable ignored) {}
+        if (!realEngine.isEmpty()) return realEngine;
         if (id.startsWith("cloud_")) return "云端";
         return "";
     }

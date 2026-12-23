@@ -170,6 +170,8 @@ public final class TtsDiagnostics {
                                       String enginePath, long latencyMs, boolean ok, String note,
                                       long firstPcmMs, long pcmBytes, boolean keySwitched,
                                       long prefetchWaitMs, String failPhase, String endReason) {
+        // fix120：顶栏引擎过滤/引擎名校验不是 TTS 合成，不能混进“各引擎耗时分布/最近合成记录”。
+        if (mode != null && mode.contains("顶栏引擎")) return;
         String preview = text == null ? "" : text.replace('\n', ' ').replace('\r', ' ').trim();
         if (preview.length() > 38) {
             preview = preview.substring(0, 38) + "…";

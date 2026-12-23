@@ -59,6 +59,43 @@ public class Fix118HostSyncTest {
     }
 
     @Test
+    public void testCatalogPreservingReplaceKeepsEngineCodeAndMetadata() throws Exception {
+        File dir = newDir();
+        CoreStore store = new CoreStore(dir);
+        EngineCatalog catalog = new EngineCatalog(store);
+        catalog.putEngine(new EngineCatalog.EngineRec("cloud_0877f78e", "智谱 GLM-TTS"));
+        EngineCatalog.SpeakerRec old = new EngineCatalog.SpeakerRec(
+                "cloud_0877f78e_tongtong_1", "tongtong", "cloud_0877f78e", "男性儿童");
+        old.gender = "male";
+        old.ageGroup = "儿童";
+        old.online = true;
+        catalog.putSpeaker(old);
+        catalog.flush();
+
+        // 模拟 fix118 宿主声音池快照只有 value/name/group/activate，没有 engineCode
+        EngineCatalog.SpeakerRec fromPool = new EngineCatalog.SpeakerRec(
+                "cloud_0877f78e_tongtong_1", "tongtong", "", "男性儿童");
+        fromPool.enabled = false;
+        catalog.replaceAllSpeakersPreserving(Arrays.asList(fromPool));
+
+        EngineCatalog.SpeakerRec kept = catalog.findSpeaker("cloud_0877f78e_tongtong_1");
+        assertNotNull(kept);
+        assertEquals("cloud_0877f78e", kept.engineCode);
+        assertEquals("male", kept.gender);
+        assertTrue(kept.online);
+        assertFalse(kept.enabled);
+        assertEquals("智谱 GLM-TTS", catalog.findEngine("cloud_0877f78e").name);
+        assertTrue(catalog.engineCodesWithSpeakers().isEmpty()); // 被停用的池条目不计入可用引擎
+
+        // 新音色没有旧元数据时保留新传入的 engineCode
+        EngineCatalog.SpeakerRec fresh = new EngineCatalog.SpeakerRec(
+                "ms-xiaoxiao", "晓晓", "microsoft", "女性青年");
+        catalog.replaceAllSpeakersPreserving(Arrays.asList(fresh));
+        assertEquals("microsoft", catalog.findSpeaker("ms-xiaoxiao").engineCode);
+        assertEquals("", catalog.findSpeaker("ms-xiaoxiao").gender);
+    }
+
+    @Test
     public void testRoleStoresReplaceAllClearsAllEntries() throws Exception {
         File dir = newDir();
         CoreStore store = new CoreStore(dir);

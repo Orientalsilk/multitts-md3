@@ -48,6 +48,9 @@ public final class DialogueContextTracker {
 
     private static String sSpeakerA = null;
     private static String sSpeakerB = null;
+    /** fix120：配对槽位同时记住角色名，避免共用音色时反查成字典序/残留角色（秦电→秦寿串名）。 */
+    private static String sSpeakerRoleA = null;
+    private static String sSpeakerRoleB = null;
     /** fix93：归属异常日志限流时间戳，避免热循环刷屏同时杜绝静默吞异常。 */
     private static volatile long sLastAttrErrLogMs = 0L;
     /** fix89/fix93：用最近 N 句活跃对白的滑窗统计在场去重角色/音色数，避免整章累计死锁。 */
@@ -100,6 +103,8 @@ public final class DialogueContextTracker {
         final long version;
         final String speakerA;
         final String speakerB;
+        final String speakerRoleA;
+        final String speakerRoleB;
         final String lastDialogueSpeaker;
         final String quoteCarrySpeaker;
         final String quoteCarryRole;
@@ -107,12 +112,21 @@ public final class DialogueContextTracker {
         final long lastTimeMs;
         final List<String> recentSpeakers;
 
-        StateSnapshot(long version, String speakerA, String speakerB, String lastDialogueSpeaker,
-                      String quoteCarrySpeaker, String quoteCarryRole, String lastNarrationText,
-                      long lastTimeMs, List<String> recentSpeakers) {
+        StateSnapshot(long version, String speakerA, String speakerB,
+                      String lastDialogueSpeaker, String quoteCarrySpeaker, String quoteCarryRole,
+                      String lastNarrationText, long lastTimeMs, List<String> recentSpeakers) {
+            this(version, speakerA, speakerB, null, null, lastDialogueSpeaker,
+                    quoteCarrySpeaker, quoteCarryRole, lastNarrationText, lastTimeMs, recentSpeakers);
+        }
+
+        StateSnapshot(long version, String speakerA, String speakerB, String speakerRoleA, String speakerRoleB,
+                      String lastDialogueSpeaker, String quoteCarrySpeaker, String quoteCarryRole,
+                      String lastNarrationText, long lastTimeMs, List<String> recentSpeakers) {
             this.version = version;
             this.speakerA = speakerA;
             this.speakerB = speakerB;
+            this.speakerRoleA = speakerRoleA;
+            this.speakerRoleB = speakerRoleB;
             this.lastDialogueSpeaker = lastDialogueSpeaker;
             this.quoteCarrySpeaker = quoteCarrySpeaker;
             this.quoteCarryRole = quoteCarryRole;
@@ -127,6 +141,8 @@ public final class DialogueContextTracker {
                 STATE_VERSION.get(),
                 sSpeakerA,
                 sSpeakerB,
+                sSpeakerRoleA,
+                sSpeakerRoleB,
                 sLastDialogueSpeaker,
                 sQuoteCarrySpeaker,
                 sQuoteCarryRole,
@@ -146,6 +162,8 @@ public final class DialogueContextTracker {
         if (STATE_VERSION.get() != planned.version) return false;
         sSpeakerA = before.speakerA;
         sSpeakerB = before.speakerB;
+        sSpeakerRoleA = before.speakerRoleA;
+        sSpeakerRoleB = before.speakerRoleB;
         sLastDialogueSpeaker = before.lastDialogueSpeaker;
         sQuoteCarrySpeaker = before.quoteCarrySpeaker;
         sQuoteCarryRole = before.quoteCarryRole;
@@ -506,6 +524,8 @@ public final class DialogueContextTracker {
 
     /** 只清跨句交替，不动本批 hint，也不拆掉已经猜定的临时音色。 */
     private static void resetSceneAlternation() {
+        sSpeakerRoleA = null;
+        sSpeakerRoleB = null;
         sSpeakerA = null;
         sSpeakerB = null;
         sSceneSpeakerWindow.clear();
@@ -864,10 +884,26 @@ public final class DialogueContextTracker {
         return false;
     }
 
+    /** fix120：短应答（“这…”“啊？”“嗯”等）没有足够信息时不应被 AI 滑窗拉到配对外的第三音色。 */
+    private static boolean isShortNeutralReply(String segText) {
+        if (segText == null) return false;
+        int meaningful = 0;
+        for (int i = 0; i < segText.length(); i++) {
+            char c = segText.charAt(i);
+            if ((c >= '\u4e00' && c <= '\u9fff') || Character.isLetterOrDigit(c)) {
+                meaningful++;
+                if (meaningful > 4) return false;
+            }
+        }
+        return meaningful > 0;
+    }
+
     public static synchronized void reset() {
         sQuoteCarryStopMs = 0L;
         sSpeakerA = null;
         sSpeakerB = null;
+        sSpeakerRoleA = null;
+        sSpeakerRoleB = null;
         sLastPairSpeaker = null;
         sVoiceTurns.clear();
         sLastDialogueSpeaker = null;
@@ -889,8 +925,12 @@ public final class DialogueContextTracker {
     }
 
     private static String formatSpeakerWithRole(String spk) {
+        return formatSpeakerWithRole(spk, null);
+    }
+
+    private static String formatSpeakerWithRole(String spk, String preferredRole) {
         String disp = formatSpeakerDisplay(spk);
-        String role = roleNameForVoice(spk);
+        String role = !isEmptyStr(preferredRole) ? preferredRole : roleNameForVoice(spk);
         if (!isEmptyStr(role) && !disp.contains(role)) {
             return role + "(" + disp + ")";
         }
@@ -903,9 +943,9 @@ public final class DialogueContextTracker {
         }
         StringBuilder sb = new StringBuilder();
         sb.append("当前双人交替对: [")
-                .append(sSpeakerA != null ? formatSpeakerWithRole(sSpeakerA) : "-")
+                .append(sSpeakerA != null ? formatSpeakerWithRole(sSpeakerA, sSpeakerRoleA) : "-")
                 .append(" ↔ ")
-                .append(sSpeakerB != null ? formatSpeakerWithRole(sSpeakerB) : "-")
+                .append(sSpeakerB != null ? formatSpeakerWithRole(sSpeakerB, sSpeakerRoleB) : "-")
                 .append("]");
         if (sLastDialogueSpeaker != null) {
             sb.append(" | 上句说话人: ").append(formatSpeakerDisplay(sLastDialogueSpeaker));
@@ -2926,7 +2966,22 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                                 && !isBarePronoun(cachedRole)
                                 && !isSelfAddressedVocative(segText, cachedRole)) {
                             String cachedVoice = resolveRoleVoiceFromCache(ctx, swBook, cachedRole);
-                            if (!isEmptyStr(cachedVoice)) {
+                            // fix120：当前双人交替对已明确时，短应答的 AI 滑窗结果若指向配对外角色
+                            // 且前后文没有点到该角色名，放弃这次 AI 结果，交给下面的交替对按 A↔B 走，
+                            // 避免“这…/啊？”被切成第三个甚至第四个人。
+                            if (!isEmptyStr(cachedVoice) && sSpeakerA != null && sSpeakerB != null) {
+                                String cr = stripBookPrefix(cachedRole);
+                                boolean inPair = (!isEmptyStr(sSpeakerRoleA) && cr.equals(sSpeakerRoleA))
+                                        || (!isEmptyStr(sSpeakerRoleB) && cr.equals(sSpeakerRoleB));
+                                boolean mentioned = (prevText != null && prevText.contains(cr))
+                                        || (nextText != null && nextText.contains(cr));
+                                if (!inPair && !mentioned && isShortNeutralReply(segText)) {
+                                    TtsDiagnostics.recordRoleHitSource("弃权-短应答不属于当前配对");
+                                    cachedRole = "";
+                                    cachedVoice = null;
+                                }
+                            }
+                            if (!isEmptyStr(cachedRole) && !isEmptyStr(cachedVoice)) {
                                 fB.setBoolean(seg, true);
                                 fC.setBoolean(seg, false);
                                 fE.set(seg, cachedVoice);
@@ -2939,7 +2994,10 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                             }
                         }
                     }
-                    boolean altConfirmed = voiceRoleIsUnique(sSpeakerA) && voiceRoleIsUnique(sSpeakerB);
+                    // fix120：共用音色会让 voiceRoleIsUnique=false，但配对槽位已经明确角色时也算确认，
+                    // 否则真实双人对话会被弃权成通用兜底，随机切出第三/第四个音色。
+                    boolean altConfirmed = (voiceRoleIsUnique(sSpeakerA) || !isEmptyStr(sSpeakerRoleA))
+                            && (voiceRoleIsUnique(sSpeakerB) || !isEmptyStr(sSpeakerRoleB));
                     boolean altAbstain = sSpeakerA == null || sSpeakerB == null
                             || shouldAbstainAlternation(countRecentSceneSpeakers(),
                                     sLastDialogueSpeaker != null, altConfirmed);
@@ -2957,7 +3015,19 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                             altVoice = sSpeakerA;
                         }
                     }
-                    String altRole = !altAbstain ? roleNameForVoice(altVoice) : "";
+                    String altRole = "";
+                    if (!altAbstain) {
+                        // fix120：优先使用配对槽位自己记录的角色名。共用音色时 roleNameForVoice()
+                        // 可能被 sQuoteCarryRole / 上一次场景角色影响，把秦电的台词标成秦寿；
+                        // 槽位角色是在建立配对时绑定的，不会串。
+                        if (!isEmptyStr(altVoice) && altVoice.equals(sSpeakerA) && !isEmptyStr(sSpeakerRoleA)) {
+                            altRole = sSpeakerRoleA;
+                        } else if (!isEmptyStr(altVoice) && altVoice.equals(sSpeakerB) && !isEmptyStr(sSpeakerRoleB)) {
+                            altRole = sSpeakerRoleB;
+                        } else {
+                            altRole = roleNameForVoice(altVoice);
+                        }
+                    }
                     if (!altAbstain && !isEmptyStr(altRole) && isSelfAddressedVocative(segText, altRole)) {
                         altAbstain = true;
                         TtsDiagnostics.recordRoleHitSource("弃权-交替对命中称呼对象");
@@ -3723,16 +3793,28 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         Integer prevTurns = sVoiceTurns.get(spk);
         if (prevTurns != null) turns = prevTurns + 1;
         sVoiceTurns.put(spk, turns);
+        String pairRole = isConcreteCharacterRole(role) ? stripBookPrefix(role) : null;
+        if (!isEmptyStr(pairRole)) sLastRoleByVoice.put(spk, pairRole);
         // fix116：清掉历史自配对（A==B），否则后续无论怎么切都会把同一音色当两个人。
-        if (!isEmptyStr(sSpeakerA) && sSpeakerA.equals(sSpeakerB)) sSpeakerB = null;
+        if (!isEmptyStr(sSpeakerA) && sSpeakerA.equals(sSpeakerB)) {
+            sSpeakerB = null;
+            sSpeakerRoleB = null;
+        }
+        if (sSpeakerA != null && sSpeakerA.equals(spk) && !isEmptyStr(pairRole)) sSpeakerRoleA = pairRole;
+        if (sSpeakerB != null && sSpeakerB.equals(spk) && !isEmptyStr(pairRole)) sSpeakerRoleB = pairRole;
+        String roleForSlot = !isEmptyStr(pairRole) ? pairRole : sLastRoleByVoice.get(spk);
         boolean isPairMember = spk.equals(sSpeakerA) || spk.equals(sSpeakerB);
         if (sSpeakerA == null) {
             sSpeakerA = spk;
+            sSpeakerRoleA = roleForSlot;
         } else if (spk.equals(sSpeakerA)) {
             // fix116：同一人连说两句时不得补出 B=A 的自配对，只保持 A 位。
+            if (!isEmptyStr(pairRole)) sSpeakerRoleA = pairRole;
         } else if (sSpeakerB == null) {
             sSpeakerB = sSpeakerA;
+            sSpeakerRoleB = sSpeakerRoleA;
             sSpeakerA = spk;
+            sSpeakerRoleA = roleForSlot;
         } else if (!isPairMember) {
             // fix101：一次性的路人音色不顶掉正在你一句我一句的两个人。
             // 只有"已经说过 2 句以上、且比配对里较弱的一方还多"才允许换人。
@@ -3742,19 +3824,26 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
             if (strongAnchor && turns >= 2 && isConcreteCharacterRole(role)) {
                 // 旧配对可能是上一章残留：可信角色已说满 2 句，直接重开配对，下一个新角色占另一个位置
                 sSpeakerA = spk;
+                sSpeakerRoleA = pairRole;
                 sSpeakerB = null;
+                sSpeakerRoleB = null;
                 sLastPairSpeaker = spk;
             } else if (turns >= 2 && turns > weakCnt) {
                 if (cntA <= cntB) {
                     sSpeakerA = spk;
+                    sSpeakerRoleA = roleForSlot;
                 } else {
                     sSpeakerB = sSpeakerA;
+                    sSpeakerRoleB = sSpeakerRoleA;
                     sSpeakerA = spk;
+                    sSpeakerRoleA = roleForSlot;
                 }
             }
         } else if (spk.equals(sSpeakerB)) {
             sSpeakerB = sSpeakerA;
+            sSpeakerRoleB = sSpeakerRoleA;
             sSpeakerA = spk;
+            sSpeakerRoleA = roleForSlot;
         }
         if (spk.equals(sSpeakerA) || spk.equals(sSpeakerB)) {
             sLastPairSpeaker = spk;
@@ -3778,6 +3867,11 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         if (ref != null && ref.equals(sSpeakerA)) return sSpeakerB;
         if (ref != null && ref.equals(sSpeakerB)) return sSpeakerA;
         return sSpeakerA;
+    }
+
+    /** fix120：测试/诊断用，配对槽位绑定的角色 A|B。 */
+    static String pairRolesForTest() {
+        return (sSpeakerRoleA == null ? "-" : sSpeakerRoleA) + "|" + (sSpeakerRoleB == null ? "-" : sSpeakerRoleB);
     }
 
     /** fix101：测试/诊断用，A|B|上一句配对成员。 */

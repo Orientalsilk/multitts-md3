@@ -28,6 +28,8 @@ public final class HostBridge {
     private static volatile Method cachedQ6cSaveSpeakers;
     private static volatile long lastCoreSyncMs = 0L;
     private static volatile boolean hostPoolAvailable = false;
+    private static volatile long lastEngineDeepTryMs = 0L;
+    private static volatile long lastYamlEngineLoadMs = 0L;
     private static final long CORE_SYNC_INTERVAL_MS = 800L;
 
     private HostBridge() {
@@ -78,6 +80,7 @@ public final class HostBridge {
         } catch (ReflectiveOperationException | RuntimeException ignored) {
         }
         reloadVoicePoolCaches();
+        try { VoiceProbeSampler.invalidateCache(); } catch (Throwable ignored) {}
         // fix118：宿主数据已重载完毕，强制把宿主当前表同步进自有内核（包括清空后的空表）。
         try {
             CoreKernel k = core(appCtx);
@@ -109,7 +112,8 @@ public final class HostBridge {
             now = System.currentTimeMillis();
             if (!force && now - lastCoreSyncMs < CORE_SYNC_INTERVAL_MS) return;
             lastCoreSyncMs = now;
-            boolean poolSynced = syncVoicePoolFromHost(k);
+            java.util.List<String[]> hostEngines = syncEnginesFromHost(k, ctx);
+            boolean poolSynced = syncVoicePoolFromHost(k, hostEngines);
             boolean rolesSynced = syncRoleBindingsFromHost(k);
             boolean rulesSynced = syncRoleRulesFromHost(k);
             if (!poolSynced) ensureCoreDataFallback(k, ctx);
@@ -150,7 +154,248 @@ public final class HostBridge {
         } catch (Throwable ignored) {}
     }
 
-    private static boolean syncVoicePoolFromHost(CoreKernel k) {
+    /** fix120：常见引擎 code → 兜底显示名，宿主/K6.d 读取失败时也不再让引擎目录空着。 */
+    private static String friendlyEngineName(String code) {
+        if (code == null) return "";
+        String c = code.trim();
+        String low = c.toLowerCase(java.util.Locale.ROOT);
+        if (low.startsWith("xfpeiyin")) return "讯飞配音";
+        if (low.startsWith("volc") || low.contains("huoshan")) return "火山翻译";
+        if (low.startsWith("bdotts")) return "字节跳动";
+        if (low.startsWith("bdetts")) return "字节离线";
+        if (low.startsWith("microsoft") || low.startsWith("msctts")) return "微软离线";
+        if (low.startsWith("xiaomi") || low.startsWith("xinghe")) return "小米语音";
+        if (low.startsWith("edgetts")) return "Edge";
+        if (low.startsWith("bytedance")) return "字节在线";
+        if (low.startsWith("baidu")) return "百度";
+        if (low.startsWith("sogou")) return "搜狗TTS";
+        if (low.startsWith("vivo")) return "vivo";
+        if (low.startsWith("ggtrans")) return "Google";
+        if (low.startsWith("http_aispeech")) return "爱吆语音";
+        if (low.startsWith("cloud_")) return "云端引擎";
+        return c;
+    }
+
+    /** fix120：读取宿主 K6.d 引擎表；反射/主线程 Room 查询失败时再试后台线程与 K6.d.a 缓存。 */
+    private static Object readHostEngineListQuietly() {
+        Object direct = null;
+        try {
+            direct = Class.forName("K6.d").getMethod("c").invoke(null);
+        } catch (Throwable ignored) {}
+        if (direct instanceof List && !((List<?>) direct).isEmpty()) return direct;
+        // 缓存表 K6.d.a（WeakHashMap<code, Engine>）通常已经保存了当前引擎
+        try {
+            Object cache = Class.forName("K6.d").getField("a").get(null);
+            if (cache instanceof java.util.Map) {
+                java.util.ArrayList<Object> cached = new java.util.ArrayList<>();
+                for (Object v : ((java.util.Map<?, ?>) cache).values()) {
+                    if (v != null) cached.add(v);
+                }
+                if (!cached.isEmpty()) return cached;
+            }
+        } catch (Throwable ignored) {}
+        // Room 在主线程可能拒绝查询：换后台线程再取一次（短超时，不阻塞太久）
+        if ((direct == null || (direct instanceof List && ((List<?>) direct).isEmpty()))
+                && System.currentTimeMillis() - lastEngineDeepTryMs > 5000L) {
+            lastEngineDeepTryMs = System.currentTimeMillis();
+            try {
+                final Object[] box = new Object[1];
+                Thread t = new Thread(() -> {
+                    try { box[0] = Class.forName("K6.d").getMethod("c").invoke(null); }
+                    catch (Throwable ignored) {}
+                }, "mt-engine-sync");
+                t.setDaemon(true);
+                t.start();
+                t.join(600L);
+                if (box[0] instanceof List && !((List<?>) box[0]).isEmpty()) return box[0];
+            } catch (Throwable ignored) {}
+        }
+        return direct;
+    }
+
+    private static void mergeYamlEngineNames(CoreKernel k, Context ctx) {
+        if (k == null) return;
+        if (System.currentTimeMillis() - lastYamlEngineLoadMs < 15000L) return;
+        lastYamlEngineLoadMs = System.currentTimeMillis();
+        try {
+            android.content.Context c = ctx != null ? ctx : resolveHostAppContext();
+            if (c == null) return;
+            java.io.File filesDir = c.getApplicationContext() != null
+                    ? c.getApplicationContext().getFilesDir() : c.getFilesDir();
+            if (filesDir == null) return;
+            java.util.Map<String, String> yaml = EngineNameAuthority.yamlEngineNames(filesDir);
+            if (yaml == null || yaml.isEmpty()) return;
+            for (java.util.Map.Entry<String, String> en : yaml.entrySet()) {
+                if (en.getKey() == null || en.getKey().trim().isEmpty()) continue;
+                String name = en.getValue() == null ? "" : en.getValue().trim();
+                if (name.isEmpty()) continue;
+                EngineCatalog.EngineRec exist = k.catalog().findEngine(en.getKey());
+                String existName = exist == null || exist.name == null ? "" : exist.name.trim();
+                boolean placeholder = existName.isEmpty()
+                        || existName.equalsIgnoreCase("未知引擎")
+                        || existName.equalsIgnoreCase("未知")
+                        || existName.equalsIgnoreCase("云端")
+                        || existName.equalsIgnoreCase(en.getKey().trim());
+                if (exist == null || placeholder) {
+                    k.catalog().putEngine(new EngineCatalog.EngineRec(en.getKey().trim(), name));
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** fix118/120：把宿主 K6.d 引擎表 + YAML 权威名同步进自有目录，绝不允许 engines=0。 */
+    private static java.util.List<String[]> syncEnginesFromHost(CoreKernel k, Context ctx) {
+        java.util.ArrayList<String[]> out = new java.util.ArrayList<>();
+        try {
+            Object enginesObj = readHostEngineListQuietly();
+            if (enginesObj instanceof List) {
+                for (Object eng : (List<?>) enginesObj) {
+                    if (eng == null) continue;
+                    String code = null, name = "", type = "", param = "";
+                    try {
+                        Object v = eng.getClass().getField("code").get(eng);
+                        if (v instanceof String) code = (String) v;
+                    } catch (Throwable ignored) {}
+                    try {
+                        Object v = eng.getClass().getField("name").get(eng);
+                        if (v instanceof String) name = (String) v;
+                    } catch (Throwable ignored) {}
+                    try {
+                        Object v = eng.getClass().getField("type").get(eng);
+                        if (v instanceof String) type = (String) v;
+                    } catch (Throwable ignored) {}
+                    try {
+                        Object v = eng.getClass().getField("param").get(eng);
+                        if (v instanceof String) param = (String) v;
+                    } catch (Throwable ignored) {}
+                    if (code == null || code.trim().isEmpty()) continue;
+                    code = code.trim();
+                    if (name == null || name.trim().isEmpty()) name = friendlyEngineName(code);
+                    out.add(new String[]{code, name});
+                    if (k != null) {
+                        EngineCatalog.EngineRec rec = new EngineCatalog.EngineRec(code, name);
+                        rec.type = type;
+                        k.catalog().putEngine(rec);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (k != null) {
+            mergeYamlEngineNames(k, ctx);
+            if (k.catalog().engines().isEmpty()) {
+                // 最后兜底：先按本机 YAML 引擎名建目录，仍为空则至少从当前声音池已有 engineCode 建
+                try {
+                    java.util.Map<String, String> cached = EngineNameAuthority.cachedNames();
+                    if (cached != null) {
+                        for (java.util.Map.Entry<String, String> en : cached.entrySet()) {
+                            if (en.getKey() != null && !en.getKey().trim().isEmpty()) {
+                                k.catalog().putEngine(new EngineCatalog.EngineRec(
+                                        en.getKey().trim(), en.getValue() == null ? friendlyEngineName(en.getKey()) : en.getValue()));
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+            k.catalog().flush();
+        }
+        return out;
+    }
+
+    private static boolean matchesEngineCode(String voiceId, String code) {
+        if (voiceId == null || code == null) return false;
+        String id = voiceId.trim();
+        String c = code.trim();
+        if (c.isEmpty()) return false;
+        if (id.equals(c) || id.startsWith(c + "_") || id.startsWith(c + ":")) return true;
+        if (id.startsWith("cloud:")) {
+            String bare = id.substring("cloud:".length());
+            return bare.equals(c) || bare.startsWith(c + "_");
+        }
+        return false;
+    }
+
+    private static String extractCloudEngineCode(String voiceId) {
+        if (voiceId == null) return "";
+        String id = voiceId.trim();
+        if (id.startsWith("cloud:")) id = id.substring("cloud:".length());
+        if (!id.startsWith("cloud_")) return "";
+        int second = id.indexOf('_', "cloud_".length());
+        if (second > "cloud_".length()) {
+            String code = id.substring(0, second);
+            if (code.length() > "cloud_".length()) return code;
+        }
+        return id;
+    }
+
+    private static String resolveEngineCodeFromHost(String voiceId, java.util.List<String[]> engines, CoreKernel k) {
+        if (voiceId == null) return "";
+        if (engines != null) {
+            for (String[] e : engines) {
+                if (e != null && matchesEngineCode(voiceId, e[0])) return e[0];
+            }
+        }
+        String cloudCode = extractCloudEngineCode(voiceId);
+        if (!cloudCode.isEmpty()) {
+            ensureEngineRecord(k, cloudCode, friendlyEngineName(cloudCode));
+            return cloudCode;
+        }
+        // 先按常见音色 id 前缀快速兜底，避免每个离线音色都去扫宿主全部 Speaker 表
+        String low = voiceId.trim().toLowerCase(java.util.Locale.ROOT);
+        String guess = "";
+        if (low.startsWith("xfpeiyin")) guess = "xfpeiyin";
+        else if (low.startsWith("volc") || low.contains("huoshan")) guess = "volc_translate";
+        else if (low.startsWith("bdotts")) guess = "bdotts";
+        else if (low.startsWith("bdetts")) guess = "bdetts";
+        else if (low.startsWith("microsoft") || low.startsWith("msctts")) guess = "microsoft";
+        else if (low.startsWith("xiaomi") || low.startsWith("xinghe")) guess = "xiaomi";
+        else if (low.startsWith("edgetts")) guess = "edgetts";
+        else if (low.startsWith("bytedance")) guess = "bytedance";
+        else if (low.startsWith("baidu")) guess = "baidu";
+        if (!guess.isEmpty()) {
+            ensureEngineRecord(k, guess, friendlyEngineName(guess));
+            return guess;
+        }
+        try {
+            Object eng = VoiceProbeSampler.engineOf(voiceId);
+            if (eng != null) {
+                Object code = eng.getClass().getField("code").get(eng);
+                Object name = null;
+                try { name = eng.getClass().getField("name").get(eng); } catch (Throwable ignored) {}
+                if (code instanceof String && !((String) code).trim().isEmpty()) {
+                    String c = ((String) code).trim();
+                    ensureEngineRecord(k, c, name instanceof String && !((String) name).trim().isEmpty()
+                            ? ((String) name).trim() : friendlyEngineName(c));
+                    return c;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return guess;
+    }
+
+    private static void ensureEngineRecord(CoreKernel k, String code, String name) {
+        if (k == null || code == null || code.trim().isEmpty()) return;
+        String c = code.trim();
+        EngineCatalog.EngineRec exist = k.catalog().findEngine(c);
+        if (exist == null) {
+            k.catalog().putEngine(new EngineCatalog.EngineRec(c,
+                    name == null || name.trim().isEmpty() ? friendlyEngineName(c) : name.trim()));
+        } else if (exist.name == null || exist.name.trim().isEmpty()) {
+            exist.name = name == null || name.trim().isEmpty() ? friendlyEngineName(c) : name.trim();
+        }
+    }
+
+    private static void ensureEngineRecordsForSpeakers(CoreKernel k) {
+        if (k == null) return;
+        try {
+            for (EngineCatalog.SpeakerRec s : k.catalog().speakers()) {
+                if (s == null || s.engineCode == null || s.engineCode.trim().isEmpty()) continue;
+                ensureEngineRecord(k, s.engineCode, friendlyEngineName(s.engineCode));
+            }
+            k.catalog().flush();
+        } catch (Throwable ignored) {}
+    }
+
+    private static boolean syncVoicePoolFromHost(CoreKernel k, java.util.List<String[]> hostEngines) {
         if (k == null) return false;
         java.util.ArrayList<VoicePoolStore.Entry> list = new java.util.ArrayList<>();
         boolean accessible = false;
@@ -194,12 +439,29 @@ public final class HostBridge {
         if (!accessible) return false;
         k.voicePool().replaceAll(list);
         java.util.ArrayList<EngineCatalog.SpeakerRec> speakers = new java.util.ArrayList<>();
+        java.util.Map<String, EngineCatalog.SpeakerRec> oldById = new java.util.LinkedHashMap<>();
+        try {
+            for (EngineCatalog.SpeakerRec old : k.catalog().speakers()) oldById.put(old.id, old);
+        } catch (Throwable ignored) {}
         for (VoicePoolStore.Entry e : list) {
-            EngineCatalog.SpeakerRec s = new EngineCatalog.SpeakerRec(e.id, e.name, "", e.group);
+            EngineCatalog.SpeakerRec old = oldById.get(e.id);
+            String engineCode = old != null ? old.engineCode : "";
+            if (engineCode == null || engineCode.isEmpty()) {
+                engineCode = resolveEngineCodeFromHost(e.id, hostEngines, k);
+            }
+            EngineCatalog.SpeakerRec s = new EngineCatalog.SpeakerRec(e.id, e.name, engineCode, e.group);
             s.enabled = e.enabled;
+            if (old != null) {
+                s.gender = old.gender;
+                s.ageGroup = old.ageGroup;
+                s.online = old.online;
+                s.sampleRate = old.sampleRate;
+                s.type = old.type;
+            }
             speakers.add(s);
         }
-        k.catalog().replaceAllSpeakers(speakers);
+        k.catalog().replaceAllSpeakersPreserving(speakers);
+        ensureEngineRecordsForSpeakers(k);
         return true;
     }
 
@@ -395,7 +657,8 @@ public final class HostBridge {
     public static void ensureRoleCacheCapacity(Context ctx, int minCapacity) {
         CoreKernel k = core(ctx);
         if (k != null) {
-            syncCoreFromHost(ctx, true);
+            // fix120：这里不要强制反向同步宿主旧表，否则 putRoleMemoryCache 刚写入的新绑定
+            // 在 VoicePair 落盘稍有延迟时会被旧快照覆盖；读路径已有自己的同步入口。
             if (!roleCacheBackfilled) roleCacheBackfilled = true;
         }
         if (roleCacheBackfilled) return;
@@ -1053,6 +1316,7 @@ public final class HostBridge {
     public static void reloadSpeakerMap() {
         CoreKernel k = coreFromApp();
         if (k != null) k.catalog().reload();
+        try { VoiceProbeSampler.invalidateCache(); } catch (Throwable ignored) {}
         try {
             Method reload = cachedQ6cReload;
             if (reload == null) {
@@ -1245,9 +1509,17 @@ public final class HostBridge {
                             try { item.getClass().getField("name").set(item, auth); itemLabel = auth; } catch (Throwable ignored) {}
                         }
                     }
-                    if ((itemCode != null && ownCodes.contains(itemCode))
-                            || (itemLabel != null && ownNames.contains(itemLabel))) {
+                    boolean ownHit = (itemCode != null && ownCodes.contains(itemCode))
+                            || (itemLabel != null && ownNames.contains(itemLabel));
+                    if (ownHit) {
                         filtered.add(item);
+                        continue;
+                    }
+                    // fix119：自有所表只包含「声音池」里的音色；某引擎有 Speaker 但用户没把它加进池，
+                    // 不能因此把整个引擎判成不可用。这里回退宿主 Q6.c；查不到(null)按旧口径保留。
+                    if (itemCode != null) {
+                        java.util.List<?> hostSpk = engineSpeakers(itemCode, null);
+                        if (hostSpk == null || !hostSpk.isEmpty()) filtered.add(item);
                     }
                 }
                 if (!filtered.isEmpty()) return filtered;
