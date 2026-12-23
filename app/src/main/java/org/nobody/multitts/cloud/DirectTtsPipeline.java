@@ -236,6 +236,23 @@ public final class DirectTtsPipeline {
         return false;
     }
 
+    /** fix107：通用对话兜底音色固定取当前游标（越界回 0），不随每句 flagA 轮换。 */
+    static int resolveGenericDialoguePoolIndex(int curK, int poolLen) {
+        if (poolLen <= 0) return -1;
+        return (curK < 0 || curK >= poolLen) ? 0 : curK;
+    }
+
+    /** fix107：小米语音（星河）离线直通音色的起播防咔哒判定（只对这家做首段淡入，其他引擎不动）。 */
+    static boolean isXiaomiVoiceSpeaker(Speaker speaker) {
+        if (speaker == null) return false;
+        String grp = speaker.group != null ? speaker.group.trim().toLowerCase(java.util.Locale.US) : "";
+        String id = speaker.id != null ? speaker.id.trim().toLowerCase(java.util.Locale.US) : "";
+        String name = speaker.name != null ? speaker.name.trim().toLowerCase(java.util.Locale.US) : "";
+        return grp.contains("xiaomi") || grp.contains("小米") || grp.contains("星河")
+                || id.startsWith("xiaomi_") || id.startsWith("xinghe_")
+                || name.contains("小米") || name.contains("星河");
+    }
+
     /**
      * fix43：把"内置直连引擎"的能力开放给试听采样。
      * 自动打标原来只敢采云端引擎（CloudAiTtsEngine），于是讯飞配音/火山翻译/Edge/MS/小米/字节/BD 这些
@@ -1004,11 +1021,10 @@ public final class DirectTtsPipeline {
                         }
                     }
                 } else if (host.dialogues != null && host.dialogues.length > 0) {
-                    // 对话池游标对应 R6/i.k
-                    if (flagA || curK < 0 || curK >= host.dialogues.length) {
-                        curK = (curK + 1) % host.dialogues.length;
-                    }
-                    spkName = host.dialogues[curK];
+                    // fix107：无从归属的通用对话不再按 flagA 逐句轮池（同一未知角色会在几个对话音之间跳）。
+                    // 固定用当前游标指向的一个兜底对话音；明确角色走上面的 hint/explicit 分支，不受影响。
+                    int stableIdx = resolveGenericDialoguePoolIndex(curK, host.dialogues.length);
+                    if (stableIdx >= 0) spkName = host.dialogues[stableIdx];
                 }
 
                 Speaker spk = resolveSpeakerByName(spkName);
@@ -2998,8 +3014,31 @@ public final class DirectTtsPipeline {
             final AtomicBoolean offOverflow = new AtomicBoolean(false);
             final int initialBridgeTarget = activeRate.get() > 0 ? activeRate.get() : fallbackRate;
             final HostPcmNormalizer pcmNormalizer = new HostPcmNormalizer(initialBridgeTarget);
+            final OfflinePcmOnsetSmoother xiaomiOnsetSmoother = isXiaomiVoiceSpeaker(fbSpeaker)
+                    ? new OfflinePcmOnsetSmoother(initialBridgeTarget) : null;
             final Pcm16ChunkConsumer pcmConsumer = new Pcm16ChunkConsumer() {
                 @Override public void onPcm(byte[] pcm, int offset, int length) {
+                    if (length <= 0) return;
+                    if (xiaomiOnsetSmoother != null) {
+                        // fix107：先写 10ms 零静音（同时写进缓存），再对首 24ms 做升余弦淡入，消掉起播直流台阶/咔哒
+                        byte[] lead = xiaomiOnsetSmoother.takeLeadInBytes();
+                        if (lead != null && lead.length > 0) {
+                            if (offTee != null && !offOverflow.get()) {
+                                if (offTee.size() + lead.length <= MAX_CACHEABLE_PCM_BYTES) {
+                                    offTee.write(lead, 0, lead.length);
+                                } else {
+                                    offOverflow.set(true);
+                                }
+                            }
+                            writePcmChunked(mainCallback, lead, 0, lead.length, myEpoch, bridgeAborted, clientStopped, null, null);
+                        }
+                        byte[] faded = xiaomiOnsetSmoother.applyFadeIn(pcm, offset, length);
+                        if (faded != null) {
+                            pcm = faded;
+                            offset = 0;
+                            length = faded.length;
+                        }
+                    }
                     if (length > 0 && offTee != null && !offOverflow.get()) {
                         if (offTee.size() + length <= MAX_CACHEABLE_PCM_BYTES) {
                             offTee.write(pcm, offset, length);

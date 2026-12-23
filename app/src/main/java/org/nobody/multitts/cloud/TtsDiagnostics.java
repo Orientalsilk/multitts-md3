@@ -586,6 +586,11 @@ public final class TtsDiagnostics {
     }
 
     // ===== 听错纠正：最近 20 句 → 选正确角色 → 写入纠正表 =====
+    /** 侧边栏 / 声音池直入口：直接打开「最近 20 句听串纠错」列表。 */
+    public static void showCorrectionDialog(final Activity activity) {
+        openCorrectionFlow(activity);
+    }
+
     private static void openCorrectionFlow(final Activity activity) {
         if (activity == null || activity.isFinishing()) return;
         final List<DialogueContextTracker.RecentSegment> segs = DialogueContextTracker.getRecentSegments();

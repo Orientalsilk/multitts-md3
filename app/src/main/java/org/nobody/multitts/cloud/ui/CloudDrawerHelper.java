@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.nobody.multitts.cloud.AudioPostProcessCallback;
 import org.nobody.multitts.cloud.PolyphonicDictHelper;
+import org.nobody.multitts.cloud.TtsDiagnostics;
 
 /**
  * 主界面侧边抽屉增强与统一拦截器 + 日志页浅色图标修复：
@@ -35,6 +36,7 @@ public final class CloudDrawerHelper {
     private static final int ID_POLYPHONIC = 0x7F09F101;
     private static final int ID_ROLE_ANALYZER = 0x7F09F102;
     private static final int ID_AUDIO_ENHANCE = 0x7F09F103;
+    private static final int ID_ROLE_FIX = 0x7F09F104;
     private static final AtomicBoolean LIFECYCLE_HOOKED = new AtomicBoolean(false);
 
     private CloudDrawerHelper() {}
@@ -98,14 +100,29 @@ public final class CloudDrawerHelper {
 
         MenuItem mRole = menu.findItem(ID_ROLE_ANALYZER);
         if (mRole == null) {
-            mRole = menu.add(toolsGroup, ID_ROLE_ANALYZER, 0, "智能人物分析");
+            mRole = menu.add(toolsGroup, ID_ROLE_ANALYZER, 0, "角色与配音分配");
             setDrawableByName(activity, mRole, "ic_person");
-            mRole.setOnMenuItemClickListener(item -> {
-                closeDrawers(navView);
-                activity.startActivity(new Intent(activity, AiRoleAnalyzerActivity.class));
-                return true;
-            });
+        } else {
+            mRole.setTitle("角色与配音分配");
         }
+        mRole.setOnMenuItemClickListener(item -> {
+            closeDrawers(navView);
+            activity.startActivity(new Intent(activity, AiRoleAnalyzerActivity.class));
+            return true;
+        });
+
+        MenuItem mRoleFix = menu.findItem(ID_ROLE_FIX);
+        if (mRoleFix == null) {
+            mRoleFix = menu.add(toolsGroup, ID_ROLE_FIX, 0, "听串了？角色纠错");
+            setDrawableByName(activity, mRoleFix, "ic_text_analyze");
+        } else {
+            mRoleFix.setTitle("听串了？角色纠错");
+        }
+        mRoleFix.setOnMenuItemClickListener(item -> {
+            closeDrawers(navView);
+            TtsDiagnostics.showCorrectionDialog(activity);
+            return true;
+        });
 
         MenuItem mAudio = menu.findItem(ID_AUDIO_ENHANCE);
         if (mAudio == null) {
@@ -119,7 +136,8 @@ public final class CloudDrawerHelper {
         }
 
         if (insertAnchorIdx >= 0) {
-            moveItemsBeforeAnchor(menu, insertAnchorIdx, mPoly, mRole, mAudio);
+            // fix107：角色入口排在最前，其次纠错，再是词典与合成设置
+            moveItemsBeforeAnchor(menu, insertAnchorIdx, mRole, mRoleFix, mPoly, mAudio);
         }
     }
 

@@ -765,6 +765,44 @@ public final class VoiceMetaStore {
      * 安全同步音色显示名到宿主 Speaker 表（只 UPDATE `name` 列，绝不碰 `id`/`group`/`gender`/`type`），
      * 让主界面顶栏引擎下拉列表也同步显示特色别名，并可一键完整还原原名。
      */
+    private static final java.util.concurrent.atomic.AtomicBoolean POOL_ADD_IN_FLIGHT =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    /**
+     * fix107：合并后唯一的一键入池执行入口（防连点、统一提示与刷新）。
+     * 页面上的「一键归入声音池」按钮和角色/音色相关入口都走这里，不再有第二份重复逻辑。
+     */
+    private static void submitOneClickPoolAdd(final Context context, final Button button, final Runnable onChanged) {
+        if (context == null) return;
+        if (!POOL_ADD_IN_FLIGHT.compareAndSet(false, true)) return;
+        if (button != null) button.setEnabled(false);
+        final Context appCtx = context.getApplicationContext();
+        final android.app.Activity act = unwrapActivity(context);
+        SynthesisLimiter.runBackground(() -> {
+            final int added;
+            try {
+                added = addTaggedUnpooledToPool(appCtx);
+            } catch (Throwable t) {
+                POOL_ADD_IN_FLIGHT.set(false);
+                CloudThemeHelper.safeRunOnUi(act, () -> {
+                    if (button != null) button.setEnabled(true);
+                    android.widget.Toast.makeText(context, "一键入池失败：" + t.getMessage(),
+                            android.widget.Toast.LENGTH_LONG).show();
+                });
+                return;
+            }
+            POOL_ADD_IN_FLIGHT.set(false);
+            CloudThemeHelper.safeRunOnUi(act, () -> {
+                if (button != null) button.setEnabled(true);
+                android.widget.Toast.makeText(context,
+                        added > 0 ? ("已将 " + added + " 条已打标音色归入所属声音池分组")
+                                : "当前没有未入池且属性明确（性别+年龄）的已打标音色",
+                        android.widget.Toast.LENGTH_LONG).show();
+                if (onChanged != null) onChanged.run();
+            });
+        });
+    }
+
     private static void showCustomDictDialog(final Context ctx, final Runnable onChanged) {
         final android.app.Activity act = unwrapActivity(ctx);
         if (act == null || act.isFinishing()) return;
@@ -777,8 +815,7 @@ public final class VoiceMetaStore {
                 "导入图书分析人物（.txt / .epub，扫完全书再选书）",
                 "导入书本人物表（.yaml / .json / .zip，写本书分配表）",
                 "导出词典（.yaml 存到应用目录，并复制到剪贴板）",
-                "全部重置音色打标（含人工校对，从头重打）",
-                "一键入池（已打标未入池音色自动加入所属分组）"
+                "全部重置音色打标（含人工校对，从头重打）"
         };
         CloudThemeHelper.showActionList(act, "自定义音色词典 (YAML)",
                 "当前 " + curCnt + " 条 · 支持导入、导出与清空", null, CloudThemeHelper.itemsOf(items), which -> {
@@ -856,18 +893,6 @@ public final class VoiceMetaStore {
                                 android.widget.Toast.LENGTH_LONG).show();
                     } else if (which == 7) {
                         confirmClearAllMetaDialog(ctx, onChanged);
-                    } else if (which == 8) {
-                        final Context appCtx = ctx.getApplicationContext();
-                        SynthesisLimiter.runBackground(() -> {
-                            final int added = addTaggedUnpooledToPool(appCtx);
-                            CloudThemeHelper.safeRunOnUi(act, () -> {
-                                android.widget.Toast.makeText(ctx,
-                                        added > 0 ? ("已自动将 " + added + " 条已打标音色加入所属声音池分组")
-                                                : "当前没有未入池且属性明确（性别+年龄）的已打标音色",
-                                        android.widget.Toast.LENGTH_LONG).show();
-                                if (onChanged != null) onChanged.run();
-                            });
-                        });
                     }
                 });
     }
@@ -1434,6 +1459,25 @@ public final class VoiceMetaStore {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(actionScroll, aLp);
 
+        // fix107：把高频主入口放到横向滚动条最左边（一打开就看得见），其余维护按钮后置
+        final Button addPoolBtn = CloudThemeHelper.createPillButton(context, "一键归入声音池", true);
+        LinearLayout.LayoutParams apLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        apLp.rightMargin = CloudThemeHelper.dp(context, 6);
+        actionRow.addView(addPoolBtn, apLp);
+
+        final Button rolePairBtn = CloudThemeHelper.createPillButton(context, "角色与配音", false);
+        LinearLayout.LayoutParams rpLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rpLp.rightMargin = CloudThemeHelper.dp(context, 6);
+        actionRow.addView(rolePairBtn, rpLp);
+
+        final Button roleFixBtn = CloudThemeHelper.createPillButton(context, "听串纠错", false);
+        LinearLayout.LayoutParams rfLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rfLp.rightMargin = CloudThemeHelper.dp(context, 6);
+        actionRow.addView(roleFixBtn, rfLp);
+
         final Button aliasBtn = CloudThemeHelper.createPillButton(context, "特征命名", false);
         LinearLayout.LayoutParams alLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1458,11 +1502,6 @@ public final class VoiceMetaStore {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         dtLp.rightMargin = CloudThemeHelper.dp(context, 6);
         actionRow.addView(dictBtn, dtLp);
-
-        final Button addPoolBtn = CloudThemeHelper.createPillButton(context, "一键入池", true);
-        LinearLayout.LayoutParams apLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        actionRow.addView(addPoolBtn, apLp);
 
         final ScrollView sv = new ScrollView(context);
         final LinearLayout body = new LinearLayout(context);
@@ -1871,21 +1910,28 @@ public final class VoiceMetaStore {
         dictBtn.setOnClickListener(v -> showCustomDictDialog(context, () -> {
             if (renderRef[0] != null) renderRef[0].run();
         }));
-        addPoolBtn.setOnClickListener(v -> {
-            addPoolBtn.setEnabled(false);
-            final Context appCtx = context.getApplicationContext();
+        addPoolBtn.setOnClickListener(v -> submitOneClickPoolAdd(context, addPoolBtn, () -> {
+            if (renderRef[0] != null) renderRef[0].run();
+        }));
+        rolePairBtn.setOnClickListener(v -> {
             final Activity act = unwrapActivity(context);
-            SynthesisLimiter.runBackground(() -> {
-                final int added = addTaggedUnpooledToPool(appCtx);
-                CloudThemeHelper.safeRunOnUi(act, () -> {
-                    addPoolBtn.setEnabled(true);
-                    android.widget.Toast.makeText(context,
-                            added > 0 ? ("已自动将 " + added + " 条已打标音色加入所属声音池分组")
-                                    : "当前没有未入池且属性明确（性别+年龄）的已打标音色",
-                            android.widget.Toast.LENGTH_LONG).show();
-                    if (renderRef[0] != null) renderRef[0].run();
-                });
-            });
+            if (act == null) {
+                android.widget.Toast.makeText(context, "请回到 App 主界面后再打开角色与配音",
+                        android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try {
+                act.startActivity(new android.content.Intent(act,
+                        org.nobody.multitts.cloud.ui.AiRoleAnalyzerActivity.class));
+            } catch (Throwable t) {
+                android.widget.Toast.makeText(context, "无法打开角色与配音：" + t.getMessage(),
+                        android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
+        roleFixBtn.setOnClickListener(v -> {
+            final Activity act = unwrapActivity(context);
+            if (act == null) return;
+            TtsDiagnostics.showCorrectionDialog(act);
         });
 
         aliasBtn.setOnClickListener(v -> {
