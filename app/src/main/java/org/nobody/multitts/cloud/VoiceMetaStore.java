@@ -50,6 +50,8 @@ public final class VoiceMetaStore {
     private static final String KEY_META_JSON = "voice_meta_store_v1";
     private static final String KEY_PROBE_EMPTY_IDS = "voice_meta_probe_empty_ids_v1";
     private static final String KEY_PROBE_CURSOR = "voice_meta_probe_cursor_v1";
+    /** fix125：用户在校对页删除过的音色墓碑；引擎 speaker 表仍保留内置音色时也不得再自动种回元数据。 */
+    private static final String KEY_DELETED_IDS = "voice_meta_deleted_ids_v1";
 
     public static final String SRC_MANUAL = "manual";
     public static final String SRC_NATIVE = "native";
@@ -90,6 +92,8 @@ public final class VoiceMetaStore {
     }
 
     private static final Map<String, Meta> MEM = new HashMap<>();
+    /** fix125：已删除音色 ID 墓碑集合（与 MEM 一样常驻内存，并持久化到 SharedPreferences）。 */
+    private static final Set<String> DELETED = new LinkedHashSet<>();
     private static volatile boolean sLoaded = false;
     private static volatile boolean sDirty = false;
 
@@ -100,24 +104,33 @@ public final class VoiceMetaStore {
         sLoaded = true;
         try {
             SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+            // fix125：先读删除墓碑，再载入元数据；已被删除的 ID 不得因旧缓存/引擎表重新出现
+            String delRaw = sp.getString(KEY_DELETED_IDS, "");
+            if (!TextUtils.isEmpty(delRaw)) {
+                for (String id : delRaw.split("\n")) {
+                    if (!TextUtils.isEmpty(id)) DELETED.add(id.trim());
+                }
+            }
             String raw = sp.getString(KEY_META_JSON, "");
-            if (TextUtils.isEmpty(raw)) return;
-            JSONObject root = new JSONObject(raw);
-            Iterator<String> it = root.keys();
-            while (it.hasNext()) {
-                String k = it.next();
-                JSONObject o = root.optJSONObject(k);
-                if (o == null || TextUtils.isEmpty(k)) continue;
-                MEM.put(k, new Meta(
-                        o.optString("g", ""),
-                        o.optString("a", ""),
-                        o.optString("s", SRC_GUESS),
-                        o.optLong("t", 0L),
-                        o.optString("n", ""),
-                        o.optString("tg", ""),
-                        o.optString("ts", ""),
-                        o.optString("al", "")
-                ));
+            if (!TextUtils.isEmpty(raw)) {
+                JSONObject root = new JSONObject(raw);
+                Iterator<String> it = root.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    if (TextUtils.isEmpty(k) || DELETED.contains(k)) continue;
+                    JSONObject o = root.optJSONObject(k);
+                    if (o == null) continue;
+                    MEM.put(k, new Meta(
+                            o.optString("g", ""),
+                            o.optString("a", ""),
+                            o.optString("s", SRC_GUESS),
+                            o.optLong("t", 0L),
+                            o.optString("n", ""),
+                            o.optString("tg", ""),
+                            o.optString("ts", ""),
+                            o.optString("al", "")
+                    ));
+                }
             }
         } catch (Throwable ignored) {}
         CustomVoiceDictStore.ensureLoaded(ctx);
@@ -131,6 +144,70 @@ public final class VoiceMetaStore {
                     sDirty = true;
                 }
             }
+        }
+    }
+
+    /** 把当前墓碑集合写回 SharedPreferences（仅删除/恢复/清空时调用，不参与常规刷新）。 */
+    private static void persistDeletedLocked(Context ctx) {
+        if (ctx == null) return;
+        try {
+            ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_DELETED_IDS, packDeletedIds(DELETED))
+                    .apply();
+        } catch (Throwable ignored) {}
+    }
+
+    /** 墓碑序列化（纯函数，便于单测）：一行一个 ID，过滤空行。 */
+    static String packDeletedIds(Set<String> ids) {
+        if (ids == null || ids.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String id : ids) {
+            if (TextUtils.isEmpty(id)) continue;
+            String clean = id.trim();
+            if (clean.isEmpty()) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(clean);
+        }
+        return sb.toString();
+    }
+
+    /** 只读查询某音色是否已在校对页被删除（墓碑）。 */
+    public static synchronized boolean isVoiceDeleted(Context ctx, String voiceId) {
+        if (TextUtils.isEmpty(voiceId)) return false;
+        if (ctx != null) ensureLoaded(ctx);
+        return DELETED.contains(voiceId.trim());
+    }
+
+    /** 只读取已存在的元数据，不创建、不修改任何条目。 */
+    public static synchronized Meta peekMeta(Context ctx, String voiceId) {
+        if (TextUtils.isEmpty(voiceId)) return null;
+        if (ctx != null) ensureLoaded(ctx);
+        return MEM.get(voiceId.trim());
+    }
+
+    /** fix125：标记删除并立刻持久化；此后引擎目录扫描/后台补种/异步打标都不得再创建该 ID 的元数据。 */
+    public static synchronized void markVoiceDeleted(Context ctx, String voiceId) {
+        if (TextUtils.isEmpty(voiceId)) return;
+        if (ctx != null) ensureLoaded(ctx);
+        String vid = voiceId.trim();
+        if (DELETED.add(vid)) persistDeletedLocked(ctx);
+    }
+
+    /** fix125：当音色重新加入真实声音池时解除墓碑，允许重新建立元数据。 */
+    public static synchronized void allowVoiceAgain(Context ctx, String voiceId) {
+        if (TextUtils.isEmpty(voiceId)) return;
+        if (ctx != null) ensureLoaded(ctx);
+        String vid = voiceId.trim();
+        if (DELETED.remove(vid)) persistDeletedLocked(ctx);
+    }
+
+    /** fix125：全部重置时一并清掉删除墓碑，让用户可从零重新生成。 */
+    public static synchronized void clearDeletedVoices(Context ctx) {
+        if (ctx != null) ensureLoaded(ctx);
+        if (!DELETED.isEmpty()) {
+            DELETED.clear();
+            persistDeletedLocked(ctx);
         }
     }
 
@@ -173,11 +250,29 @@ public final class VoiceMetaStore {
     public static synchronized Meta getOrRecord(Context ctx, String voiceId, String displayName,
                                                 String nativeGender, String inferredGender,
                                                 String inferredAge) {
+        // fix125：墓碑必须在这里（mergeCustomDict 之前）拦一道；否则词典命中会把已删条目重新写回 MEM。
+        if (!TextUtils.isEmpty(voiceId) && ctx != null) ensureLoaded(ctx);
+        if (!TextUtils.isEmpty(voiceId) && DELETED.contains(voiceId.trim())) {
+            String vid = voiceId.trim();
+            if (MEM.remove(vid) != null) sDirty = true;
+            String cleanName = displayName == null ? "" : displayName.trim();
+            int sep = cleanName.indexOf(" · ");
+            if (sep > 0) cleanName = cleanName.substring(0, sep).trim();
+            return new Meta(
+                    !TextUtils.isEmpty(nativeGender) ? nativeGender : inferredGender,
+                    inferredAge,
+                    !TextUtils.isEmpty(nativeGender) ? SRC_NATIVE : SRC_GUESS,
+                    0L,
+                    cleanName
+            );
+        }
         Meta m = getOrRecord0(ctx, voiceId, displayName, nativeGender, inferredGender, inferredAge);
         if (TextUtils.isEmpty(voiceId)) return m;
         Meta merged = mergeCustomDict(voiceId, displayName, m);
         if (merged != m) {
-            MEM.put(voiceId, merged);
+            String vid = voiceId.trim();
+            if (DELETED.contains(vid)) return merged;
+            MEM.put(vid, merged);
             sDirty = true;
         }
         return merged;
@@ -273,6 +368,17 @@ public final class VoiceMetaStore {
             );
         }
         ensureLoaded(ctx);
+        // fix125：已删除音色绝不再写回 MEM（后台异步打标/词典核对/引擎目录扫描共用此处兜底）
+        if (DELETED.contains(voiceId.trim())) {
+            if (MEM.remove(voiceId.trim()) != null) sDirty = true;
+            return new Meta(
+                    !TextUtils.isEmpty(nativeGender) ? nativeGender : inferredGender,
+                    inferredAge,
+                    !TextUtils.isEmpty(nativeGender) ? SRC_NATIVE : SRC_GUESS,
+                    0L,
+                    cleanName
+            );
+        }
         Meta existing = MEM.get(voiceId);
         if (existing != null) {
             // 若仅补齐中文显示名，保留原有来源与人工/原生字段不变
@@ -318,6 +424,7 @@ public final class VoiceMetaStore {
                                                       String gender, String ageGroup) {
         if (TextUtils.isEmpty(voiceId)) return;
         ensureLoaded(ctx);
+        if (DELETED.contains(voiceId.trim())) return;
         Meta prev = MEM.get(voiceId);
         String name = prev != null ? prev.displayName : "";
         MEM.put(voiceId, new Meta(gender, ageGroup, SRC_MANUAL, System.currentTimeMillis(), name, prev != null ? prev.tags : "", prev != null ? prev.tagSource : "", prev != null ? prev.alias : ""));
@@ -549,21 +656,64 @@ public final class VoiceMetaStore {
             return 0;
         }
         if (pool == null || pool.isEmpty()) return 0;
+        Set<String> activeIds = new LinkedHashSet<>();
+        for (BackgroundRoleAnalyzer.PoolVoice pv : pool) {
+            if (pv != null && !TextUtils.isEmpty(pv.id)) activeIds.add(pv.id.trim());
+        }
         int added = 0;
         synchronized (VoiceMetaStore.class) {
             ensureLoaded(ctx);
+            // fix125：升级后自动清掉旧版“扫描引擎 speaker 表”遗留的待确认幽灵（只清自动猜的、且不在当前声音池里的；
+            // 人工校对/词典/原生字段与带手工标签的条目一律保留）。
+            pruneStaleAutoEntriesLocked(ctx, activeIds);
             for (BackgroundRoleAnalyzer.PoolVoice pv : pool) {
                 if (pv == null || TextUtils.isEmpty(pv.id)) continue;
-                if (!MEM.containsKey(pv.id)) {
-                    getOrRecord(ctx, pv.id, pv.name, null, pv.gender, pv.ageGroup);
-                    added++;
+                String pid = pv.id.trim();
+                if (!MEM.containsKey(pid) && !DELETED.contains(pid)) {
+                    getOrRecord(ctx, pid, pv.name, null, pv.gender, pv.ageGroup);
+                    if (MEM.containsKey(pid)) added++;
                 }
             }
-            if (added > 0) {
+            if (sDirty) {
                 flushIfDirty(ctx);
             }
         }
         return added;
+    }
+
+    /**
+     * fix125：只清理“没有任何人工痕迹的自动猜测条目”，并且必须不在当前活跃声音池中。
+     * 通过 loadPoolVoices 得到的 activeIds 是真实声音池（内存池/DB/voice_pool.yaml 回退），
+     * 不是引擎内置 speaker 全表；所以旧版扫描 speaker 表种出来的 123 / fish / tongtong 待确认会在这里自愈。
+     */
+    static synchronized int pruneStaleAutoEntriesLocked(Context ctx, Set<String> activeIds) {
+        if (activeIds == null) return 0;
+        List<String> toRemove = new ArrayList<>();
+        for (Map.Entry<String, Meta> e : MEM.entrySet()) {
+            String vid = e.getKey();
+            Meta m = e.getValue();
+            if (TextUtils.isEmpty(vid) || activeIds.contains(vid)) continue;
+            // 只动自动猜测出来的「待确认」条目；人工/原生/词典确认的元数据哪怕暂时不在池里也不动
+            if (m == null || !SRC_GUESS.equals(m.source)) continue;
+            if (VoiceTimbreAnalyzer.SRC_MANUAL.equals(m.tagSource)) continue;
+            toRemove.add(vid);
+        }
+        if (toRemove.isEmpty()) return 0;
+        for (String vid : toRemove) MEM.remove(vid);
+        sDirty = true;
+        try {
+            Set<String> pe = getProbedEmptyIds(ctx);
+            if (!pe.isEmpty() && pe.removeAll(toRemove)) saveProbedEmptyIds(ctx, pe);
+        } catch (Throwable ignored) {}
+        return toRemove.size();
+    }
+
+    /** 公开给测试与维护任务：传入当前真实声音池 ID 集合，清理旧版自动猜测幽灵。 */
+    public static synchronized int pruneStaleAutoEntries(Context ctx, Set<String> activeIds) {
+        ensureLoaded(ctx);
+        int n = pruneStaleAutoEntriesLocked(ctx, activeIds);
+        if (n > 0) flushIfDirty(ctx);
+        return n;
     }
 
     public static synchronized int clearAllMetaIncludingManual(Context ctx) {
@@ -575,6 +725,7 @@ public final class VoiceMetaStore {
         flushIfDirty(ctx);
         clearAllProbedEmpty(ctx);
         setLastProbeCursor(ctx, "");
+        clearDeletedVoices(ctx);
         try {
             BackgroundRoleAnalyzer.invalidatePoolSnapshot();
         } catch (Throwable ignored) {
@@ -610,6 +761,7 @@ public final class VoiceMetaStore {
     public static synchronized boolean setAutoTagsIfChanged(Context ctx, String voiceId, String tags, String tagSource) {
         if (TextUtils.isEmpty(voiceId) || TextUtils.isEmpty(tags)) return false;
         ensureLoaded(ctx);
+        if (DELETED.contains(voiceId.trim())) return false;
         Meta prev = MEM.get(voiceId);
         if (prev != null && !canOverwriteTag(prev.tagSource, tagSource)) return false;
         String clean = VoiceTimbreAnalyzer.normalizeTagList(tags);
@@ -636,6 +788,7 @@ public final class VoiceMetaStore {
         if (TextUtils.isEmpty(voiceId)) return false;
         if (TextUtils.isEmpty(gender) && TextUtils.isEmpty(ageGroup)) return false;
         ensureLoaded(ctx);
+        if (DELETED.contains(voiceId.trim())) return false;
         Meta prev = MEM.get(voiceId);
         if (prev != null && SRC_MANUAL.equals(prev.source)) return false;
         String g = !TextUtils.isEmpty(gender) ? gender : (prev != null ? prev.gender : "");
@@ -660,6 +813,7 @@ public final class VoiceMetaStore {
     public static synchronized void setManualTags(Context ctx, String voiceId, String tags) {
         if (TextUtils.isEmpty(voiceId)) return;
         ensureLoaded(ctx);
+        if (DELETED.contains(voiceId.trim())) return;
         Meta prev = MEM.get(voiceId);
         String clean = VoiceTimbreAnalyzer.normalizeTagList(tags);
         if (prev == null) {
@@ -2319,6 +2473,98 @@ public final class VoiceMetaStore {
     }
 
     /**
+     * fix125：从 voice_pool.yaml 文本中移除指定 value 的 VoiceItem 块（保留其他音色与原始 YAML 结构）。
+     * 纯文本处理，不依赖 SnakeYAML，删一条只影响它自己；块之间用顶层 `- !!...` 或 `- ` 切分。
+     */
+    static String removeVoiceFromPoolYamlText(String yaml, String voiceId) {
+        if (TextUtils.isEmpty(yaml) || TextUtils.isEmpty(voiceId)) return yaml;
+        String vid = voiceId.trim();
+        String[] lines = yaml.split("\n", -1);
+        StringBuilder out = new StringBuilder(yaml.length());
+        StringBuilder block = new StringBuilder();
+        boolean inBlock = false;
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            boolean itemStart = line.startsWith("- ");
+            // 顶层分组名（如「男性中年:」）不能被算进上一条 VoiceItem 的块里，否则删 fish 会连带删掉下一组标题
+            boolean topLevel = !line.isEmpty()
+                    && line.charAt(0) != ' ' && line.charAt(0) != '\t'
+                    && !itemStart;
+            if ((itemStart || topLevel) && inBlock) {
+                String b = block.toString();
+                if (!isMatchingVoiceBlock(b, vid)) out.append(b);
+                block.setLength(0);
+                inBlock = false;
+            }
+            if (itemStart) inBlock = true;
+            if (inBlock) {
+                block.append(line);
+                if (i < lines.length - 1) block.append('\n');
+            } else {
+                out.append(line);
+                if (i < lines.length - 1) out.append('\n');
+            }
+        }
+        if (inBlock) {
+            String b = block.toString();
+            if (!isMatchingVoiceBlock(b, vid)) out.append(b);
+        }
+        return out.toString();
+    }
+
+    private static boolean isMatchingVoiceBlock(String block, String vid) {
+        if (TextUtils.isEmpty(block)) return false;
+        for (String l : block.split("\n")) {
+            String t = l.trim();
+            if (!t.startsWith("value:")) continue;
+            String val = t.substring("value:".length()).trim();
+            if (val.startsWith("\"")) val = val.substring(1);
+            if (val.endsWith("\"")) val = val.substring(0, val.length() - 1);
+            if (val.startsWith("'")) val = val.substring(1);
+            if (val.endsWith("'")) val = val.substring(0, val.length() - 1);
+            return vid.equals(val.trim());
+        }
+        return false;
+    }
+
+    /** 删除音色时同步从 voice_pool.yaml 抹掉对应条目，保证内存池/DB 都空时回退 YAML 也不会复活。 */
+    private static boolean removeVoiceFromPoolYaml(Context ctx, String vid) {
+        try {
+            File f = VoiceYaml.path(ctx, "voice_pool.yaml");
+            if (f == null || !f.isFile() || f.length() <= 0 || f.length() > 20_000_000L) return false;
+            String text = readTextFile(f);
+            if (text == null || text.isEmpty()) return false;
+            String cleaned = removeVoiceFromPoolYamlText(text, vid);
+            if (cleaned == null || cleaned.equals(text)) return false;
+            File tmp = new File(f.getParentFile(), f.getName() + ".fix125.tmp");
+            writeTextFile(tmp, cleaned);
+            if (!tmp.renameTo(f)) {
+                writeTextFile(f, cleaned);
+                tmp.delete();
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String readTextFile(File f) throws java.io.IOException {
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+        }
+        return new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private static void writeTextFile(File f, String text) throws java.io.IOException {
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(f, false)) {
+            out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
      * fix114：从音色元数据列表删除一个音色——同步移除宿主声音池 O6.j.f/g 与 SQLite VoiceItem 行，
      * 并清掉 VoiceMetaStore 缓存与探测失败记录，刷新后不会又被 seedMissingFromPool 种回来。
      */
@@ -2390,9 +2636,13 @@ public final class VoiceMetaStore {
                 }
             }
         } catch (Throwable ignored) {}
+        // fix125：同步清掉 voice_pool.yaml 里的废弃条目；若内存/DB 池清空后需要回退 YAML，也不会把已删音色带回来
+        removeVoiceFromPoolYaml(ctx, vid);
         // 清元数据与探测失败缓存
         synchronized (VoiceMetaStore.class) {
             ensureLoaded(ctx);
+            // fix125：先立墓碑再清内存，防止随后刷新被引擎 speaker 目录/后台分析重新种回
+            markVoiceDeleted(ctx, vid);
             if (MEM.remove(vid) != null) {
                 removed++;
                 sDirty = true;
@@ -2412,6 +2662,13 @@ public final class VoiceMetaStore {
         } catch (Throwable ignored) {}
         try { HostBridge.reloadHostCaches(); } catch (Throwable ignored) {}
         try { BackgroundRoleAnalyzer.invalidatePoolSnapshot(); } catch (Throwable ignored) {}
+        // fix125：防并发刷新用删除前的旧池快照把墓碑解除并写回 MEM；删除收尾再清一次（不额外写 SharedPreferences）
+        synchronized (VoiceMetaStore.class) {
+            if (MEM.remove(vid) != null) {
+                sDirty = true;
+                flushIfDirty(ctx);
+            }
+        }
         return removed;
     }
 

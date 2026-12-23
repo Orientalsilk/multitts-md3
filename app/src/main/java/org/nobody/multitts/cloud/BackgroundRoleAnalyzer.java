@@ -2317,6 +2317,7 @@ public final class BackgroundRoleAnalyzer {
 
         Map<String, String> spkNameMap = new HashMap<>();
         Map<String, String> spkGender = new HashMap<>();
+        Map<String, String> spkNativeGender = new HashMap<>();
         Map<String, String> spkManualAge = new HashMap<>();
         Map<String, Boolean> spkOnline = new HashMap<>();
         Map<String, Integer> dbGenderMap = new HashMap<>();
@@ -2341,11 +2342,22 @@ public final class BackgroundRoleAnalyzer {
                                     dbGenderMap.put(sid, g);
                                     String nativeG = g == 2 ? "female" : (g == 1 ? "male" : "");
                                     String inferredG = inferVoiceGender(!isEmptyStr(sname) ? sname : sid, grp, g);
-                                    String inferredAgeLbl = inferAgeGroupLabel(!isEmptyStr(sname) ? (sname + " " + sid) : sid, grp, inferredG);
-                                    String inferredAgeKey = VoiceMetaStore.ageLabelToKey(inferredAgeLbl);
-                                    VoiceMetaStore.Meta meta = VoiceMetaStore.getOrRecord(ctx, sid, !isEmptyStr(sname) ? sname : "", nativeG, inferredG, inferredAgeKey);
-                                    spkGender.put(sid, !isEmptyStr(meta.gender) ? meta.gender : inferredG);
-                                    if (VoiceMetaStore.SRC_MANUAL.equals(meta.source) && !isEmptyStr(meta.ageGroup)) {
+                                    // fix125：这里只读已有元数据，绝不为“未进声音池”的引擎内置 speaker 新建元数据。
+                                    // 原实现在这里调用 getOrRecord，导致每次刷新都把已删除的待确认音色重新种回来。
+                                    VoiceMetaStore.Meta meta = VoiceMetaStore.peekMeta(ctx, sid);
+                                    String chosenG;
+                                    if (meta != null && VoiceMetaStore.SRC_MANUAL.equals(meta.source) && !isEmptyStr(meta.gender)) {
+                                        chosenG = meta.gender;
+                                    } else if (!isEmptyStr(nativeG)) {
+                                        chosenG = nativeG;
+                                    } else if (meta != null && !isEmptyStr(meta.gender)) {
+                                        chosenG = meta.gender;
+                                    } else {
+                                        chosenG = inferredG;
+                                    }
+                                    spkGender.put(sid, chosenG);
+                                    spkNativeGender.put(sid, nativeG);
+                                    if (meta != null && VoiceMetaStore.SRC_MANUAL.equals(meta.source) && !isEmptyStr(meta.ageGroup)) {
                                         spkManualAge.put(sid, meta.ageGroup);
                                     }
                                     spkOnline.put(sid, cs.getInt(4) != 0);
@@ -2418,6 +2430,8 @@ public final class BackgroundRoleAnalyzer {
                         if (isEmptyStr(pv.tags)) pv.tags = VoiceTimbreAnalyzer.extractKeywordTags(pv.name, pv.group, pv.id);
                         pv.isProtagonist = !protGrp.isEmpty() || pv.name.contains("主角");
                         applyDictionaryInfo(pv, ctx);
+                        // fix125：只给真正激活并在声音池里的音色补录元数据；删掉的音色不会再被扫描复活
+                        ensureActivePoolVoiceMeta(ctx, val, dispName, pv.group, dbg, spkNativeGender.get(val));
                         seenById.put(val, pv);
                         list.add(pv);
                     }
@@ -2487,6 +2501,9 @@ public final class BackgroundRoleAnalyzer {
                                 if (isEmptyStr(pv.tags)) pv.tags = VoiceTimbreAnalyzer.extractKeywordTags(pv.name, pv.group, pv.id);
                                 pv.isProtagonist = pv.group.contains("主角") || pv.name.contains("主角");
                                 applyDictionaryInfo(pv, ctx);
+                                ensureActivePoolVoiceMeta(ctx, val, dispName, pv.group,
+                                        dbGenderMap.containsKey(val) ? dbGenderMap.get(val) : 0,
+                                        spkNativeGender.get(val));
                                 seenById.put(val, pv);
                                 list.add(pv);
                             }
@@ -2525,6 +2542,7 @@ public final class BackgroundRoleAnalyzer {
                 if (isEmptyStr(pv.tags)) pv.tags = VoiceTimbreAnalyzer.extractKeywordTags(pv.name, pv.group, pv.id);
                 pv.isProtagonist = pv.group.contains("主角") || pv.name.contains("主角");
                 applyDictionaryInfo(pv, ctx);
+                ensureActivePoolVoiceMeta(ctx, yi.id, yi.name, pv.group, dbg, spkNativeGender.get(yi.id));
                 seenById.put(yi.id, pv);
                 list.add(pv);
             }
@@ -2536,6 +2554,24 @@ public final class BackgroundRoleAnalyzer {
             VoicePoolConsistencyChecker.checkAsync(ctx);
         }
         return list;
+    }
+
+    /**
+     * fix125：只对真正处于当前声音池里的音色建立/补齐元数据。
+     * loadPoolVoices 扫描 speaker 表时只做只读查询，不再把未入池的引擎内置 speaker 写成「待确认」。
+     */
+    private static void ensureActivePoolVoiceMeta(Context ctx, String id, String displayName,
+                                                  String group, int dbGender, String nativeGender) {
+        if (ctx == null || isEmptyStr(id)) return;
+        try {
+            String disp = !isEmptyStr(displayName) ? displayName : "";
+            String inferredG = inferVoiceGender(!isEmptyStr(disp) ? disp : id, group, dbGender);
+            String inferredAgeLbl = inferAgeGroupLabel(!isEmptyStr(disp) ? (disp + " " + id) : id, group, inferredG);
+            // 能进入这里说明它确实在当前声音池里：若之前删过又重新加回池，解除墓碑后按正常流程建档
+            VoiceMetaStore.allowVoiceAgain(ctx, id);
+            VoiceMetaStore.getOrRecord(ctx, id, disp, nativeGender, inferredG,
+                    VoiceMetaStore.ageLabelToKey(inferredAgeLbl));
+        } catch (Throwable ignored) {}
     }
     /**
      * fix100：同一音色 ID 同时勾选在普通分组与主角分组（如「女性少年」+「女性主角」）时，
