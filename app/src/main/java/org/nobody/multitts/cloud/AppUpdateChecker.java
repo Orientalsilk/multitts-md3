@@ -58,12 +58,17 @@ public final class AppUpdateChecker {
         try {
             PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
             long code = Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
-            // 内核版本里带 -md3 之类的发行后缀，显示时去掉，避免和设置页其它地方的写法对不上
-            String core = pi.versionName == null ? "" : pi.versionName.replace("-md3", "");
-            return PATCH_LABEL + " (内核 " + core + "/" + code + ")";
+            return formatVersionDisplay(pi.versionName, code);
         } catch (Throwable t) {
             return PATCH_LABEL;
         }
+    }
+
+    /** 侧栏和设置页共用同一版本文本，避免两边各自拼接导致显示不一致。 */
+    static String formatVersionDisplay(String versionName, long versionCode) {
+        // 内核版本里带 -md3 之类的发行后缀，显示时去掉，避免和设置页其它地方的写法对不上
+        String core = versionName == null ? "" : versionName.replace("-md3", "");
+        return PATCH_LABEL + " (内核 " + core + "/" + versionCode + ")";
     }
 
     public static boolean hasCachedNewer(Context ctx) {
@@ -865,6 +870,7 @@ public final class AppUpdateChecker {
     public static void bindSettingPreferences(Object webdavPref, Object dictPref, Object updatePref, Object audioPref, Object aiCfgPref, Object analyzeRolePref) {
         Object anyPref = aiCfgPref != null ? aiCfgPref : (webdavPref != null ? webdavPref : (updatePref != null ? updatePref : audioPref));
         initHostRoleSettingsLockFromPref(anyPref);
+        refreshSettingUpdatePreference(updatePref);
         bindClick(aiCfgPref, new ActivityAction() {
             @Override
             public void run(Activity act) {
@@ -905,6 +911,20 @@ public final class AppUpdateChecker {
 
     private interface ActivityAction {
         void run(Activity act);
+    }
+
+    /** 把设置页「检查软件更新」的摘要刷新为当前版本，替换 XML 里的静态占位文案。 */
+    private static void refreshSettingUpdatePreference(Object updatePref) {
+        if (updatePref == null) return;
+        try {
+            Field ctxField = updatePref.getClass().getField("a");
+            Object ctxObj = ctxField.get(updatePref);
+            if (!(ctxObj instanceof Context)) return;
+            Context ctx = (Context) ctxObj;
+            String summary = "当前版本：" + getCurrentVersionDisplay(ctx) + " · 点击检查更新";
+            Method setSummary = updatePref.getClass().getMethod("setSummary", CharSequence.class);
+            setSummary.invoke(updatePref, summary);
+        } catch (Throwable ignored) {}
     }
 
     private static Activity unwrapActivity(Context ctx) {

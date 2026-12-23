@@ -1026,58 +1026,8 @@
     .line 409
     .line 410
     .line 411
-    move-result-object v0
-    invoke-virtual {p0}, Landroid/content/Context;->getPackageManager()Landroid/content/pm/PackageManager;
+    invoke-static {p0}, Lorg/nobody/multitts/cloud/AppUpdateChecker;->getCurrentVersionDisplay(Landroid/content/Context;)Ljava/lang/String;
 
-    move-result-object v0
-
-    invoke-virtual {p0}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
-
-    move-result-object v9
-
-    const/4 v10, 0x0
-
-    invoke-virtual {v0, v9, v10}, Landroid/content/pm/PackageManager;->getPackageInfo(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;
-
-    move-result-object v0
-
-    iget-object v9, v0, Landroid/content/pm/PackageInfo;->versionName:Ljava/lang/String;
-
-    iget v10, v0, Landroid/content/pm/PackageInfo;->versionCode:I
-
-    move-object v0, v9
-
-    .line 412
-    .line 413
-    .line 414
-    invoke-static {v10}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
-
-    .line 415
-    .line 416
-    .line 417
-    move-result-object v9
-
-    .line 418
-    const/4 v10, 0x2
-
-    .line 419
-    new-array v10, v10, [Ljava/lang/Object;
-
-    .line 420
-    .line 421
-    aput-object v0, v10, v1
-
-    .line 422
-    .line 423
-    aput-object v9, v10, v4
-
-    .line 424
-    .line 425
-    invoke-static {v7, v8, v10}, Ljava/lang/String;->format(Ljava/util/Locale;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;
-
-    .line 426
-    .line 427
-    .line 428
     move-result-object v0
 
     .line 429

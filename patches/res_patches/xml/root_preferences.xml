@@ -62,6 +62,6 @@
         <Preference app:icon="@drawable/ic_license" app:key="about_license" app:title="@string/setting_about_license" />
         <Preference app:icon="@drawable/ic_statement" app:key="about_disclaimer" app:title="@string/config_disclaimer" />
         <Preference app:icon="@drawable/ic_export_b2" app:key="cloud_webdav_backup" app:summary="将引擎、音色、词库等配置备份到 WebDAV 或本地" app:title="WebDAV 与全量备份" />
-        <Preference app:icon="@drawable/ic_check" app:key="cloud_check_update" app:summary="当前版本 v76 (内核 1.8.4-md3/85)，支持同版本号覆盖回退" app:title="检查软件更新" />
+        <Preference app:icon="@drawable/ic_check" app:key="cloud_check_update" app:summary="查看当前版本并检查更新" app:title="检查软件更新" />
     </PreferenceCategory>
 </PreferenceScreen>
