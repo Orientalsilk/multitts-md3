@@ -1005,6 +1005,27 @@ public final class VoiceMetaStore {
         return "";
     }
 
+    /** fix123：词典未填年龄时，只接受唯一且不自相矛盾的标准桶；冲突分组或多个桶一律不猜。 */
+    static String uniqueStandardAgeBucket(CustomVoiceDictStore.Entry ce, String gender) {
+        if (ce == null || TextUtils.isEmpty(ce.groups)) return "";
+        String eff = !TextUtils.isEmpty(gender) ? gender : ce.gender;
+        java.util.LinkedHashSet<String> buckets = new java.util.LinkedHashSet<>();
+        for (String raw : ce.groups.split("[,，]+")) {
+            String r = raw == null ? "" : raw.trim();
+            if (r.isEmpty()) continue;
+            if (!CustomVoiceDictStore.groupAllowedByMeta(r, eff, ce.ageGroup)) continue;
+            String norm = CloudBackupManager.normalizePoolGroupKey(
+                    CustomVoiceDictStore.normalizeSingleGroup(r));
+            if ("儿童".equals(norm)) {
+                if ("male".equalsIgnoreCase(eff)) norm = "男童";
+                else if ("female".equalsIgnoreCase(eff)) norm = "女童";
+            }
+            if (!isStandardAgeBucket(norm)) continue;
+            buckets.add(norm);
+        }
+        return buckets.size() == 1 ? buckets.iterator().next() : "";
+    }
+
     /**
      * 目标分组：元数据里年龄为空时，再从音色名/名称库补一次，
      * 免得名字里明明写着「老年/青年」却因为没打标而归不了组。
@@ -1020,20 +1041,19 @@ public final class VoiceMetaStore {
                 ageKey = VoiceAgeGender.bucketKey(vg.age);
             }
         }
-        // fix121：元数据缺年龄时，用词典 groups 里的唯一标准桶兜底（如 女性青年/男性老年），
-        // 避免用户 YAML 里已有明确分组却因为 age 空着永远进不了男女分词组。
-        if (TextUtils.isEmpty(ageKey)) {
-            CustomVoiceDictStore.Entry ce = CustomVoiceDictStore.lookupCached(voiceId, m.displayName);
-            if (ce != null && !TextUtils.isEmpty(ce.groups)) {
-                for (String raw : ce.groups.split("[,，]+")) {
-                    String norm = CloudBackupManager.normalizePoolGroupKey(
-                            CustomVoiceDictStore.normalizeSingleGroup(raw));
-                    if (!isStandardAgeBucket(norm)) continue;
-                    if (!TextUtils.isEmpty(g) && !TextUtils.isEmpty(ce.gender)
-                            && !g.equalsIgnoreCase(ce.gender)) continue;
-                    ageKey = ageLabelToKey(norm);
-                    if (TextUtils.isEmpty(g) && !TextUtils.isEmpty(ce.gender)) g = ce.gender;
-                    break;
+        // fix123：性别缺失也要能从词典补；词典明确的 ageGroup 优先于 groups，避免冲突分组把中年拉进老年桶。
+        CustomVoiceDictStore.Entry ce = CustomVoiceDictStore.lookupCached(voiceId, m.displayName);
+        if (ce != null) {
+            if (TextUtils.isEmpty(g) && !TextUtils.isEmpty(ce.gender)) g = ce.gender;
+            if (TextUtils.isEmpty(ageKey) && !TextUtils.isEmpty(ce.ageGroup)) ageKey = ce.ageGroup;
+            if (TextUtils.isEmpty(ageKey)) {
+                String bucket = uniqueStandardAgeBucket(ce, g);
+                if (!TextUtils.isEmpty(bucket)) {
+                    ageKey = ageLabelToKey(bucket);
+                    if (TextUtils.isEmpty(g)) {
+                        if (bucket.contains("女")) g = "female";
+                        else if (bucket.contains("男")) g = "male";
+                    }
                 }
             }
         }

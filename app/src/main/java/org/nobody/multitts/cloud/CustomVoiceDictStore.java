@@ -242,19 +242,7 @@ public final class CustomVoiceDictStore {
 
         /** fix121：词典 groups 若和明确 gender/age 冲突（如男性中年硬标男性老年），不能覆盖元数据去抢角色；儿童组兼容男童/女童。 */
         private boolean groupAllowedByMeta(String group) {
-            if (group == null) return false;
-            boolean reqMale = group.contains("男");
-            boolean reqFemale = group.contains("女");
-            if (reqMale && !reqFemale && !gender.isEmpty() && !"male".equalsIgnoreCase(gender)) return false;
-            if (reqFemale && !reqMale && !gender.isEmpty() && !"female".equalsIgnoreCase(gender)) return false;
-            String reqAge = "";
-            if (group.contains("童")) reqAge = "child";
-            else if (group.contains("少年")) reqAge = "teen";
-            else if (group.contains("青年")) reqAge = "young";
-            else if (group.contains("中年")) reqAge = "middle";
-            else if (group.contains("老年")) reqAge = "elder";
-            if (!reqAge.isEmpty() && !ageGroup.isEmpty() && !reqAge.equalsIgnoreCase(ageGroup)) return false;
-            return true;
+            return CustomVoiceDictStore.groupAllowedByMeta(group, gender, ageGroup);
         }
 
         public boolean hasGroup(String target) {
@@ -266,7 +254,8 @@ public final class CustomVoiceDictStore {
             if (raw.contains("童") && !groupAllowedByMeta(raw)) return false;
             for (String g : groups.split("[,，]+")) {
                 String ng = normalizeSingleGroup(g);
-                if (t.equals(ng) && groupAllowedByMeta(raw)) return true;
+                // fix123：目标标签和词典里存的分组都要过元数据校验，脏 YAML 的整体冲突组不能借别名混过。
+                if (t.equals(ng) && groupAllowedByMeta(raw) && groupAllowedByMeta(g)) return true;
             }
             return false;
         }
@@ -285,6 +274,24 @@ public final class CustomVoiceDictStore {
         public boolean hasAcoustic() {
             return quality >= 0f || hnr >= 0f || rateCps >= 0f || !scenes.isEmpty();
         }
+    }
+
+    /** fix123：把分组标签的性别/年龄约束抽成纯函数，供词典匹配和自动分组共用。空字段表示不约束。 */
+    public static boolean groupAllowedByMeta(String group, String gender, String ageGroup) {
+        if (group == null) return false;
+        String g = safe(gender).toLowerCase(Locale.ROOT);
+        boolean reqMale = group.contains("男");
+        boolean reqFemale = group.contains("女");
+        if (reqMale && !reqFemale && !g.isEmpty() && !"male".equals(g)) return false;
+        if (reqFemale && !reqMale && !g.isEmpty() && !"female".equals(g)) return false;
+        String reqAge = "";
+        if (group.contains("童")) reqAge = "child";
+        else if (group.contains("少年")) reqAge = "teen";
+        else if (group.contains("青年")) reqAge = "young";
+        else if (group.contains("中年")) reqAge = "middle";
+        else if (group.contains("老年")) reqAge = "elder";
+        String a = safe(ageGroup).toLowerCase(Locale.ROOT);
+        return reqAge.isEmpty() || a.isEmpty() || reqAge.equals(a);
     }
 
     public static final class ImportResult {
