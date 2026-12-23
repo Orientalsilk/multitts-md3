@@ -184,6 +184,57 @@ public final class DirectTtsPipeline {
     }
 
     /**
+     * fix105：四家「宿主内置离线引擎」——微软离线嵌入式（microsoft/ms）、字节跳动（bytedance）、
+     * 小米语音（xiaomi）、百度离线（bdetts）——不再整段交还宿主原生管线，而是由本管线接管：
+     * 段落走宿主引擎桥（riObj.c + 自定义 SynthesisCallback，即同一套宿主 SDK 实现）直接收 PCM，
+     * 从而吃上标点韵律、角色语速/音调、分句停顿、原生 PCM 缓存、响度后处理与诊断。
+     * 只认这四家；local/sherpa/vits/espeak/ekho 等其它本地引擎与 weread 仍走原路，避免扩大改动面。
+     * 宿主对应实现（已核对 smali）：
+     *  - 微软离线：r4/b（EmbeddedSpeechConfig.fromPath + setSpeechSynthesisVoice(name, license)，Raw24Khz16BitMonoPcm）
+     *  - 字节跳动：n4/a（com.bytedance.speech.speechengine.SpeechEngine，model=voice/bytedance/<voice>_streaming 或 midu/）
+     *  - 小米语音：com.xiaomi.ai.local.a（JniTts.init/createEngine/synthesis，16k）
+     *  - 百度离线：Z1/a（com.baidu.tts.jni.EmbeddedSynthesizerEngine，voice/bdetts/<id> 模型文件）
+     */
+    static boolean isHostBridgeOfflineEngine(Engine engine, Speaker speaker) {
+        try {
+            if (engine == null && speaker == null) return false;
+            if (CloudAiTtsEngine.shouldUseCloudEngine(engine)) return false;
+            if (isDirectBuiltInEngine(engine, speaker)) return false;
+            String code = (engine != null && engine.code != null) ? engine.code.trim().toLowerCase(java.util.Locale.US) : "";
+            String name = (engine != null && engine.name != null) ? engine.name.trim().toLowerCase(java.util.Locale.US) : "";
+            String grp = (speaker != null && speaker.group != null) ? speaker.group.trim().toLowerCase(java.util.Locale.US) : "";
+            String id = (speaker != null && speaker.id != null) ? speaker.id.trim().toLowerCase(java.util.Locale.US) : "";
+            String url = (engine != null && engine.url != null) ? engine.url.toLowerCase(java.util.Locale.US) : "";
+            // 带 HTTP/WS URL 的是在线 JS 引擎，不属于离线直通
+            if (url.contains("http://") || url.contains("https://") || url.contains("ws://") || url.contains("wss://")) return false;
+            // 百度离线
+            if (code.contains("bdetts") || name.contains("bdetts") || grp.contains("bdetts") || id.startsWith("bdetts_")) {
+                return true;
+            }
+            // 字节跳动（宿主 type==0 的内置离线音色）
+            if ((speaker != null && speaker.type == 0)
+                    && (code.contains("bytedance") || grp.contains("bytedance") || id.startsWith("bytedance_"))) {
+                return true;
+            }
+            // 小米语音
+            if (code.contains("xiaomi") || code.contains("xinghe")
+                    || name.contains("小米") || name.contains("星河")
+                    || grp.contains("xiaomi") || grp.contains("小米") || grp.contains("星河")
+                    || id.startsWith("xiaomi_") || id.startsWith("xinghe_")) {
+                return true;
+            }
+            // 微软离线（MS）
+            if (code.equals("ms") || code.contains("microsoft")
+                    || name.equals("ms") || name.contains("微软")
+                    || grp.equals("ms") || grp.contains("微软")
+                    || id.startsWith("microsoft_")) {
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    /**
      * fix43：把"内置直连引擎"的能力开放给试听采样。
      * 自动打标原来只敢采云端引擎（CloudAiTtsEngine），于是讯飞配音/火山翻译/Edge/MS/小米/字节/BD 这些
      * 宿主原生音色永远采不到样、永远打不上标签 —— 这就是"271 条待确认、打标一直无效"的结构原因。
@@ -296,6 +347,10 @@ public final class DirectTtsPipeline {
         if (VolcTranslateTtsClient.isBuiltInVolcTranslateEngine(engine, speaker)) return VolcTranslateTtsClient.HEALTH_KEY;
         if (BdoTtsClient.isBuiltInBdoTtsEngine(engine, speaker)) return BdoTtsClient.HEALTH_KEY;
         return engine != null ? engine.name : "";
+    }
+
+    static boolean isOnlineJsEngineForTest(Engine engine, Speaker speaker) {
+        return isOnlineJsEngine(engine, speaker);
     }
 
     private static boolean isOnlineJsEngine(Engine engine, Speaker speaker) {
@@ -842,7 +897,8 @@ public final class DirectTtsPipeline {
         Engine engine = resolveEngine(speaker);
         if (!CloudAiTtsEngine.shouldUseCloudEngine(engine)
                 && !isDirectBuiltInEngine(engine, speaker)
-                && !isOnlineJsEngine(engine, speaker)) {
+                && !isOnlineJsEngine(engine, speaker)
+                && !isHostBridgeOfflineEngine(engine, speaker)) {
             TtsDiagnostics.record("原生/离线", "", speaker.name,
                     engine != null ? engine.name : speaker.group, 0L, true, "交由宿主原生离线管线合成");
             return UNHANDLED;
@@ -985,7 +1041,7 @@ public final class DirectTtsPipeline {
                     hasCloudOrEdge = true;
                     break;
                 }
-                if (isOnlineJsEngine(p.engine, p.speaker)) {
+                if (isOnlineJsEngine(p.engine, p.speaker) || isHostBridgeOfflineEngine(p.engine, p.speaker)) {
                     hasOnlineJs = true;
                 }
             }
@@ -1033,6 +1089,7 @@ public final class DirectTtsPipeline {
         final boolean useCloud;
         final boolean useDirectBuiltIn;
         final boolean useOnlineJs;
+        final boolean useOfflineBridge;
         final boolean isBlankSpeak;
         final boolean allowPrefetch;
         final String cacheKey;
@@ -1043,6 +1100,9 @@ public final class DirectTtsPipeline {
             this.useCloud = CloudAiTtsEngine.shouldUseCloudEngine(plan.engine);
             this.useDirectBuiltIn = !useCloud && isDirectBuiltInEngine(plan.engine, plan.speaker);
             this.useOnlineJs = !useCloud && !useDirectBuiltIn && isOnlineJsEngine(plan.engine, plan.speaker);
+            // fix105：四家宿主内置离线引擎（MS/字节/小米/百度离线）由本管线经宿主引擎桥接管，不再整段交还宿主
+            this.useOfflineBridge = !useCloud && !useDirectBuiltIn && !useOnlineJs
+                    && isHostBridgeOfflineEngine(plan.engine, plan.speaker);
             this.emo = (useCloud && CloudAiTtsEngine.supportsEmotionProsody(plan.engine)
                     && AudioPostProcessCallback.isContextEmotionEnabled(ctx))
                     ? ContextProsodyAnalyzer.analyze(plan.text, prevText, plan.isNarration)
@@ -1084,7 +1144,7 @@ public final class DirectTtsPipeline {
             this.isBlankSpeak = isBlankSpeakText(plan.text);
             boolean shortEnough = plan.text != null && plan.text.length() <= 600;
             this.allowPrefetch = enableCache && !isBlankSpeak && shortEnough;
-            if (enableCache && shortEnough && (useCloud || useDirectBuiltIn || useOnlineJs) && !isBlankSpeak) {
+            if (enableCache && shortEnough && (useCloud || useDirectBuiltIn || useOnlineJs || useOfflineBridge) && !isBlankSpeak) {
                 String baseSpk = (plan.speaker != null && plan.speaker.id != null && !plan.speaker.id.isEmpty())
                         ? plan.speaker.id : spkDisplayName;
                 CloudTtsConfig cfg = (useCloud && plan.engine != null) ? CloudTtsConfig.fromEngine(plan.engine) : null;
@@ -1591,7 +1651,8 @@ public final class DirectTtsPipeline {
                             }
                             long playMs = System.currentTimeMillis() - segStartMs;
                             TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel, offEng, 0L, true,
-                                    (offFromPrefetch ? "并发预取命中(在线JS) · 播 " : "命中本地缓存(在线JS) · 播 ")
+                                    (offFromPrefetch ? "并发预取命中(在线JS) · 播 "
+                                            : (prep.useOfflineBridge ? "命中本地缓存(离线直通) · 播 " : "命中本地缓存(在线JS) · 播 "))
                                             + String.format(java.util.Locale.US, "%.1fs", playMs / 1000.0));
                             continue;
                         }
@@ -1614,7 +1675,9 @@ public final class DirectTtsPipeline {
                             }
                             String offTag = prep.useOnlineJs
                                     ? (prep.cacheKey != null ? "在线JS直通(已写入缓存)" : "在线JS直通")
-                                    : "离线混排直通";
+                                    : (prep.useOfflineBridge
+                                        ? (prep.cacheKey != null ? "离线直通(已写入缓存)" : "离线直通")
+                                        : "离线混排直通");
                             TtsDiagnostics.record(plan.modeLabel, plan.text, offLabel, offEng, offMs, true, offTag);
                             continue;
                         }
