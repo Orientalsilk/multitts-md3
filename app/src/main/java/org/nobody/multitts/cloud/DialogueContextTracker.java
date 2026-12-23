@@ -1771,6 +1771,129 @@ public final class DialogueContextTracker {
         return voice;
     }
 
+    /** fix106：引号内台词的最小切分单元。text 原样保留（不改字、不丢标点）。 */
+    static final class SpeechSpan {
+        final String text;
+        final boolean dialogue;
+
+        SpeechSpan(String text, boolean dialogue) {
+            this.text = text;
+            this.dialogue = dialogue;
+        }
+    }
+
+    private static void appendSpeechSpan(List<SpeechSpan> out, String text, boolean dialogue) {
+        if (text == null || text.isEmpty()) return;
+        if (!dialogue && text.trim().isEmpty() && !out.isEmpty()) {
+            // 纯空白并回前一段，避免造出空朗读段
+            SpeechSpan prev = out.get(out.size() - 1);
+            out.set(out.size() - 1, new SpeechSpan(prev.text + text, prev.dialogue));
+            return;
+        }
+        out.add(new SpeechSpan(text, dialogue));
+    }
+
+    /**
+     * fix106：把旁白段里成对的引号台词拆成独立段（“…”、「…」、『…』）。
+     * 返回按原文顺序的片段，拼接后与原文逐字相等；未闭合引号一律按旁白整段保留。
+     * 纯函数，便于单测钉住边界。
+     */
+    static List<SpeechSpan> splitQuotedNarration(String text) {
+        List<SpeechSpan> out = new ArrayList<>();
+        if (text == null || text.isEmpty()) {
+            if (text != null) out.add(new SpeechSpan(text, false));
+            return out;
+        }
+        int n = text.length();
+        int spanStart = 0;
+        int i = 0;
+        boolean foundQuote = false;
+        while (i < n) {
+            char ch = text.charAt(i);
+            char close = 0;
+            if (ch == '\u201c') close = '\u201d';       // “ ”
+            else if (ch == '\u300c') close = '\u300d';  // 「 」
+            else if (ch == '\u300e') close = '\u300f';  // 『 』
+            if (close != 0) {
+                int j = text.indexOf(close, i + 1);
+                if (j < 0) break; // 未闭合：后面整体仍算旁白
+                if (i > spanStart) appendSpeechSpan(out, text.substring(spanStart, i), false);
+                appendSpeechSpan(out, text.substring(i, j + 1), true);
+                foundQuote = true;
+                i = j + 1;
+                spanStart = i;
+                continue;
+            }
+            i++;
+        }
+        if (spanStart < n) appendSpeechSpan(out, text.substring(spanStart, n), false);
+        if (!foundQuote || out.isEmpty()) {
+            out.clear();
+            out.add(new SpeechSpan(text, false));
+        }
+        return out;
+    }
+
+    /**
+     * fix106：旁白段内嵌引号台词 → 独立对话段，交给后面同一轮 enhanceSegments 做角色/音色匹配。
+     * 只处理「没有显式音色绑定」的旁白段（c=true 或 e 为空），宿主 RoleRule 指定的段落一律不动。
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void splitQuotedSpeechSegments(List rawList) {
+        if (rawList == null || rawList.isEmpty()) return;
+        try {
+            Class<?> sc = rawList.get(0).getClass();
+            Constructor<?> ctor = sc.getConstructor(StringBuilder.class, boolean.class, boolean.class);
+            SegmentFields fields = getSegmentFields(sc);
+            if (fields == null) return;
+            Field fB = fields.dialogue;
+            Field fC = fields.ignoreExplicit;
+            Field fD = fields.text;
+            Field fE = fields.explicitSpeaker;
+            List<Object> out = new ArrayList<>(rawList.size() + 4);
+            boolean changed = false;
+            for (Object seg : rawList) {
+                if (seg == null) { out.add(null); continue; }
+                if (fB.getBoolean(seg)) { out.add(seg); continue; }
+                boolean ignoreExplicit = fC.getBoolean(seg);
+                String explicitSpk = (String) fE.get(seg);
+                if (!ignoreExplicit && explicitSpk != null && !explicitSpk.isEmpty()) {
+                    out.add(seg); // 宿主规则显式绑定音色，不拆
+                    continue;
+                }
+                String text = (String) fD.get(seg);
+                if (isEmptyStr(text)) { out.add(seg); continue; }
+                List<SpeechSpan> spans = splitQuotedNarration(text);
+                boolean singleDialogue = spans.size() == 1 && spans.get(0).dialogue;
+                if (spans.size() <= 1 && !singleDialogue) { out.add(seg); continue; }
+                changed = true;
+                for (int k = 0; k < spans.size(); k++) {
+                    SpeechSpan sp = spans.get(k);
+                    if (k == 0) {
+                        fB.setBoolean(seg, sp.dialogue);
+                        fD.set(seg, sp.text);
+                        if (sp.dialogue) {
+                            fC.setBoolean(seg, true);
+                            fE.set(seg, null);
+                            if (fields.hostRoleTag != null) {
+                                try { fields.hostRoleTag.set(seg, null); } catch (Throwable ignored) {}
+                            }
+                            SEG_ROLE_HINTS.remove(seg);
+                        }
+                        out.add(seg);
+                    } else {
+                        Object ns = ctor.newInstance(new StringBuilder(sp.text), sp.dialogue, true);
+                        out.add(ns);
+                    }
+                }
+            }
+            if (changed) {
+                rawList.clear();
+                rawList.addAll(out);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static void splitUnquotedDialogues(List rawList) {
         if (rawList == null || rawList.isEmpty()) return;
@@ -1862,8 +1985,12 @@ public final class DialogueContextTracker {
         }
         sLastTimeMs = now;
 
-        if (trackDialogue && !hasAnyDialogueSegment(segments)) {
-            splitUnquotedDialogues(segments);
+        if (trackDialogue) {
+            // fix106：先把旁白里成对引号的台词抬成独立对话段，再走同一轮角色/音色匹配
+            splitQuotedSpeechSegments(segments);
+            if (!hasAnyDialogueSegment(segments)) {
+                splitUnquotedDialogues(segments);
+            }
         }
 
         int n = segments.size();

@@ -77,7 +77,9 @@ public final class DirectTtsPipeline {
     private static final long OFFLINE_HOST_STALL_TIMEOUT_MS = 10_000L;
     private static final long OFFLINE_HOST_TOTAL_TIMEOUT_MS = 45_000L;
     private static final int PREFETCH_QUEUE_CAPACITY = 8;
-    private static final int HOST_JS_MAX_THREADS = 4;
+    // fix106：在线 JS 最多 4 路并发预取 + 主段 1 + 离线直通段 1，留到 6 个线程，
+    // SynchronousQueue 不排队，避免满载时 AbortPolicy 直接拒单把段落打进失败回退。
+    private static final int HOST_JS_MAX_THREADS = 6;
     private static final ThreadPoolExecutor HOST_JS_EXEC = createHostJsExecutor(new ThreadFactory() {
         @Override public Thread newThread(Runnable r) {
             Thread t = new Thread(r, "CloudMD3-HostJs");
@@ -2613,6 +2615,60 @@ public final class DirectTtsPipeline {
                 cacheKey, 0L, CloudPcmCache.cacheGeneration());
     }
 
+    /**
+     * fix106：宿主桥反射元数据缓存。原先每个离线直通/在线 JS 段落都要
+     * Class.forName("R6.p") + getConstructor + getField("d"/"c") + getMethod("c")，
+     * 改成一次解析、全段复用；S6.c 的两个构造器在两个离线引擎逐句切换场景下开销最明显。
+     */
+    static final class HostBridgeRefs {
+        final Class<?> riCls;
+        final Class<?> rpCls;
+        final Constructor<?> rpCtor;
+        final Method cMethod;
+        final Constructor<?> scStrCtor;
+        final Constructor<?> scBuilderCtor;
+        final Field dField;
+        final Field cField;
+
+        HostBridgeRefs(Class<?> riCls) throws Exception {
+            this.riCls = riCls;
+            this.rpCls = Class.forName("R6.p");
+            this.rpCtor = rpCls.getConstructor(List.class, SynthesisCallback.class, int.class, Speaker.class, riCls);
+            this.cMethod = riCls.getMethod("c", rpCls, SynthesisCallback.class);
+            Constructor<?> strCtor = null;
+            Constructor<?> builderCtor = null;
+            try {
+                Class<?> scCls = Class.forName("S6.c");
+                try { strCtor = scCls.getConstructor(String.class, String.class); } catch (Throwable ignored) {}
+                try { builderCtor = scCls.getConstructor(StringBuilder.class, boolean.class, boolean.class); } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {}
+            this.scStrCtor = strCtor;
+            this.scBuilderCtor = builderCtor;
+            Field df = null;
+            Field cf = null;
+            try { df = riCls.getField("d"); } catch (Throwable ignored) {}
+            try { cf = riCls.getField("c"); } catch (Throwable ignored) {}
+            this.dField = df;
+            this.cField = cf;
+        }
+    }
+
+    private static volatile HostBridgeRefs cachedHostBridgeRefs;
+
+    static HostBridgeRefs hostBridgeRefsFor(Object riObj) throws Exception {
+        Class<?> riCls = riObj.getClass();
+        HostBridgeRefs refs = cachedHostBridgeRefs;
+        if (refs != null && refs.riCls == riCls) return refs;
+        synchronized (DirectTtsPipeline.class) {
+            refs = cachedHostBridgeRefs;
+            if (refs == null || refs.riCls != riCls) {
+                refs = new HostBridgeRefs(riCls);
+                cachedHostBridgeRefs = refs;
+            }
+            return refs;
+        }
+    }
+
     private static void invokeHostRpWithWatchdog(final Object riObj, final HostParams host, final String text,
                                                  final Speaker speaker, final float effSpeed, final float effPitch,
                                                  final int targetRate, final boolean isNarration,
@@ -2622,25 +2678,22 @@ public final class DirectTtsPipeline {
                                                  final AtomicReference<String> err,
                                                  final long firstTimeoutMs, final long stallTimeoutMs,
                                                  final long totalTimeoutMs, final String timeoutLabel) throws Exception {
-        Class<?> rpCls = Class.forName("R6.p");
-        Class<?> riCls = riObj.getClass();
+        final HostBridgeRefs refs = hostBridgeRefsFor(riObj);
+        Class<?> rpCls = refs.rpCls;
+        Class<?> riCls = refs.riCls;
         Object segItem = text;
         try {
-            Class<?> scCls = Class.forName("S6.c");
             String spLookupKey = !isEmptyStr(speaker.id) ? speaker.id : speaker.name;
-            if (!isEmptyStr(spLookupKey)) {
-                segItem = scCls.getConstructor(String.class, String.class)
-                        .newInstance(text != null ? text : "", spLookupKey);
-            } else {
-                segItem = scCls.getConstructor(StringBuilder.class, boolean.class, boolean.class)
-                        .newInstance(new StringBuilder(text != null ? text : ""), !isNarration, true);
+            if (!isEmptyStr(spLookupKey) && refs.scStrCtor != null) {
+                segItem = refs.scStrCtor.newInstance(text != null ? text : "", spLookupKey);
+            } else if (refs.scBuilderCtor != null) {
+                segItem = refs.scBuilderCtor.newInstance(new StringBuilder(text != null ? text : ""), !isNarration, true);
             }
         } catch (Throwable ignored) {}
 
         try {
-            Constructor<?> rpCtor = rpCls.getConstructor(List.class, SynthesisCallback.class, int.class, Speaker.class, riCls);
-            final Object rpInstance = rpCtor.newInstance(Collections.singletonList(segItem), bridge, 1, speaker, riObj);
-            final Method cMethod = riCls.getMethod("c", rpCls, SynthesisCallback.class);
+            final Object rpInstance = refs.rpCtor.newInstance(Collections.singletonList(segItem), bridge, 1, speaker, riObj);
+            final Method cMethod = refs.cMethod;
             ACTIVE_HOST_RPS.add(rpInstance);
             try {
                 final FutureTask<Void> hostTask = new FutureTask<Void>(new Runnable() {
@@ -2653,11 +2706,13 @@ public final class DirectTtsPipeline {
                             boolean restoredProsody = false;
                             try {
                                 try {
-                                    origSpeed = riCls.getField("d").getFloat(riObj);
-                                    origPitchRaw = riCls.getField("c").getFloat(riObj);
-                                    riCls.getField("d").setFloat(riObj, effSpeed);
-                                    riCls.getField("c").setFloat(riObj, effPitch / 50.0f);
-                                    restoredProsody = true;
+                                    if (refs.dField != null && refs.cField != null) {
+                                        origSpeed = refs.dField.getFloat(riObj);
+                                        origPitchRaw = refs.cField.getFloat(riObj);
+                                        refs.dField.setFloat(riObj, effSpeed);
+                                        refs.cField.setFloat(riObj, effPitch / 50.0f);
+                                        restoredProsody = true;
+                                    }
                                 } catch (Throwable ignored) {}
                                 cMethod.invoke(riObj, rpInstance, bridge);
                             } catch (Throwable t) {
@@ -2665,8 +2720,8 @@ public final class DirectTtsPipeline {
                             } finally {
                                 if (restoredProsody) {
                                     try {
-                                        riCls.getField("d").setFloat(riObj, origSpeed);
-                                        riCls.getField("c").setFloat(riObj, origPitchRaw);
+                                        refs.dField.setFloat(riObj, origSpeed);
+                                        refs.cField.setFloat(riObj, origPitchRaw);
                                     } catch (Throwable ignored) {}
                                 }
                             }

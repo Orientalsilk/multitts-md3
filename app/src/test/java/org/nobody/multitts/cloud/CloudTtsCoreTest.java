@@ -549,7 +549,8 @@ public class CloudTtsCoreTest {
             @Override public Thread newThread(Runnable r) { return new Thread(r); }
         });
         try {
-            assertEquals(4, executor.getMaximumPoolSize());
+            // fix106：在线 JS 4 路预取 + 主段 + 离线直通段，上限 6 仍是无排队硬上限
+            assertEquals(6, executor.getMaximumPoolSize());
             assertTrue(executor.getQueue() instanceof SynchronousQueue);
             assertTrue(executor.getRejectedExecutionHandler() instanceof ThreadPoolExecutor.AbortPolicy);
         } finally {
