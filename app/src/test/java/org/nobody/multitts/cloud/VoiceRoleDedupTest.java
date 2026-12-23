@@ -57,4 +57,26 @@ public class VoiceRoleDedupTest {
         assertFalse(present.contains("魏玉"));
         assertFalse(present.contains("《初唐大地主 精校版》+秦寿"));
     }
+
+    @Test
+    public void stripBookPrefixAndRolePrefixStayUnified() {
+        String[] samples = {
+                "《初唐大地主 精校版》+秦寿",
+                "【初唐大地主】＋秦寿",
+                "《初唐大地主》 + 秦寿",
+                "初唐大地主+秦寿",
+                "秦寿",
+                "",
+                null
+        };
+        for (String s : samples) {
+            assertEquals(
+                    DialogueContextTracker.stripBookPrefix(s),
+                    DialogueContextTracker.stripBookRolePrefix(s)
+            );
+        }
+        assertEquals("秦寿", AudioPostProcessCallback.stripBookPrefix("《初唐大地主》 + 秦寿"));
+        assertEquals("秦寿", AudioPostProcessCallback.stripBookPrefix("【初唐大地主】＋秦寿"));
+        assertEquals("", AudioPostProcessCallback.stripBookPrefix("秦寿"));
+    }
 }

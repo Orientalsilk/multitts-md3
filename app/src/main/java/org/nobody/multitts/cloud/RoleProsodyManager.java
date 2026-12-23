@@ -161,9 +161,9 @@ public final class RoleProsodyManager {
         if (!TextUtils.isEmpty(roleName)) {
             Override ov = map.get(roleName.trim());
             if (ov != null) return ov;
-            int plus = roleName.indexOf('+');
-            if (plus >= 0 && plus + 1 < roleName.length()) {
-                ov = map.get(roleName.substring(plus + 1).trim());
+            String pure = DialogueContextTracker.stripBookPrefix(roleName);
+            if (!pure.isEmpty() && !pure.equals(roleName.trim())) {
+                ov = map.get(pure);
                 if (ov != null) return ov;
             }
         }

@@ -49,6 +49,11 @@ public final class DialogueContextTracker {
     private static String sSpeakerA = null;
     private static String sSpeakerB = null;
     private static final java.util.Set<String> sSceneSpeakerSet = new java.util.LinkedHashSet<>();
+    /** fix89：用最近 N 句活跃对白的滑窗统计在场人数，避免一章跨多场后永久触发「同场景6人以上」。 */
+    private static final int SCENE_SPEAKER_WINDOW_SIZE = 10;
+    private static final java.util.ArrayDeque<String> sSceneSpeakerWindow = new java.util.ArrayDeque<>();
+    /** fix88：记录当前场景每个音色最近实际归属到的纯角色名，解决共用音色时反查串名与滑窗缺人名的问题。 */
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> sLastRoleByVoice = new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
      * 结构置信度 + 主动弃权：当同一场景出现 >= 3 位说话人，或前句没有高置信度主语时，
@@ -416,6 +421,8 @@ public final class DialogueContextTracker {
         sSpeakerA = null;
         sSpeakerB = null;
         sSceneSpeakerSet.clear();
+        sSceneSpeakerWindow.clear();
+        sLastRoleByVoice.clear();
         sLastDialogueSpeaker = null;
         sQuoteCarrySpeaker = null;
         sQuoteCarryRole = null;
@@ -616,16 +623,57 @@ public final class DialogueContextTracker {
      * 宿主 RuleRule / VoicePair 的角色标签常带书名前缀（「《初唐大地主 精校版》+李德奖」），
      * 直接显示会当成角色名，匹配声音池也会落空。这里统一剥成纯人名。
      */
+    private static final Pattern BOOK_PREFIX_PATTERN =
+            Pattern.compile("^[《【\\[][^》】\\]]{0,60}[》】\\]]\\s*[+＋]\\s*");
+
     public static String stripBookPrefix(String s) {
         if (s == null) return "";
         String t = s.trim();
-        t = t.replaceAll("^[《【\\[][^》】\\]]{0,60}[》】\\]]\\s*[+＋]\\s*", "");
+        if (t.isEmpty()) return "";
+        t = BOOK_PREFIX_PATTERN.matcher(t).replaceFirst("");
         int p = Math.max(t.lastIndexOf('+'), t.lastIndexOf('＋'));
         if (p > 0 && p < t.length() - 1) {
             String tail = t.substring(p + 1).trim();
             if (!tail.isEmpty()) t = tail;
         }
         return t.trim();
+    }
+
+    static boolean isConcreteCharacterRole(String role) {
+        String pure = stripBookPrefix(role);
+        if (isEmptyStr(pure) || isBarePronoun(pure)) return false;
+        return !"旁白".equals(pure) && !"对话".equals(pure) && !"未知".equals(pure)
+                && !"不确定".equals(pure) && !"交替对另一人".equals(pure)
+                && !"用户指定".equals(pure) && !pure.startsWith("对话(")
+                && !"第一人称（我）".equals(pure) && !"第一人称".equals(pure);
+    }
+
+    static void rememberSceneRoleForVoice(String role, String voice) {
+        if (isEmptyStr(voice) || !isConcreteCharacterRole(role)) return;
+        sLastRoleByVoice.put(voice, stripBookPrefix(role));
+    }
+
+    static java.util.Set<String> snapshotRecentSceneRoles() {
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        if (isConcreteCharacterRole(sQuoteCarryRole)) {
+            out.add(stripBookPrefix(sQuoteCarryRole));
+        }
+        for (String v : RECENT_SPEAKERS) {
+            String r = sLastRoleByVoice.get(v);
+            if (isConcreteCharacterRole(r)) out.add(r);
+        }
+        for (String r : sLastRoleByVoice.values()) {
+            if (isConcreteCharacterRole(r)) out.add(r);
+        }
+        return out;
+    }
+
+    static void clearSceneRoleCacheForTest() {
+        sLastRoleByVoice.clear();
+    }
+
+    static String getSceneRoleForVoiceForTest(String voice) {
+        return isEmptyStr(voice) ? null : sLastRoleByVoice.get(voice);
     }
 
     static void noteSegment(String text, String prevText, String role, String voice, String book) {
@@ -740,6 +788,8 @@ public final class DialogueContextTracker {
         sLastNarrationText = null;
         sLastTimeMs = 0L;
         RECENT_SPEAKERS.clear();
+        sSceneSpeakerWindow.clear();
+        sLastRoleByVoice.clear();
         SEG_ROLE_HINTS.clear();
         TRANSIENT_ROLE_VOICES.clear();
         TRANSIENT_ROLE_COUNTS.clear();
@@ -748,15 +798,24 @@ public final class DialogueContextTracker {
         TRANSIENT_GENDER_SCORE.clear();
     }
 
+    private static String formatSpeakerWithRole(String spk) {
+        String disp = formatSpeakerDisplay(spk);
+        String role = roleNameForVoice(spk);
+        if (!isEmptyStr(role) && !disp.contains(role)) {
+            return role + "(" + disp + ")";
+        }
+        return disp;
+    }
+
     public static synchronized String getTrackerSummary() {
         if (sSpeakerA == null && sSpeakerB == null && RECENT_SPEAKERS.isEmpty()) {
             return "当前无活跃对话记忆（旁白/新场景状态）";
         }
         StringBuilder sb = new StringBuilder();
         sb.append("当前双人交替对: [")
-                .append(sSpeakerA != null ? formatSpeakerDisplay(sSpeakerA) : "-")
+                .append(sSpeakerA != null ? formatSpeakerWithRole(sSpeakerA) : "-")
                 .append(" ↔ ")
-                .append(sSpeakerB != null ? formatSpeakerDisplay(sSpeakerB) : "-")
+                .append(sSpeakerB != null ? formatSpeakerWithRole(sSpeakerB) : "-")
                 .append("]");
         if (sLastDialogueSpeaker != null) {
             sb.append(" | 上句说话人: ").append(formatSpeakerDisplay(sLastDialogueSpeaker));
@@ -1701,7 +1760,8 @@ public final class DialogueContextTracker {
                     }
                 }
                 boolean swFirstPerson = !isEmptyStr(AudioPostProcessCallback.getBookSelfVoice(ctx, swBook));
-                SlidingWindowSpeakerCache.scheduleWindowAnalysis(ctx, swBook, swBatch, swRoles, swFirstPerson);
+                java.util.Set<String> swRecentScene = snapshotRecentSceneRoles();
+                SlidingWindowSpeakerCache.scheduleWindowAnalysis(ctx, swBook, swBatch, swRoles, swFirstPerson, swRecentScene);
             }
         }
 
@@ -1863,7 +1923,8 @@ public final class DialogueContextTracker {
                             SEG_ROLE_HINTS.put(seg, specificRole);
                             recordActiveSpeaker(chosenVoice);
                             updateQuoteCarryAfterDialogue(segText, chosenVoice, specificRole);
-                            noteSegment(segText, prevText, specificRole, chosenVoice, swBook);
+                            rememberSceneRoleForVoice(specificRole, chosenVoice);
+noteSegment(segText, prevText, specificRole, chosenVoice, swBook);
                             continue;
                         }
                     }
@@ -1945,7 +2006,8 @@ public final class DialogueContextTracker {
                         SEG_ROLE_HINTS.put(seg, correctedRole);
                         recordActiveSpeaker(correctedVoice);
                         updateQuoteCarryAfterDialogue(segText, correctedVoice, correctedRole);
-                        noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
+                        rememberSceneRoleForVoice(correctedRole, correctedVoice);
+noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                         sLastDialogueText = segText;
                         continue;
                     }
@@ -1993,7 +2055,8 @@ public final class DialogueContextTracker {
                             SEG_ROLE_HINTS.put(seg, swPreRole);
                             recordActiveSpeaker(swPreVoice);
                             updateQuoteCarryAfterDialogue(segText, swPreVoice, swPreRole);
-                            noteSegment(segText, prevText, swPreRole, swPreVoice, swBook);
+                            rememberSceneRoleForVoice(swPreRole, swPreVoice);
+noteSegment(segText, prevText, swPreRole, swPreVoice, swBook);
                             sLastDialogueText = segText;
                             continue;
                         } else {
@@ -2024,7 +2087,8 @@ public final class DialogueContextTracker {
                 }
                 if (!isEmptyStr(mappedVoice)) {
                     noteDecision(segText, "说话人推断=" + matchedRole + "（前/后文cue，取最近）");
-                    noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
+                    rememberSceneRoleForVoice(matchedRole, mappedVoice);
+noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                     TtsDiagnostics.recordRoleHitSource(
                             KINSHIP_ANONYMOUS.matcher(matchedRole != null ? matchedRole : "").matches() ? "匿名称谓" : "专名表");
                     fB.setBoolean(seg, true);
@@ -2155,7 +2219,7 @@ public final class DialogueContextTracker {
                     }
                     boolean altConfirmed = voiceRoleIsUnique(sSpeakerA) && voiceRoleIsUnique(sSpeakerB);
                     boolean altAbstain = sSpeakerA == null || sSpeakerB == null
-                            || shouldAbstainAlternation(sSceneSpeakerSet.size(),
+                            || shouldAbstainAlternation(countRecentSceneSpeakers(),
                                     sLastDialogueSpeaker != null, altConfirmed);
                     String altVoice = !altAbstain
                             ? (sLastDialogueSpeaker.equals(sSpeakerA) ? sSpeakerB : sSpeakerA)
@@ -2182,7 +2246,7 @@ public final class DialogueContextTracker {
                     if (sSpeakerA != null && sSpeakerB != null) {
                         if (sLastDialogueSpeaker == null) {
                             TtsDiagnostics.recordRoleHitSource("弃权-没有前句说话人");
-                        } else if (sSceneSpeakerSet.size() >= 6) {
+                        } else if (countRecentSceneSpeakers() >= 6) {
                             TtsDiagnostics.recordRoleHitSource("弃权-同场景6人以上");
                         } else if (!altConfirmed) {
                             TtsDiagnostics.recordRoleHitSource("弃权-A/B有不确认音色");
@@ -2759,16 +2823,9 @@ public final class DialogueContextTracker {
                 || "她们".equals(r) || "自己".equals(r) || "本人".equals(r);
     }
 
+    /** 兼容入口：统一委托给 {@link #stripBookPrefix(String)}，避免正则与手工写法并存。 */
     static String stripBookRolePrefix(String raw) {
-        if (isEmptyStr(raw)) return "";
-        String s = raw.trim();
-        if (s.startsWith("《")) {
-            int plus = s.indexOf("》+");
-            if (plus > 0 && plus + 2 < s.length()) {
-                return s.substring(plus + 2).trim();
-            }
-        }
-        return s;
+        return stripBookPrefix(raw);
     }
 
     static String roleNameForVoiceFromMap(Map<String, String> map, String voice, String preferredRole) {
@@ -2783,15 +2840,35 @@ public final class DialogueContextTracker {
 
     static String roleNameForVoice(String voice) {
         if (isEmptyStr(voice)) return "";
-        String matched = roleNameForVoiceFromMap(sVoicePairByPureName, voice, sQuoteCarryRole);
+        String preferred = !isEmptyStr(sQuoteCarryRole) ? sQuoteCarryRole : sLastRoleByVoice.get(voice);
+        String matched = roleNameForVoiceFromMap(sVoicePairByPureName, voice, preferred);
         if (!matched.isEmpty()) return matched;
-        String transientMatched = roleNameForVoiceFromMap(TRANSIENT_ROLE_VOICES, voice, sQuoteCarryRole);
-        return transientMatched;
+        String transientMatched = roleNameForVoiceFromMap(TRANSIENT_ROLE_VOICES, voice, preferred);
+        if (!transientMatched.isEmpty()) return transientMatched;
+        String sceneRole = sLastRoleByVoice.get(voice);
+        return isConcreteCharacterRole(sceneRole) ? sceneRole : "";
+    }
+
+    static int countRecentSceneSpeakers() {
+        return new java.util.HashSet<>(sSceneSpeakerWindow).size();
+    }
+
+    static void recordActiveSpeakerForTest(String spk) {
+        recordActiveSpeaker(spk);
+    }
+
+    static void resetSceneWindowForTest() {
+        sSceneSpeakerWindow.clear();
+        sSceneSpeakerSet.clear();
     }
 
     private static void recordActiveSpeaker(String spk) {
         if (isEmptyStr(spk) || isNarrationVoiceIdOrName(spk)) return;
         sSceneSpeakerSet.add(spk);
+        sSceneSpeakerWindow.addLast(spk);
+        while (sSceneSpeakerWindow.size() > SCENE_SPEAKER_WINDOW_SIZE) {
+            sSceneSpeakerWindow.removeFirst();
+        }
         RECENT_SPEAKERS.remove(spk);
         RECENT_SPEAKERS.add(0, spk);
         while (RECENT_SPEAKERS.size() > MAX_RECENT_SPEAKERS) {

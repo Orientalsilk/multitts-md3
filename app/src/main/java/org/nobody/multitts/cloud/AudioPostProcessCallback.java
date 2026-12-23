@@ -602,12 +602,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         return "";
     }
 
-    /** 从 {@code 《书名》+人名} 里取出人名。 */
+    /** 从 {@code 《书名》+人名} 里取出人名（无分隔符时返回空串以保持调用契约，实际剥离统一委托给 DialogueContextTracker.stripBookPrefix）。 */
     public static String stripBookPrefix(String personKey) {
         if (personKey == null) return "";
-        int plus = personKey.indexOf('+');
-        if (plus <= 0 || plus + 1 >= personKey.length()) return "";
-        return personKey.substring(plus + 1).trim();
+        int p = Math.max(personKey.indexOf('+'), personKey.indexOf('＋'));
+        if (p <= 0 || p + 1 >= personKey.length()) return "";
+        return DialogueContextTracker.stripBookPrefix(personKey);
     }
 
     public static boolean isBookGroupPersonKey(String personKey) {

@@ -266,6 +266,15 @@ public final class SlidingWindowSpeakerCache {
      * 避免把全书无关的 50+ 角色塞进 prompt 诱发模型把不在场的角色硬安给本段对白。
      */
     public static Set<String> scopePresentRoles(Set<String> knownRoles, String windowText, List<String> overlapLines) {
+        return scopePresentRoles(knownRoles, windowText, overlapLines, null);
+    }
+
+    /**
+     * fix88：当前滑窗与前情都未点名（如纯亲属/代词短对话）时，
+     * 优先用近期活跃场景角色（recentSceneRoles）缩圈，不再随机抓全书 40 个无关角色。
+     */
+    public static Set<String> scopePresentRoles(Set<String> knownRoles, String windowText,
+                                                List<String> overlapLines, java.util.Collection<String> recentSceneRoles) {
         Set<String> present = new java.util.LinkedHashSet<>();
         if (knownRoles == null || knownRoles.isEmpty()) return present;
         String text = windowText == null ? "" : windowText;
@@ -282,16 +291,23 @@ public final class SlidingWindowSpeakerCache {
         }
         for (String rn : knownRoles) {
             if (rn == null || rn.isEmpty()) continue;
-            String pure = rn.trim();
-            if (pure.startsWith("《")) {
-                int plus = pure.indexOf("》+");
-                if (plus > 0 && plus + 2 < pure.length()) {
-                    pure = pure.substring(plus + 2).trim();
-                }
-            }
+            String pure = DialogueContextTracker.stripBookPrefix(rn);
             if (pure.isEmpty()) continue;
             if (text.contains(pure) || ovRoleSet.contains(pure)) {
                 present.add(pure);
+            }
+        }
+        if (present.isEmpty() && recentSceneRoles != null && !recentSceneRoles.isEmpty()) {
+            Set<String> allowedPure = new HashSet<>();
+            for (String rn : knownRoles) {
+                String pure = DialogueContextTracker.stripBookPrefix(rn);
+                if (!pure.isEmpty()) allowedPure.add(pure);
+            }
+            for (String sr : recentSceneRoles) {
+                String pure = DialogueContextTracker.stripBookPrefix(sr);
+                if (!pure.isEmpty() && allowedPure.contains(pure)) {
+                    present.add(pure);
+                }
             }
         }
         return present;
@@ -350,6 +366,13 @@ public final class SlidingWindowSpeakerCache {
     public static void scheduleWindowAnalysis(final Context ctx, final String bookName,
                                               final List<String> paragraphs, final Set<String> knownRoles,
                                               final boolean isFirstPerson) {
+        scheduleWindowAnalysis(ctx, bookName, paragraphs, knownRoles, isFirstPerson, null);
+    }
+
+    public static void scheduleWindowAnalysis(final Context ctx, final String bookName,
+                                              final List<String> paragraphs, final Set<String> knownRoles,
+                                              final boolean isFirstPerson,
+                                              final java.util.Collection<String> recentSceneRoles) {
         if (ctx == null || paragraphs == null || paragraphs.isEmpty()) return;
         if (!isEnabled(ctx) || !AiConfigHelper.isConfigured(ctx)) return;
         long nowMs = System.currentTimeMillis();
@@ -409,7 +432,7 @@ public final class SlidingWindowSpeakerCache {
                         overlapSnap.addAll(overlap);
                     }
                 }
-                Set<String> presentRoles = scopePresentRoles(rolesCopy, winText, overlapSnap);
+                Set<String> presentRoles = scopePresentRoles(rolesCopy, winText, overlapSnap, recentSceneRoles);
                 Set<String> allowedForParse = presentRoles.isEmpty() ? rolesCopy : presentRoles;
                 StringBuilder prompt = new StringBuilder();
                 if (!presentRoles.isEmpty()) {

@@ -35,6 +35,20 @@ public final class RoleNameSanitizer {
             "旁白", "对话", "默认", "角色", "未知", "无名", "名字", "声音"
     };
 
+    private static final String[] APPEARANCE_FRAGMENTS = {
+            "精光", "目光", "神色", "脸色", "嘴角", "双目", "眉头", "眼眸",
+            "眼神", "瞳孔", "冷笑", "一笑", "叹气", "一愣", "一惊", "面色"
+    };
+
+    /** 过滤明显截断的神态/动作短语（如「双目精光乍」），避免污染临时角色池。 */
+    private static boolean isAppearanceOrIdiomFragment(String s) {
+        if (s == null || s.length() < 3) return false;
+        for (String frag : APPEARANCE_FRAGMENTS) {
+            if (s.contains(frag)) return true;
+        }
+        return s.endsWith("乍");
+    }
+
     private RoleNameSanitizer() {
     }
 
@@ -80,6 +94,7 @@ public final class RoleNameSanitizer {
             if (s.length() < MIN_NAME_LEN) return "";
             if (isAllDigits(s)) return "";
             if (isBlacklisted(s)) return "";
+            if (isAppearanceOrIdiomFragment(s)) return "";
         }
 
         // 5) 形如"巫山**"清洗后剩"巫山"，可用；形如"**"清洗后为空，已在上一步返回
