@@ -5,7 +5,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 
-import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -36,8 +35,12 @@ public final class AnchorCastRunner {
     private static volatile String progressMessage = "";
     private static volatile String lastError = "";
     private static volatile Thread worker;
-    /** fix110：只弱引用当前页面监听器，页面销毁后不拖住 Activity；页面侧需持有自己的监听器强引用。 */
-    private static volatile WeakReference<AnchorCastEngine.Listener> activeListener;
+    /**
+     * fix115：任务运行期间强引用当前监听器。弱引用会让匿名 listener / 临时 lambda 被 GC 后
+     * 进度静默停更；改为强引用，并在终态回调或页面 detachListener() 时立刻清掉，
+     * 页面侧仍然在 onDestroy 解绑，不会把 Activity 拖到任务结束之后。
+     */
+    private static volatile AnchorCastEngine.Listener activeListener;
 
     public static final class ApplyResult {
         public int added = 0;
@@ -159,9 +162,8 @@ public final class AnchorCastRunner {
         final String sourceText = source;
         final AnchorCastEngine.Job jobRef = job;
         final int runMode = mode;
-        final WeakReference<AnchorCastEngine.Listener> listenerRef =
-                listener == null ? null : new WeakReference<>(listener);
-        activeListener = listenerRef;
+        final AnchorCastEngine.Listener targetListener = listener;
+        activeListener = targetListener;
         worker = new Thread(() -> {
             final boolean[] finished = new boolean[]{false};
             final AnchorCastEngine.Job[] terminalJob = new AnchorCastEngine.Job[1];
@@ -172,9 +174,8 @@ public final class AnchorCastRunner {
                     progressTotal = total;
                     progressMessage = message == null ? "" : message;
                     MAIN.post(() -> {
-                        if (listenerRef == null || activeListener != listenerRef) return;
-                        AnchorCastEngine.Listener l = listenerRef.get();
-                        if (l != null) l.onProgress(done, total, message);
+                        if (activeListener != targetListener) return;
+                        if (targetListener != null) targetListener.onProgress(done, total, message);
                     });
                 }
 
@@ -223,25 +224,23 @@ public final class AnchorCastRunner {
             final String doneErr = terminalErr[0];
             if (doneJob != null) {
                 MAIN.post(() -> {
-                    if (listenerRef == null || activeListener != listenerRef) return;
-                    AnchorCastEngine.Listener l = listenerRef.get();
+                    if (activeListener != targetListener) return;
                     try {
-                        if (l != null) l.onFinished(doneJob);
+                        if (targetListener != null) targetListener.onFinished(doneJob);
                     } finally {
-                        if (activeListener == listenerRef) activeListener = null;
+                        if (activeListener == targetListener) activeListener = null;
                     }
                 });
             } else if (doneErr != null) {
                 MAIN.post(() -> {
-                    if (listenerRef == null || activeListener != listenerRef) return;
-                    AnchorCastEngine.Listener l = listenerRef.get();
+                    if (activeListener != targetListener) return;
                     try {
-                        if (l != null) l.onError(doneErr);
+                        if (targetListener != null) targetListener.onError(doneErr);
                     } finally {
-                        if (activeListener == listenerRef) activeListener = null;
+                        if (activeListener == targetListener) activeListener = null;
                     }
                 });
-            } else if (activeListener == listenerRef) {
+            } else if (activeListener == targetListener) {
                 activeListener = null;
             }
         }, "mt-anchor-cast");
@@ -250,7 +249,7 @@ public final class AnchorCastRunner {
             worker.start();
         } catch (Throwable t) {
             worker = null;
-            if (activeListener == listenerRef) activeListener = null;
+            if (activeListener == targetListener) activeListener = null;
             RUNNING.set(false);
             notifyError(listener, "无法启动后台任务：" + t.getClass().getSimpleName());
             return false;
@@ -261,8 +260,7 @@ public final class AnchorCastRunner {
     /** fix110：页面销毁时主动解绑监听器（只清掉自己注册的那一个，避免误清新页面的监听）。 */
     public static void detachListener(AnchorCastEngine.Listener listener) {
         if (listener == null) return;
-        WeakReference<AnchorCastEngine.Listener> ref = activeListener;
-        if (ref != null && ref.get() == listener) activeListener = null;
+        if (activeListener == listener) activeListener = null;
     }
 
     private static void notifyError(AnchorCastEngine.Listener listener, String msg) {

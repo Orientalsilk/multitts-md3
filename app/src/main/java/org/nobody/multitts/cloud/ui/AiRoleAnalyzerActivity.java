@@ -2238,8 +2238,8 @@ public class AiRoleAnalyzerActivity extends Activity {
             }
         } catch (Throwable ignored) {
         }
-        CloudThemeHelper.showInput(this, "粘贴补人名", "一行一个，也可用逗号/顿号分隔；可写：李丽质 女、秦寿 男主、月莺（女）",
-                "人名列表", clip, 6, "补进本书", text -> {
+        CloudThemeHelper.showInput(this, "粘贴补人名", "可直接粘贴 AI 人物介绍（如「- 陆阳：本作男主……」「主要配角」下多行），也可一行一个或写：李丽质 女、秦寿 男主；会自动提取人名、跳过标题/描述",
+                "人名或人物介绍", clip, 8, "补进本书", text -> {
                     String book = etBookName.getText() == null ? "" : etBookName.getText().toString().trim();
                     if (TextUtils.isEmpty(book)) book = currentBookName;
                     ClipboardRoleImporter.Result r = ClipboardRoleImporter.importNames(this, book, text == null ? "" : text);

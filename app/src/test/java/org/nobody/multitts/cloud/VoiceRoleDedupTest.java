@@ -38,6 +38,19 @@ public class VoiceRoleDedupTest {
         assertFalse(DialogueContextTracker.voiceRoleIsUniqueInMap(map, "shared_voice"));
         assertEquals("秦寿", DialogueContextTracker.roleNameForVoiceFromMap(map, "shared_voice", "秦寿"));
         assertEquals("秦寿", DialogueContextTracker.roleNameForVoiceFromMap(map, "shared_voice", "《初唐大地主 精校版》+秦寿"));
+        // fix115：共用音色没有命中当前角色时，不能固定拿 TreeSet 第一个（魏玉）来贴标签
+        assertEquals("", DialogueContextTracker.roleNameForVoiceFromMap(map, "shared_voice", null));
+        assertEquals("", DialogueContextTracker.roleNameForVoiceFromMap(map, "shared_voice", ""));
+        assertEquals("", DialogueContextTracker.roleNameForVoiceFromMap(map, "shared_voice", "其他角色"));
+    }
+
+    @Test
+    public void unappearedRoleSharingVoiceIsNotGuessedWithoutContext() {
+        Map<String, String> map = new HashMap<>();
+        map.put("秦寿", "shared_voice");
+        map.put("魏玉", "shared_voice");
+        assertEquals("", DialogueContextTracker.roleNameForVoiceFromMap(map, "shared_voice", null));
+        assertEquals("秦寿", DialogueContextTracker.roleNameForVoiceFromMap(map, "shared_voice", "秦寿"));
     }
 
     @Test

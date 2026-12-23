@@ -129,7 +129,7 @@ public final class RoleCastingStore {
         if (id.startsWith("sougou")) return "搜狗";
         if (id.startsWith("vivo")) return "vivo";
         if (id.startsWith("ggtrans")) return "Google";
-        if (id.startsWith("baidu") || id.startsWith("bdotts")) return "百度";
+        if (id.startsWith("baidu")) return "百度";
         if (id.startsWith("cloud_")) return "云端";
         return "";
     }

@@ -115,7 +115,7 @@ public final class VoiceProbeSampler {
                     lastError = "direct_short:" + directPcm.length;
                     return null;
                 }
-                int sr = 24000;
+                int sr = DirectTtsPipeline.lastProbeSampleRate >= 8000 ? DirectTtsPipeline.lastProbeSampleRate : 24000;
                 int maxB = Math.min(directPcm.length, (sr * 2 * probeMs) / 1000);
                 if (maxB > 0 && maxB < directPcm.length) {
                     byte[] cut = new byte[maxB];
@@ -314,11 +314,10 @@ public final class VoiceProbeSampler {
                 if (!(item instanceof Speaker)) continue;
                 Speaker sp = (Speaker) item;
                 if (first == null) first = sp;
-                if (voiceId.equals(sp.id) || voiceId.equals(sp.code)) return sp;
+                if (voiceId.equals(sp.id) || HostTtsPreview.matchesVoiceId(sp.id, voiceId)) return sp;
+                if (voiceId.equals(sp.code)) return sp;
                 if (bare != null && (bare.equals(sp.id) || bare.equals(sp.code))) return sp;
-                String vBase = CustomVoiceDictStore.stripIndexSuffix(voiceId);
-                if (!vBase.equals(voiceId) && (vBase.equals(sp.id) || vBase.equals(sp.code))) return sp;
-                if (sp.id != null && CustomVoiceDictStore.stripIndexSuffix(sp.id).equals(vBase)) return sp;
+                if (bare != null && HostTtsPreview.matchesVoiceId(sp.id, bare)) return sp;
             }
             // 引擎级条目：池子本来就让它"自动选音"，这里用该引擎第一条 speaker 作代表去取样。
             if (voiceId != null && voiceId.startsWith("cloud:")

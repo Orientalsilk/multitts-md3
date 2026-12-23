@@ -71,7 +71,7 @@ public final class VoicePreviewPlayer {
             if (gen != generation) return;
             String probeErr = VoiceProbeSampler.lastError;
             if ((sample == null || sample.pcm == null || sample.pcm.length < 2)
-                    && ("non_cloud".equals(probeErr) || probeErr.startsWith("direct:"))) {
+                    && shouldFallbackToHost(probeErr)) {
                 // fix109：离线/宿主内置音色不再直接判“不支持试听”，改走系统 TTS 绑定本应用引擎合成
                 sample = HostTtsPreview.synthesize(appCtx, vid, say, 2600);
                 if (gen != generation) return;
@@ -125,11 +125,21 @@ public final class VoicePreviewPlayer {
         t.start();
     }
 
+    /** fix113：直连探针不可用/太短、或非云端音色没匹配到 speaker 时，交给宿主 TTS 试听兜底。 */
+    static boolean shouldFallbackToHost(String probeErr) {
+        return "non_cloud".equals(probeErr)
+                || "speaker_null".equals(probeErr)
+                || (probeErr != null && (probeErr.startsWith("direct:") || probeErr.startsWith("direct_short:")));
+    }
+
     private static String friendlyError(String raw) {
         String r = raw == null ? "" : raw;
         if ("empty_id".equals(r)) return "这条角色还没有绑定音色";
         if ("engine_null".equals(r) || "speaker_null".equals(r)) return "该音色当前不可用（引擎未启用或音色已移除）";
         if ("non_cloud".equals(r)) return "这款音色暂时无法试听，绑定后回阅读器听实际效果";
+        if ("host:host_busy".equals(r) || "host:superseded".equals(r)) {
+            return "试听正在切换，请再点一次";
+        }
         if (r.startsWith("host:")) return "离线音色试听失败，先在系统设置里确认 MultiTTS 是可用朗读引擎";
         if (r.startsWith("direct:")) return "内置直连音色试听失败，稍后再试或换一个音色";
         if (r.startsWith("bad_audio") || "synth_empty".equals(r)) return "引擎没有返回可播放的音频，稍后再试或换一个音色";

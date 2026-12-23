@@ -1540,6 +1540,7 @@ public final class VoiceMetaStore {
                     String g = targetGroupFor(e.getKey(), m);
                     String hay = (e.getKey() + " " + (m.displayName == null ? "" : m.displayName) + " "
                             + (m.alias == null ? "" : m.alias) + " " + (m.tags == null ? "" : m.tags) + " "
+                            + engineLabelOf(e.getKey(), m.displayName) + " "
                             + genderLabel(m.gender) + " " + ageLabel(m.ageGroup) + " " + g).toLowerCase(Locale.ROOT);
                     if (!hay.contains(poolQuery)) continue;
                 }
@@ -1648,7 +1649,8 @@ public final class VoiceMetaStore {
                         : CloudThemeHelper.textPrimary(context));
                 left.addView(tvTitle);
 
-                String metaText = "性别: " + genderLabel(m.gender) + " · 年龄: " + ageLabel(m.ageGroup);
+                String metaText = "引擎: " + engineLabelOf(voiceId, origName)
+                        + " · 性别: " + genderLabel(m.gender) + " · 年龄: " + ageLabel(m.ageGroup);
                 if (!TextUtils.isEmpty(m.alias) && !origName.equals(m.alias)) {
                     metaText += " · 原名: " + origName;
                 } else if (!shownName.equals(voiceId)) {
@@ -1727,6 +1729,28 @@ public final class VoiceMetaStore {
                 }
 
                 card.addView(row);
+
+                LinearLayout actions = new LinearLayout(context);
+                actions.setOrientation(LinearLayout.HORIZONTAL);
+                actions.setGravity(Gravity.CENTER_VERTICAL);
+                actions.setPadding(0, CloudThemeHelper.dp(context, 8), 0, 0);
+                Button listenBtn = CloudThemeHelper.createPillButton(context, "试听", false);
+                LinearLayout.LayoutParams lBtnLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lBtnLp.rightMargin = CloudThemeHelper.dp(context, 6);
+                listenBtn.setOnClickListener(v -> {
+                    Toast.makeText(context, "正在试听「" + shownName + "」…", Toast.LENGTH_SHORT).show();
+                    String en = engineLabelOf(voiceId, origName);
+                    VoicePreviewPlayer.play(context, voiceId, VoiceProbeSampler.PROBE_TEXT,
+                            err -> Toast.makeText(context, TextUtils.isEmpty(en) ? err : ("[" + en + "] " + err),
+                                    Toast.LENGTH_LONG).show());
+                });
+                actions.addView(listenBtn, lBtnLp);
+                Button delBtn = CloudThemeHelper.createPillButton(context, "删除", false);
+                delBtn.setOnClickListener(v -> confirmDeleteMetaVoice(context, act, voiceId, shownName, root, renderRef));
+                actions.addView(delBtn);
+                card.addView(actions);
+
                 if (act != null) {
                     card.setOnClickListener(v ->
                             showEditSingleMetaDialog(act, voiceId, shownName, m, renderRef[0], false));
@@ -2144,7 +2168,8 @@ public final class VoiceMetaStore {
                         : CloudThemeHelper.textPrimary(activity));
                 card.addView(tvTitle);
 
-                String metaText = "性别: " + genderLabel(m.gender) + " · 年龄: " + ageLabel(m.ageGroup);
+                String metaText = "引擎: " + engineLabelOf(voiceId, shownName)
+                        + " · 性别: " + genderLabel(m.gender) + " · 年龄: " + ageLabel(m.ageGroup);
                 if (!shownName.equals(voiceId)) {
                     metaText += " · " + voiceId;
                 }
@@ -2173,6 +2198,130 @@ public final class VoiceMetaStore {
         });
         outer.addView(closeBtn, clLp);
         CloudThemeHelper.safeShowDialog(activity, dialog);
+    }
+
+    /** fix114：音色元数据列表补上引擎/platform 标识（统一复用 RoleCastingStore 的引擎判断）。 */
+    static String engineLabelOf(String voiceId, String displayName) {
+        String e = "";
+        try {
+            e = RoleCastingStore.engineLabelFor(voiceId, displayName);
+        } catch (Throwable ignored) {
+        }
+        return TextUtils.isEmpty(e) ? "未知引擎" : e;
+    }
+
+    private static void confirmDeleteMetaVoice(final Context context, final Activity act,
+                                               final String voiceId, final String shownName,
+                                               final View root, final Runnable[] renderRef) {
+        Runnable doDelete = () -> {
+            final Context appCtx = context.getApplicationContext();
+            SynthesisLimiter.runBackground(() -> {
+                int n = deleteVoiceFromPoolAndMeta(appCtx, voiceId);
+                root.post(() -> {
+                    Toast.makeText(context,
+                            n > 0 ? ("已删除音色「" + shownName + "」") : "没有找到可删除的声音池记录",
+                            Toast.LENGTH_SHORT).show();
+                    if (renderRef != null && renderRef[0] != null) renderRef[0].run();
+                });
+            });
+        };
+        if (act == null || act.isFinishing()) {
+            doDelete.run();
+            return;
+        }
+        CloudThemeHelper.confirm(act, "删除音色「" + shownName + "」",
+                "会从声音池和音色元数据中移除（不删除引擎里的内置音色）；已绑定这个音色的角色需要重新选音色。",
+                "删除", doDelete, "取消", null);
+    }
+
+    /**
+     * fix114：从音色元数据列表删除一个音色——同步移除宿主声音池 O6.j.f/g 与 SQLite VoiceItem 行，
+     * 并清掉 VoiceMetaStore 缓存与探测失败记录，刷新后不会又被 seedMissingFromPool 种回来。
+     */
+    @SuppressWarnings("unchecked")
+    public static int deleteVoiceFromPoolAndMeta(Context ctx, String voiceId) {
+        if (ctx == null || TextUtils.isEmpty(voiceId)) return 0;
+        String vid = voiceId.trim();
+        int removed = 0;
+        try {
+            Class<?> o6j = Class.forName("O6.j");
+            Class<?> viCls = Class.forName("org.nobody.multitts.tts.role.VoiceItem");
+            java.lang.reflect.Field valField = viCls.getField("value");
+            synchronized (o6j) {
+                for (String fieldName : new String[]{"f", "g"}) {
+                    try {
+                        Object mapObj = o6j.getField(fieldName).get(null);
+                        if (!(mapObj instanceof Map)) continue;
+                        Map<Object, Object> map = (Map<Object, Object>) mapObj;
+                        List<Object> emptyKeys = new ArrayList<>();
+                        for (Map.Entry<Object, Object> en : map.entrySet()) {
+                            Object bucketObj = en.getValue();
+                            if (!(bucketObj instanceof List)) continue;
+                            List<Object> bucket = (List<Object>) bucketObj;
+                            Iterator<Object> it = bucket.iterator();
+                            while (it.hasNext()) {
+                                Object item = it.next();
+                                if (item == null) continue;
+                                Object v = valField.get(item);
+                                if (vid.equals(v)) {
+                                    it.remove();
+                                    if ("f".equals(fieldName)) removed++;
+                                }
+                            }
+                            if (bucket.isEmpty()) emptyKeys.add(en.getKey());
+                        }
+                        for (Object k : emptyKeys) map.remove(k);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        // 删 SQLite VoiceItem 对应行，防止重进 App 后从数据库复活
+        try {
+            String[] dbNames = ctx.databaseList();
+            if (dbNames != null) {
+                for (String dbName : dbNames) {
+                    if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm")
+                            || dbName.endsWith("-journal")) continue;
+                    File dbFile = ctx.getDatabasePath(dbName);
+                    if (dbFile == null || !dbFile.exists()) continue;
+                    try (SQLiteDatabase db = SQLiteDatabase.openDatabase(
+                            dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE)) {
+                        String tbl = findVoiceItemTableByCols(db);
+                        if (tbl == null) continue;
+                        String qt = "`" + tbl.replace("`", "``") + "`";
+                        db.beginTransaction();
+                        try {
+                            int n = db.delete(qt, "`value` = ?", new String[]{vid});
+                            if (n > 0 && removed == 0) removed = n;
+                            db.setTransactionSuccessful();
+                        } finally {
+                            db.endTransaction();
+                        }
+                        try (Cursor wc = db.rawQuery("PRAGMA wal_checkpoint(PASSIVE)", null)) {
+                            if (wc != null) wc.close();
+                        } catch (Throwable ignored) {}
+                    } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {}
+        // 清元数据与探测失败缓存
+        synchronized (VoiceMetaStore.class) {
+            ensureLoaded(ctx);
+            if (MEM.remove(vid) != null) {
+                removed++;
+                sDirty = true;
+                flushIfDirty(ctx);
+            }
+            try {
+                Set<String> pe = getProbedEmptyIds(ctx);
+                if (!pe.isEmpty() && pe.remove(vid)) saveProbedEmptyIds(ctx, pe);
+            } catch (Throwable ignored) {}
+        }
+        try { HostBridge.reloadHostCaches(); } catch (Throwable ignored) {}
+        try { BackgroundRoleAnalyzer.invalidatePoolSnapshot(); } catch (Throwable ignored) {}
+        return removed;
     }
 
     private static void showEditSingleMetaDialog(final Activity activity, final String voiceId,

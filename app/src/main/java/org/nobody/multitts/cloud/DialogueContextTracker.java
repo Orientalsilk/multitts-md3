@@ -3481,7 +3481,10 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
             String pref = stripBookRolePrefix(preferredRole);
             if (names.contains(pref)) return pref;
         }
-        return names.iterator().next();
+        // fix115：魏玉/秦寿共用同一个兜底音色时，不能把 TreeSet 字典序第一个名字硬贴上去
+        // （哪怕那个角色根本还没出场）；只有一个候选才允许自动反查，多个候选且上下文没命中就弃权。
+        if (names.size() == 1) return names.iterator().next();
+        return "";
     }
 
     static String roleNameForVoice(String voice) {

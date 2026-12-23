@@ -284,9 +284,11 @@ public final class DirectTtsPipeline {
         }
         final ByteArrayOutputStream out = new ByteArrayOutputStream(64 * 1024);
         final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        lastProbeSampleRate = PROBE_SAMPLE_RATE;
         CloudAiTtsEngine.DirectSink sink = new CloudAiTtsEngine.DirectSink() {
             @Override
             public void onStart(int sampleRate) {
+                if (sampleRate >= 8000 && sampleRate <= 96000) lastProbeSampleRate = sampleRate;
             }
 
             @Override
@@ -310,7 +312,10 @@ public final class DirectTtsPipeline {
 
             @Override
             public int getTargetSampleRate(int fallbackRate) {
-                return fallbackRate > 0 ? fallbackRate : 24000;
+                // fix113：试听 PCM 统一按 24k 输出。BDoTTS 等引擎解码可能是 16k，
+                // 以前这里跟随 fallbackRate，而 VoiceProbeSampler 又硬写 24000，
+                // 导致 16k 素材按 24k 播放——语速加快 1.5 倍、音调整体升调。
+                return PROBE_SAMPLE_RATE;
             }
         };
         // fix111：直连客户端（讯飞/火山/Edge/BDo）的 speed/pitch/volume 都是宿主 0~100 口径（50=正常），
@@ -360,6 +365,9 @@ public final class DirectTtsPipeline {
 
     /** fix43：最近一次直连采样失败原因（供打标汇总显示）。 */
     public static volatile String probeError = "";
+    /** fix113：试听直连固定输出采样率与最近一次实际采样率。 */
+    static final int PROBE_SAMPLE_RATE = 24000;
+    public static volatile int lastProbeSampleRate = PROBE_SAMPLE_RATE;
 
     private static boolean isDirectBuiltInEngine(Engine engine, Speaker speaker) {
         return EdgeFreeTtsClient.isBuiltInEdgeEngine(engine, speaker)
