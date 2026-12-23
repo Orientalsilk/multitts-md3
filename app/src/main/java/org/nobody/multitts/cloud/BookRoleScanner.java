@@ -28,6 +28,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -586,7 +587,11 @@ public final class BookRoleScanner {
             while (indent < noComment.length() && (noComment.charAt(indent) == ' ' || noComment.charAt(indent) == '\t')) indent++;
             if (trimmed.startsWith("- ")) {
                 String rest = trimmed.substring(2).trim();
-                boolean blockItem = listKey != null && indent > 0 && rest.indexOf(':') < 0;
+                // fix81：列表项本身可能带冒号（如 relationships 里「夫/未婚妻:秦寿」），
+                // 旧逻辑一刀切把含冒号的项当成新角色块，导致 description 整段被甩进幽灵块而丢失。
+                // 现在只有「冒号前是角色字段名」才视为新角色块，其余都算当前列表的项。
+                boolean blockItem = listKey != null && indent > 0
+                        && (rest.indexOf(':') < 0 || !isRoleFieldKeyPrefix(rest));
                 if (blockItem && cur != null) {
                     String prev = cur.get(listKey);
                     String v = unquote(rest);
@@ -1458,6 +1463,20 @@ public final class BookRoleScanner {
             if (v != null && !v.trim().isEmpty()) return v.trim();
         }
         return "";
+    }
+
+    /** fix81：判断「- xxx: yyy」里的 xxx 是否是角色字段名（是则视为新角色块，否则视为列表项）。 */
+    private static final Set<String> ROLE_FIELD_KEYS = new HashSet<>(Arrays.asList(
+            "id", "name", "role", "character", "gender", "sex", "age", "age_group", "agegroup",
+            "group", "camp", "role_type", "roletype", "type", "relationships", "description", "desc",
+            "aliases", "alias", "tags", "voice", "voice_id", "voiceid", "pov", "mentions"));
+
+    private static boolean isRoleFieldKeyPrefix(String rest) {
+        int idx = rest.indexOf(':');
+        if (idx <= 0) return false;
+        String k = rest.substring(0, idx).trim().toLowerCase(Locale.ROOT);
+        if (k.isEmpty() || k.indexOf(' ') >= 0 || k.indexOf('/') >= 0 || k.length() > 20) return false;
+        return ROLE_FIELD_KEYS.contains(k);
     }
 
     private static void putKv(Map<String, String> map, String line) {

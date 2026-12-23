@@ -282,8 +282,16 @@ public final class SlidingWindowSpeakerCache {
         }
         for (String rn : knownRoles) {
             if (rn == null || rn.isEmpty()) continue;
-            if (text.contains(rn) || ovRoleSet.contains(rn)) {
-                present.add(rn);
+            String pure = rn.trim();
+            if (pure.startsWith("《")) {
+                int plus = pure.indexOf("》+");
+                if (plus > 0 && plus + 2 < pure.length()) {
+                    pure = pure.substring(plus + 2).trim();
+                }
+            }
+            if (pure.isEmpty()) continue;
+            if (text.contains(pure) || ovRoleSet.contains(pure)) {
+                present.add(pure);
             }
         }
         return present;

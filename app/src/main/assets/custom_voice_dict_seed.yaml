@@ -1,4 +1,4 @@
-# MultiTTS 内置音色词典（纯新表重建 · schema v2 / seed v21 / fix83 引擎标签优先）
+# MultiTTS 内置音色词典（纯新表重建 · schema v2 / seed v23 / fix85 名字年龄词优先 + 引擎标签）
 # 总计 1310 条（离线 845 + 在线 465）；已清理旧词典 20 条历史兜底，含 109 条人工复核提示。
 # 引擎分布: bdetts=777, xfpeiyin=173, huoshan=145, bdotts=63, http_aispeech=55, msctts=25, sougou=18, bytedance=17, edgetts=14, vivo=11, microsoft=4, xiaomi=4, ggtrans=4
 voices:
@@ -21123,7 +21123,7 @@ voices:
   name: 童音燕燕
   alias: 童音燕燕
   gender: female
-  age: teen
+  age: child
   tags: [活泼, 沙哑]
   confidence: 0.65
   reviewed: false
@@ -29521,7 +29521,7 @@ voices:
   name: 兆坤-成熟
   alias: 兆坤-成熟
   gender: male
-  age: young
+  age: middle
   tags: [轻快, 沉稳, 沙哑]
   confidence: 0.90
   reviewed: false

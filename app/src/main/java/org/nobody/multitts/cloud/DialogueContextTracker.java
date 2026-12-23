@@ -1689,7 +1689,17 @@ public final class DialogueContextTracker {
                 } catch (Throwable ignored) {}
             }
             if (!swBatch.isEmpty()) {
-                java.util.Set<String> swRoles = new java.util.HashSet<>(sVoicePairByPureName.keySet());
+                java.util.Set<String> swRoles = new java.util.LinkedHashSet<>();
+                for (String rn : sSortedRoleNames) {
+                    String pure = stripBookRolePrefix(rn);
+                    if (!isEmptyStr(pure)) swRoles.add(pure);
+                }
+                if (swRoles.isEmpty()) {
+                    for (String k : sVoicePairByPureName.keySet()) {
+                        String pure = stripBookRolePrefix(k);
+                        if (!isEmptyStr(pure)) swRoles.add(pure);
+                    }
+                }
                 boolean swFirstPerson = !isEmptyStr(AudioPostProcessCallback.getBookSelfVoice(ctx, swBook));
                 SlidingWindowSpeakerCache.scheduleWindowAnalysis(ctx, swBook, swBatch, swRoles, swFirstPerson);
             }
@@ -2312,15 +2322,27 @@ public final class DialogueContextTracker {
      */
     static boolean voiceRoleIsUnique(String voice) {
         if (isEmptyStr(voice)) return false;
-        int hits = 0;
-        for (java.util.Map.Entry<String, String> e : sVoicePairByPureName.entrySet()) {
-            if (voice.equals(e.getValue()) && !isEmptyStr(e.getKey())) {
-                if (++hits > 1) return false;
-            }
-        }
-        if (hits == 1) return true;
+        if (voiceRoleIsUniqueInMap(sVoicePairByPureName, voice)) return true;
+        java.util.Set<String> pureMatches = collectPureRoleNamesForVoice(sVoicePairByPureName, voice);
+        if (pureMatches.size() > 1) return false;
         // 表还没加载出来时无从判断唯一性，退回旧行为：能反查到角色名就算确认
         return !isEmptyStr(roleNameForVoice(voice));
+    }
+
+    static java.util.Set<String> collectPureRoleNamesForVoice(Map<String, String> map, String voice) {
+        java.util.Set<String> names = new java.util.TreeSet<>();
+        if (map == null || isEmptyStr(voice)) return names;
+        for (Map.Entry<String, String> e : map.entrySet()) {
+            if (voice.equals(e.getValue()) && !isEmptyStr(e.getKey())) {
+                String pure = stripBookRolePrefix(e.getKey());
+                if (!isEmptyStr(pure)) names.add(pure);
+            }
+        }
+        return names;
+    }
+
+    static boolean voiceRoleIsUniqueInMap(Map<String, String> map, String voice) {
+        return collectPureRoleNamesForVoice(map, voice).size() == 1;
     }
 
     /** 生产入口：锚点/第二候选都从当前交替状态里取，块尾锚点标记只对本批第一块生效。 */
@@ -2749,21 +2771,22 @@ public final class DialogueContextTracker {
         return s;
     }
 
+    static String roleNameForVoiceFromMap(Map<String, String> map, String voice, String preferredRole) {
+        java.util.Set<String> names = collectPureRoleNamesForVoice(map, voice);
+        if (names.isEmpty()) return "";
+        if (!isEmptyStr(preferredRole)) {
+            String pref = stripBookRolePrefix(preferredRole);
+            if (names.contains(pref)) return pref;
+        }
+        return names.iterator().next();
+    }
+
     static String roleNameForVoice(String voice) {
         if (isEmptyStr(voice)) return "";
-        String fallback = "";
-        for (Map.Entry<String, String> e : sVoicePairByPureName.entrySet()) {
-            if (voice.equals(e.getValue()) && !isEmptyStr(e.getKey())) {
-                String k = e.getKey().trim();
-                if (!k.startsWith("《") || !k.contains("》+")) return k;
-                if (fallback.isEmpty()) fallback = stripBookRolePrefix(k);
-            }
-        }
-        if (!fallback.isEmpty()) return fallback;
-        for (Map.Entry<String, String> e : TRANSIENT_ROLE_VOICES.entrySet()) {
-            if (voice.equals(e.getValue()) && !isEmptyStr(e.getKey())) return stripBookRolePrefix(e.getKey());
-        }
-        return "";
+        String matched = roleNameForVoiceFromMap(sVoicePairByPureName, voice, sQuoteCarryRole);
+        if (!matched.isEmpty()) return matched;
+        String transientMatched = roleNameForVoiceFromMap(TRANSIENT_ROLE_VOICES, voice, sQuoteCarryRole);
+        return transientMatched;
     }
 
     private static void recordActiveSpeaker(String spk) {

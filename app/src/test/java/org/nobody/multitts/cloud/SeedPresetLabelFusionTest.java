@@ -107,6 +107,41 @@ public class SeedPresetLabelFusionTest {
         assertEquals("middle", m.get("bdetts_zong-cai-da-shu").ageGroup); // 男·中年·坚定
     }
 
+    /** fix85：显示名里的年龄词优先于「官方可演年龄带」的粗标（少女标青年女声、小童标少年男声）。 */
+    @Test
+    public void nameAgeWordsWinOverCoarseAgeBand() throws Exception {
+        Map<String, CustomVoiceDictStore.Entry> m = index();
+        assertEquals("teen", m.get("bdetts_bing-jiao-shao-nu").ageGroup);   // 病娇少女，年龄带写「青年女声」
+        assertEquals("child", m.get("bdetts_ou-ba-xiao-tong").ageGroup);   // 藕霸小童，年龄带写「少年男声」
+        assertEquals("teen", m.get("bdetts_fenqietianmei").ageGroup);      // 甜美少女音
+        assertEquals("child", m.get("bdetts_SgG90").ageGroup);             // 童音燕燕
+        assertEquals("child", m.get("bdetts_xiaonvhai").ageGroup);         // 小女孩
+    }
+
+    /** fix85：称谓类名字（姥姥/老头/孟婆/大妈/大爷）判老年，阿姨/大叔判中年。 */
+    @Test
+    public void nameAgeTitlesMapToElderAndMiddle() throws Exception {
+        Map<String, CustomVoiceDictStore.Entry> m = index();
+        assertEquals("elder", m.get("bdetts_ciainaonao").ageGroup);   // 慈爱姥姥
+        assertEquals("elder", m.get("bdetts_jianglaotou").ageGroup);  // 姜老头
+        assertEquals("elder", m.get("bdetts_momengpo").ageGroup);     // 魔孟婆
+        assertEquals("elder", m.get("xfpeiyin_wangdama").ageGroup);   // 王大妈
+        assertEquals("elder", m.get("xfpeiyin_wangdaye").ageGroup);   // 王大爷
+        assertEquals("elder", m.get("bdetts_yunze").ageGroup);        // 云泽老年
+        assertEquals("middle", m.get("http_aispeech_yaayif").ageGroup); // 杨阿姨
+        assertEquals("middle", m.get("bdetts_SgG98").ageGroup);         // 东北大叔
+    }
+
+    /** fix85：名字里是女性常用字、声学 F0 却判成男的几条按女性处理。 */
+    @Test
+    public void femaleNameCharsBeatAcousticGender() throws Exception {
+        Map<String, CustomVoiceDictStore.Entry> m = index();
+        assertEquals("female", m.get("bdetts_mowaner").gender);        // 魔婉儿，F0 184Hz
+        assertEquals("female", m.get("bdetts_sub_hlk").gender);        // 度丽蓉，F0 173Hz
+        assertEquals("female", m.get("xfpeiyin_liwanqiu").gender);     // 李婉秋，F0 157Hz
+        assertEquals("male", m.get("bdotts_along").gender);            // 脱口秀阿龙：名字含「秀」也不得判女
+    }
+
     @Test
     public void seedStillComplete() throws Exception {
         Map<String, CustomVoiceDictStore.Entry> m = index();

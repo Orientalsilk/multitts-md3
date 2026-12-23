@@ -1400,7 +1400,18 @@ public final class BackgroundRoleAnalyzer {
 
         List<PoolVoice> finalMatch;
         if (ageUnknown) {
-            finalMatch = new ArrayList<>(searchPool);
+            // fix85：未知年龄不再把老年音色混进同一池里硬轮转。
+            // 外部人物表普遍没写年龄（本书 144 个角色只有 1 条写了岁数），
+            // 纯按次数打散会把这些角色（含 28 岁的少妇、主要角色）分到老年声上；
+            // 而老年音色在人物表里有「老/翁/姥/奶/婆」等线索时才会被显式点名。
+            // 因此未知年龄只在非老年候选里打散，老年候选仅在「同性别池除老年外空无一物」时兜底。
+            List<PoolVoice> nonElder = new ArrayList<>();
+            for (PoolVoice pv : searchPool) {
+                if (pv == null) continue;
+                int pvAge = VoiceAgeGender.resolve(pv.name, pv.id, pv.group, pv.gender).age;
+                if (pvAge != VoiceAgeGender.AGE_ELDER) nonElder.add(pv);
+            }
+            finalMatch = nonElder.isEmpty() ? new ArrayList<>(searchPool) : nonElder;
         } else {
             List<PoolVoice> ageMatched = Collections.emptyList();
             if ("elder".equals(ageBucket)) {

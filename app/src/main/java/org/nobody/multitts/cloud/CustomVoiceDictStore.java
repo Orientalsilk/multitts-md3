@@ -28,7 +28,7 @@ public final class CustomVoiceDictStore {
     /** fix50：软件自带的 seed v15（1310 条）落成文件，和 config.yaml / engines.yaml 同层，用户可直接编辑。 */
     private static final String SEED_FILE = "custom_voice_dict_seed.yaml";
     /** 种子数据版本（内置表变了就 +1，会重写种子文件）。fix56：v13 合并 vcge 声学分析。 */
-    private static final String SEED_VERSION = "22";
+    private static final String SEED_VERSION = "23";
 
     /**
      * fix47：词典必须落在**用户能看到**的目录。

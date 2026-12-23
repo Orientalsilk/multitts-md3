@@ -114,4 +114,39 @@ public class BookRoleImportAgeTest {
         assertEquals("", m.get("钱羽馨").ageGroup);
         assertEquals("middle", m.get("钱夫人").ageGroup);
     }
+
+    /**
+     * fix81：真实人物表的 relationships 项本身带冒号（「- 父:秦叔宝」「- 夫/未婚妻:秦寿」），
+     * 旧解析把这类项当成新角色块的开头，导致本条角色的 description 被甩进「幽灵块」丢弃，
+     * 描述里的年龄线索（临终/逝世/中年…）全部失效。此用例锁住该回归。
+     */
+    @Test
+    public void relationshipItemsWithColonKeepDescription() {
+        String yaml = "roles:\n"
+                + "- name: 秦叔宝\n"
+                + "  gender: 男\n"
+                + "  group: 大唐重臣与将领\n"
+                + "  role_type: 配角\n"
+                + "  relationships:\n"
+                + "  - 父:秦爱\n"
+                + "  - 子:秦寿\n"
+                + "  - 妻:贾蓉\n"
+                + "  description: 体弱多病，临终前抱到长孙女秦瑶，后逝世。\n"
+                + "- name: 钱羽馨\n"
+                + "  gender: 女\n"
+                + "  group: 秦寿妻妾及红颜\n"
+                + "  role_type: 主要角色\n"
+                + "  relationships:\n"
+                + "  - 父:钱宇函\n"
+                + "  - 母:钱夫人\n"
+                + "  description: 长安钱家大小姐，秦寿最初的未婚妻之一。\n";
+        List<BookRoleScanner.RoleCandidate> roles = BookRoleScanner.parseBookRolesText(yaml);
+        assertEquals(2, roles.size());
+        Map<String, BookRoleScanner.RoleCandidate> m = new HashMap<>();
+        for (BookRoleScanner.RoleCandidate r : roles) m.put(r.name, r);
+        // 描述能读到 → 临终/逝世 推出老年；描述丢失时这里会是空串
+        assertEquals("elder", m.get("秦叔宝").ageGroup);
+        // 描述里的「未婚妻」不代表中年，主要角色无年龄线索保持空
+        assertEquals("", m.get("钱羽馨").ageGroup);
+    }
 }

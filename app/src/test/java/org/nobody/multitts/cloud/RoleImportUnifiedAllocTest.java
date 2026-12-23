@@ -29,31 +29,47 @@ public class RoleImportUnifiedAllocTest {
         return v;
     }
 
+    /**
+     * fix85：未知年龄只在非老年候选里打散。
+     * 外部人物表普遍不写年龄（本书 144 个角色只有 1 条写了岁数），纯按次数硬轮转会把这些角色
+     * （含 20 多岁的少妇、主要角色）分到老年声上；老年声只在人物表显式点名「老/翁/姥/奶/婆」时才用。
+     */
     @Test
-    public void unknownAgeSpreadsAcrossAdultPoolInsteadOfForcingYoung() {
+    public void unknownAgeAvoidsElderVoicesWhileOthersExist() {
         BackgroundRoleAnalyzer.PoolVoice vYoung = pv("m_young", "male", "男性青年", 80f);
         BackgroundRoleAnalyzer.PoolVoice vMid = pv("m_mid", "male", "男性中年", 75f);
         BackgroundRoleAnalyzer.PoolVoice vElder = pv("m_elder", "male", "男性老年", 70f);
         List<BackgroundRoleAnalyzer.PoolVoice> pool = Arrays.asList(vYoung, vMid, vElder);
         Map<String, Integer> usage = new HashMap<>();
 
-        // 连续分配 3 个未知年龄男性，应分散到全部 3 个不同年龄段音色
-        BackgroundRoleAnalyzer.PoolVoice p1 = BackgroundRoleAnalyzer.pickBalancedVoice(pool, "male", "", usage, 0, false, "");
-        assertNotNull(p1);
-        usage.put(p1.id, 1);
+        for (int i = 0; i < 10; i++) {
+            BackgroundRoleAnalyzer.PoolVoice p = BackgroundRoleAnalyzer.pickBalancedVoice(pool, "male", "", usage, 0, false, "");
+            assertNotNull(p);
+            usage.put(p.id, usage.getOrDefault(p.id, 0) + 1);
+        }
+        assertEquals(0, (int) usage.getOrDefault("m_elder", 0));
+        assertTrue("青年/中年都要用到：" + usage, usage.containsKey("m_young") && usage.containsKey("m_mid"));
+    }
 
-        BackgroundRoleAnalyzer.PoolVoice p2 = BackgroundRoleAnalyzer.pickBalancedVoice(pool, "male", "", usage, 0, false, "");
-        assertNotNull(p2);
-        usage.put(p2.id, 1);
+    /** fix85：池里只剩老年声时仍要兜底，不能返回 null 让角色分不到音色。 */
+    @Test
+    public void unknownAgeFallsBackToElderWhenItIsTheOnlyVoice() {
+        List<BackgroundRoleAnalyzer.PoolVoice> pool = Arrays.asList(pv("m_elder", "male", "男性老年", 70f));
+        BackgroundRoleAnalyzer.PoolVoice p = BackgroundRoleAnalyzer.pickBalancedVoice(pool, "male", "", new HashMap<>(), 0, false, "");
+        assertNotNull(p);
+        assertEquals("m_elder", p.id);
+    }
 
-        BackgroundRoleAnalyzer.PoolVoice p3 = BackgroundRoleAnalyzer.pickBalancedVoice(pool, "male", "", usage, 0, false, "");
-        assertNotNull(p3);
-        usage.put(p3.id, 1);
-
-        assertEquals(3, usage.size());
-        assertTrue(usage.containsKey("m_young"));
-        assertTrue(usage.containsKey("m_mid"));
-        assertTrue(usage.containsKey("m_elder"));
+    /** fix85：显式老年角色仍精确命中老年音色。 */
+    @Test
+    public void explicitElderStillHitsElderVoice() {
+        BackgroundRoleAnalyzer.PoolVoice vYoung = pv("m_young", "male", "男性青年", 80f);
+        BackgroundRoleAnalyzer.PoolVoice vMid = pv("m_mid", "male", "男性中年", 75f);
+        BackgroundRoleAnalyzer.PoolVoice vElder = pv("m_elder", "male", "男性老年", 70f);
+        List<BackgroundRoleAnalyzer.PoolVoice> pool = Arrays.asList(vYoung, vMid, vElder);
+        assertEquals("m_elder", BackgroundRoleAnalyzer.pickBalancedVoice(pool, "male", "elder", new HashMap<>(), 0, false, "").id);
+        assertEquals("m_mid", BackgroundRoleAnalyzer.pickBalancedVoice(pool, "male", "middle", new HashMap<>(), 0, false, "").id);
+        assertEquals("m_young", BackgroundRoleAnalyzer.pickBalancedVoice(pool, "male", "young", new HashMap<>(), 0, false, "").id);
     }
 
     @Test
