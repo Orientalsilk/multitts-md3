@@ -9,6 +9,7 @@ import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -100,12 +101,21 @@ public final class HostRoleDoctor {
             java.lang.reflect.Field fAbstract = rrCls.getField("isAbstract");
             java.lang.reflect.Method compileMethod = o6d.getMethod("c", rrCls);
             total = list.size();
-            for (Object rr : list) {
+            Iterator<?> it = list.iterator();
+            while (it.hasNext()) {
+                Object rr = it.next();
                 if (rr == null) continue;
                 String name = String.valueOf(fName.get(rr));
                 String regex = (String) fRegex.get(rr);
                 boolean isAbstract = false;
                 try { isAbstract = fAbstract.getBoolean(rr); } catch (Throwable ignored) {}
+                // fix127：旧版「一键补全模板」把男女主角写成了抽象角色规则；抽象角色不能认人，
+                // 会跟具体角色名/别名抢台词，宿主层直接清掉，只保留声音池的音色槽分组。
+                if (isAbstract && RoleTemplateHelper.isLeadCategoryName(name)) {
+                    it.remove();
+                    fixed++;
+                    continue;
+                }
                 // fix112：老版本内置抽象模板写进宿主的宽泛正则（少女/丫头/姑娘/他说道…）必须在宿主层清掉，
                 // 宿主 O6.f.a 是对整句文本做 pattern.find，不区分说话人；清空后编译成字面角色名，不再误匹配正文。
                 if (isAbstract && RoleTemplateHelper.isBuiltinTemplateBroadRegex(name, regex)) {
@@ -153,7 +163,7 @@ public final class HostRoleDoctor {
             return 0;
         }
 
-        int fixed = 0;
+        int fixed = RoleTemplateHelper.removeLegacyLeadAbstractRoleBlocks(lines);
         String currentName = "";
         for (int i = 0; i < lines.size(); i++) {
             String line = lines.get(i);

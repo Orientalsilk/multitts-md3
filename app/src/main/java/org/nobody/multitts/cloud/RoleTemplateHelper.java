@@ -107,6 +107,81 @@ public final class RoleTemplateHelper {
                     OBJ_LOOKBEHIND + PREV_SPEECH_LOOKBEHIND + "(?:老者|老人|老头|老头子|老翁|老汉|老伯|老丈|老先生|老爷爷|爷爷|祖父|外公|姥爷|太爷|太公|老太爷|太上皇|老祖|祖师|师祖|长老|老前辈|老道|老僧|老和尚|住持|禅师|方丈|老管家|老仆|老奴|公公|丈人)")
     };
 
+    /**
+     * fix127：男女主角不再作为「角色管理」抽象规则补全。
+     * 主角必须绑定具体人物名/别名（分配表或具体角色规则）；声音池仍保留「男性主角/女性主角」音色槽分组，
+     * 但那是选音色的桶，不是可自动认人的抽象角色。
+     */
+    static final RoleTemplateDef[] ABSTRACT_ROLE_TEMPLATES = buildAbstractRoleTemplates();
+
+    private static RoleTemplateDef[] buildAbstractRoleTemplates() {
+        List<RoleTemplateDef> out = new ArrayList<>();
+        for (RoleTemplateDef def : DEFAULT_ROLE_TEMPLATES) {
+            if (isLeadCategoryName(def.displayName)) continue;
+            out.add(def);
+        }
+        return out.toArray(new RoleTemplateDef[0]);
+    }
+
+    static boolean isLeadCategoryName(String name) {
+        String key = normalizeCategoryKey(name);
+        return "男性主角".equals(key) || "女性主角".equals(key);
+    }
+
+    /** 判断 roles.yaml 里的一个规则块是不是旧版自动补全的男女主角抽象规则。 */
+    static boolean isLegacyLeadAbstractRoleBlock(List<String> block) {
+        if (block == null || block.isEmpty()) return false;
+        boolean isAbstract = false;
+        String name = "";
+        for (String line : block) {
+            if (line == null) continue;
+            String t = line.trim();
+            if (t.startsWith("isAbstract:")) {
+                String v = unquoteYaml(t.substring("isAbstract:".length()).trim());
+                isAbstract = "true".equalsIgnoreCase(v) || "1".equals(v);
+            } else if (t.startsWith("name:")) {
+                name = unquoteYaml(t.substring("name:".length()).trim());
+            }
+        }
+        return isAbstract && isLeadCategoryName(name);
+    }
+
+    /** fix127：从 roles.yaml 行列表里移除旧版男女主角抽象规则，返回移除条数。 */
+    static int removeLegacyLeadAbstractRoleBlocks(List<String> lines) {
+        if (lines == null || lines.isEmpty()) return 0;
+        List<String> kept = new ArrayList<>();
+        int removed = 0;
+        int i = 0;
+        while (i < lines.size()) {
+            String line = lines.get(i);
+            String t = line == null ? "" : line.trim();
+            boolean blockStart = t.startsWith("- ") || "-".equals(t);
+            if (!blockStart) {
+                kept.add(line);
+                i++;
+                continue;
+            }
+            int end = i + 1;
+            while (end < lines.size()) {
+                String nt = lines.get(end) == null ? "" : lines.get(end).trim();
+                if (nt.startsWith("- ") || "-".equals(nt)) break;
+                end++;
+            }
+            List<String> block = lines.subList(i, end);
+            if (isLegacyLeadAbstractRoleBlock(block)) {
+                removed++;
+            } else {
+                kept.addAll(block);
+            }
+            i = end;
+        }
+        if (removed > 0) {
+            lines.clear();
+            lines.addAll(kept);
+        }
+        return removed;
+    }
+
     private RoleTemplateHelper() {}
 
     static String normalizeCategoryKey(String name) {
@@ -381,7 +456,7 @@ public final class RoleTemplateHelper {
                     } catch (Throwable ignored) {}
                 }
 
-                for (RoleTemplateDef def : DEFAULT_ROLE_TEMPLATES) {
+                for (RoleTemplateDef def : ABSTRACT_ROLE_TEMPLATES) {
                     if (existingKeys.contains(def.coreKey)
                             || existingKeys.contains(normalizeCategoryKey(def.displayName))) {
                         continue;
@@ -427,6 +502,20 @@ public final class RoleTemplateHelper {
 
     static int completeRolesYaml(File rolesFile, List<SpeakerInfo> speakers) {
         String existingText = readTextFile(rolesFile);
+        if (!existingText.isEmpty()) {
+            // fix127：补全前先清掉旧版自动写入的男女主角抽象规则，避免继续遗留
+            List<String> lines = new ArrayList<>();
+            for (String l : existingText.split("\r?\n", -1)) lines.add(l);
+            if (removeLegacyLeadAbstractRoleBlocks(lines) > 0) {
+                StringBuilder cleaned = new StringBuilder();
+                for (int i = 0; i < lines.size(); i++) {
+                    if (i > 0) cleaned.append('\n');
+                    cleaned.append(lines.get(i));
+                }
+                existingText = cleaned.toString();
+                if (!existingText.endsWith("\n")) existingText += "\n";
+            }
+        }
         Set<String> existingKeys = new LinkedHashSet<>();
         if (!existingText.isEmpty()) {
             for (String line : existingText.split("\\r?\\n")) {
@@ -442,7 +531,7 @@ public final class RoleTemplateHelper {
         Set<String> usedIds = new LinkedHashSet<>();
         StringBuilder appendBuf = new StringBuilder();
         int added = 0;
-        for (RoleTemplateDef def : DEFAULT_ROLE_TEMPLATES) {
+        for (RoleTemplateDef def : ABSTRACT_ROLE_TEMPLATES) {
             if (existingKeys.contains(def.coreKey) || existingKeys.contains(normalizeCategoryKey(def.displayName))) {
                 continue;
             }
