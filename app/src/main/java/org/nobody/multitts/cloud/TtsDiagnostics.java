@@ -164,10 +164,17 @@ public final class TtsDiagnostics {
                 (endReason == null || endReason.isEmpty()) ? (ok ? "OK" : "ERROR") : endReason
         );
         if (e.mode.contains("多角色") && e.roleAndSpeaker != null && !"-".equals(e.roleAndSpeaker)) {
-            if (e.roleAndSpeaker.startsWith("对话 → ") || e.roleAndSpeaker.startsWith("对话(") || "对话".equals(e.roleAndSpeaker)) {
+            // fix101：只有"没解析出角色名"的对话才算通用回退。
+            // 旧口径把「对话(魏玉) → 男中年-莫远」这种已经点出角色的也计成回退，
+            // 真机日志因此显示「通用对话回退 90% (18/20)」，实际裸「对话 → …」只有 10 条。
+            String rs = e.roleAndSpeaker;
+            boolean bareDialogue = "对话".equals(rs) || rs.startsWith("对话 →") || rs.startsWith("对话→")
+                    || rs.startsWith("对话 ");
+            boolean namedDialogue = rs.startsWith("对话(") && rs.indexOf(')') > 2;
+            if (bareDialogue) {
                 DIALOGUE_TOTAL.incrementAndGet();
                 DIALOGUE_FALLBACK_GENERIC.incrementAndGet();
-            } else if (!e.roleAndSpeaker.startsWith("旁白")) {
+            } else if (namedDialogue || !rs.startsWith("旁白")) {
                 DIALOGUE_TOTAL.incrementAndGet();
             }
         }
@@ -177,6 +184,15 @@ public final class TtsDiagnostics {
             }
             ENTRIES.addLast(e);
         }
+    }
+
+    /** fix101：测试用口径探针。 */
+    static long dialogueTotalForTest() {
+        return DIALOGUE_TOTAL.get();
+    }
+
+    static long dialogueFallbackForTest() {
+        return DIALOGUE_FALLBACK_GENERIC.get();
     }
 
     public static void clear() {

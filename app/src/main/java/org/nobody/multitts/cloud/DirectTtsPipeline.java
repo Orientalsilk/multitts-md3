@@ -1022,6 +1022,7 @@ public final class DirectTtsPipeline {
     private static final class SegmentPrep {
         final SegmentPlan plan;
         final ContextProsodyAnalyzer.EmotionProfile emo;
+        final PunctuationProsody.Profile punct;
         final String spkDisplayName;
         final float effSpeed;
         final float effPitch;
@@ -1047,12 +1048,24 @@ public final class DirectTtsPipeline {
                     ? ContextProsodyAnalyzer.analyze(plan.text, prevText, plan.isNarration)
                     : ContextProsodyAnalyzer.NEUTRAL;
             this.spkDisplayName = plan.speaker != null ? plan.speaker.name : "";
+            // fix103：标点韵律（全局通用，不看引擎/角色）：感叹提速提调、问号微扬、省略号/破折号放慢留白
+            this.punct = PunctuationProsody.enabled(ctx)
+                    ? PunctuationProsody.analyze(plan.text, plan.isNarration)
+                    : PunctuationProsody.NEUTRAL;
+            // 云端情绪引擎已把「短感叹句/疑问句」算进 emo（激昂/疑问），这两档不再叠加标点增量，避免双计
+            boolean emoCoversPunct = "激昂".equals(emo.label) || "疑问".equals(emo.label);
+            float punctSpeed = emoCoversPunct ? 0.0f : punct.speedDelta;
+            float punctPitch = emoCoversPunct ? 0.0f : punct.pitchDelta;
+            // fix104：情绪 + 标点合并后钳在 fix103 之前的既有包络（语速 -3.5~+4.5、音调 -1.0~+1.5），
+            // 不会把语速/音调推进 Sonic 变调或云端合成的新失真区（电流声/破音）。
+            float combSpeedDelta = PunctuationProsody.combineSpeedDelta(emo.speedDelta, punctSpeed);
+            float combPitchDelta = PunctuationProsody.combinePitchDelta(emo.pitchDelta, punctPitch);
             // 旁白/对白分参：只对旁白做轻微放慢，对白保持人物原有节奏
             float narrSpeed = NarrationTuning.speedFactor(ctx, plan.isNarration);
             this.effSpeed = Math.max(5.0f, Math.min(100.0f,
-                    (RoleProsodyManager.getEffectiveSpeed(ctx, plan.roleName, spkDisplayName, host.speed) + emo.speedDelta) * narrSpeed));
+                    (RoleProsodyManager.getEffectiveSpeed(ctx, plan.roleName, spkDisplayName, host.speed) + combSpeedDelta) * narrSpeed));
             this.effPitch = Math.max(0.0f, Math.min(100.0f,
-                    RoleProsodyManager.getEffectivePitch(ctx, plan.roleName, spkDisplayName, host.pitch) + emo.pitchDelta));
+                    RoleProsodyManager.getEffectivePitch(ctx, plan.roleName, spkDisplayName, host.pitch) + combPitchDelta));
             float spkSpdMul = (plan.speaker != null && plan.speaker.speed > 0.0f) ? plan.speaker.speed : 1.0f;
             float spkPitMul = (plan.speaker != null && plan.speaker.pitch > 0.0f) ? plan.speaker.pitch : 1.0f;
             this.cloudSpeed = Math.max(5.0f, Math.min(150.0f, this.effSpeed * spkSpdMul));
@@ -1066,7 +1079,8 @@ public final class DirectTtsPipeline {
                     (host != null ? host.volume : 50.0f) * spkVolMul * engGain * narrVol));
             int rolePause = RoleProsodyManager.getExtraPauseMs(ctx, plan.roleName, spkDisplayName);
             int breathPause = computeInterSegmentBreathPauseMs(ctx, plan, nextPlan);
-            this.extraPauseMs = Math.max(rolePause, breathPause);
+            int punctPause = emoCoversPunct ? 0 : punct.pauseMs;
+            this.extraPauseMs = Math.max(Math.max(rolePause, breathPause), punctPause);
             this.isBlankSpeak = isBlankSpeakText(plan.text);
             boolean shortEnough = plan.text != null && plan.text.length() <= 600;
             this.allowPrefetch = enableCache && !isBlankSpeak && shortEnough;

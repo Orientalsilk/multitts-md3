@@ -77,6 +77,15 @@ public final class DialogueContextTracker {
         return sceneSpeakerCount >= 3 && !bothCandidatesConfirmed;
     }
     private static String sLastDialogueSpeaker = null;
+    /**
+     * fix101：交替对的"上一句是谁说的"只认 A/B 成员。
+     * 旧实现用 sLastDialogueSpeaker，只要夹进一个只说一句的路人（国公爷、跑龙套），
+     * 相位就被打乱，出现"4 句切给 3 个人"（真机日志 15:05~15:09）。
+     */
+    private static String sLastPairSpeaker = null;
+    /** fix101：本场景每个音色说过几句，用来判断"新人有没有资格顶掉交替对"。 */
+    private static final java.util.concurrent.ConcurrentHashMap<String, Integer> sVoiceTurns =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private static final long QUOTE_CARRY_STOP_TTL_MS = 60_000L;
     private static volatile long sQuoteCarryStopMs = 0L;
     private static String sQuoteCarrySpeaker = null;
@@ -338,6 +347,70 @@ public final class DialogueContextTracker {
     private static final Pattern GENERIC_PASSERBY_ROLE = Pattern.compile(
             "^(?:(?:刀)?疤脸|独眼|胖|瘦|高|矮|黑|白|老|小|年轻|中年|青年|少年|女|男)?(?:汉子|男子|女子|青年|少年|少女|老汉|老者|老头|老妇|老婆子|妇人|女孩|男孩|小孩|孩子|丫鬟|婢女|侍卫|护卫|兵士|士兵|军汉|将领|太监|宫女|女宫|内侍|小厮|仆人|奴才|家丁|下人|店小二|小二|伙计|掌柜|船夫|车夫|樵夫|渔夫|乞丐|路人|众人|旁人|行人|百姓|村民|乡民|商贩|客商|食客|宾客|道士|和尚|僧人|尼姑|捕快|衙役|差役|狱卒|官差|密探|探子|刺客|杀手|贼人|强盗|山贼|土匪|保安|司机|驾驶员|服务员|侍应|收银员|外卖员|快递员|前台|客服|清洁工|保洁|宿管|门卫|医生|护士|护工|警员|警察|交警|民警|消防员|记者|主播|摄影师|游客|乘客|顾客|客人|病人|患者|家属|围观群众|群众|大爷|大妈|大姐|大哥|阿姨|大叔|白领|职员|员工|工人|师傅|同学|室友|警卫|哨兵|通讯兵|斥候|弟子|门人|喽啰|杂役|小妖)(?:[甲乙丙丁戊己庚辛一二三四五六七八九十\\d])?$");
 
+    // fix102：库外名字进配音色池前的唯一闸门。
+    // 真机里出现过「程妖精单手」「车夫眼看慌」「王八羔子」这类从句/状态描述/骂名被当角色去配了音色
+    // （程咬金配成少年女声、车夫配成女声）。这里规定：不在角色库、也不是可信称谓的名字一律弃权。
+    private static final Pattern SURNAME_TITLE_ROLE = Pattern.compile(
+            "^[\u4e00-\u9fa5]{1,2}(?:大娘|大婶|大叔|大爷|大妈|老爹|老娘|老汉|老者|掌柜|员外|老板|夫人|公子|小姐|姑娘"
+                    + "|大人|将军|师父|师傅|大哥|大姐|嫂子|婶子|婆婆|爷爷|奶奶|家的|掌柜的|大爷|老汉)$");
+
+    /** 无角色库（未导入人物表的书）时保持旧行为，不拦。 */
+    private static boolean hasRoleLibrary() {
+        return sSortedRoleNames != null && !sSortedRoleNames.isEmpty();
+    }
+
+    /** 名字本身是否可信：在角色库里、能解析成别名主角色、已在临时池、或是称谓/过场角色。 */
+    static boolean isTrustedRoleName(Context ctx, String name) {
+        if (isEmptyStr(name)) return false;
+        String n = name.trim();
+        if (n.length() < 2 || n.length() > 6) return false;
+        if (sSortedRoleNames.contains(n)) return true;
+        if (!isEmptyStr(resolveAliasToMainRole(ctx, n))) return true;
+        if (KINSHIP_ANONYMOUS.matcher(n).matches()) return true;
+        if (ChineseSpeechCue.isAnonymousTitle(n)) return true;
+        if (GENERIC_PASSERBY_ROLE.matcher(n).matches()) return true;
+        if (SURNAME_TITLE_ROLE.matcher(n).matches()) return true;
+        return false;
+    }
+
+    /**
+     * fix102：把归属候选收敛成「可配音色的可信角色」。
+     * - 无角色库：原样返回（不改变旧书行为）；
+     * - 可信：原样返回；
+     * - 长尾巴：取最长的可信前缀（「车夫眼看慌」→「车夫」，「程咬金单手」→「程咬金」）；
+     * - 其余：返回 null（调用方弃权，不再进临时池/绑音色）。
+     */
+    static String resolveTrustedRoleForVoice(Context ctx, String role) {
+        if (isEmptyStr(role)) return null;
+        String pure = stripBookPrefix(role.trim());
+        if (isEmptyStr(pure)) return null;
+        if (!hasRoleLibrary()) return pure;
+        if (isTrustedRoleName(ctx, pure)) return pure;
+        for (int len = pure.length() - 1; len >= 2; len--) {
+            if (pure.length() - len > 3) break;
+            String prefix = pure.substring(0, len);
+            if (isTrustedRoleName(ctx, prefix)) return prefix;
+        }
+        return null;
+    }
+
+    static String resolveTrustedRoleForVoiceForTest(String role) {
+        return resolveTrustedRoleForVoice(null, role);
+    }
+
+    static void setRoleLibraryForTest(java.util.Collection<String> names) {
+        java.util.List<String> sorted = new java.util.ArrayList<>();
+        if (names != null) {
+            for (String n : names) {
+                if (isEmptyStr(n)) continue;
+                String pure = stripBookPrefix(n.trim());
+                if (!isEmptyStr(pure) && !sorted.contains(pure)) sorted.add(pure);
+            }
+        }
+        Collections.sort(sorted, (a, b) -> Integer.compare(b.length(), a.length()));
+        sSortedRoleNames = sorted;
+    }
+
     private static final Pattern ELDER_TITLE = Pattern.compile("(?:老[者头翁妇妪人太婆汉爷道]|爷爷|奶奶|婆婆|祖|翁|叟|太后|老太|公公|老爷子)");
     private static final Pattern CHILD_TITLE = Pattern.compile("(?:幼童|孩童|小童|童子|男童|女童|娃娃|小宝|萌宝|奶娃|小孩)");
     private static final Pattern YOUTH_TITLE = Pattern.compile("(?:少年|少女|孩|童|小姑娘|丫头|小子|小[男女]|公主|幼|娃|徒弟|道童|小厮)");
@@ -425,6 +498,8 @@ public final class DialogueContextTracker {
         sSpeakerB = null;
         sSceneSpeakerWindow.clear();
         sLastRoleByVoice.clear();
+        sVoiceTurns.clear();
+        sLastPairSpeaker = null;
         sLastDialogueSpeaker = null;
         sQuoteCarrySpeaker = null;
         sQuoteCarryRole = null;
@@ -781,6 +856,8 @@ public final class DialogueContextTracker {
         sQuoteCarryStopMs = 0L;
         sSpeakerA = null;
         sSpeakerB = null;
+        sLastPairSpeaker = null;
+        sVoiceTurns.clear();
         sLastDialogueSpeaker = null;
         sLastDialogueText = null;
         sQuoteCarrySpeaker = null;
@@ -1537,7 +1614,7 @@ public final class DialogueContextTracker {
                     hit = name;
                 }
             }
-            if (hit != null) return hit;
+            if (hit != null) return resolveTrustedRoleForVoice(null, hit);
         }
         if (!after.isEmpty() && SPEECH_VERBS_PATTERN.matcher(after).find()) {
             String trimmedAfter = after.replaceFirst("^[，,。.!！?？\\s]+", "");
@@ -1545,7 +1622,7 @@ public final class DialogueContextTracker {
                 if (trimmedAfter.startsWith(name)) {
                     String rest = trimmedAfter.substring(name.length()).trim();
                     if (SPEECH_VERBS_PATTERN.matcher(rest).lookingAt()) {
-                        return name;
+                        return resolveTrustedRoleForVoice(null, name);
                     }
                 }
             }
@@ -1579,6 +1656,12 @@ public final class DialogueContextTracker {
 
     private static String resolveTransientVoice(Context ctx, String roleName, String beforeRaw, String afterRaw) {
         if (ctx == null || isEmptyStr(roleName)) return null;
+        // fix102：库外/不成词的候选不给音色（防程咬金配女声、骂名配女声）
+        roleName = resolveTrustedRoleForVoice(ctx, roleName);
+        if (isEmptyStr(roleName)) {
+            TtsDiagnostics.recordRoleHitSource("弃权-库外角色");
+            return null;
+        }
         String ctxWin = (beforeRaw != null ? beforeRaw : "") + " " + (afterRaw != null ? afterRaw : "");
         String cached = TRANSIENT_ROLE_VOICES.get(roleName);
         if (!isEmptyStr(cached)) {
@@ -1904,6 +1987,8 @@ public final class DialogueContextTracker {
                         }
                         if (specificVoice == null || specificVoice.isEmpty()) {
                             String guessed = guessTransientSpeakerName(prevText, nextText);
+                            // fix102：库外猜测不给音色（宿主给了无效标签时这条路也会被走到）
+                            guessed = guessed != null ? resolveTrustedRoleForVoice(ctx, guessed) : null;
                             if (guessed != null && !guessed.isEmpty()) {
                                 String gVoice = resolveMappedVoiceForRole(ctx, guessed);
                                 if (gVoice == null || gVoice.isEmpty()) gVoice = TRANSIENT_ROLE_VOICES.get(guessed);
@@ -1944,7 +2029,9 @@ noteSegment(segText, prevText, specificRole, chosenVoice, swBook);
                                 String cleanHostRole = hostRoleTag.trim();
                                 HOST_MANUAL_ROLES.add(cleanHostRole);
                                 String mappedHost = resolveMappedVoiceForRole(ctx, cleanHostRole);
-                                if (mappedHost == null || mappedHost.isEmpty()) {
+                                if ((mappedHost == null || mappedHost.isEmpty())
+                                        && isTrustedRoleName(ctx, cleanHostRole)) {
+                                    // fix102：库外/骂名（「王八羔子」）不进临时池，避免之后被当成正式角色复用
                                     TRANSIENT_ROLE_VOICES.putIfAbsent(cleanHostRole, finalVoice);
                                 }
                             }
@@ -2050,6 +2137,22 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                             && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(swPreRole)
                             && !isBarePronoun(swPreRole)
                             && !isSelfAddressedVocative(segText, swPreRole)) {
+                        if (!SlidingWindowSpeakerCache.LABEL_SELF.equals(swPreRole)) {
+                            String swTrusted = resolveTrustedRoleForVoice(ctx, swPreRole);
+                            if (isEmptyStr(swTrusted)) {
+                                // fix102：AI 缓存里可能残留旧版学到的库外名（如骂名/描述词），不给它音色
+                                TtsDiagnostics.recordRoleHitSource("弃权-库外角色");
+                                noteDecision(segText, "库外角色弃权=" + swPreRole);
+                                swPreRole = "";
+                            } else if (!swTrusted.equals(swPreRole)) {
+                                swPreRole = swTrusted;
+                            }
+                        }
+                    }
+                    if (!isEmptyStr(swPreRole)
+                            && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(swPreRole)
+                            && !isBarePronoun(swPreRole)
+                            && !isSelfAddressedVocative(segText, swPreRole)) {
                         String swPreVoice = resolveRoleVoiceFromCache(ctx, swBook, swPreRole);
                         if (isEmptyStr(swPreVoice)) {
                             // 补救：走带缓存初始化 + 别名解析的映射查表，避免 19 次 AI 命中白白丢掉 18 次
@@ -2143,6 +2246,17 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                         if (!isEmptyStr(aliasedRole)) {
                             transientRole = aliasedRole;
                         }
+                        String trustedTransient = resolveTrustedRoleForVoice(ctx, transientRole);
+                        if (isEmptyStr(trustedTransient)) {
+                            // fix102：库外/不成词的猜测（「程妖精单手」「车夫眼看慌」「王八羔子」）直接弃权
+                            TtsDiagnostics.recordRoleHitSource("弃权-库外角色");
+                            noteDecision(segText, "库外角色弃权=" + transientRole);
+                            transientRole = null;
+                        } else {
+                            transientRole = trustedTransient;
+                        }
+                    }
+                    if (!isEmptyStr(transientRole)) {
                         String transientVoice = resolveMappedVoiceForRole(ctx, transientRole);
                         if (isEmptyStr(transientVoice) && AudioPostProcessCallback.shouldUseAiAutoAssign(ctx)) {
                             StringBuilder batchCtx = new StringBuilder();
@@ -2219,6 +2333,18 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                                 && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(cachedRole)
                                 && !isBarePronoun(cachedRole)
                                 && !isSelfAddressedVocative(segText, cachedRole)) {
+                            String cachedTrusted = resolveTrustedRoleForVoice(ctx, cachedRole);
+                            if (isEmptyStr(cachedTrusted)) {
+                                TtsDiagnostics.recordRoleHitSource("弃权-库外角色");
+                                cachedRole = "";
+                            } else {
+                                cachedRole = cachedTrusted;
+                            }
+                        }
+                        if (!isEmptyStr(cachedRole)
+                                && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(cachedRole)
+                                && !isBarePronoun(cachedRole)
+                                && !isSelfAddressedVocative(segText, cachedRole)) {
                             String cachedVoice = resolveRoleVoiceFromCache(ctx, swBook, cachedRole);
                             if (!isEmptyStr(cachedVoice)) {
                                 fB.setBoolean(seg, true);
@@ -2237,9 +2363,20 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                     boolean altAbstain = sSpeakerA == null || sSpeakerB == null
                             || shouldAbstainAlternation(countRecentSceneSpeakers(),
                                     sLastDialogueSpeaker != null, altConfirmed);
-                    String altVoice = !altAbstain
-                            ? (sLastDialogueSpeaker.equals(sSpeakerA) ? sSpeakerB : sSpeakerA)
-                            : null;
+                    String altVoice = null;
+                    if (!altAbstain) {
+                        // fix101：相位以"配对成员里谁说的上一句"为准；夹进路人句不会把 A/B 反过来
+                        String ref = !isEmptyStr(sLastPairSpeaker)
+                                && (sLastPairSpeaker.equals(sSpeakerA) || sLastPairSpeaker.equals(sSpeakerB))
+                                ? sLastPairSpeaker : sLastDialogueSpeaker;
+                        if (ref != null && ref.equals(sSpeakerA)) {
+                            altVoice = sSpeakerB;
+                        } else if (ref != null && ref.equals(sSpeakerB)) {
+                            altVoice = sSpeakerA;
+                        } else {
+                            altVoice = sSpeakerA;
+                        }
+                    }
                     String altRole = !altAbstain ? roleNameForVoice(altVoice) : "";
                     if (!altAbstain && !isEmptyStr(altRole) && isSelfAddressedVocative(segText, altRole)) {
                         altAbstain = true;
@@ -2917,9 +3054,12 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         String matched = roleNameForVoiceFromMap(sVoicePairByPureName, voice, preferred);
         if (!matched.isEmpty()) return matched;
         String transientMatched = roleNameForVoiceFromMap(TRANSIENT_ROLE_VOICES, voice, preferred);
-        if (!transientMatched.isEmpty()) return transientMatched;
+        if (!transientMatched.isEmpty() && isTrustedRoleName(null, transientMatched)) return transientMatched;
         String sceneRole = sLastRoleByVoice.get(voice);
-        return isConcreteCharacterRole(sceneRole) ? sceneRole : "";
+        if (!isConcreteCharacterRole(sceneRole)) return "";
+        // fix102：库外标签（宿主保留的「王八羔子」等）不得再被当成角色名写进后续标签
+        if (!isTrustedRoleName(null, sceneRole) && hasRoleLibrary()) return "";
+        return sceneRole;
     }
 
     private static void recordAttrErrorRateLimited(String stage, String book, Throwable t) {
@@ -2969,21 +3109,61 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         while (RECENT_SPEAKERS.size() > MAX_RECENT_SPEAKERS) {
             RECENT_SPEAKERS.remove(RECENT_SPEAKERS.size() - 1);
         }
-        if (!spk.equals(sSpeakerA) && !spk.equals(sSpeakerB)) {
+        sLastDialogueSpeaker = spk;
+        int turns = 1;
+        Integer prevTurns = sVoiceTurns.get(spk);
+        if (prevTurns != null) turns = prevTurns + 1;
+        sVoiceTurns.put(spk, turns);
+        boolean isPairMember = spk.equals(sSpeakerA) || spk.equals(sSpeakerB);
+        if (sSpeakerA == null) {
+            sSpeakerA = spk;
+        } else if (sSpeakerB == null) {
             sSpeakerB = sSpeakerA;
             sSpeakerA = spk;
+        } else if (!isPairMember) {
+            // fix101：一次性的路人音色不顶掉正在你一句我一句的两个人。
+            // 只有"已经说过 2 句以上、且比配对里较弱的一方还多"才允许换人。
+            int cntA = voiceTurns(sSpeakerA);
+            int cntB = voiceTurns(sSpeakerB);
+            int weakCnt = Math.min(cntA, cntB);
+            if (turns >= 2 && turns > weakCnt) {
+                if (cntA <= cntB) {
+                    sSpeakerA = spk;
+                } else {
+                    sSpeakerB = sSpeakerA;
+                    sSpeakerA = spk;
+                }
+            }
         } else if (spk.equals(sSpeakerB)) {
             sSpeakerB = sSpeakerA;
             sSpeakerA = spk;
         }
-        sLastDialogueSpeaker = spk;
+        if (spk.equals(sSpeakerA) || spk.equals(sSpeakerB)) {
+            sLastPairSpeaker = spk;
+        }
     }
 
-    private static String inferNextSpeaker() {
-        if (sSpeakerA != null && sSpeakerB != null) {
-            if (sSpeakerA.equals(sLastDialogueSpeaker)) return sSpeakerB;
-            return sSpeakerA;
-        }
-        return null;
+    /** fix101：某音色在本场景说过几句（未出现返回 0）。 */
+    private static int voiceTurns(String spk) {
+        if (isEmptyStr(spk)) return 0;
+        Integer n = sVoiceTurns.get(spk);
+        return n != null ? n : 0;
+    }
+
+    /** fix101：交替对的下一句归属。相位只认配对成员，夹进路人句不会把 A/B 反过来。 */
+    static String inferNextSpeaker() {
+        if (sSpeakerA == null || sSpeakerB == null) return null;
+        String ref = !isEmptyStr(sLastPairSpeaker)
+                && (sLastPairSpeaker.equals(sSpeakerA) || sLastPairSpeaker.equals(sSpeakerB))
+                ? sLastPairSpeaker : sLastDialogueSpeaker;
+        if (ref != null && ref.equals(sSpeakerA)) return sSpeakerB;
+        if (ref != null && ref.equals(sSpeakerB)) return sSpeakerA;
+        return sSpeakerA;
+    }
+
+    /** fix101：测试/诊断用，A|B|上一句配对成员。 */
+    static String alternationStateForTest() {
+        return (sSpeakerA == null ? "-" : sSpeakerA) + "|" + (sSpeakerB == null ? "-" : sSpeakerB)
+                + "|" + (sLastPairSpeaker == null ? "-" : sLastPairSpeaker);
     }
 }
