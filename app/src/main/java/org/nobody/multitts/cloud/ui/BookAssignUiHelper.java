@@ -179,10 +179,18 @@ public final class BookAssignUiHelper {
                     if (fl != null && fl != dl) {
                         @SuppressWarnings("unchecked")
                         ArrayList<Object> mutableFl = (ArrayList<Object>) fl;
-                        mutableFl.clear();
-                        mutableFl.addAll(snapshot);
+                        // fix81：宿主刷新时绝不用搜索过滤后的 displayList 覆盖完整 fullList。
+                        if (sLastQuery == null || sLastQuery.isEmpty()) {
+                            java.util.Set<Object> existing = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                            existing.addAll(mutableFl);
+                            for (Object item : snapshot) {
+                                if (!existing.contains(item)) {
+                                    mutableFl.add(item);
+                                }
+                            }
+                        }
                         syncMissingFromVoicePair(mutableFl);
-                        rebuildDisplayList(mutableFl, dl, sLastQuery, anchor.getContext());
+                        refreshGroupsPreservingFullList(mutableFl, dl, sLastQuery, anchor.getContext());
                     } else {
                         ArrayList<Object> tempFull = new ArrayList<>(snapshot);
                         syncMissingFromVoicePair(tempFull);
@@ -273,6 +281,19 @@ public final class BookAssignUiHelper {
         rebuildDisplayList(fullList, displayList, "", null);
     }
 
+    /** fix81：搜索状态下触发宿主刷新时保留完整 fullList，并按当前 query 重建显示列表。 */
+    public static synchronized void refreshGroupsPreservingFullList(ArrayList<?> fullList, ArrayList<Object> displayList, String query) {
+        refreshGroupsPreservingFullList(fullList, displayList, query, null);
+    }
+
+    public static synchronized void refreshGroupsPreservingFullList(ArrayList<?> fullList, ArrayList<Object> displayList, String query, Context ctx) {
+        if (fullList == null || displayList == null) return;
+        sLastFullListRef = new java.lang.ref.WeakReference<>(fullList);
+        sLastDisplayListRef = new java.lang.ref.WeakReference<>(displayList);
+        sLastQuery = query == null ? "" : query.trim();
+        rebuildDisplayList(fullList, displayList, sLastQuery, ctx);
+    }
+
     public static synchronized void filterGroups(ArrayList<?> fullList, ArrayList<Object> displayList, String query) {
         sLastFullListRef = new java.lang.ref.WeakReference<>(fullList);
         sLastDisplayListRef = new java.lang.ref.WeakReference<>(displayList);
@@ -280,28 +301,14 @@ public final class BookAssignUiHelper {
         rebuildDisplayList(fullList, displayList, sLastQuery, null);
     }
 
-    private static Object instantiateO6g(Class<?> o6gCls, java.lang.reflect.Constructor<?> bestCtor) {
-        if (bestCtor != null) {
-            try {
-                Class<?>[] pt = bestCtor.getParameterTypes();
-                Object[] args = new Object[pt.length];
-                for (int i = 0; i < pt.length; i++) {
-                    Class<?> t = pt[i];
-                    if (t == String.class) args[i] = "";
-                    else if (t == int.class) args[i] = 0;
-                    else if (t == long.class) args[i] = 0L;
-                    else if (t == boolean.class) args[i] = false;
-                    else if (t == float.class) args[i] = 0f;
-                    else if (t == double.class) args[i] = 0d;
-                    else if (t == byte.class) args[i] = (byte) 0;
-                    else if (t == short.class) args[i] = (short) 0;
-                    else if (t == char.class) args[i] = '\0';
-                    else args[i] = null;
-                }
-                return bestCtor.newInstance(args);
-            } catch (Throwable ignored) {}
+    /** fix82：直接使用 O6/g.smali 补丁提供的无参构造创建对象，不再猜测多参构造默认值或使用 Unsafe。 */
+    private static Object instantiateO6g(Class<?> o6gCls, java.lang.reflect.Constructor<?> noArgCtor) {
+        if (noArgCtor == null || noArgCtor.getParameterTypes().length != 0) return null;
+        try {
+            return noArgCtor.newInstance();
+        } catch (Throwable ignored) {
+            return null;
         }
-        return null;
     }
 
     @SuppressWarnings("unchecked")
@@ -371,14 +378,10 @@ public final class BookAssignUiHelper {
             } catch (Throwable ignored) {}
 
             java.lang.reflect.Constructor<?> bestCtor = null;
-            for (java.lang.reflect.Constructor<?> c : o6gCls.getDeclaredConstructors()) {
-                if (bestCtor == null || c.getParameterTypes().length < bestCtor.getParameterTypes().length) {
-                    bestCtor = c;
-                }
-            }
-            if (bestCtor != null) {
+            try {
+                bestCtor = o6gCls.getDeclaredConstructor();
                 bestCtor.setAccessible(true);
-            }
+            } catch (Throwable ignored) {}
 
             Field fa = o6gCls.getDeclaredField("a");
             fa.setAccessible(true);

@@ -107,7 +107,7 @@ public final class BookRoleScanner {
                 "大人", "将军", "掌柜", "小二", "和尚", "道士", "皇帝", "王爷", "太子", "男儿", "孩儿");
         Collections.addAll(CHILD_CUES, "孩童", "小孩", "儿童", "娃娃", "奶娃", "幼童", "小丫头", "小男孩", "小女孩", "萌娃");
         Collections.addAll(TEEN_CUES, "少女", "少年", "小姑娘", "小伙", "书生", "小丫鬟");
-        Collections.addAll(MIDDLE_CUES, "中年", "妇人", "妇女", "大娘", "大婶", "大叔", "大伯", "掌柜", "夫人", "母亲", "父亲", "老爹", "娘亲", "亲娘");
+        Collections.addAll(MIDDLE_CUES, "中年", "妇人", "妇女", "大娘", "大婶", "大叔", "大伯", "掌柜");
         Collections.addAll(ELDER_CUES, "老者", "老人", "老头", "老妇", "老太太", "老汉", "爷爷", "奶奶", "婆婆", "老爷子", "太上", "年迈", "苍老", "白发");
         Collections.addAll(DEATH_AGE_CUES, "病逝", "临终", "逝世", "去世", "年事已高", "暮年", "高龄", "年老", "白发苍苍");
         Collections.addAll(STANDARD_VOICE_GROUPS, "男性主角", "女性主角", "男性少年", "女性少年",
@@ -1543,6 +1543,12 @@ public final class BookRoleScanner {
         }
         // 「老X」名字前缀（老村长/老管家/老将军）通常偏年长
         if (name != null && name.startsWith("老") && name.length() <= 4) elder += 2;
+        // fix80：亲属称谓（夫人/母亲/父亲/老爹/娘亲/亲娘）只在角色「自身名字」出现时才判中年，
+        // 避免描述里提到别人（如“与某夫人为表亲”“XX之母”）误把年轻角色判成中年。
+        if (name != null && (name.contains("夫人") || name.contains("母亲") || name.contains("父亲")
+                || name.contains("老爹") || name.contains("娘亲") || name.contains("亲娘"))) {
+            middle += 2;
+        }
         if (elder >= 2 && elder >= middle && elder >= teen && elder >= child) return "elder";
         if (middle >= 2 && middle >= teen && middle >= child) return "middle";
         if (child >= 2) return "child";

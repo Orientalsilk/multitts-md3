@@ -149,16 +149,26 @@ public final class SlidingWindowSpeakerCache {
     }
 
     public static String buildSystemPrompt(boolean isFirstPerson) {
+        String domain = isFirstPerson
+                ? "本段/前情候选角色名、\"我\"、\"旁白\"、\"不确定\""
+                : "本段/前情候选角色名、\"旁白\"、\"不确定\"";
+        String example = isFirstPerson
+                ? "{\"2\":\"张三\",\"4\":\"我\",\"6\":\"旁白\",\"7\":\"不确定\"}"
+                : "{\"2\":\"张三\",\"4\":\"李四\",\"6\":\"旁白\",\"7\":\"不确定\"}";
         StringBuilder sb = new StringBuilder();
-        sb.append("你是小说对白说话人归因助手，适配古风、现代、仙侠、校园、官场、网聊、重生等全部题材。")
-          .append("只输出严格 JSON 对象（键为行号，值只能取已知角色名、我、旁白、不确定），如 {\"1\":\"张三\",\"3\":\"我\",\"5\":\"不确定\"}。\n")
-          .append("通用判断原则：\n")
-          .append("1. 严格区分施事说话人与受话人（被问、被看、被吩咐、被拉住的对象不是说话人）。\n")
-          .append("2. 引号内被称呼的姓名/称谓/网名通常是受话人，不是说话人。\n")
-          .append("3. 仅表强调、术语、书名号替代或叙述引用的短引号必须标为\"旁白\"。\n")
-          .append("4. 结合上下文仍无法确定时必须标为\"不确定\"，禁止猜测。");
+        sb.append("你是小说对白说话人归因器。仅输出紧凑单行 JSON 对象，严禁 Markdown、代码块或任何解释。\n")
+          .append("键为待判行的编号字符串；值仅限：").append(domain).append("。\n")
+          .append("示例：").append(example).append("\n")
+          .append("按以下顺序判定每一行（命中即定，勿发散）：\n")
+          .append("1. 非对白引号：引号内仅作强调、术语、外号、书名或概念引用（非人物开口/内心独白）→ \"旁白\"。\n")
+          .append("2. 叙述行动作归属：同时看引号前与引号后的叙述行，锁定发出「说/问/笑/喝/动作」的施事者；被问、被看、被拉住的受话人不是说话人。\n")
+          .append("3. 称呼排除：台词句首/句中呼唤的姓名、昵称、头衔通常是听者而非说话人（如「X小姐，此人…」绝非 X小姐 所说）；引号内「某/某人」等谦称自指通常是说话人自称。\n")
+          .append("4. 无标签连续对白：连续多段引号且中间无叙述行时，默认不是同一人，优先按问答呼应、语气承接与「你/您」指向交替归属；短应答、单字惊叫同样按此判定，勿因短而漏标。\n")
+          .append("5. 安全出口：群体齐声/泛指起哄、或未在候选/前情中出现的角色，一律标 \"不确定\"，严禁硬猜。\n");
         if (isFirstPerson) {
-            sb.append("\n5. 本书为第一人称视角，\"我\"固定指叙述者本人。");
+            sb.append("6. 第一人称视角下，\"我\"固定指叙述者本人；他人台词里自称的\"我\"按叙述归属写对方角色名。");
+        } else {
+            sb.append("6. 第三人称视角下严禁输出\"我\"\"你\"\"她\"等代词，无法确定具体角色名时输出\"不确定\"。");
         }
         return sb.toString();
     }
@@ -252,10 +262,43 @@ public final class SlidingWindowSpeakerCache {
     }
 
     /**
+     * fix78：仅保留在当前滑窗文本或前情参考中实际出现过的已知角色。
+     * 避免把全书无关的 50+ 角色塞进 prompt 诱发模型把不在场的角色硬安给本段对白。
+     */
+    public static Set<String> scopePresentRoles(Set<String> knownRoles, String windowText, List<String> overlapLines) {
+        Set<String> present = new java.util.LinkedHashSet<>();
+        if (knownRoles == null || knownRoles.isEmpty()) return present;
+        String text = windowText == null ? "" : windowText;
+        Set<String> ovRoleSet = new HashSet<>();
+        if (overlapLines != null) {
+            for (String ol : overlapLines) {
+                if (ol == null || ol.isEmpty()) continue;
+                int colon = ol.indexOf(':');
+                String head = colon > 0 ? ol.substring(0, colon).trim() : "";
+                if (!head.isEmpty() && !LABEL_UNCERTAIN.equals(head) && !LABEL_NARRATOR.equals(head)) {
+                    ovRoleSet.add(head);
+                }
+            }
+        }
+        for (String rn : knownRoles) {
+            if (rn == null || rn.isEmpty()) continue;
+            if (text.contains(rn) || ovRoleSet.contains(rn)) {
+                present.add(rn);
+            }
+        }
+        return present;
+    }
+
+    /**
      * 严格白名单解析 LLM 返回的极短 JSON（如 {"3":"张三","5":"我","7":"不确定"}）。
      * 只接受已知角色名、"我"、"旁白"、"不确定"，丢弃一切幻觉角色名。
      */
     public static Map<Integer, String> parseAttributionJson(String rawResponse, Set<String> knownRoles) {
+        return parseAttributionJson(rawResponse, knownRoles, true);
+    }
+
+    /** fix79：第三人称视角（isFirstPerson=false）严格拦截模型误输出的 "我"。 */
+    public static Map<Integer, String> parseAttributionJson(String rawResponse, Set<String> knownRoles, boolean isFirstPerson) {
         Map<Integer, String> out = new java.util.TreeMap<>();
         if (rawResponse == null || rawResponse.trim().isEmpty()) return out;
         String text = rawResponse.trim();
@@ -276,7 +319,7 @@ public final class SlidingWindowSpeakerCache {
                 }
                 String val = obj.optString(k, "").trim();
                 if (val.isEmpty()) continue;
-                boolean allowed = LABEL_SELF.equals(val)
+                boolean allowed = (isFirstPerson && LABEL_SELF.equals(val))
                         || LABEL_NARRATOR.equals(val)
                         || LABEL_UNCERTAIN.equals(val)
                         || (knownRoles != null && knownRoles.contains(val));
@@ -351,40 +394,41 @@ public final class SlidingWindowSpeakerCache {
                 }
                 if (!dbHasUncachedDialogue) return;
                 String winText = winTextSb.toString();
-                StringBuilder prompt = new StringBuilder();
-                if (!rolesCopy.isEmpty()) {
-                    List<String> matchedRoles = new ArrayList<>();
-                    List<String> otherRoles = new ArrayList<>();
-                    for (String rn : rolesCopy) {
-                        if (rn == null || rn.isEmpty()) continue;
-                        if (winText.contains(rn)) {
-                            matchedRoles.add(rn);
-                        } else {
-                            otherRoles.add(rn);
-                        }
+                List<String> overlapSnap = new ArrayList<>();
+                synchronized (LAST_WINDOW_OVERLAP) {
+                    List<String> overlap = LAST_WINDOW_OVERLAP.get(bookKey);
+                    if (overlap != null && !overlap.isEmpty()) {
+                        overlapSnap.addAll(overlap);
                     }
-                    prompt.append("已知角色：");
+                }
+                Set<String> presentRoles = scopePresentRoles(rolesCopy, winText, overlapSnap);
+                Set<String> allowedForParse = presentRoles.isEmpty() ? rolesCopy : presentRoles;
+                StringBuilder prompt = new StringBuilder();
+                if (!presentRoles.isEmpty()) {
+                    prompt.append("本段出现角色（仅限从中选择）：");
                     int rc = 0;
-                    for (String rn : matchedRoles) {
-                        if (rc++ >= 60) break;
+                    for (String rn : presentRoles) {
+                        if (rc++ >= 40) break;
                         prompt.append(rn).append("、");
                     }
-                    for (String rn : otherRoles) {
-                        if (rc++ >= 60) break;
+                    prompt.append("\n");
+                } else if (!rolesCopy.isEmpty()) {
+                    prompt.append("已知角色：");
+                    int rc = 0;
+                    for (String rn : rolesCopy) {
+                        if (rn == null || rn.isEmpty()) continue;
+                        if (rc++ >= 40) break;
                         prompt.append(rn).append("、");
                     }
                     prompt.append("\n");
                 }
-                List<String> overlap = LAST_WINDOW_OVERLAP.get(bookKey);
-                if (overlap != null && !overlap.isEmpty()) {
+                if (!overlapSnap.isEmpty()) {
                     prompt.append("[前情参考，不要输出行号]\n");
-                    synchronized (LAST_WINDOW_OVERLAP) {
-                        for (String ol : overlap) {
-                            prompt.append(ol).append("\n");
-                        }
+                    for (String ol : overlapSnap) {
+                        prompt.append(ol).append("\n");
                     }
                 }
-                prompt.append("请仅对下列编号行中有引号的对白句判断说话人，返回极短 JSON（键为行号，值只能取已知角色名、我、旁白、不确定）。不要解释，不要复述原文：\n");
+                prompt.append("请仅对下列编号行中有引号的对白句判断说话人，返回极短 JSON（键为行号，值只能取上方候选角色名、我、旁白、不确定）。不要解释，不要复述原文：\n");
                 for (int i = 0; i < window.size(); i++) {
                     prompt.append(i).append(": ").append(window.get(i)).append("\n");
                 }
@@ -393,15 +437,17 @@ public final class SlidingWindowSpeakerCache {
                 sReqCount.incrementAndGet();
                 sLastStatus = "请求中";
                 String resp = AiConfigHelper.chatCompletion(appCtx, sys, prompt.toString(), 384);
-                Map<Integer, String> parsed = parseAttributionJson(resp, rolesCopy);
+                Map<Integer, String> parsed = parseAttributionJson(resp, allowedForParse, isFirstPerson);
                 List<String> nextOverlap = new ArrayList<>();
                 for (int idx = 0; idx < hashes.size(); idx++) {
                     String spk = parsed.get(idx);
                     if (spk == null || spk.isEmpty()) continue;
                     putCachedSpeaker(appCtx, bookKey, hashes.get(idx), spk);
-                    String snip = window.get(idx);
-                    if (snip.length() > 36) snip = snip.substring(0, 36) + "…";
-                    nextOverlap.add(spk + ": " + snip);
+                    if (!LABEL_UNCERTAIN.equals(spk) && !LABEL_NARRATOR.equals(spk)) {
+                        String snip = window.get(idx);
+                        if (snip.length() > 36) snip = snip.substring(0, 36) + "…";
+                        nextOverlap.add(spk + ": " + snip);
+                    }
                 }
                 sConsecErrs.set(0);
                 sCooldownUntilMs = 0L;

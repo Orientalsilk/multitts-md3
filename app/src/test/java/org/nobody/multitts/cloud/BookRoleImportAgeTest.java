@@ -51,7 +51,17 @@ public class BookRoleImportAgeTest {
             "  gender: 男\n" +
             "  group: 商贾、外邦与反派势力\n" +
             "  role_type: 反派配角\n" +
-            "  description: 长安四大富商之一，多次陷害秦寿失败后家破人亡。\n";
+            "  description: 长安四大富商之一，多次陷害秦寿失败后家破人亡。\n" +
+            "- name: 钱羽馨\n" +
+            "  gender: 女\n" +
+            "  group: 秦寿妻妾及红颜\n" +
+            "  role_type: 主要角色\n" +
+            "  description: 长安钱家大小姐，秦寿最初的未婚妻/正室之一。父死于江南后在长乐乡守孝。\n" +
+            "- name: 钱夫人\n" +
+            "  gender: 女\n" +
+            "  group: 秦寿妻妾及红颜\n" +
+            "  role_type: 重要配角\n" +
+            "  description: 钱宇函之妻、钱羽馨之母，与卫国公夫人为表亲。\n";
 
     private static Map<String, BookRoleScanner.RoleCandidate> index() {
         List<BookRoleScanner.RoleCandidate> roles = BookRoleScanner.parseBookRolesText(YAML);
@@ -62,7 +72,7 @@ public class BookRoleImportAgeTest {
 
     @Test
     public void parsesAllRoles() {
-        assertEquals(6, index().size());
+        assertEquals(8, index().size());
     }
 
     @Test
@@ -95,5 +105,13 @@ public class BookRoleImportAgeTest {
         assertEquals("male", m.get("老村长").gender);
         assertEquals("男性老年", m.get("老村长").effectiveGroup());
         assertEquals("女性少年", m.get("小玉").effectiveGroup());
+    }
+
+    /** fix80：亲属称谓（夫人/母亲/父亲）只出现在描述中时不代表本人中年；自身名字为称谓时仍可判中年。 */
+    @Test
+    public void kinTitleAloneDoesNotImplyMiddleAge() {
+        Map<String, BookRoleScanner.RoleCandidate> m = index();
+        assertEquals("", m.get("钱羽馨").ageGroup);
+        assertEquals("middle", m.get("钱夫人").ageGroup);
     }
 }

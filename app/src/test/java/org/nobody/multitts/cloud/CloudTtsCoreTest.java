@@ -3103,6 +3103,54 @@ public class CloudTtsCoreTest {
     }
 
     @Test
+    public void testHostBridgeBackfillVerifyChecksValueConsistencyAndRetry() {
+        java.util.Map<String, String> empty = new java.util.HashMap<>();
+        java.util.Map<String, String> mem = new java.util.HashMap<>();
+        assertFalse(HostBridge.verifyBackfillValues(empty, mem));
+        assertFalse(HostBridge.backfillMap(empty, mem));
+        assertFalse(HostBridge.backfillMap(null, mem));
+
+        java.util.Map<String, String> db = new java.util.LinkedHashMap<>();
+        db.put("韩谦", "男声A");
+        db.put("秦瑶", "女声A");
+        mem.put("韩谦", "男声B");
+        assertFalse(HostBridge.verifyBackfillValues(db, mem));
+
+        assertTrue(HostBridge.backfillMap(db, mem));
+        assertEquals("男声A", mem.get("韩谦"));
+        assertEquals("女声A", mem.get("秦瑶"));
+        assertTrue(HostBridge.verifyBackfillValues(db, mem));
+    }
+
+    @Test
+    public void testBookAssignUiHelperRefreshDuringSearchPreservesFullList() {
+        java.util.ArrayList<Object> fullList = new java.util.ArrayList<>();
+        for (int i = 0; i < 500; i++) {
+            fullList.add("《测试书》+角色" + i + "→音色" + (i % 5));
+        }
+        java.util.ArrayList<Object> displayList = new java.util.ArrayList<>(fullList);
+        org.nobody.multitts.cloud.ui.BookAssignUiHelper.initGroups(fullList, displayList);
+        org.nobody.multitts.cloud.ui.BookAssignUiHelper.filterGroups(fullList, displayList, "角色12");
+        assertTrue(displayList.size() < fullList.size());
+
+        // 模拟宿主重新创建了完整列表和显示列表引用，同时搜索条件仍然保留
+        java.util.ArrayList<Object> recreatedFull = new java.util.ArrayList<>(fullList);
+        java.util.ArrayList<Object> recreatedDisplay = new java.util.ArrayList<>();
+        org.nobody.multitts.cloud.ui.BookAssignUiHelper.refreshGroupsPreservingFullList(recreatedFull, recreatedDisplay, "角色12");
+        assertEquals(500, recreatedFull.size());
+        assertTrue(recreatedDisplay.size() < recreatedFull.size());
+
+        org.nobody.multitts.cloud.ui.BookAssignUiHelper.filterGroups(recreatedFull, recreatedDisplay, "");
+        int restored = 0;
+        for (Object row : recreatedDisplay) {
+            if (row instanceof org.nobody.multitts.cloud.ui.BookAssignUiHelper.BookHeader) {
+                restored += ((org.nobody.multitts.cloud.ui.BookAssignUiHelper.BookHeader) row).count;
+            }
+        }
+        assertEquals(500, restored);
+    }
+
+    @Test
     public void testHostBridgeBackfillRemainsRetryableWhenHostCacheUnavailable() {
         HostBridge.ensureRoleCacheCapacity(null, 1000);
         assertFalse(HostBridge.isRoleCacheBackfilled());

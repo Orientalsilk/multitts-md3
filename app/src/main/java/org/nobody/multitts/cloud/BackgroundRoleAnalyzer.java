@@ -789,13 +789,14 @@ public final class BackgroundRoleAnalyzer {
 
     private static List<FoundRole> analyzeWithAi(Context ctx, String sample, Collection<String> knownPureNames,
                                                    int maxRoles, boolean includeImportance) throws Exception {
-        String sys = "你是小说配音角色提取助手。只提取纯净的人物专名（2-4字），同一人物的本名/昵称/职务必须归并到同一个主名下（其余放 aliases）。"
-                + "严禁把神态副词或动作词并入人名（如“谦然”“淡然”“微笑”“拱手”），严禁提取“XX口中的第X子”等描述性短语。"
-                + "age 仅限 child/teen/young/middle/elder；gender 仅限 male/female/unknown。"
-                + (includeImportance ? "importance 仅限 protagonist/supporting/minor。" : "")
-                + "仅返回纯JSON数组（严禁 markdown 代码块或解释文字），格式："
-                + "{\"name\":\"人物主名\",\"aliases\":[\"别名\"],\"gender\":\"male|female|unknown\",\"age\":\"child|teen|young|middle|elder\""
-                + (includeImportance ? ",\"importance\":\"protagonist|supporting|minor\"" : "") + "}";
+        String sys = "你是小说多角色配音建档器。从文本中提取有明确名字/稳定称谓且实际出场对话的人物，仅输出紧凑 JSON 数组，严禁 Markdown、代码块或任何解释。\n"
+                + "每项格式：{\"name\":\"主名\",\"aliases\":[\"别名\"],\"gender\":\"male|female|unknown\",\"age\":\"child|teen|young|middle|elder\""
+                + (includeImportance ? ",\"importance\":\"protagonist|supporting|minor\"" : "") + "}\n"
+                + "规则：\n"
+                + "1. 主名纯净：仅 2-4 字人物专名或固定身份称谓；严禁混入动作/神态/修饰词（如「冷笑」「拱手」「口中的三子」），严禁提取代词（我/你/她）、泛称（众人/路人/某人）或仅出现一次的无名龙套。\n"
+                + "2. 强制归并：同一人物的本名、昵称、化名、代号、排行、职务、卧底/马甲必须合并为一条，用最常用真名作 name，其余放入 aliases；仅当文本明确表示性别不同或年龄阶段显著不同（如童年回忆 vs 成年）时才拆为两条。\n"
+                + "3. 性别与年龄：只依据文本对该角色本人的当前描写判断，不要因台词里提及他人或回忆/死亡/姓名用字（如「老」「少」「童」）而误判；不确定性别填 unknown，主角无明确老年描写时默认 young。"
+                + (includeImportance ? "\n4. 重要度：仅故事核心男女主填 protagonist，常驻配角填 supporting，偶现配角填 minor。" : "");
         String user = "请系统性提取以下小说片段中所有有明确姓名/称谓且有对话出场的角色（上限" + maxRoles
                 + "个，不含无名路人，合并同一人别名，勿提前截断）：\n\n" + sample;
         String resp = AiConfigHelper.chatCompletion(ctx, sys, user, includeImportance ? 1800 : 900);
@@ -1240,7 +1241,16 @@ public final class BackgroundRoleAnalyzer {
     }
 
     private static boolean isChildAgeGroup(String ageGroup) {
-        return "女童".equals(ageGroup) || "男童".equals(ageGroup);
+        return "女童".equals(ageGroup) || "男童".equals(ageGroup) || "儿童".equals(ageGroup) || "童声".equals(ageGroup);
+    }
+
+    /** fix76：除分组标签外，按音色名兜底隔离儿童音色，防止错标为 teen 的女童/男童混入成人池。 */
+    private static boolean isChildPoolVoice(PoolVoice pv) {
+        if (pv == null) return false;
+        if (isChildAgeGroup(pv.ageGroup)) return true;
+        String n = pv.name != null ? pv.name : "";
+        return n.contains("女童") || n.contains("男童") || n.contains("小男孩")
+                || n.contains("小女孩") || n.contains("萌宝") || n.contains("童声") || n.contains("儿童");
     }
 
     public static String normalizeAgeBucket(String rawAge) {
@@ -1377,13 +1387,13 @@ public final class BackgroundRoleAnalyzer {
         if ("child".equals(ageBucket)) {
             List<PoolVoice> childPool = new ArrayList<>();
             for (PoolVoice pv : base) {
-                if (isChildAgeGroup(pv.ageGroup)) childPool.add(pv);
+                if (isChildPoolVoice(pv)) childPool.add(pv);
             }
             searchPool = childPool.isEmpty() ? base : childPool;
         } else {
             List<PoolVoice> adultBase = new ArrayList<>();
             for (PoolVoice pv : base) {
-                if (!isChildAgeGroup(pv.ageGroup)) adultBase.add(pv);
+                if (!isChildPoolVoice(pv)) adultBase.add(pv);
             }
             searchPool = adultBase.isEmpty() ? base : adultBase;
         }
@@ -1417,6 +1427,18 @@ public final class BackgroundRoleAnalyzer {
                 }
                 if (finalMatch.isEmpty()) return null;
             }
+        }
+        // fix77：默认非方言场景下优先排除名字带方言/地域口音的音色（除非候选只剩方言），
+        // 避免普通角色（如「斐玉」）在 minCnt 分桶里被方言音色抢走。
+        String reqTraits = requiredTraits == null ? "" : requiredTraits;
+        boolean wantsDialect = reqTraits.contains("粤") || reqTraits.contains("台湾")
+                || reqTraits.contains("方言") || reqTraits.contains("港台") || reqTraits.contains("口音");
+        if (!wantsDialect && !finalMatch.isEmpty()) {
+            List<PoolVoice> mandarinOnly = new ArrayList<>();
+            for (PoolVoice pv : finalMatch) {
+                if (pv != null && !isDialectVoiceName(pv.name)) mandarinOnly.add(pv);
+            }
+            if (!mandarinOnly.isEmpty()) finalMatch = mandarinOnly;
         }
         // fix62：恢复「离线优先/在线优先」硬语义（与 CloudTtsCoreTest 一致）；
         // minCnt 分桶在筛选后的网络池内均匀打散，strategy==0（混合）则跨全池打散。
@@ -2024,7 +2046,7 @@ public final class BackgroundRoleAnalyzer {
             if (pv.isProtagonist) {
                 score -= 600;
             }
-            if (!wantsChild && isChildAgeGroup(pv.ageGroup)) {
+            if (!wantsChild && isChildPoolVoice(pv)) {
                 score -= 2000;
             }
             if (excludeVoices == null || !excludeVoices.contains(pv.id)) {

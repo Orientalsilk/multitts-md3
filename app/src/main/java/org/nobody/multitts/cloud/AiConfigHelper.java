@@ -701,6 +701,9 @@ public final class AiConfigHelper {
             JSONObject genCfg = new JSONObject().put("temperature", 0.0)
                     .put("responseMimeType", "application/json");
             if (maxTokens > 0) genCfg.put("maxOutputTokens", maxTokens);
+            if (m != null && m.toLowerCase(java.util.Locale.ROOT).contains("gemini-2.5-flash")) {
+                genCfg.put("thinkingConfig", new JSONObject().put("thinkingBudget", 0));
+            }
             req.put("generationConfig", genCfg);
             body = req.toString().getBytes(StandardCharsets.UTF_8);
         } else {
@@ -756,12 +759,12 @@ public final class AiConfigHelper {
                 if (code >= 200 && code < 300) {
                     JSONObject resp = new JSONObject(sb.toString());
                     if (isGeminiNative) {
-                        return resp.getJSONArray("candidates").getJSONObject(0)
+                        return stripThinkTags(resp.getJSONArray("candidates").getJSONObject(0)
                                 .getJSONObject("content").getJSONArray("parts")
-                                .getJSONObject(0).getString("text");
+                                .getJSONObject(0).getString("text"));
                     }
-                    return resp.getJSONArray("choices").getJSONObject(0)
-                            .getJSONObject("message").getString("content");
+                    return stripThinkTags(resp.getJSONArray("choices").getJSONObject(0)
+                            .getJSONObject("message").getString("content"));
                 }
                 int keyNum = (startIdx + attempt) % keys.size() + 1;
                 if (failSummary.length() > 0) failSummary.append(" | ");
@@ -1436,5 +1439,22 @@ public final class AiConfigHelper {
         outer.addView(closeBtn, clLp);
 
         CloudThemeHelper.safeShowDialog(activity, dialog);
+    }
+
+    /** 剥离 Groq/Qwen3/推理模型可能输出的 <think>...</think> 思考块，避免破坏 JSON 解析。 */
+    static String stripThinkTags(String raw) {
+        if (raw == null) return "";
+        String s = raw;
+        while (true) {
+            int start = s.indexOf("<think>");
+            if (start < 0) break;
+            int end = s.indexOf("</think>", start + 7);
+            if (end < 0) {
+                s = s.substring(0, start);
+                break;
+            }
+            s = s.substring(0, start) + s.substring(end + 8);
+        }
+        return s.trim();
     }
 }

@@ -141,26 +141,27 @@ public final class HostBridge {
                     put = Class.forName("com.google.common.cache.Cache").getMethod("put", Object.class, Object.class);
                     cachedGuavaPut = put;
                 }
-                java.util.List<String> expectedKeys = new java.util.ArrayList<>();
+                java.util.Map<String, String> expected = new java.util.LinkedHashMap<>();
                 for (Object item : vpList) {
                     if (item == null) continue;
                     String p = (String) vpCls.getField("person").get(item);
                     String v = (String) vpCls.getField("voice").get(item);
                     if (p != null && !p.isEmpty() && v != null && !v.isEmpty()) {
-                        expectedKeys.add(p);
-                        if (getRoleMemoryCacheIfPresent(p) == null) {
+                        expected.put(p, v);
+                        Object cur = getRoleMemoryCacheIfPresent(p);
+                        if (cur == null || !v.equals(String.valueOf(cur))) {
                             put.invoke(memCache, p, v);
                         }
                     }
                 }
-                boolean allPresent = true;
-                for (String key : expectedKeys) {
-                    if (getRoleMemoryCacheIfPresent(key) == null) {
-                        allPresent = false;
-                        break;
+                java.util.Map<String, String> actual = new java.util.HashMap<>();
+                for (String key : expected.keySet()) {
+                    Object cur = getRoleMemoryCacheIfPresent(key);
+                    if (cur != null) {
+                        actual.put(key, String.valueOf(cur));
                     }
                 }
-                if (allPresent) {
+                if (verifyBackfillValues(expected, actual)) {
                     roleCacheBackfilled = true;
                 }
             } catch (Throwable ignored) {
@@ -169,6 +170,37 @@ public final class HostBridge {
                 roleCacheBackfillInProgress = false;
             }
         }
+    }
+
+    /** fix81：严格校验回填结果——不仅检查键存在，还必须校验缓存值与 VoicePair 持久化源完全一致。 */
+    public static boolean verifyBackfillValues(java.util.Map<String, String> expected,
+                                               java.util.Map<String, String> actual) {
+        if (expected == null || expected.isEmpty() || actual == null) return false;
+        for (java.util.Map.Entry<String, String> e : expected.entrySet()) {
+            String k = e.getKey();
+            String v = e.getValue();
+            if (k == null || k.isEmpty() || v == null || v.isEmpty()) continue;
+            if (!v.equals(actual.get(k))) return false;
+        }
+        return true;
+    }
+
+    /** fix82：将持久化源 dbSnapshot 同步到 memCache（缺失或值不一致均覆盖），并回读校验非空且键值全等。 */
+    public static boolean backfillMap(java.util.Map<String, String> dbSnapshot,
+                                      java.util.Map<String, String> memCache) {
+        if (dbSnapshot == null || dbSnapshot.isEmpty() || memCache == null) return false;
+        java.util.Map<String, String> expected = new java.util.LinkedHashMap<>();
+        for (java.util.Map.Entry<String, String> e : dbSnapshot.entrySet()) {
+            String k = e.getKey();
+            String v = e.getValue();
+            if (k == null || k.isEmpty() || v == null || v.isEmpty()) continue;
+            expected.put(k, v);
+            String cur = memCache.get(k);
+            if (cur == null || !v.equals(cur)) {
+                memCache.put(k, v);
+            }
+        }
+        return verifyBackfillValues(expected, memCache);
     }
 
     public static void putRoleMemoryCache(Object key, Object value) {
