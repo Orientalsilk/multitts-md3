@@ -30,6 +30,9 @@ public final class TtsDiagnostics {
     private static final int MAX_ENTRIES = 50;
     private static final ArrayDeque<Entry> ENTRIES = new ArrayDeque<>(MAX_ENTRIES);
     private static final java.util.concurrent.atomic.AtomicLong EXPLICIT_E_PRESERVED = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong HOST_EXPLICIT_RULE = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong HOST_EXPLICIT_NER = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong HOST_EXPLICIT_LANG = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong CANCEL_IGNORED_FAILS = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong FALLBACK_OFFLINE = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong CACHE_HITS = new java.util.concurrent.atomic.AtomicLong(0L);
@@ -85,6 +88,21 @@ public final class TtsDiagnostics {
     }
 
     public static void incExplicitEPreserved() { EXPLICIT_E_PRESERVED.incrementAndGet(); }
+
+    /** fix147：统计宿主写入 f/e 的来源，不改变归属决策，只给下一轮提供证据。 */
+    public static void recordHostExplicitSource(HostSpeakerSource.Source source) {
+        if (source == HostSpeakerSource.Source.HOST_RULE) {
+            HOST_EXPLICIT_RULE.incrementAndGet();
+        } else if (source == HostSpeakerSource.Source.HOST_NER) {
+            HOST_EXPLICIT_NER.incrementAndGet();
+        } else if (source == HostSpeakerSource.Source.LANGUAGE_TAG) {
+            HOST_EXPLICIT_LANG.incrementAndGet();
+        }
+    }
+
+    public static long getHostExplicitRule() { return HOST_EXPLICIT_RULE.get(); }
+    public static long getHostExplicitNer() { return HOST_EXPLICIT_NER.get(); }
+    public static long getHostExplicitLang() { return HOST_EXPLICIT_LANG.get(); }
     public static void incCancelIgnoredFail() { CANCEL_IGNORED_FAILS.incrementAndGet(); }
     public static void incFallbackOffline() { FALLBACK_OFFLINE.incrementAndGet(); }
     public static void incCacheHit() { CACHE_HITS.incrementAndGet(); }
@@ -229,6 +247,9 @@ public final class TtsDiagnostics {
             ENTRIES.clear();
         }
         EXPLICIT_E_PRESERVED.set(0L);
+        HOST_EXPLICIT_RULE.set(0L);
+        HOST_EXPLICIT_NER.set(0L);
+        HOST_EXPLICIT_LANG.set(0L);
         CANCEL_IGNORED_FAILS.set(0L);
         FALLBACK_OFFLINE.set(0L);
         CACHE_HITS.set(0L);
@@ -296,6 +317,14 @@ public final class TtsDiagnostics {
                 .append(" · 音频格式转换: ").append(AUDIO_FORMAT_CONVERSIONS.get())
                 .append(" · 格式拒绝: ").append(AUDIO_FORMAT_REJECTED.get())
                 .append(" · 削波异常: ").append(AUDIO_PCM_CLIP_EVENTS.get());
+        long hostRule = HOST_EXPLICIT_RULE.get();
+        long hostNer = HOST_EXPLICIT_NER.get();
+        long hostLang = HOST_EXPLICIT_LANG.get();
+        if (hostRule + hostNer + hostLang > 0) {
+            sb.append("\n• 宿主显式来源: 规则 ").append(hostRule)
+                    .append(" · NER/回填 ").append(hostNer)
+                    .append(" · 语种标签 ").append(hostLang);
+        }
         String lastAudio = LAST_AUDIO_FORMAT_NOTE;
         if (lastAudio != null && !lastAudio.isEmpty()) {
             sb.append("\n• 最近音频诊断: ").append(lastAudio);

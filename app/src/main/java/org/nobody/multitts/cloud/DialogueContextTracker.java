@@ -3281,6 +3281,9 @@ public final class DialogueContextTracker {
                         Object fObj = roleField != null ? roleField.get(seg) : null;
                         if (fObj instanceof String) hostRoleTag = (String) fObj;
                     } catch (Throwable ignored) {}
+                    boolean hostRuleMatched = !isEmptyStr(hostRoleTag) && matchHostRuleVoice(hostRoleTag) != null;
+                    TtsDiagnostics.recordHostExplicitSource(
+                            HostSpeakerSource.classify(hostRoleTag, explicitSpk, hostRuleMatched));
                     boolean treatAsAbstract = !isValidHostRoleLabel(hostRoleTag);
                     // fix111：宿主全局「角色管理」/通用正则已给了 explicitSpk 时，若本书分配表对这个明确角色有绑定，
                     // 以本书绑定为准覆盖宿主全局音色（否则所有台词都会走全局模板声线，角色全乱）。
