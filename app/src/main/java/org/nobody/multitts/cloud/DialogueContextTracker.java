@@ -534,6 +534,15 @@ public final class DialogueContextTracker {
 
     static boolean isSelfAddressedVocative(String quoteText, String candidateRole) {
         if (isEmptyStr(quoteText) || isEmptyStr(candidateRole) || candidateRole.length() < 2) return false;
+        // fix149：称谓别名同样算呼语——“村掌，请问…”里的村掌就是秦寿，不能把秦寿当说话人。
+        for (String variant : roleVocativeAliases(candidateRole)) {
+            if (isSelfAddressedVocativeCore(quoteText, variant)) return true;
+        }
+        return isSelfAddressedVocativeCore(quoteText, candidateRole);
+    }
+
+    private static boolean isSelfAddressedVocativeCore(String quoteText, String candidateRole) {
+        if (isEmptyStr(quoteText) || isEmptyStr(candidateRole) || candidateRole.length() < 2) return false;
         String t = quoteText.trim();
         while (!t.isEmpty() && (t.charAt(0) == '“' || t.charAt(0) == '"' || t.charAt(0) == '「' || t.charAt(0) == '『')) {
             t = t.substring(1).trim();
@@ -933,6 +942,17 @@ public final class DialogueContextTracker {
             if (p >= 0 && p < bestPos) {
                 bestPos = p;
                 best = role;
+            }
+            // fix149：称谓别名呼语（“村掌，请问…”）同样能确定被称呼者。
+            if (p < 0) {
+                for (String variant : roleVocativeAliases(role)) {
+                    if (variant.equals(role) || variant.length() < 2) continue;
+                    int vp = earliestAddressPos(text, variant);
+                    if (vp >= 0 && vp < bestPos) {
+                        bestPos = vp;
+                        best = role;
+                    }
+                }
             }
             // 自称例外：名字后面紧跟 我/咱/俺/本人 → 说话人就是这个人
             if (p < 0 && text.startsWith(role) && text.length() > role.length()) {
@@ -2065,6 +2085,126 @@ public final class DialogueContextTracker {
             if (uniqueSuffix != null) return uniqueSuffix;
         }
         return null;
+    }
+
+    /**
+     * fix149：自称身份解析（“我是长乐乡村掌”→秦寿）。
+     * 只信角色库精确名、已登记别名、唯一别名/角色后缀；歧义或库外一律返回空。
+     */
+    static String resolveSelfIdentityRole(Context ctx, String book, String text) {
+        List<String> ids = SelfIdentityResolver.extractIdentityCandidates(text);
+        if (ids.isEmpty()) return "";
+        ensureAliasMapLoaded(ctx);
+        for (String id : ids) {
+            for (String key : SelfIdentityResolver.candidateKeys(id)) {
+                String exact = findKnownRoleEqual(key);
+                if (!isEmptyStr(exact)) return exact;
+                String mapped = lookupAliasMainRole(ctx, book, key);
+                if (isEmptyStr(mapped)) mapped = lookupAliasMainRole(ctx, null, key);
+                if (!isEmptyStr(mapped)) {
+                    String pure = stripBookPrefix(mapped);
+                    if (!isEmptyStr(pure) && isRoleBindable(ctx, pure)) return pure;
+                }
+                String aliasSuffix = findUniqueAliasSuffixRole(ctx, key);
+                if (!isEmptyStr(aliasSuffix)) return aliasSuffix;
+                String roleSuffix = findUniqueKnownRoleSuffix(key);
+                if (!isEmptyStr(roleSuffix)) return roleSuffix;
+            }
+        }
+        return "";
+    }
+
+    private static String findKnownRoleEqual(String key) {
+        if (isEmptyStr(key) || sSortedRoleNames == null) return null;
+        for (String rn : sSortedRoleNames) {
+            String pure = stripBookPrefix(rn);
+            if (key.equals(pure)) return pure;
+        }
+        return null;
+    }
+
+    private static boolean isRoleBindable(Context ctx, String role) {
+        if (isEmptyStr(role)) return false;
+        if (findKnownRoleEqual(role) != null) return true;
+        return !isEmptyStr(resolveMappedVoiceForRole(ctx, role));
+    }
+
+    /** 唯一别名后缀匹配：“村长”匹配“神奇村长”→秦寿；多个主角色则弃权。 */
+    private static String findUniqueAliasSuffixRole(Context ctx, String key) {
+        if (isEmptyStr(key)) return "";
+        ensureAliasMapLoaded(ctx);
+        Set<String> mains = new LinkedHashSet<>();
+        for (Map.Entry<String, String> e : ALIAS_TO_MAIN.entrySet()) {
+            String k = e.getKey();
+            if (k == null) continue;
+            int bar = k.lastIndexOf('|');
+            if (bar >= 0) k = k.substring(bar + 1);
+            k = k.trim();
+            if (k.length() <= key.length() || !k.endsWith(key)) continue;
+            String main = stripBookPrefix(e.getValue());
+            if (!isEmptyStr(main)) mains.add(main);
+        }
+        if (mains.size() != 1) return "";
+        String main = mains.iterator().next();
+        return isRoleBindable(ctx, main) ? main : "";
+    }
+
+    /** 唯一角色名后缀匹配：“村长”匹配库内“李村长”；多个则弃权。 */
+    private static String findUniqueKnownRoleSuffix(String key) {
+        if (isEmptyStr(key) || sSortedRoleNames == null) return "";
+        Set<String> matches = new LinkedHashSet<>();
+        for (String rn : sSortedRoleNames) {
+            String pure = stripBookPrefix(rn);
+            if (!isEmptyStr(pure) && pure.length() > key.length() && pure.endsWith(key)) {
+                matches.add(pure);
+            }
+        }
+        return matches.size() == 1 ? matches.iterator().next() : "";
+    }
+
+    /** fix149：角色的呼语写法（角色名 + 已登记别名 + 从别名提取的称谓尾，如 村长/村掌）。 */
+    static List<String> roleVocativeAliases(String role) {
+        List<String> out = new ArrayList<>();
+        String pure = stripBookPrefix(role == null ? "" : role.trim());
+        if (isEmptyStr(pure)) return out;
+        addVocativeVariant(out, pure);
+        for (Map.Entry<String, String> e : ALIAS_TO_MAIN.entrySet()) {
+            if (!pure.equals(stripBookPrefix(e.getValue()))) continue;
+            String k = e.getKey();
+            if (k == null) continue;
+            int bar = k.lastIndexOf('|');
+            if (bar >= 0) k = k.substring(bar + 1);
+            addVocativeVariant(out, k);
+            for (String title : SelfIdentityResolver.titleSuffixVariants(k)) {
+                addVocativeVariant(out, title);
+            }
+        }
+        for (String title : SelfIdentityResolver.titleSuffixVariants(pure)) {
+            addVocativeVariant(out, title);
+        }
+        return out;
+    }
+
+    private static void addVocativeVariant(List<String> out, String v) {
+        if (v == null) return;
+        String s = v.trim();
+        if (s.length() >= 2 && !out.contains(s)) out.add(s);
+    }
+
+    /** fix149：自称强线索命中后，把交替对相位对齐到“刚说完这句话的角色”，下一句才会切给另一方。 */
+    private static void resetAlternationPhaseForRole(String role, String voice) {
+        String pure = stripBookPrefix(role);
+        if (isEmptyStr(pure) || isEmptyStr(voice)) return;
+        if (sSpeakerA == null || sSpeakerB == null) return;
+        String roleA = stripBookPrefix(sSpeakerRoleA);
+        String roleB = stripBookPrefix(sSpeakerRoleB);
+        if (pure.equals(roleA) || (!isEmptyStr(voice) && voice.equals(sSpeakerA))) {
+            sLastPairSpeaker = sSpeakerA;
+            sLastDialogueSpeaker = sSpeakerA;
+        } else if (pure.equals(roleB) || (!isEmptyStr(voice) && voice.equals(sSpeakerB))) {
+            sLastPairSpeaker = sSpeakerB;
+            sLastDialogueSpeaker = sSpeakerB;
+        }
     }
 
     /**
@@ -3485,6 +3625,29 @@ noteSegment(segText, prevText, specificRole, chosenVoice, swBook);
                         updateQuoteCarryAfterDialogue(segText, correctedVoice, correctedRole);
                         rememberSceneRoleForVoice(correctedRole, correctedVoice);
 noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
+                        sLastDialogueText = segText;
+                        continue;
+                    }
+                }
+
+                // fix149：自称身份/别名（“我是长乐乡村掌”“我乃秦寿”）——强线索直接定说话人并重置交替对相位
+                String selfIdentityRole = resolveSelfIdentityRole(ctx, swBook, segText);
+                if (!isEmptyStr(selfIdentityRole)) {
+                    String selfIdentityVoice = resolveMappedVoiceForRole(ctx, selfIdentityRole);
+                    if (isEmptyStr(selfIdentityVoice)) selfIdentityVoice = resolveRoleVoiceFromCache(ctx, swBook, selfIdentityRole);
+                    if (!isEmptyStr(selfIdentityVoice)) {
+                        TtsDiagnostics.recordRoleHitSource("自称身份");
+                        noteDecision(segText, "自称身份=" + selfIdentityRole);
+                        fB.setBoolean(seg, true);
+                        fC.setBoolean(seg, false);
+                        fE.set(seg, selfIdentityVoice);
+                        SEG_ROLE_HINTS.put(seg, selfIdentityRole);
+                        resetAlternationPhaseForRole(selfIdentityRole, selfIdentityVoice);
+                        noteKinshipSpeakerHint(segText, selfIdentityRole, selfIdentityVoice);
+                        recordActiveSpeakerStrong(selfIdentityVoice, selfIdentityRole);
+                        updateQuoteCarryAfterDialogue(segText, selfIdentityVoice, selfIdentityRole);
+                        rememberSceneRoleForVoice(selfIdentityRole, selfIdentityVoice);
+                        noteSegment(segText, prevText, selfIdentityRole, selfIdentityVoice, swBook);
                         sLastDialogueText = segText;
                         continue;
                     }
