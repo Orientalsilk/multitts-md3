@@ -538,7 +538,34 @@ public final class DialogueContextTracker {
         for (String variant : roleVocativeAliases(candidateRole)) {
             if (isSelfAddressedVocativeCore(quoteText, variant)) return true;
         }
-        return isSelfAddressedVocativeCore(quoteText, candidateRole);
+        if (isSelfAddressedVocativeCore(quoteText, candidateRole)) return true;
+        // fix151：通用多音字呼语（“掌孙冲，…”/“神奇村掌，…”）——只做保守替换，复用同一套呼语规则。
+        PinyinTable table = HostPinyinBridge.load(null);
+        if (!table.isEmpty()) {
+            for (String variant : roleVocativeAliases(candidateRole)) {
+                if (phoneticVocativeMatch(quoteText, variant, table)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean phoneticVocativeMatch(String quoteText, String roleVariant, PinyinTable table) {
+        if (isEmptyStr(quoteText) || isEmptyStr(roleVariant) || roleVariant.length() < 2) return false;
+        String t = quoteText.trim();
+        while (!t.isEmpty() && (t.charAt(0) == '“' || t.charAt(0) == '"'
+                || t.charAt(0) == '「' || t.charAt(0) == '『')) {
+            t = t.substring(1).trim();
+        }
+        int len = roleVariant.length();
+        if (t.length() < len) return false;
+        for (int start = 0; start + len <= t.length(); start++) {
+            String window = t.substring(start, start + len);
+            if (window.equals(roleVariant)) continue;
+            if (!table.variantEquivalent(roleVariant, window)) continue;
+            String replaced = t.substring(0, start) + roleVariant + t.substring(start + len);
+            if (isSelfAddressedVocativeCore(replaced, roleVariant)) return true;
+        }
+        return false;
     }
 
     private static boolean isSelfAddressedVocativeCore(String quoteText, String candidateRole) {
@@ -3303,6 +3330,8 @@ public final class DialogueContextTracker {
         boolean trackDialogue = ctx == null || AudioPostProcessCallback.isDialogueTrackerEnabled(ctx);
         if (!filterEmphasis && !trackDialogue) return;
         ensureVoicePairCache(ctx);
+        // fix151：进入归属链路时预热一次通用拼音表，供自称/呼语的多音字兜底使用；失败自动降级为空表。
+        HostPinyinBridge.load(ctx);
 
         long now = System.currentTimeMillis();
         if (sQuoteCarryStopMs > 0L) {

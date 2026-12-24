@@ -88,6 +88,21 @@ public class NamePhoneticIndexTest {
     }
 
     @Test
+    public void vocativeRecognizesPolyphoneNameAndAlias() {
+        HostPinyinBridge.setTableForTest(table());
+        DialogueContextTracker.putAliasForTest("fix151_test|神奇村长", "秦寿");
+        assertTrue(DialogueContextTracker.isSelfAddressedVocative(
+                "“掌孙冲，你怎么来了？”", "长孙冲"));
+        assertFalse(DialogueContextTracker.isSelfAddressedVocative(
+                "“掌孙冲，你怎么来了？”", "秦寿"));
+        // 非呼语位置不能误判成在叫自己
+        assertFalse(DialogueContextTracker.isSelfAddressedVocative(
+                "“我掌孙冲今天认栽。”", "长孙冲"));
+        assertTrue(DialogueContextTracker.isSelfAddressedVocative(
+                "“神奇村掌，你怎么看？”", "秦寿"));
+    }
+
+    @Test
     public void selfIdentityUsesPhoneticFallbackWithCurrentBookRoles() {
         HostPinyinBridge.setTableForTest(table());
         DialogueContextTracker.setRoleLibraryForTest(Arrays.asList("长孙冲", "秦寿"));
