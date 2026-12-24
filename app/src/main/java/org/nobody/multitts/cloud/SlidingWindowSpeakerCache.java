@@ -46,6 +46,7 @@ public final class SlidingWindowSpeakerCache {
     private static final int MAX_WINDOW_CHARS = 2600;
     private static final long MIN_REQ_INTERVAL_MS = 8_000L;
     private static final int PREV_HASH_CHARS = 96;
+    private static final String CACHE_KEY_VERSION = "v142";
     private static final int MAX_OVERLAP_LINES = 8;
     /** fix135：较长且独特的台词额外存一份纯文本兜底键，避免前文轻微变化就整条缓存失效。 */
     private static final int PLAIN_FALLBACK_MIN_CHARS = 10;
@@ -224,7 +225,9 @@ public final class SlidingWindowSpeakerCache {
 
     private static String cacheKey(String bookName, String paraHash) {
         String b = bookName == null ? "" : bookName.trim();
-        return b + "\u0000" + paraHash;
+        // fix142：旧版滑窗是在“孤立一句 + 全书候选”下算出来的，错误归属（韦贵妃/房遗玉/魏玉）已落盘。
+        // 缓存键加版本前缀，等价于一次性作废旧污染，同时兼容原来的 SQLite 表结构。
+        return CACHE_KEY_VERSION + "\u0000" + b + "\u0000" + paraHash;
     }
 
     /** 仅查内存 LRU，返回说话人（兼容旧调用）。 */
