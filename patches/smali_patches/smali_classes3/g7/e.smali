@@ -82,10 +82,12 @@
     .line 15
     check-cast v0, Ljava/lang/String;
 
-    # fix121：按书分组条目保存时保留书名前缀，避免把 O6.g.b 改成抽象角色后掉出本书分组
-    iget-object v1, p0, Lg7/e;->e:LO6/g;
+    # fix129：按书分组条目保存时保留书名前缀，并把用户选择的“抽象角色”另存到角色标签表
+    iget-object v1, p0, Lg7/e;->d:Landroid/content/Context;
 
-    invoke-static {v1, p1}, Lorg/nobody/multitts/cloud/ui/BookAssignUiHelper;->resolveEditGroupOnSave(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
+    iget-object v2, p0, Lg7/e;->e:LO6/g;
+
+    invoke-static {v1, v2, p1}, Lorg/nobody/multitts/cloud/ui/BookAssignUiHelper;->applyEditGroupOnSave(Landroid/content/Context;Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
 
     move-result-object p1
 

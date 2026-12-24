@@ -326,6 +326,55 @@ public final class DialogueContextTracker {
     private static final Pattern VOCATIVE_FOLLOW_BOUNDARY = Pattern.compile(
             "^(?:$|[，。？！、：；,.?!:;“”\"「」『』\\s]|是|也|竟|可|何|怎|这|那|莫|岂|对|往|在|要|想|看|听|知|有|无|不|又|还|若|如|此|请|别|休|当|真|既|虽|却|就|便|总)");
 
+    /**
+     * fix128：中文小说常把双字名缩成“名 + 哥儿/兄弟/妹妹”来称呼，如李恪→“恪哥儿”。
+     * 旧逻辑只认姓+称谓，会把“恪哥儿，丽质……”误判成李恪本人说的。
+     */
+    static boolean isGivenNameVocative(String quoteText, String candidateRole) {
+        if (isEmptyStr(quoteText) || isEmptyStr(candidateRole)) return false;
+        String role = stripBookPrefix(candidateRole);
+        if (role.length() < 2) return false;
+        String t = quoteText.trim();
+        while (!t.isEmpty() && "“”\"「」『』".indexOf(t.charAt(0)) >= 0) t = t.substring(1).trim();
+        if (t.isEmpty()) return false;
+        char surname = role.charAt(0);
+        String given = role.substring(1);
+        if (given.length() == 1) {
+            if (t.length() >= 3 && t.charAt(0) == given.charAt(0)) {
+                String rest = t.substring(1);
+                String[] suffixes = {"哥儿", "姐儿", "兄弟", "妹子", "妹妹", "哥哥", "姐姐", "郎君", "公子", "姑娘", "少爷", "小姐", "大人", "将军", "殿下", "王爷"};
+                for (String suf : suffixes) {
+                    if (rest.startsWith(suf)) {
+                        String after = rest.substring(suf.length());
+                        if (after.isEmpty() || "，。？！、：；,.?!:; ".indexOf(after.charAt(0)) >= 0
+                                || "呀啊呢吧您你咱这那请别快帮看听说来走坐既若虽因可要就还又".indexOf(after.charAt(0)) >= 0) return true;
+                    }
+                }
+            }
+        } else if (t.length() > given.length() && t.startsWith(given)) {
+            String after = t.substring(given.length());
+            if (after.isEmpty() || "，。？！、：；,.?!:; ".indexOf(after.charAt(0)) >= 0) return true;
+        }
+        return false;
+    }
+
+    /**
+     * fix128：当前 A/B 配对里，若句子只从句首称呼 A、却在句中提到 B 的名字（“恪哥儿既然不想说，丽质……”），
+     * 说话人通常是 B 而不是被称呼的 A。返回确定的说话角色，否则 null。
+     */
+    private static String resolvePairSpeakerFromNameCues(String text) {
+        if (isEmptyStr(text) || isEmptyStr(sSpeakerRoleA) || isEmptyStr(sSpeakerRoleB)) return null;
+        String a = stripBookPrefix(sSpeakerRoleA);
+        String b = stripBookPrefix(sSpeakerRoleB);
+        if (a.isEmpty() || b.isEmpty() || a.equals(b)) return null;
+        boolean addrA = isSelfAddressedVocative(text, a) || isGivenNameVocative(text, a);
+        boolean addrB = isSelfAddressedVocative(text, b) || isGivenNameVocative(text, b);
+        // 一句里只称呼 A，说明 A 是被叫的人，说话人是 B；反之亦然。
+        if (addrA && !addrB) return b;
+        if (addrB && !addrA) return a;
+        return null;
+    }
+
     static boolean isSelfAddressedVocative(String quoteText, String candidateRole) {
         if (isEmptyStr(quoteText) || isEmptyStr(candidateRole) || candidateRole.length() < 2) return false;
         String t = quoteText.trim();
@@ -336,6 +385,7 @@ public final class DialogueContextTracker {
         if (headLen < 2) return false;
         String head = t.substring(0, headLen);
         if (head.startsWith(candidateRole)) return true;
+        if (isGivenNameVocative(t, candidateRole)) return true;
         char surname = candidateRole.charAt(0);
         Matcher vm = VOCATIVE_TITLES.matcher(head);
         if (vm.find() && vm.start() == 1 && head.charAt(0) == surname) {
@@ -937,6 +987,14 @@ public final class DialogueContextTracker {
         return disp;
     }
 
+    /** fix128：诊断摘要优先显示配对槽位角色，避免共用音色时被后写角色顶掉。 */
+    private static String roleForSpeakerSummary(String spk) {
+        if (isEmptyStr(spk)) return null;
+        if (sSpeakerA != null && sSpeakerA.equals(spk) && !isEmptyStr(sSpeakerRoleA)) return sSpeakerRoleA;
+        if (sSpeakerB != null && sSpeakerB.equals(spk) && !isEmptyStr(sSpeakerRoleB)) return sSpeakerRoleB;
+        return sLastRoleByVoice.get(spk);
+    }
+
     public static synchronized String getTrackerSummary() {
         if (sSpeakerA == null && sSpeakerB == null && RECENT_SPEAKERS.isEmpty()) {
             return "当前无活跃对话记忆（旁白/新场景状态）";
@@ -948,13 +1006,15 @@ public final class DialogueContextTracker {
                 .append(sSpeakerB != null ? formatSpeakerWithRole(sSpeakerB, sSpeakerRoleB) : "-")
                 .append("]");
         if (sLastDialogueSpeaker != null) {
-            sb.append(" | 上句说话人: ").append(formatSpeakerDisplay(sLastDialogueSpeaker));
+            sb.append(" | 上句说话人: ").append(formatSpeakerWithRole(sLastDialogueSpeaker,
+                    roleForSpeakerSummary(sLastDialogueSpeaker)));
         }
         if (!RECENT_SPEAKERS.isEmpty()) {
             sb.append("\n最近活跃角色: ");
             for (int i = 0; i < RECENT_SPEAKERS.size(); i++) {
                 if (i > 0) sb.append("、");
-                sb.append(formatSpeakerDisplay(RECENT_SPEAKERS.get(i)));
+                String spkV = RECENT_SPEAKERS.get(i);
+                sb.append(formatSpeakerWithRole(spkV, roleForSpeakerSummary(spkV)));
             }
         }
         return sb.toString();
@@ -1853,13 +1913,14 @@ public final class DialogueContextTracker {
         }
         String t = sb.toString();
         String[] femaleCues = {
-                "你娘我", "你妈我", "你母亲我", "为娘", "老娘我", "老娘", "本夫人", "姑奶奶",
-                "姐姐我", "嫂子我", "本姑娘", "本小姐", "小女子", "你姑我", "你姐我", "你嫂子我"
+                "你娘我", "你妈我", "你母亲我", "为娘", "老娘我", "老娘", "本夫人", "本宫", "本妃",
+                "本公主", "本郡主", "姑奶奶", "姐姐我", "嫂子我", "本姑娘", "本小姐", "小女子",
+                "你姑我", "你姐我", "你嫂子我"
         };
         for (String c : femaleCues) if (t.contains(c)) return "female";
         String[] maleCues = {
-                "你爹我", "你父亲我", "你老子", "老子我", "为父", "本少爷", "本公子",
-                "哥哥我", "你爷爷我", "老夫"
+                "你爹我", "你父亲我", "你老子", "老子我", "为父", "本少爷", "本公子", "本王", "本官",
+                "本将军", "本侯", "本座", "朕", "孤王", "老爷我", "大爷我", "哥哥我", "你爷爷我", "老夫"
         };
         for (String c : maleCues) if (t.contains(c)) return "male";
         return "";
@@ -1934,6 +1995,14 @@ public final class DialogueContextTracker {
      */
     public static String suggestDialogueFallbackVoice(Context ctx, String text) {
         ensureVoicePairCache(ctx);
+        // fix128：先处理“称呼 A、句中提 B”的明确配对线索，避免交付给错误的一方。
+        String nameCueRole = resolvePairSpeakerFromNameCues(text);
+        if (!isEmptyStr(nameCueRole)) {
+            String cueVoice = "";
+            if (nameCueRole.equals(stripBookPrefix(sSpeakerRoleA))) cueVoice = sSpeakerA;
+            else if (nameCueRole.equals(stripBookPrefix(sSpeakerRoleB))) cueVoice = sSpeakerB;
+            if (!isEmptyStr(cueVoice)) return cueVoice;
+        }
         // 1) 自称性别线索：从本书角色里取同性声线
         String cue = inferSelfGenderCue(text);
         if (!isEmptyStr(cue)) {
@@ -1957,7 +2026,11 @@ public final class DialogueContextTracker {
         // 2) 干净的 A/B 交替对仍有效：沿用交替相位，不引入新音色
         if (!isEmptyStr(sSpeakerA) && !isEmptyStr(sSpeakerB) && !sSpeakerA.equals(sSpeakerB)) {
             String next = inferNextSpeaker();
-            if (!isEmptyStr(next)) return next;
+            if (!isEmptyStr(next)) {
+                // fix128：自称性别已明确时，下一个音色若明显异性，宁可交回宿主池也不能让主角变声。
+                if (!isEmptyStr(cue) && !voiceMatchesSelfGenderCue(ctx, null, next, cue)) return "";
+                return next;
+            }
         }
         return "";
     }
@@ -3074,7 +3147,21 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                             altRole = roleNameForVoice(altVoice);
                         }
                     }
-                    if (!altAbstain && !isEmptyStr(altRole) && isSelfAddressedVocative(segText, altRole)) {
+                    // fix128：称呼 A、句中提到 B 时先切到 B（如“恪哥儿……丽质……”是丽质在说）。
+                    if (!altAbstain) {
+                        String nameCueRole = resolvePairSpeakerFromNameCues(segText);
+                        if (!isEmptyStr(nameCueRole)) {
+                            if (nameCueRole.equals(stripBookPrefix(sSpeakerRoleA))) {
+                                altRole = sSpeakerRoleA;
+                                altVoice = sSpeakerA;
+                            } else if (nameCueRole.equals(stripBookPrefix(sSpeakerRoleB))) {
+                                altRole = sSpeakerRoleB;
+                                altVoice = sSpeakerB;
+                            }
+                        }
+                    }
+                    if (!altAbstain && !isEmptyStr(altRole)
+                            && (isSelfAddressedVocative(segText, altRole) || isGivenNameVocative(segText, altRole))) {
                         altAbstain = true;
                         TtsDiagnostics.recordRoleHitSource("弃权-交替对命中称呼对象");
                     }
@@ -3091,8 +3178,10 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                         fB.setBoolean(seg, true);
                         fE.set(seg, altVoice);
                         fC.setBoolean(seg, false);
+                        // fix128：此前只写 fE 没写角色提示，日志显示“对话 → 音色”，角色名丢失且被误计为通用回退。
+                        if (isConcreteCharacterRole(altRole)) SEG_ROLE_HINTS.put(seg, altRole);
                         recordActiveSpeaker(altVoice, altRole);
-                        updateQuoteCarryAfterDialogue(segText, altVoice, null);
+                        updateQuoteCarryAfterDialogue(segText, altVoice, altRole);
                         sLastDialogueText = segText;
                         continue;
                     }

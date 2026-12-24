@@ -232,6 +232,58 @@ public final class BookAssignUiHelper {
         tv.setHint("所属分组：" + prefix);
     }
 
+    /** fix129：去掉展示用 emoji，写回宿主分组/角色键时保持纯文本，避免“👨男性中年+方龄”这类带表情键。 */
+    private static String normalizeAbstractLabel(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        while (!s.isEmpty()) {
+            char c = s.charAt(0);
+            if (Character.isHighSurrogate(c) && s.length() >= 2) {
+                int cp = Character.codePointAt(s, 0);
+                if ((cp >= 0x1F000 && cp <= 0x1FAFF) || (cp >= 0x2600 && cp <= 0x27BF)) {
+                    s = s.substring(2).trim();
+                    continue;
+                }
+            }
+            break;
+        }
+        return s;
+    }
+
+    /** fix129：给宿主编辑弹窗里的“抽象角色”原子引用回填当前真实取值（无 book 前缀）。 */
+    public static String getEditGroupSelectionForAtomic(Context ctx, Object o6g) {
+        if (o6g == null) return "";
+        String prefix = extractPrefix(o6g).trim();
+        if (!isBookPrefix(prefix)) return prefix;
+        String label = normalizeAbstractLabel(editGroupText(ctx, o6g));
+        return label.isEmpty() ? "通用角色" : label;
+    }
+
+    /**
+     * fix129：按书分组条目在编辑弹窗保存时：
+     * 1) O6.g.b 继续保留《书名》，不把角色移出本书分组；
+     * 2) 用户选的“抽象角色”写入独立标签表（按 personKey），让列表/编辑弹窗立即读到新分组；
+     * 3) 未改动抽象角色（picked 仍为《书名》或空）时，保留原标签，不覆盖成书名。
+     */
+    public static String applyEditGroupOnSave(Context ctx, Object o6g, String picked) {
+        if (o6g != null) {
+            String prefix = extractPrefix(o6g).trim();
+            if (isBookPrefix(prefix)) {
+                String label = normalizeAbstractLabel(picked);
+                if (!label.isEmpty() && !isBookPrefix(label) && !label.equals(prefix)) {
+                    String personKey = buildPersonKey(o6g);
+                    if (!personKey.isEmpty()) {
+                        try {
+                            DialogueContextTracker.recordRoleAbstractLabel(ctx, personKey, label);
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                return prefix;
+            }
+        }
+        return normalizeAbstractLabel(picked);
+    }
+
     /** fix121：按书分组条目保存时必须保留书名前缀，不能把抽象角色写回 O6.g.b 把角色移出本书分组。 */
     public static String resolveEditGroupOnSave(Object o6g, String picked) {
         if (o6g != null) {
@@ -964,7 +1016,8 @@ public final class BookAssignUiHelper {
                     abstractLabel = inferAbstractLabelFromVoice(voiceName);
                 }
 
-                String newPrefix = toDefault ? abstractLabel : targetGroupLabel;
+                String newPrefix = toDefault ? normalizeAbstractLabel(abstractLabel) : targetGroupLabel;
+                if (newPrefix == null || newPrefix.isEmpty()) newPrefix = "通用角色";
                 String newKey = newPrefix + "+" + pureName;
                 if (newKey.equals(oldKey)) continue;
 

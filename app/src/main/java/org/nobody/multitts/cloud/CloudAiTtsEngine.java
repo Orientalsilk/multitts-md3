@@ -1773,7 +1773,7 @@ public class CloudAiTtsEngine implements h {
             body.put("voice", voice);
         }
         body.put("response_format", "wav");
-        body.put("speed", clampedSpeed);
+        body.put("speed", (double) clampedSpeed);
         if (!model.startsWith("tts-1") && !TextUtils.isEmpty(config.instructions)) {
             body.put("instructions", config.instructions);
         }
@@ -1855,7 +1855,7 @@ public class CloudAiTtsEngine implements h {
         bodyObj.put("format", "pcm");
         bodyObj.put("sample_rate", fishSampleRate);
         bodyObj.put("latency", "balanced");
-        bodyObj.put("prosody", new JSONObject().put("speed", clampedSpeed).put("volume", 0));
+        bodyObj.put("prosody", new JSONObject().put("speed", (double) clampedSpeed).put("volume", 0));
         if (!TextUtils.isEmpty(voice)) {
             bodyObj.put("reference_id", voice);
         }
@@ -2263,7 +2263,7 @@ public class CloudAiTtsEngine implements h {
             body.put("voice", voice);
         }
         body.put("response_format", "wav");
-        body.put("speed", clampedSpeed);
+        body.put("speed", (double) clampedSpeed);
         if (!model.startsWith("tts-1") && !TextUtils.isEmpty(config.instructions)) {
             body.put("instructions", config.instructions);
         }
@@ -2298,7 +2298,7 @@ public class CloudAiTtsEngine implements h {
         body.put("model", model);
         body.put("input", text);
         body.put("voice", !TextUtils.isEmpty(voice) ? voice : CloudTtsProviderType.ZHIPU.defaultVoice);
-        body.put("speed", clampedSpeed);
+        body.put("speed", (double) clampedSpeed);
         body.put("volume", 1.0);
         body.put("response_format", "wav");
 
@@ -2873,7 +2873,7 @@ public class CloudAiTtsEngine implements h {
         JSONObject body = new JSONObject();
         body.put("text", text);
         body.put("format", "wav");
-        body.put("prosody", new JSONObject().put("speed", clampedSpeed).put("volume", 0));
+        body.put("prosody", new JSONObject().put("speed", (double) clampedSpeed).put("volume", 0));
         if (!TextUtils.isEmpty(voice)) {
             body.put("reference_id", voice);
         }
@@ -2940,8 +2940,8 @@ public class CloudAiTtsEngine implements h {
             float aliRate = Math.max(0.5f, Math.min(2.0f, normalizeHttpSpeed(speed)));
             float aliPitch = Math.max(0.5f, Math.min(2.0f, normalizePitchRatio(pitch)));
             JSONObject parameters = new JSONObject()
-                    .put("rate", aliRate)
-                    .put("pitch", aliPitch);
+                    .put("rate", (double) aliRate)
+                    .put("pitch", (double) aliPitch);
             JSONObject body = new JSONObject().put("model", model).put("input", input).put("parameters", parameters);
             Map<String, String> headers = new HashMap<>();
             headers.put("Authorization", "Bearer " + activeApiKey());
@@ -3123,8 +3123,8 @@ public class CloudAiTtsEngine implements h {
         JSONObject audio = new JSONObject()
                 .put("voice_type", voice)
                 .put("encoding", "wav")
-                .put("speed_ratio", speedRatio)
-                .put("pitch_ratio", pitchRatio)
+                .put("speed_ratio", (double) speedRatio)
+                .put("pitch_ratio", (double) pitchRatio)
                 .put("volume_ratio", 1.0);
         if (!TextUtils.isEmpty(config.style)) {
             audio.put("emotion", config.style);

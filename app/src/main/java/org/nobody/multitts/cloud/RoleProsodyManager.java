@@ -126,8 +126,8 @@ public final class RoleProsodyManager {
                 for (Map.Entry<String, Override> e : map.entrySet()) {
                     if (TextUtils.isEmpty(e.getKey()) || e.getValue() == null || e.getValue().isNeutral()) continue;
                     JSONObject item = new JSONObject();
-                    item.put("s", e.getValue().speedOffset);
-                    item.put("p", e.getValue().pitchOffset);
+                    item.put("s", (double) e.getValue().speedOffset);
+                    item.put("p", (double) e.getValue().pitchOffset);
                     item.put("pause", e.getValue().extraPauseMs);
                     root.put(e.getKey().trim(), item);
                 }

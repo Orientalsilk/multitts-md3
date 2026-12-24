@@ -188,8 +188,8 @@ public final class BdoTtsClient implements DirectBuiltInTtsClient {
         req.put("tex", text);
         req.put("cuid", cuid);
         req.put("lip", 0);
-        req.put("spd", spd);
-        req.put("pit", pit);
+        req.put("spd", (double) spd);
+        req.put("pit", (double) pit);
         req.put("vol", vol);
         req.put("per", per);
         req.put("aue", 3); // 3 = MP3, 由 CloudAudioDecoder 统一解码

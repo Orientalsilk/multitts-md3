@@ -461,9 +461,9 @@ public class CloudEngineActivity extends Activity {
                             so.put("type", sp.type);
                             so.put("gender", sp.gender);
                             so.put("sampleRate", sp.sampleRate);
-                            so.put("speed", sp.speed);
-                            so.put("pitch", sp.pitch);
-                            so.put("volume", sp.volume);
+                            so.put("speed", (double) sp.speed);
+                            so.put("pitch", (double) sp.pitch);
+                            so.put("volume", (double) sp.volume);
                             so.put("param", sp.param != null ? sp.param : "");
                             spArr.put(so);
                         }

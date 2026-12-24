@@ -392,6 +392,13 @@
 
     invoke-static {v6, v4, v1}, Lorg/nobody/multitts/cloud/ui/BookAssignUiHelper;->applyEditGroupText(Landroid/content/Context;Ljava/lang/Object;Landroid/widget/TextView;)V
 
+    # fix129：按书分组的条目弹窗显示的是抽象角色，原子引用也同步成该纯文本；否则只改音色直接确认会把《书名》当抽象角色保存
+    invoke-static {v6, v4}, Lorg/nobody/multitts/cloud/ui/BookAssignUiHelper;->getEditGroupSelectionForAtomic(Landroid/content/Context;Ljava/lang/Object;)Ljava/lang/String;
+
+    move-result-object v10
+
+    invoke-virtual {v5, v10}, Ljava/util/concurrent/atomic/AtomicReference;->set(Ljava/lang/Object;)V
+
     .line 163
     .line 164
     .line 165
