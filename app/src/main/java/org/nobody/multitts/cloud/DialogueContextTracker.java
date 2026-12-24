@@ -39,6 +39,11 @@ public final class DialogueContextTracker {
 
     private static final String SPEECH_VERBS =
             "(?:说道|问道|笑道|答道|回道|喊道|叫道|喝道|叹道|冷声道|沉声道|轻声道|低声道|大声道|怒道|开口道|质问道|质疑道|反问道|追问道|冷笑道|苦笑道|微笑道|朗声道|高声道|低喝道|轻哼道|喃喃自语|喃喃道|补充道|解释道|提醒道|感叹道|惊呼道|怒吼道|呼道|叱道|说导|问导|答导|笑导|喝导|叫导|喊导|叹导|低声到|冷声到|沉声到|轻声到|嘶吼大喊|冷哼了|说|问|答|喊|叫|叹|道)";
+    private static final Pattern VOCATIVE_TITLE_OPENING = Pattern.compile(
+            "^[“\"「『]?\\s*[^，,。]{0,4}(?:村掌|村长|老爷|夫人|大人|公子|少爷|小姐|师父|师尊|尊师|师兄|师姐|师弟|师妹|掌柜|族长|长老|陛下|殿下)\\s*[，,！!：:]");
+
+    private static final Pattern SHORT_REPLY_OPENING = Pattern.compile("^(?:是|好|嗯|啊|行|遵命|明白|知道了|对)[，,！!。？！? ]");
+
     private static final Pattern END_SPEECH_PUNC = Pattern.compile(".*[。！？…?!~]$");
     private static final Pattern HAS_SENTENCE_PUNC = Pattern.compile(".*[。！？…!?].*");
     private static final Pattern PREV_SPEECH_CUE = Pattern.compile(".*" + SPEECH_VERBS + "\\s*[：:，,。]?$");
@@ -3311,7 +3316,10 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                             if (!isEmptyStr(swPreAddr)
                                     && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(swPreAddr)
                                     && !SlidingWindowSpeakerCache.LABEL_NARRATOR.equals(swPreAddr)
-                                    && !swPreAddr.equals(swPreRole)) {
+                                    && !swPreAddr.equals(swPreRole)
+                                    && ((segText != null && segText.contains(stripBookPrefix(swPreAddr)))
+                                        || (prevText != null && prevText.contains(stripBookPrefix(swPreAddr)))
+                                        || (nextText != null && nextText.contains(stripBookPrefix(swPreAddr))))) {
                                 DialogueSceneMemory.pinAddressee(swBook, segText, stripBookPrefix(swPreAddr));
                                 noteDecision(segText, "AI窗口受话人=" + stripBookPrefix(swPreAddr));
                             }
@@ -3364,6 +3372,41 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                     updateQuoteCarryAfterDialogue(segText, mappedVoice, matchedRole);
                     sLastDialogueText = segText;
                     continue;
+                }
+
+                // fix139：网文最常见的“X+动作描写。\n‘台词’”结构里，紧邻前一段旁白的句首主语往往就是下句说话人。
+                // 这条线索只在前文没有明确说话动词、AI 也未命中时兜底，命中后能大幅减少主角台词掉进通用对话音色。
+                boolean prevIsNarration = false;
+                if (i > 0) {
+                    Object prevSegObj = segments.get(i - 1);
+                    if (prevSegObj != null) {
+                        try { prevIsNarration = !fB.getBoolean(prevSegObj); } catch (Throwable ignored) {}
+                    }
+                }
+                String preNarrRole = prevIsNarration ? inferPrecedingNarrationSubject(prevText, segText) : null;
+                if (!isEmptyStr(preNarrRole)) {
+                    String preNarrVoice = resolveMappedVoiceForRole(ctx, preNarrRole);
+                    if (isEmptyStr(preNarrVoice)) preNarrVoice = resolveRoleVoiceFromCache(ctx, swBook, preNarrRole);
+                    if (!isEmptyStr(preNarrVoice) && !isNarrationVoiceIdOrName(preNarrVoice)
+                            && (speakerCueConflict(ctx, segText, preNarrRole, preNarrVoice)
+                            || (!isEmptyStr(selfCueElderRole) && !selfCueElderRole.equals(preNarrRole)))) {
+                        noteDecision(segText, "前句旁白主语冲突，拒绝=" + preNarrRole);
+                        preNarrRole = null;
+                    }
+                    if (!isEmptyStr(preNarrRole) && !isEmptyStr(preNarrVoice)) {
+                        TtsDiagnostics.recordRoleHitSource("前句旁白主语");
+                        noteDecision(segText, "前句旁白主语=" + preNarrRole);
+                        rememberSceneRoleForVoice(preNarrRole, preNarrVoice);
+                        fB.setBoolean(seg, true);
+                        fC.setBoolean(seg, false);
+                        fE.set(seg, preNarrVoice);
+                        SEG_ROLE_HINTS.put(seg, preNarrRole);
+                        recordActiveSpeaker(preNarrVoice, preNarrRole);
+                        updateQuoteCarryAfterDialogue(segText, preNarrVoice, preNarrRole);
+                        noteSegment(segText, prevText, preNarrRole, preNarrVoice, swBook);
+                        sLastDialogueText = segText;
+                        continue;
+                    }
                 }
 
                 // 1.2) 第一人称规则兜底：若本书已绑定「我」专属音色且前句为第一人称引导句，
@@ -3999,6 +4042,22 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
             if (POSSESSIVE_OR_ATTR_MARKERS.indexOf(prev) >= 0) return true;
         }
         return hasObjectMarkerBefore(t, idx);
+    }
+
+    /**
+     * fix139：前一段是纯旁白、本段以引号开头时，用旁白句首主语推断说话人。
+     * 遇到应答句或开头就是称呼（“啊？村掌，……”）时弃权，避免把“被叫的人”当成说话人。
+     */
+    static String inferPrecedingNarrationSubject(String prevNarration, String segText) {
+        if (isEmptyStr(prevNarration) || isEmptyStr(segText)) return null;
+        if (!startsWithOpenQuote(segText.trim())) return null;
+        if (isDeferentialReply(segText)) return null;
+        if (VOCATIVE_TITLE_OPENING.matcher(segText.trim()).find()) return null;
+        // 短应答句（“是，村掌！”“好！”“明白。”）通常是听者回应，不是旁白主语的自言自语
+        String stripped = segText.replaceAll("[“”\"「」『』\\s]", "");
+        if (stripped.length() <= 12 && SHORT_REPLY_OPENING.matcher(stripped).find()) return null;
+        String lead = extractLeadingNarrationSubject(prevNarration, sSortedRoleNames);
+        return isEmptyStr(lead) ? null : lead;
     }
 
     static String extractLeadingNarrationSubject(String nextText, java.util.Collection<String> candidateRoles) {
