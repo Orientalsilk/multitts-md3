@@ -858,6 +858,28 @@ public final class DialogueContextTracker {
         return t.length() >= SCENE_BREAK_NARRATION_LEN && SCENE_TIME_JUMP.matcher(t).find();
     }
 
+    /**
+     * fix138：短旁白换场（如“后院炼丹房里，秦寿……袁神棍……”）不会触发长度/时间跳转规则，
+     * 上一场景的 A/B 交替对会残留到新场景，把新角色整段套成旧角色（主角被念成贾蓉）。
+     * 实质旁白同时点名 >=2 位库内角色且完全不含当前配对成员时，判定旧配对已离场，清掉交替对。
+     */
+    private static void maybeResetStalePairForNewScene(String narration) {
+        if (sSpeakerA == null || sSpeakerB == null) return;
+        String roleA = sSpeakerRoleA, roleB = sSpeakerRoleB;
+        if (isEmptyStr(roleA) || isEmptyStr(roleB)) return;
+        String t = narration == null ? "" : narration.trim();
+        if (t.length() < 12) return;
+        if (t.contains(roleA) || t.contains(roleB)) return;
+        java.util.Set<String> mentioned = new java.util.LinkedHashSet<>();
+        for (String name : sSortedRoleNames) {
+            if (!isEmptyStr(name) && name.length() >= 2 && t.contains(name)) mentioned.add(name);
+        }
+        if (mentioned.size() >= 2) {
+            TtsDiagnostics.recordRoleHitSource("换场清旧配对=" + roleA + "/" + roleB);
+            resetSceneAlternation();
+        }
+    }
+
     /** 最近 20 句的归属决策，诊断页直接读，出问题不用再靠猜。 */
     private static final java.util.ArrayDeque<String> sRecentDecisions = new java.util.ArrayDeque<>();
 
@@ -1816,6 +1838,34 @@ public final class DialogueContextTracker {
         return null;
     }
 
+    /**
+     * fix138：前置旁白以已知角色名开头、且该角色带有一段非称谓的谓语/宾语后才逗号转折时，
+     * 句首角色是语法主语。例：“袁神棍丝毫不知道秦寿想要海扁自己，抖动着嘴唇说道：”
+     * 旧逻辑按“离冒号最近”选到了宾语秦寿，整段把袁神棍的台词配给主角。
+     */
+    private static String leadingSubjectBeforeSpeech(String before) {
+        if (isEmptyStr(before)) return null;
+        String b = before.trim();
+        while (!b.isEmpty() && "“\"「『（(".indexOf(b.charAt(0)) >= 0) b = b.substring(1);
+        if (b.length() < 6) return null;
+        if (!(b.endsWith("：") || b.endsWith(":") || PREV_SPEECH_CUE.matcher(b).matches())) return null;
+        if (!SPEECH_VERBS_PATTERN.matcher(b).find()) return null;
+        for (String name : sSortedRoleNames) {
+            if (isEmptyStr(name) || name.length() < 2 || !b.startsWith(name)) continue;
+            int comma = -1;
+            for (int k = name.length(); k < b.length(); k++) {
+                char ch = b.charAt(k);
+                if (ch == '，' || ch == ',' || ch == '；' || ch == ';' || ch == '。') { comma = k; break; }
+                if (ch == '：' || ch == ':') break;
+            }
+            if (comma < 0) continue;
+            int clauseLen = comma - name.length();
+            // 太短是呼语/“听了”类从句（“秦寿，……”“秦寿听了，……”），不能当主语
+            if (clauseLen >= 6 && clauseLen <= 30) return name;
+        }
+        return null;
+    }
+
     private static String resolveSingleSpeakerFromContext(String beforeRaw, String afterRaw) {
         ensureVoicePairCache();
         List<String> candidates = sSortedRoleNames;
@@ -1844,6 +1894,9 @@ public final class DialogueContextTracker {
         String matchedName = null;
         int matchedDist = Integer.MAX_VALUE;
         boolean ambiguous = false;
+        // fix138：句首主语优先，避免“袁神棍不知道秦寿……说道：”按最近距离误选宾语秦寿
+        String leadingSubject = leadingSubjectBeforeSpeech(before);
+        if (leadingSubject != null) return leadingSubject;
         // 1) Legado MD3 精确位置匹配：紧邻前文「人名 + 说话词 + ：」或紧邻后文「人名 + 说话词」
         //    句首 A、引号前 B 同时出现时，取"离引号最近"的那个（B），而不是直接弃权。
         for (String name : candidates) {
@@ -2860,6 +2913,8 @@ public final class DialogueContextTracker {
                     } else if (isSceneBreakNarration(trimmed)) {
                         resetSceneAlternation();
                         sLastTimeMs = now;
+                    } else {
+                        maybeResetStalePairForNewScene(trimmed);
                     }
                     if (isChapterBreak(trimmed) || isSubstantiveNarration(trimmed)) {
                         sQuoteCarrySpeaker = null;
@@ -2931,7 +2986,7 @@ public final class DialogueContextTracker {
                                 try {
                                     if (fields.hostRoleTag != null) fields.hostRoleTag.set(seg, ctxRole);
                                 } catch (Throwable ignored) {}
-                                recordActiveSpeaker(ctxVoice, ctxRole);
+                                recordActiveSpeakerStrong(ctxVoice, ctxRole);
                                 updateQuoteCarryAfterDialogue(segText, ctxVoice, ctxRole);
                                 rememberSceneRoleForVoice(ctxRole, ctxVoice);
                                 noteSegment(segText, prevText, ctxRole, ctxVoice, swBook);
@@ -3005,7 +3060,7 @@ public final class DialogueContextTracker {
                             fE.set(seg, chosenVoice);
                             fC.setBoolean(seg, false);
                             SEG_ROLE_HINTS.put(seg, specificRole);
-                            recordActiveSpeaker(chosenVoice, specificRole);
+                            recordActiveSpeakerStrong(chosenVoice, specificRole);
                             updateQuoteCarryAfterDialogue(segText, chosenVoice, specificRole);
                             rememberSceneRoleForVoice(specificRole, chosenVoice);
 noteSegment(segText, prevText, specificRole, chosenVoice, swBook);
