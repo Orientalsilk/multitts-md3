@@ -1294,7 +1294,9 @@ public final class DialogueContextTracker {
     }
 
     private static final String KEY_ROLE_ABSTRACT_LABEL_MAP = "role_abstract_label_json";
+    private static final String KEY_ROLE_ABSTRACT_MANUAL_JSON = "role_abstract_label_manual_json";
     private static final ConcurrentHashMap<String, String> ROLE_ABSTRACT_LABELS = new ConcurrentHashMap<>();
+    private static final java.util.Set<String> ROLE_ABSTRACT_MANUAL = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static volatile boolean sAbstractLabelMapLoaded = false;
 
     private static void ensureAbstractLabelMapLoaded(Context ctx) {
@@ -1302,9 +1304,9 @@ public final class DialogueContextTracker {
         synchronized (ROLE_ABSTRACT_LABELS) {
             if (sAbstractLabelMapLoaded) return;
             try {
-                String json = ctx.getApplicationContext()
-                        .getSharedPreferences(AudioPostProcessCallback.PREFS_NAME, Context.MODE_PRIVATE)
-                        .getString(KEY_ROLE_ABSTRACT_LABEL_MAP, "");
+                android.content.SharedPreferences sp = ctx.getApplicationContext()
+                        .getSharedPreferences(AudioPostProcessCallback.PREFS_NAME, Context.MODE_PRIVATE);
+                String json = sp.getString(KEY_ROLE_ABSTRACT_LABEL_MAP, "");
                 if (!isEmptyStr(json)) {
                     org.json.JSONObject obj = new org.json.JSONObject(json);
                     java.util.Iterator<String> it = obj.keys();
@@ -1314,9 +1316,35 @@ public final class DialogueContextTracker {
                         if (!isEmptyStr(k) && !isEmptyStr(v)) ROLE_ABSTRACT_LABELS.put(k, v);
                     }
                 }
+                String manual = sp.getString(KEY_ROLE_ABSTRACT_MANUAL_JSON, "");
+                if (!isEmptyStr(manual)) {
+                    org.json.JSONArray arr = new org.json.JSONArray(manual);
+                    for (int i = 0; i < arr.length(); i++) {
+                        String k = arr.optString(i, "");
+                        if (!isEmptyStr(k)) ROLE_ABSTRACT_MANUAL.add(k);
+                    }
+                }
             } catch (Throwable ignored) {}
             sAbstractLabelMapLoaded = true;
         }
+    }
+
+    private static void persistAbstractLabelsLocked(Context ctx) {
+        if (ctx == null) return;
+        try {
+            android.content.SharedPreferences sp = ctx.getApplicationContext()
+                    .getSharedPreferences(AudioPostProcessCallback.PREFS_NAME, Context.MODE_PRIVATE);
+            org.json.JSONObject obj = new org.json.JSONObject();
+            for (Map.Entry<String, String> e : ROLE_ABSTRACT_LABELS.entrySet()) {
+                obj.put(e.getKey(), e.getValue());
+            }
+            org.json.JSONArray arr = new org.json.JSONArray();
+            for (String k : ROLE_ABSTRACT_MANUAL) arr.put(k);
+            sp.edit()
+                    .putString(KEY_ROLE_ABSTRACT_LABEL_MAP, obj.toString())
+                    .putString(KEY_ROLE_ABSTRACT_MANUAL_JSON, arr.toString())
+                    .apply();
+        } catch (Throwable ignored) {}
     }
 
     public static String formatAbstractRoleLabel(String gender, String age, boolean isProtagonist) {
@@ -1348,23 +1376,40 @@ public final class DialogueContextTracker {
         return "🧑通用角色";
     }
 
+    /** 自动识别/扫描写入抽象分组标签；fix129：用户手动改过的角色标签不再被自动分析覆盖。 */
     public static void recordRoleAbstractLabel(Context ctx, String personKey, String abstractLabel) {
         if (ctx == null || isEmptyStr(personKey) || isEmptyStr(abstractLabel)) return;
         ensureAbstractLabelMapLoaded(ctx);
         String cleanKey = personKey.trim();
+        if (ROLE_ABSTRACT_MANUAL.contains(cleanKey)) return;
         String cleanVal = abstractLabel.trim();
         String prev = ROLE_ABSTRACT_LABELS.put(cleanKey, cleanVal);
         if (!cleanVal.equals(prev)) {
-            try {
-                org.json.JSONObject obj = new org.json.JSONObject();
-                for (Map.Entry<String, String> e : ROLE_ABSTRACT_LABELS.entrySet()) {
-                    obj.put(e.getKey(), e.getValue());
-                }
-                ctx.getApplicationContext()
-                        .getSharedPreferences(AudioPostProcessCallback.PREFS_NAME, Context.MODE_PRIVATE)
-                        .edit().putString(KEY_ROLE_ABSTRACT_LABEL_MAP, obj.toString()).apply();
-            } catch (Throwable ignored) {}
+            synchronized (ROLE_ABSTRACT_LABELS) {
+                persistAbstractLabelsLocked(ctx);
+            }
         }
+    }
+
+    /** fix129：用户在分配表编辑弹窗手动选择“抽象角色”时写入；后续自动扫描/锚点分配不得覆盖。 */
+    public static void recordRoleAbstractLabelManual(Context ctx, String personKey, String abstractLabel) {
+        if (ctx == null || isEmptyStr(personKey) || isEmptyStr(abstractLabel)) return;
+        ensureAbstractLabelMapLoaded(ctx);
+        String cleanKey = personKey.trim();
+        String cleanVal = abstractLabel.trim();
+        boolean wasManual = ROLE_ABSTRACT_MANUAL.add(cleanKey);
+        String prev = ROLE_ABSTRACT_LABELS.put(cleanKey, cleanVal);
+        if (wasManual || !cleanVal.equals(prev)) {
+            synchronized (ROLE_ABSTRACT_LABELS) {
+                persistAbstractLabelsLocked(ctx);
+            }
+        }
+    }
+
+    public static boolean isRoleAbstractLabelManual(Context ctx, String personKey) {
+        if (ctx == null || isEmptyStr(personKey)) return false;
+        ensureAbstractLabelMapLoaded(ctx);
+        return ROLE_ABSTRACT_MANUAL.contains(personKey.trim());
     }
 
     public static String getRoleAbstractLabel(Context ctx, String personKey) {
@@ -2027,8 +2072,8 @@ public final class DialogueContextTracker {
         if (!isEmptyStr(sSpeakerA) && !isEmptyStr(sSpeakerB) && !sSpeakerA.equals(sSpeakerB)) {
             String next = inferNextSpeaker();
             if (!isEmptyStr(next)) {
-                // fix128：自称性别已明确时，下一个音色若明显异性，宁可交回宿主池也不能让主角变声。
-                if (!isEmptyStr(cue) && !voiceMatchesSelfGenderCue(ctx, null, next, cue)) return "";
+                // fix129：只有“明确查到异性”才否决；音色性别未知时不要一刀切丢掉当前交替对，否则会退回宿主随机池。
+                if (!isEmptyStr(cue) && speakerCueConflict(ctx, text, null, next)) return "";
                 return next;
             }
         }

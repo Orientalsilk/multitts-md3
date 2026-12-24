@@ -274,7 +274,7 @@ public final class BookAssignUiHelper {
                     String personKey = buildPersonKey(o6g);
                     if (!personKey.isEmpty()) {
                         try {
-                            DialogueContextTracker.recordRoleAbstractLabel(ctx, personKey, label);
+                            DialogueContextTracker.recordRoleAbstractLabelManual(ctx, personKey, label);
                         } catch (Throwable ignored) {}
                     }
                 }
@@ -1077,7 +1077,7 @@ public final class BookAssignUiHelper {
                             HostBridge.invalidateRoleMemoryCacheKey(oldKey);
                             HostBridge.putRoleMemoryCache(newKey, voice);
                             if (!toDefault && !TextUtils.isEmpty(abstractLabel)) {
-                                DialogueContextTracker.recordRoleAbstractLabel(act, newKey, abstractLabel);
+                                DialogueContextTracker.recordRoleAbstractLabelManual(act, newKey, abstractLabel);
                             }
                         } catch (Throwable ignored) {}
                     } catch (Throwable itemError) {
