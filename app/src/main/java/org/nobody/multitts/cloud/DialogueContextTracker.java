@@ -3625,6 +3625,30 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                     }
                 }
 
+                // fix144：亲属称谓回指——“啊！父皇你…”从场景里已确认过的“父皇→李丽质”取值。
+                // 放在 AI 滑窗之前：自报名字等强线索学到的称谓映射，不应被“看见父皇就猜李世民”的模型结果覆盖。
+                if (isEmptyStr(explicitSpk) || ignoreExplicit) {
+                    String kinRole = resolveKinshipVocativeRole(segText);
+                    if (!isEmptyStr(kinRole)) {
+                        String kinVoice = resolveKinshipVocativeVoice(ctx, swBook, segText, kinRole);
+                        if (!isEmptyStr(kinVoice) && !isNarrationVoiceIdOrName(kinVoice)
+                                && !speakerCueConflict(ctx, segText, kinRole, kinVoice)
+                                && (isEmptyStr(selfCueElderRole) || selfCueElderRole.equals(kinRole))) {
+                            TtsDiagnostics.recordRoleHitSource("亲属称谓回指");
+                            noteDecision(segText, "亲属称谓回指=" + kinRole);
+                            fB.setBoolean(seg, true);
+                            fC.setBoolean(seg, false);
+                            fE.set(seg, kinVoice);
+                            SEG_ROLE_HINTS.put(seg, kinRole);
+                            recordActiveSpeaker(kinVoice, kinRole);
+                            updateQuoteCarryAfterDialogue(segText, kinVoice, kinRole);
+                            noteSegment(segText, prevText, kinRole, kinVoice, swBook);
+                            sLastDialogueText = segText;
+                            continue;
+                        }
+                    }
+                }
+
                 // 0.5) 后台滑动窗口 AI 归因优先权：当并非高置信度行尾冒号引导（如「张三：」）时，
                 //      允许已缓存的 AI 结果直接覆盖正则，纠偏受话人误抓与第一人称「我」。
                 if (ctx != null && SlidingWindowSpeakerCache.isEnabled(ctx)
@@ -3938,30 +3962,6 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                         noteSegment(segText, prevText, preAltRole, preAltVoice, swBook);
                         sLastDialogueText = segText;
                         continue;
-                    }
-                }
-
-                // fix144：亲属称谓回指——“啊！父皇你…”从场景里已确认过的“父皇→李丽质”取值。
-                // 它是对上一位说话人/被称呼人的补充，不能交给双人交替把“父皇”分给李世民本人。
-                if (isEmptyStr(explicitSpk) || ignoreExplicit) {
-                    String kinRole = resolveKinshipVocativeRole(segText);
-                    if (!isEmptyStr(kinRole)) {
-                        String kinVoice = resolveKinshipVocativeVoice(ctx, swBook, segText, kinRole);
-                        if (!isEmptyStr(kinVoice) && !isNarrationVoiceIdOrName(kinVoice)
-                                && !speakerCueConflict(ctx, segText, kinRole, kinVoice)
-                                && (isEmptyStr(selfCueElderRole) || selfCueElderRole.equals(kinRole))) {
-                            TtsDiagnostics.recordRoleHitSource("亲属称谓回指");
-                            noteDecision(segText, "亲属称谓回指=" + kinRole);
-                            fB.setBoolean(seg, true);
-                            fC.setBoolean(seg, false);
-                            fE.set(seg, kinVoice);
-                            SEG_ROLE_HINTS.put(seg, kinRole);
-                            recordActiveSpeaker(kinVoice, kinRole);
-                            updateQuoteCarryAfterDialogue(segText, kinVoice, kinRole);
-                            noteSegment(segText, prevText, kinRole, kinVoice, swBook);
-                            sLastDialogueText = segText;
-                            continue;
-                        }
                     }
                 }
 
