@@ -71,6 +71,19 @@ public final class DialogueContextTracker {
     private static final java.util.ArrayDeque<String> sSceneSpeakerWindow = new java.util.ArrayDeque<>();
     /** fix88：记录当前场景每个音色最近实际归属到的纯角色名，解决共用音色时反查串名与滑窗缺人名的问题。 */
     private static final java.util.concurrent.ConcurrentHashMap<String, String> sLastRoleByVoice = new java.util.concurrent.ConcurrentHashMap<>();
+    /**
+     * fix144：亲属称谓（父皇/母后/皇兄…）本身不是角色名，isSelfAddressedVocative 抓不到“父皇=李世民”。
+     * 从已确认说话人的台词里学习“称呼→谁会说”（如李丽质自报后记住“父皇→李丽质”），
+     * 后续“啊！父皇你…”这类短句直接回指，避免被双人交替分给被叫的人（李世民）。
+     */
+    private static final String[] KINSHIP_VOCATIVE_TERMS = {
+            "父皇", "母后", "父王", "母妃", "太后", "皇兄", "皇姐", "皇弟", "皇妹",
+            "阿玛", "额娘", "父汗", "母汗", "儿臣", "臣女", "皇儿"
+    };
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> sKinshipTermRole =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> sKinshipTermVoice =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
      * 结构置信度 + 主动弃权：当同一场景出现 >= 3 位说话人，或前句没有高置信度主语时，
@@ -577,6 +590,66 @@ public final class DialogueContextTracker {
         // 说话人反而是李世民。此前只检查句首 10 字且要求句首就是姓氏，遇到“嗯哼~”“哎呀，”前缀就漏了。
         if (containsSurnameTitleVocative(t, candidateRole)) return true;
         return false;
+    }
+
+    /**
+     * fix144：从已确认说话人的台词里学习亲属称谓的言说者。
+     * 只记录“高置信归属”的分支（自称/自报名字/旁白引导/显式音色/高置信 AI），
+     * 避免把错误归属继续扩散。
+     */
+    static void noteKinshipSpeakerHint(String quoteText, String role, String voice) {
+        if (isEmptyStr(quoteText) || isEmptyStr(role) || isEmptyStr(voice)) return;
+        String r = stripBookPrefix(role);
+        if (isEmptyStr(r) || r.length() < 2) return;
+        for (String term : KINSHIP_VOCATIVE_TERMS) {
+            if (quoteText.contains(term)) {
+                sKinshipTermRole.put(term, r);
+                sKinshipTermVoice.put(term, voice);
+            }
+        }
+    }
+
+    /** 提取句首附近的亲属呼语；要求后面紧接标点或第二人称/语气词，避免把“父皇驾崩”当呼唤。 */
+    private static String findKinshipVocativeTerm(String quoteText) {
+        if (isEmptyStr(quoteText)) return null;
+        String t = quoteText.trim();
+        while (!t.isEmpty() && (t.charAt(0) == '“' || t.charAt(0) == '"' || t.charAt(0) == '「' || t.charAt(0) == '『')) {
+            t = t.substring(1).trim();
+        }
+        for (String term : KINSHIP_VOCATIVE_TERMS) {
+            int idx = t.indexOf(term);
+            if (idx < 0 || idx > 18) continue;
+            int end = idx + term.length();
+            if (end >= t.length()) return term;
+            char next = t.charAt(end);
+            if ("，,。！？!?…；;：:、~～ 　".indexOf(next) >= 0) return term;
+            if ("你您我啊呀呢吧且可不快别要请".indexOf(next) >= 0) return term;
+            // “父皇母后”连呼
+            if (next == '母' || next == '父') return term;
+        }
+        return null;
+    }
+
+    /** 短句里出现可回指的亲属称呼时，返回此前学会的说话人角色；无记录/非呼唤/长者自称句返回 null。 */
+    static String resolveKinshipVocativeRole(String quoteText) {
+        if (isEmptyStr(quoteText)) return null;
+        // “父皇，朕…”这类明显是皇帝本人在说，不能回指成皇子/公主
+        if (quoteText.contains("朕") || quoteText.contains("寡人")
+                || quoteText.contains("本王") || quoteText.contains("本宫")) {
+            return null;
+        }
+        String term = findKinshipVocativeTerm(quoteText);
+        if (isEmptyStr(term)) return null;
+        String role = sKinshipTermRole.get(term);
+        return isEmptyStr(role) ? null : role;
+    }
+
+    private static String resolveKinshipVocativeVoice(Context ctx, String book, String segText, String role) {
+        String term = findKinshipVocativeTerm(segText);
+        String voice = !isEmptyStr(term) ? sKinshipTermVoice.get(term) : null;
+        if (isEmptyStr(voice)) voice = resolveMappedVoiceForRole(ctx, role);
+        if (isEmptyStr(voice)) voice = resolveRoleVoiceFromCache(ctx, book, role);
+        return voice;
     }
 
     private static boolean containsSurnameTitleVocative(String t, String candidateRole) {
@@ -1368,6 +1441,8 @@ public final class DialogueContextTracker {
         TRANSIENT_GENDER_SCORE.clear();
         sDiscoveredRoleCounts.clear();
         sDiscoveredRoleNames.clear();
+        sKinshipTermRole.clear();
+        sKinshipTermVoice.clear();
     }
 
     private static String formatSpeakerWithRole(String spk) {
@@ -3440,6 +3515,7 @@ noteSegment(segText, prevText, specificRole, chosenVoice, swBook);
                         fE.set(seg, correctedVoice);
                         fC.setBoolean(seg, false);
                         SEG_ROLE_HINTS.put(seg, correctedRole);
+                        noteKinshipSpeakerHint(segText, correctedRole, correctedVoice);
                         recordActiveSpeakerStrong(correctedVoice, correctedRole);
                         updateQuoteCarryAfterDialogue(segText, correctedVoice, correctedRole);
                         rememberSceneRoleForVoice(correctedRole, correctedVoice);
@@ -3464,6 +3540,7 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                             fC.setBoolean(seg, false);
                             fE.set(seg, elderVoice);
                             SEG_ROLE_HINTS.put(seg, elderRole);
+                            noteKinshipSpeakerHint(segText, elderRole, elderVoice);
                             recordActiveSpeakerStrong(elderVoice, elderRole);
                             updateQuoteCarryAfterDialogue(segText, elderVoice, elderRole);
                             rememberSceneRoleForVoice(elderRole, elderVoice);
@@ -3489,6 +3566,7 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                             fC.setBoolean(seg, false);
                             fE.set(seg, cueVoice);
                             SEG_ROLE_HINTS.put(seg, cueRole);
+                            noteKinshipSpeakerHint(segText, cueRole, cueVoice);
                             recordActiveSpeakerStrong(cueVoice, cueRole);
                             pinPairWithAddressedRole(ctx, swBook, cueRole, segText);
                             updateQuoteCarryAfterDialogue(segText, cueVoice, cueRole);
@@ -3512,6 +3590,7 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                         fC.setBoolean(seg, false);
                         fE.set(seg, surnameVoice);
                         SEG_ROLE_HINTS.put(seg, selfSurnameRole);
+                        noteKinshipSpeakerHint(segText, selfSurnameRole, surnameVoice);
                         recordActiveSpeakerStrong(surnameVoice, selfSurnameRole);
                         pinPairWithAddressedRole(ctx, swBook, selfSurnameRole, segText);
                         updateQuoteCarryAfterDialogue(segText, surnameVoice, selfSurnameRole);
@@ -3535,6 +3614,7 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                         fC.setBoolean(seg, false);
                         fE.set(seg, givenVoice);
                         SEG_ROLE_HINTS.put(seg, selfGivenRole);
+                        noteKinshipSpeakerHint(segText, selfGivenRole, givenVoice);
                         recordActiveSpeakerStrong(givenVoice, selfGivenRole);
                         pinPairWithAddressedRole(ctx, swBook, selfGivenRole, segText);
                         updateQuoteCarryAfterDialogue(segText, givenVoice, selfGivenRole);
@@ -3628,6 +3708,9 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                             fC.setBoolean(seg, false);
                             fE.set(seg, swPreVoice);
                             SEG_ROLE_HINTS.put(seg, swPreRole);
+                            if (swAttr != null && "high".equalsIgnoreCase(swAttr.confidence)) {
+                                noteKinshipSpeakerHint(segText, swPreRole, swPreVoice);
+                            }
                             recordActiveSpeaker(swPreVoice, swPreRole);
                             updateQuoteCarryAfterDialogue(segText, swPreVoice, swPreRole);
                             rememberSceneRoleForVoice(swPreRole, swPreVoice);
@@ -3725,6 +3808,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                         fC.setBoolean(seg, false);
                         fE.set(seg, preNarrVoice);
                         SEG_ROLE_HINTS.put(seg, preNarrRole);
+                        noteKinshipSpeakerHint(segText, preNarrRole, preNarrVoice);
                         recordActiveSpeaker(preNarrVoice, preNarrRole);
                         updateQuoteCarryAfterDialogue(segText, preNarrVoice, preNarrRole);
                         noteSegment(segText, prevText, preNarrRole, preNarrVoice, swBook);
@@ -3792,6 +3876,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                             fE.set(seg, transientVoice);
                             fC.setBoolean(seg, false);
                             SEG_ROLE_HINTS.put(seg, transientRole);
+                            noteKinshipSpeakerHint(segText, transientRole, transientVoice);
                             recordActiveSpeaker(transientVoice, transientRole);
                             noteSegment(segText, prevText, transientRole, transientVoice, swBook);
                             updateQuoteCarryAfterDialogue(segText, transientVoice, transientRole);
@@ -3853,6 +3938,30 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                         noteSegment(segText, prevText, preAltRole, preAltVoice, swBook);
                         sLastDialogueText = segText;
                         continue;
+                    }
+                }
+
+                // fix144：亲属称谓回指——“啊！父皇你…”从场景里已确认过的“父皇→李丽质”取值。
+                // 它是对上一位说话人/被称呼人的补充，不能交给双人交替把“父皇”分给李世民本人。
+                if (isEmptyStr(explicitSpk) || ignoreExplicit) {
+                    String kinRole = resolveKinshipVocativeRole(segText);
+                    if (!isEmptyStr(kinRole)) {
+                        String kinVoice = resolveKinshipVocativeVoice(ctx, swBook, segText, kinRole);
+                        if (!isEmptyStr(kinVoice) && !isNarrationVoiceIdOrName(kinVoice)
+                                && !speakerCueConflict(ctx, segText, kinRole, kinVoice)
+                                && (isEmptyStr(selfCueElderRole) || selfCueElderRole.equals(kinRole))) {
+                            TtsDiagnostics.recordRoleHitSource("亲属称谓回指");
+                            noteDecision(segText, "亲属称谓回指=" + kinRole);
+                            fB.setBoolean(seg, true);
+                            fC.setBoolean(seg, false);
+                            fE.set(seg, kinVoice);
+                            SEG_ROLE_HINTS.put(seg, kinRole);
+                            recordActiveSpeaker(kinVoice, kinRole);
+                            updateQuoteCarryAfterDialogue(segText, kinVoice, kinRole);
+                            noteSegment(segText, prevText, kinRole, kinVoice, swBook);
+                            sLastDialogueText = segText;
+                            continue;
+                        }
                     }
                 }
 
