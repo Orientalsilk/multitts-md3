@@ -2111,7 +2111,56 @@ public final class DialogueContextTracker {
                 if (!isEmptyStr(roleSuffix)) return roleSuffix;
             }
         }
+        // fix150：精确/别名都没中时，才用通用多音字变体（长/掌等）做最后兜底；只信唯一角色。
+        String phonetic = resolvePhoneticIdentityRole(ctx, book, ids);
+        if (!isEmptyStr(phonetic)) return phonetic;
         return "";
+    }
+
+    /**
+     * fix150：通用多音字变体兜底。索引由当前书的角色名+当前书别名即时构建，
+     * 不写死任何书名/角色名；调用前必须已经过精确/别名/唯一后缀匹配。
+     */
+    private static String resolvePhoneticIdentityRole(Context ctx, String book, List<String> ids) {
+        PinyinTable table = HostPinyinBridge.load(ctx);
+        if (table == null || table.isEmpty()) return "";
+        List<String> roles = new ArrayList<>();
+        if (sSortedRoleNames != null) {
+            for (String rn : sSortedRoleNames) {
+                String pure = stripBookPrefix(rn);
+                if (!isEmptyStr(pure) && !roles.contains(pure)) roles.add(pure);
+            }
+        }
+        Map<String, String> aliases = currentBookAliasesForPhonetic(ctx, book);
+        NamePhoneticIndex index = NamePhoneticIndex.build(roles, aliases, table);
+        for (String id : ids) {
+            for (String key : SelfIdentityResolver.candidateKeys(id)) {
+                String role = index.resolveUnique(key);
+                if (!isEmptyStr(role) && isRoleBindable(ctx, role)) return role;
+            }
+        }
+        return "";
+    }
+
+    /** 只收集当前书作用域别名 + 全局无作用域别名，避免跨书误匹配。 */
+    private static Map<String, String> currentBookAliasesForPhonetic(Context ctx, String book) {
+        Map<String, String> out = new LinkedHashMap<>();
+        ensureAliasMapLoaded(ctx);
+        String cleanBook = AudioPostProcessCallback.cleanBookName(book);
+        for (Map.Entry<String, String> e : ALIAS_TO_MAIN.entrySet()) {
+            String k = e.getKey();
+            if (k == null) continue;
+            int bar = k.indexOf('|');
+            if (bar >= 0) {
+                String kb = AudioPostProcessCallback.cleanBookName(k.substring(0, bar));
+                if (cleanBook.isEmpty() || !cleanBook.equals(kb)) continue;
+                k = k.substring(bar + 1);
+            }
+            String alias = k.trim();
+            String main = stripBookPrefix(e.getValue());
+            if (!isEmptyStr(alias) && !isEmptyStr(main)) out.put(alias, main);
+        }
+        return out;
     }
 
     private static String findKnownRoleEqual(String key) {
