@@ -538,12 +538,41 @@ public final class SlidingWindowSpeakerCache {
                                      boolean isFirstPerson) {
         String spk = speaker == null ? "" : speaker.trim();
         if (spk.isEmpty()) return;
-        if (!isAllowedSpeaker(spk, knownRoles, isFirstPerson)) return;
+        spk = resolveAllowedSpeaker(spk, knownRoles, isFirstPerson);
+        if (spk.isEmpty()) return;
         String addr = addressee == null ? "" : addressee.trim();
-        if (!isAllowedAddressee(addr, spk, knownRoles, isFirstPerson)) addr = "";
+        if (!isAllowedAddressee(addr, spk, knownRoles, isFirstPerson)) {
+            String normalizedAddr = resolveAllowedSpeaker(addr, knownRoles, isFirstPerson);
+            addr = isAllowedAddressee(normalizedAddr, spk, knownRoles, isFirstPerson) ? normalizedAddr : "";
+        }
+        if (!"不确定".equals(addr) && !addr.isEmpty() && !isAllowedAddressee(addr, spk, knownRoles, isFirstPerson)) addr = "";
         String conf = confidence == null ? "" : confidence.trim().toLowerCase(Locale.ROOT);
         if (!"high".equals(conf) && !"medium".equals(conf) && !"low".equals(conf)) conf = "medium";
         out.put(idx, new Attribution(spk, addr, conf));
+    }
+
+    /** fix137：模型偶尔输出「秦寿说」「秦寿（秦某）」或带引号的名字，先精确匹配，再做受控前缀归一。 */
+    private static String resolveAllowedSpeaker(String raw, Set<String> knownRoles, boolean isFirstPerson) {
+        String spk = raw == null ? "" : raw.trim();
+        while (spk.length() >= 2) {
+            char f = spk.charAt(0), l = spk.charAt(spk.length() - 1);
+            if ("\"“”'「」『』".indexOf(f) >= 0) spk = spk.substring(1);
+            else if ("\"“”'」』".indexOf(l) >= 0) spk = spk.substring(0, spk.length() - 1);
+            else break;
+        }
+        spk = spk.trim();
+        if (isAllowedSpeaker(spk, knownRoles, isFirstPerson)) return spk;
+        if (knownRoles != null && spk.length() >= 2) {
+            String best = "";
+            for (String r : knownRoles) {
+                if (r == null || r.length() < 2) continue;
+                if (spk.startsWith(r) && spk.length() - r.length() <= 3 && r.length() > best.length()) {
+                    best = r;
+                }
+            }
+            if (!best.isEmpty()) return best;
+        }
+        return "";
     }
 
     private static String safeOpt(JSONObject o, String key) {
@@ -687,8 +716,13 @@ public final class SlidingWindowSpeakerCache {
                 sLastReqMs = System.currentTimeMillis();
                 sReqCount.incrementAndGet();
                 sLastStatus = "请求中";
-                String resp = AiConfigHelper.chatCompletion(appCtx, sys, prompt.toString(), 640);
+                String resp = AiConfigHelper.chatCompletion(appCtx, sys, prompt.toString(), 1024);
                 Map<Integer, Attribution> parsed = parseAttributionObjects(resp, allowedForParse, isFirstPerson);
+                // fix137：scopePresentRoles 只收“窗口里字面出现过”的角色，间接叙述/代词场景容易漏掉真说话人；
+                // 缩圈内一条都收不到时，退回全书角色库再解析一次（仍是可信角色库白名单，不放幻觉名）。
+                if (parsed.isEmpty() && !allowedForParse.equals(rolesCopy) && !rolesCopy.isEmpty()) {
+                    parsed = parseAttributionObjects(resp, rolesCopy, isFirstPerson);
+                }
                 List<String> nextOverlap = new ArrayList<>();
                 for (int idx = 0; idx < hashes.size(); idx++) {
                     Attribution a = parsed.get(idx);
@@ -710,8 +744,10 @@ public final class SlidingWindowSpeakerCache {
                 if (parsed.isEmpty()) {
                     String rawSnip = resp == null ? "null" : resp.replace('\r', ' ').replace('\n', ' ').trim();
                     if (rawSnip.length() > 140) rawSnip = rawSnip.substring(0, 140) + "…";
-                    sLastStatus = "返回0条有效归因(候选" + rolesCopy.size() + "个)";
+                    sLastStatus = "返回0条有效归因(候选" + rolesCopy.size() + "个)"
+                            + (rawSnip.isEmpty() ? "" : " 原文=" + rawSnip);
                     // fix135：AI 滑窗是内部归因任务，不是 TTS 引擎；不再写入引擎健康/合成记录，避免污染「SlidingWindow 0/1 失败」
+                    // fix137：把原文片段带进状态栏，便于直接定位是格式漂移还是白名单拒绝
                 } else {
                     sLastStatus = "成功(+" + parsed.size() + "条)";
                 }

@@ -2202,6 +2202,31 @@ public final class DialogueContextTracker {
         return "";
     }
 
+    /**
+     * fix137：古风自称「秦某」「魏某」= 姓氏+某，是比双人交替更强的确定性线索。
+     * 只有该姓氏在角色库里唯一对应一个角色时才采信，避免「李某」这种同姓多角色硬猜。
+     */
+    static String inferSelfSurnameRole(String raw) {
+        if (isEmptyStr(raw) || sSortedRoleNames == null || sSortedRoleNames.isEmpty()) return "";
+        Matcher m = Pattern.compile("([\\u4e00-\\u9fa5])某").matcher(raw);
+        while (m.find()) {
+            String sur = m.group(1);
+            if ("某".equals(sur) || "这".equals(sur) || "那".equals(sur)) continue;
+            String matched = "";
+            int count = 0;
+            for (String r : sSortedRoleNames) {
+                if (r == null) continue;
+                String pure = stripBookPrefix(r);
+                if (pure.length() >= 2 && pure.startsWith(sur)) {
+                    count++;
+                    matched = pure;
+                }
+            }
+            if (count == 1) return matched;
+        }
+        return "";
+    }
+
     static boolean voiceMatchesSelfGenderCue(Context ctx, String role, String voice, String cue) {
         if (isEmptyStr(cue) || isEmptyStr(voice)) return false;
         String g = ctx != null ? BackgroundRoleAnalyzer.getPoolVoiceGender(ctx, voice) : "unknown";
@@ -3136,6 +3161,27 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                             sLastDialogueText = segText;
                             continue;
                         }
+                    }
+                }
+
+                // fix137：古风自称「秦某/魏某」优先于 AI 旧缓存、双人交替对和上下文正则
+                String selfSurnameRole = inferSelfSurnameRole(segText);
+                if (!isEmptyStr(selfSurnameRole)) {
+                    String surnameVoice = resolveMappedVoiceForRole(ctx, selfSurnameRole);
+                    if (isEmptyStr(surnameVoice)) surnameVoice = resolveRoleVoiceFromCache(ctx, swBook, selfSurnameRole);
+                    if (!isEmptyStr(surnameVoice) && !speakerCueConflict(ctx, segText, selfSurnameRole, surnameVoice)) {
+                        TtsDiagnostics.recordRoleHitSource("自称线索-姓氏");
+                        noteDecision(segText, "自称姓氏=" + selfSurnameRole);
+                        fB.setBoolean(seg, true);
+                        fC.setBoolean(seg, false);
+                        fE.set(seg, surnameVoice);
+                        SEG_ROLE_HINTS.put(seg, selfSurnameRole);
+                        recordActiveSpeakerStrong(surnameVoice, selfSurnameRole);
+                        updateQuoteCarryAfterDialogue(segText, surnameVoice, selfSurnameRole);
+                        rememberSceneRoleForVoice(selfSurnameRole, surnameVoice);
+                        noteSegment(segText, prevText, selfSurnameRole, surnameVoice, swBook);
+                        sLastDialogueText = segText;
+                        continue;
                     }
                 }
 
@@ -4253,7 +4299,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         String pure = stripBookPrefix(role);
         String addr = stripBookPrefix(addressee == null ? "" : addressee);
         if ("不确定".equals(addr) || "旁白".equals(addr) || pure.equals(addr)) addr = "";
-        recordActiveSpeaker(voice, pure);
+        recordActiveSpeakerStrong(voice, pure);
         rememberSceneRoleForVoice(pure, voice);
         if (!isEmptyStr(addr)) DialogueSceneMemory.pinAddressee(book, text, addr);
         DialogueSceneMemory.record(book, text, pure, addr, voice, "ai", 1.0f);
