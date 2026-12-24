@@ -121,6 +121,9 @@ public class Fix127TemplateTest {
         assertTrue(RoleTemplateHelper.isLegacyLeadAbstractRoleBlock(Arrays.asList(
                 "- activate: true", "  isAbstract: true", "  name: 男性主角")));
         assertTrue(RoleTemplateHelper.isLeadCategoryName("女主角"));
+        assertFalse("男女主角模板默认不勾抽象角色", RoleTemplateHelper.templateIsAbstract("男性主角"));
+        assertFalse("男女主角模板默认不勾抽象角色", RoleTemplateHelper.templateIsAbstract("女性主角"));
+        assertTrue("其他分类模板保持抽象角色", RoleTemplateHelper.templateIsAbstract("男性青年"));
         assertFalse(RoleTemplateHelper.isLegacyLeadAbstractRoleBlock(Arrays.asList(
                 "- activate: true", "  isAbstract: false", "  name: 男性主角")));
         assertFalse(RoleTemplateHelper.isLegacyLeadAbstractRoleBlock(Arrays.asList(

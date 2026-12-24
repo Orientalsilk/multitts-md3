@@ -123,6 +123,11 @@ public final class RoleTemplateHelper {
         return "男性主角".equals(key) || "女性主角".equals(key);
     }
 
+    /** fix132：内置模板里只有男女主角不勾选「抽象角色」，其余分类照旧是抽象角色。 */
+    static boolean templateIsAbstract(String displayName) {
+        return !isLeadCategoryName(displayName);
+    }
+
     /** 判断 roles.yaml 里的一个规则块是不是旧版自动补全的男女主角抽象规则。 */
     static boolean isLegacyLeadAbstractRoleBlock(List<String> block) {
         if (block == null || block.isEmpty()) return false;
@@ -440,6 +445,7 @@ public final class RoleTemplateHelper {
 
                 Set<String> existingKeys = new LinkedHashSet<>();
                 Set<String> usedIds = new LinkedHashSet<>();
+                boolean repairedExisting = false;
                 String targetRoleGroup = "离线语音";
                 for (Object item : roleList) {
                     if (item != null) {
@@ -456,9 +462,26 @@ public final class RoleTemplateHelper {
                     if (item == null) continue;
                     try {
                         Object nm = fName.get(item);
+                        String name = "";
                         if (nm instanceof String) {
-                            String key = normalizeCategoryKey((String) nm);
+                            name = (String) nm;
+                            String key = normalizeCategoryKey(name);
                             if (!key.isEmpty()) existingKeys.add(key);
+                        }
+                        // fix132：补全模板时把已存在的男女主角规则也纠正为非抽象，避免旧规则仍勾选「抽象角色」。
+                        if (isLeadCategoryName(name)) {
+                            boolean abstractFlag = false;
+                            try { abstractFlag = fIsAbstract.getBoolean(item); } catch (Throwable ignored) {}
+                            if (abstractFlag) {
+                                fIsAbstract.setBoolean(item, false);
+                                Object oldRegex = fRegex.get(item);
+                                if (oldRegex instanceof String
+                                        && isBuiltinTemplateBroadRegex(name, (String) oldRegex)) {
+                                    fRegex.set(item, "");
+                                }
+                                try { compileMethod.invoke(null, item); } catch (Throwable ignored) {}
+                                repairedExisting = true;
+                            }
                         }
                         Object sid = fSpeakerId.get(item);
                         if (sid instanceof String && !((String) sid).isEmpty()) {
@@ -480,7 +503,8 @@ public final class RoleTemplateHelper {
                     Object rr = ctor.newInstance();
                     fActivate.setBoolean(rr, true);
                     fGroup.set(rr, targetRoleGroup);
-                    fIsAbstract.setBoolean(rr, true);
+                    // fix132：男女主角写入宿主时必须是普通角色；否则「补全模板」后角色管理里仍勾选「抽象角色」。
+                    fIsAbstract.setBoolean(rr, templateIsAbstract(def.displayName));
                     fMatchAfter.setBoolean(rr, true);
                     fMatchBefore.setBoolean(rr, true);
                     fMode.setInt(rr, 2);
@@ -497,7 +521,7 @@ public final class RoleTemplateHelper {
                     added++;
                 }
 
-                if (added > 0) {
+                if (added > 0 || repairedExisting) {
                     saveMethod.invoke(null);
                 }
             }
