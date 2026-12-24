@@ -60,6 +60,7 @@ public final class EngineCatalog {
     private final CoreStore store;
     private final LinkedHashMap<String, EngineRec> engines = new LinkedHashMap<>();
     private final LinkedHashMap<String, SpeakerRec> speakers = new LinkedHashMap<>();
+    private boolean dirty = false;
 
     public EngineCatalog(CoreStore store) {
         this.store = store;
@@ -103,7 +104,7 @@ public final class EngineCatalog {
     }
 
     public synchronized void flush() {
-        if (store == null) return;
+        if (store == null || !dirty) return;
         JSONObject root = new JSONObject();
         try {
             JSONArray ea = new JSONArray();
@@ -135,10 +136,12 @@ public final class EngineCatalog {
             root.put("speakers", sa);
         } catch (Throwable ignored) {}
         store.save(FILE, root);
+        dirty = false;
     }
 
     /** 用宿主 VoiceItem 快照整表替换 Speaker 目录（保留已有引擎名）。 */
     public synchronized void replaceAllSpeakers(List<SpeakerRec> list) {
+        dirty = true;
         speakers.clear();
         if (list != null) {
             for (SpeakerRec s : list) {
@@ -162,6 +165,7 @@ public final class EngineCatalog {
      * 导致顶栏引擎过滤/可用性判断把整个云端引擎误判成不可用。
      */
     public synchronized void replaceAllSpeakersPreserving(List<SpeakerRec> list) {
+        dirty = true;
         LinkedHashMap<String, SpeakerRec> old = new LinkedHashMap<>(speakers);
         speakers.clear();
         if (list != null) {
@@ -192,6 +196,7 @@ public final class EngineCatalog {
     }
 
     public synchronized void clearSpeakers() {
+        dirty = true;
         speakers.clear();
         flush();
     }
@@ -209,7 +214,11 @@ public final class EngineCatalog {
         EngineRec copy = new EngineRec(e.code.trim(), e.name);
         copy.type = e.type;
         copy.param = e.param;
-        engines.put(copy.code, copy);
+        EngineRec prev = engines.put(copy.code, copy);
+        if (prev == null || !prev.name.equals(copy.name) || !prev.type.equals(copy.type)
+                || prev.param != copy.param) {
+            dirty = true;
+        }
     }
 
     public synchronized void putEngines(List<EngineRec> list) {
@@ -227,6 +236,7 @@ public final class EngineCatalog {
         copy.sampleRate = s.sampleRate;
         copy.type = s.type;
         speakers.put(copy.id, copy);
+        dirty = true;
     }
 
     public synchronized void putSpeakers(List<SpeakerRec> list) {
@@ -340,6 +350,7 @@ public final class EngineCatalog {
 
     public synchronized void removeEngineAndSpeakers(String code) {
         if (code == null) return;
+        dirty = true;
         engines.remove(code.trim());
         List<String> ids = new ArrayList<>();
         for (SpeakerRec s : speakers.values()) {
@@ -353,6 +364,7 @@ public final class EngineCatalog {
         SpeakerRec s = speakers.get(id);
         if (s == null) return false;
         s.name = newName == null ? "" : newName;
+        dirty = true;
         flush();
         return true;
     }
@@ -374,6 +386,9 @@ public final class EngineCatalog {
                 changed = true;
             }
         }
-        if (changed) flush();
+        if (changed) {
+            dirty = true;
+            flush();
+        }
     }
 }

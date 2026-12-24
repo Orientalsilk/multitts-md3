@@ -25,6 +25,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.nobody.multitts.cloud.core.CoreKernel;
+import org.nobody.multitts.cloud.core.VoicePoolStore;
 
 /**
  * 后台边读边静默自动分析器（按性别写入锁定分组 男性配角/女性配角/配角，与手动角色严格隔离）：
@@ -129,6 +131,9 @@ public final class BackgroundRoleAnalyzer {
     // 同书高频主语前缀归并时保留的明确亲属/头衔后缀，避免误伤「赵直贤妻」「谭育良妻」等独立角色
     private static final Pattern STICKY_VARIANT_PRESERVE_TAIL = Pattern.compile(
             "^(?:妻|父|母|兄|弟|姐|妹|叔|姨|伯|婶|舅|姑|嫂|爹|娘|婆|公|爷|奶|总|董|哥|王|后|妃|帝|侯|公)$");
+    /** 只允许把明确的粘滞后缀归并到主名；像“李丽质/李丽”“林雨欣/林雨”这种短名是另一个独立角色，绝不能吞并。 */
+    private static final Pattern STICKY_VARIANT_FOLD_TAIL = Pattern.compile(
+            "^(?:儿|子|氏|家|儿家|姑娘|公子|小姐|大人|哥哥|姐姐|弟弟|妹妹)$");
     // 封闭集合正向结构先验（替代无限堆词）：复姓/百家姓 + 1-2字、封闭称谓/亲属尾缀、叠字小名、句末语气词。
     private static final String COMPOUND_SURNAMES =
             "(?:欧阳|司马|上官|诸葛|夏侯|皇甫|慕容|东方|独孤|尉迟|长孙|公孙|南宫|轩辕|宇文|令狐|端木|司徒|司空|百里|申屠|赫连|拓跋|宗政|濮阳|闻人|太史|西门|东门|羊舌|呼延|梁丘|左丘|东郭|南门|微生|有琴)";
@@ -366,6 +371,8 @@ public final class BackgroundRoleAnalyzer {
      */
     public static void invalidatePoolSnapshot() {
         sPoolSnapshot = null;
+        sCachedPool = null;
+        sCachedPoolMs = 0L;
         POOL_VERSION.incrementAndGet();
     }
 
@@ -550,6 +557,7 @@ public final class BackgroundRoleAnalyzer {
         Map<String, String> assignedMap = new LinkedHashMap<>();
         Map<String, String> prefixMap = new LinkedHashMap<>();
         Map<String, String> upgradeOldKeys = new LinkedHashMap<>();
+        Map<String, Boolean> protMap = new HashMap<>();
 
         boolean groupByBook = AudioPostProcessCallback.isGroupByBookEnabled(ctx) && !isEmptyStr(effectiveBook);
         String bookGroupPrefix = groupByBook ? AudioPostProcessCallback.formatBookGroupPrefix(effectiveBook) : "";
@@ -596,6 +604,7 @@ public final class BackgroundRoleAnalyzer {
             toSave.add(r);
             assignedMap.put(r.name, picked.id);
             prefixMap.put(r.name, lockedPrefix);
+            protMap.put(r.name, canBeProt);
         }
         if (toSave.isEmpty() && aliasOnly.isEmpty()) return;
         if (!isEmptyStr(effectiveBook)) {
@@ -603,13 +612,14 @@ public final class BackgroundRoleAnalyzer {
         }
 
         try {
-            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-            Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
-            Method addMethod = vpCls.getMethod("add", vpCls);
-
             // Serialize the final validation and writes with active-book changes.
             synchronized (BackgroundRoleAnalyzer.class) {
                 if (!isBookContextCurrent(ctx, capturedBook, capturedEpoch)) return;
+                // fix130：锁外选音期间绑定表可能已被宿主/手动编辑/另一路自动分配修改，
+                // 进锁后必须换成最新快照，避免用旧 existing 覆盖刚写入的角色。
+                Map<String, String> latest = loadExistingRoles(ctx, effectiveBook);
+                existing.clear();
+                existing.putAll(latest);
                 for (FoundRole r : aliasOnly) {
                     if (!isBookContextCurrent(ctx, capturedBook, capturedEpoch)) return;
                     DialogueContextTracker.recordRoleAliases(ctx, effectiveBook, r.name, r.aliases);
@@ -621,6 +631,14 @@ public final class BackgroundRoleAnalyzer {
                     String rolePrefix = prefixMap.getOrDefault(r.name, resolveLockedRolePrefix(r.gender));
                     String oldUpgradeKey = upgradeOldKeys.get(r.name);
                     if (oldUpgradeKey != null) {
+                        if (!existing.containsKey(oldUpgradeKey)) {
+                            DialogueContextTracker.recordRoleAliases(ctx, effectiveBook, r.name, r.aliases);
+                            continue; // 已被另一线程升级完成
+                        }
+                        if (existing.containsKey(rolePrefix + "+" + r.name)) {
+                            DialogueContextTracker.recordRoleAliases(ctx, effectiveBook, r.name, r.aliases);
+                            continue;
+                        }
                         String oldVoiceVal = existing.get(oldUpgradeKey);
                         HostBridge.deleteVoicePair(oldUpgradeKey, oldVoiceVal);
                         existing.remove(oldUpgradeKey);
@@ -630,11 +648,11 @@ public final class BackgroundRoleAnalyzer {
                         continue;
                     }
                     String key = r.name.contains("+") ? r.name : (rolePrefix + "+" + r.name);
-                    addMethod.invoke(null, ctor.newInstance(key, voiceId));
+                    // 单写入口：HostBridge 内部同时落 CoreKernel.roles、宿主 VoicePair 与 O6.j.d 缓存
                     HostBridge.putRoleMemoryCache(key, voiceId);
                     existing.put(key, voiceId);
                     existing.put(r.name, voiceId);
-                    boolean isProt = "protagonist".equalsIgnoreCase(r.importance);
+                    boolean isProt = Boolean.TRUE.equals(protMap.get(r.name));
                     DialogueContextTracker.recordRoleAbstractLabel(ctx, key,
                             DialogueContextTracker.formatAbstractRoleLabel(r.gender, r.age, isProt));
                     DialogueContextTracker.recordRoleAliases(ctx, effectiveBook, r.name, r.aliases);
@@ -825,12 +843,13 @@ public final class BackgroundRoleAnalyzer {
                 + "个，不含无名路人，合并同一人别名，勿提前截断）：\n\n" + sample;
         String resp = AiConfigHelper.chatCompletion(ctx, sys, user, includeImportance ? 1800 : 900);
         List<FoundRole> parsed = parseAiRolesJson(resp, sample, knownPureNames, maxRoles);
+        if (parsed == null) parsed = new ArrayList<>();
         // 长文本异常少返回（如 6 万字仅返回 1 人）时自动换 Key 重试一次，取更完整的结果
         if (sample != null && sample.length() >= 5000 && parsed.size() < 3) {
             try {
                 String retryResp = AiConfigHelper.chatCompletion(ctx, sys, user, includeImportance ? 1800 : 900);
                 List<FoundRole> retryParsed = parseAiRolesJson(retryResp, sample, knownPureNames, maxRoles);
-                if (retryParsed.size() > parsed.size()) {
+                if (retryParsed != null && retryParsed.size() > parsed.size()) {
                     return retryParsed;
                 }
             } catch (Throwable ignored) {}
@@ -864,6 +883,7 @@ public final class BackgroundRoleAnalyzer {
                     if (diff > 2 || !r.name.startsWith(base.name)) continue;
                     String tail = r.name.substring(base.name.length());
                     if (STICKY_VARIANT_PRESERVE_TAIL.matcher(tail).matches()) continue;
+                    if (!STICKY_VARIANT_FOLD_TAIL.matcher(tail).matches()) continue;
                     int baseCnt = freqMap.getOrDefault(base.name, 0);
                     int varCnt = freqMap.getOrDefault(r.name, 0);
                     if (baseCnt >= varCnt && baseCnt >= 1) {
@@ -1888,13 +1908,12 @@ public final class BackgroundRoleAnalyzer {
         Map<String, Boolean> isManual = new HashMap<>();
         List<String[]> autoEntries = new ArrayList<>();
         try {
-            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-            Object res = vpCls.getMethod("load").invoke(null);
-            if (res instanceof List) {
-                for (Object item : (List<?>) res) {
-                    if (item == null) continue;
-                    String p = (String) vpCls.getField("person").get(item);
-                    String v = (String) vpCls.getField("voice").get(item);
+            List<String[]> pairs = HostBridge.loadAllVoicePairs();
+            if (pairs != null) {
+                for (String[] pair : pairs) {
+                    if (pair == null || pair.length < 2) continue;
+                    String p = pair[0];
+                    String v = pair[1];
                     if (!isEmptyStr(p) && !isEmptyStr(v)) {
                         String itemBook = AudioPostProcessCallback.extractBookNameFromPersonKey(p);
                         if (!itemBook.isEmpty() && !itemBook.equals(activeBook)) {
@@ -2089,20 +2108,20 @@ public final class BackgroundRoleAnalyzer {
         final Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
         SynthesisLimiter.runCriticalBackground(() -> {
             try {
-                Class<?> qb = Class.forName("Q6.b");
-                if (qb.getMethod("b", String.class).invoke(null, deadVoice) != null) {
+                // 以自有内核+宿主安全快照为准，避免只看 Q6.b 把云端/直连的正常音色误判成失效
+                HostBridge.syncCoreFromHost(appCtx, true);
+                if (HostBridge.isVoiceAvailable(appCtx, deadVoice)) {
                     return; // 音色仍可用（可能只是瞬态未加载）
                 }
                 String activeBook = AudioPostProcessCallback.getActiveBookName(appCtx);
-                Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-                Object res = vpCls.getMethod("load").invoke(null);
-                if (!(res instanceof List)) return;
+                List<String[]> pairs = HostBridge.loadAllVoicePairs();
+                if (pairs == null) return;
 
                 List<String> staleKeys = new ArrayList<>();
-                for (Object item : (List<?>) res) {
-                    if (item == null) continue;
-                    String p = (String) vpCls.getField("person").get(item);
-                    String v = (String) vpCls.getField("voice").get(item);
+                for (String[] pair : pairs) {
+                    if (pair == null || pair.length < 2) continue;
+                    String p = pair[0];
+                    String v = pair[1];
                     if (isEmptyStr(p) || !deadVoice.equals(v)) continue;
                     String itemBook = AudioPostProcessCallback.extractBookNameFromPersonKey(p);
                     if (!isEmptyStr(activeBook) && !isEmptyStr(itemBook) && !activeBook.equals(itemBook)) {
@@ -2116,24 +2135,53 @@ public final class BackgroundRoleAnalyzer {
                 }
                 if (staleKeys.isEmpty()) return;
 
-                String targetGender = "unknown";
                 String firstKey = staleKeys.get(0);
-                if (firstKey.contains("男") || firstKey.contains("少年") || firstKey.contains("青年男") || firstKey.contains("老年男")) {
-                    targetGender = "male";
-                } else if (firstKey.contains("女") || firstKey.contains("少女") || firstKey.contains("青年女") || firstKey.contains("老年女")) {
-                    targetGender = "female";
+                String label = "";
+                try { label = DialogueContextTracker.getRoleAbstractLabel(appCtx, firstKey); } catch (Throwable ignored) {}
+                if (isEmptyStr(label)) {
+                    try { label = DialogueContextTracker.getRoleAbstractLabel(appCtx, roleName); } catch (Throwable ignored) {}
                 }
-                String newVoiceId = pickVoiceForTransientRole(appCtx, targetGender, null, null);
+                String targetGender = genderFromRoleHint(label);
+                if ("unknown".equals(targetGender)) {
+                    int plusP = firstKey.lastIndexOf('+');
+                    String pureHintKey = (plusP >= 0 && plusP + 1 < firstKey.length())
+                            ? firstKey.substring(plusP + 1) : firstKey;
+                    targetGender = genderFromRoleHint(pureHintKey);
+                }
+                String targetAge = ageHintFromLabel(label);
+                if ("unknown".equals(targetGender)) {
+                    // 标签和键都没有性别线索时，才退而参考失效音色自身的历史元数据
+                    try {
+                        VoiceMetaStore.Meta meta = VoiceMetaStore.peekMeta(appCtx, deadVoice);
+                        if (meta != null) {
+                            if ("male".equals(meta.gender) || "female".equals(meta.gender)) targetGender = meta.gender;
+                            if (targetAge == null && !isEmptyStr(meta.ageGroup)) {
+                                targetAge = meta.ageGroup.contains("童") ? "儿童"
+                                        : (meta.ageGroup.contains("少年") ? "少年"
+                                        : (meta.ageGroup.contains("老年") ? "老年"
+                                        : (meta.ageGroup.contains("中年") ? "中年" : null)));
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                if ("unknown".equals(targetGender)) {
+                    // 无法判断性别时宁可不重绑，避免把女角色塞进男声池
+                    return;
+                }
+                java.util.Set<String> used = new java.util.LinkedHashSet<>();
+                for (String[] pair : pairs) {
+                    if (pair == null || pair.length < 2) continue;
+                    if (pair[0] != null && staleKeys.contains(pair[0])) continue;
+                    if (!isEmptyStr(pair[1])) used.add(pair[1]);
+                }
+                String newVoiceId = pickVoiceForTransientRole(appCtx, targetGender, targetAge, used);
                 if (isEmptyStr(newVoiceId) || deadVoice.equals(newVoiceId)) return;
-                if (qb.getMethod("b", String.class).invoke(null, newVoiceId) == null) return;
+                if (!HostBridge.isVoiceAvailable(appCtx, newVoiceId)) return;
 
-                Constructor<?> ctor = vpCls.getConstructor(String.class, String.class);
-                Method addMethod = vpCls.getMethod("add", vpCls);
                 boolean changed = false;
                 synchronized (BackgroundRoleAnalyzer.class) {
                     for (String key : staleKeys) {
                         HostBridge.deleteVoicePair(key, deadVoice);
-                        addMethod.invoke(null, ctor.newInstance(key, newVoiceId));
                         HostBridge.putRoleMemoryCache(key, newVoiceId);
                         changed = true;
                     }
@@ -2149,6 +2197,26 @@ public final class BackgroundRoleAnalyzer {
                 IN_FLIGHT_DEAD_REBINDS.remove(dedupKey);
             }
         });
+    }
+
+    static String genderFromRoleHint(String hint) {
+        if (hint == null) return "unknown";
+        String s = hint.trim();
+        if (s.isEmpty()) return "unknown";
+        // 避免把“男主角/女主”这种通用说明当性别；只认明确的角色性别标注
+        if (s.contains("女") || s.contains("female")) return "female";
+        if (s.contains("男") || s.contains("male")) return "male";
+        return "unknown";
+    }
+
+    static String ageHintFromLabel(String label) {
+        if (label == null) return null;
+        if (label.contains("童")) return "儿童";
+        if (label.contains("少年")) return "少年";
+        if (label.contains("老年") || label.contains("奶奶") || label.contains("爷爷")) return "老年";
+        if (label.contains("中年") || label.contains("阿姨") || label.contains("大叔")) return "中年";
+        if (label.contains("青年") || label.contains("姑娘") || label.contains("小伙")) return "青年";
+        return null;
     }
 
     public static String pickVoiceForTransientRole(Context ctx, String targetGender, String targetAgeKeyword, java.util.Set<String> excludeVoices) {
@@ -2401,70 +2469,46 @@ public final class BackgroundRoleAnalyzer {
         }
 
         Map<String, PoolVoice> seenById = new HashMap<>();
-        // 1. 优先读取宿主内存中的官版声音池（O6.j.g / O6.j.f）
+        // 1. 优先读取自有内核声音池快照（HostBridge 已做宿主 HashMap 并发安全复制与差量同步）
         try {
-            Class<?> ojCls = Class.forName("O6.j");
-            List<Map<?, ?>> mapsToRead = new ArrayList<>();
-            for (String fn : new String[]{"g", "f"}) {
-                try {
-                    Object mObj = ojCls.getField(fn).get(null);
-                    if (mObj instanceof Map && !((Map<?, ?>) mObj).isEmpty()) {
-                        mapsToRead.add((Map<?, ?>) mObj);
+            HostBridge.syncCoreFromHost(ctx, false);
+            CoreKernel ck = CoreKernel.ensure(ctx);
+            List<VoicePoolStore.Entry> coreEntries = ck != null ? ck.voicePool().enabledEntries() : null;
+            if (coreEntries != null && !coreEntries.isEmpty()) {
+                for (VoicePoolStore.Entry e : coreEntries) {
+                    if (e == null || isEmptyStr(e.id)) continue;
+                    String val = e.id;
+                    String dispName = e.name;
+                    String safeName = !isEmptyStr(dispName) ? dispName : "";
+                    String mapGroup = e.group != null ? e.group : "";
+                    String safeGrp = !isEmptyStr(mapGroup) ? mapGroup : "";
+                    String protGrp = safeGrp.contains("主角") ? safeGrp : "";
+                    PoolVoice dup = seenById.get(val);
+                    if (dup != null) {
+                        mergeProtagonistSlot(dup, !protGrp.isEmpty() ? protGrp : safeGrp, safeName);
+                        continue;
                     }
-                } catch (Throwable ignored) {}
-            }
-            for (Map<?, ?> mapObj : mapsToRead) {
-                for (Map.Entry<?, ?> entry : mapObj.entrySet()) {
-                    Object listObj = entry.getValue();
-                    if (!(listObj instanceof List)) continue;
-                    String mapGroup = entry.getKey() != null ? String.valueOf(entry.getKey()) : "";
-                    for (Object vi : (List<?>) listObj) {
-                        if (vi == null) continue;
-                        Class<?> viCls = vi.getClass();
-                        boolean act;
-                        try { act = viCls.getField("activate").getBoolean(vi); }
-                        catch (Throwable ignored) { continue; }
-                        if (!act) continue;
-                        String val = null;
-                        try { val = (String) viCls.getField("value").get(vi); } catch (Throwable ignored) {}
-                        String vName = null;
-                        try { vName = (String) viCls.getField("name").get(vi); } catch (Throwable ignored) {}
-                        String vGrp = mapGroup;
-                        try {
-                            String gField = (String) viCls.getField("group").get(vi);
-                            if (!isEmptyStr(gField)) vGrp = gField;
-                        } catch (Throwable ignored) {}
-                        if (isEmptyStr(val)) continue;
-                        String dispName = !isEmptyStr(vName) ? vName : spkNameMap.get(val);
-                        String safeName = !isEmptyStr(dispName) ? dispName : "";
-                        String safeGrp = !isEmptyStr(vGrp) ? vGrp : "";
-                        String protGrp = safeGrp.contains("主角") ? safeGrp : (mapGroup.contains("主角") ? mapGroup : "");
-                        PoolVoice dup = seenById.get(val);
-                        if (dup != null) {
-                            mergeProtagonistSlot(dup, !protGrp.isEmpty() ? protGrp : safeGrp, safeName);
-                            continue;
-                        }
-                        PoolVoice pv = new PoolVoice();
-                        pv.id = val;
-                        pv.name = safeName;
-                        pv.group = !protGrp.isEmpty() ? protGrp : safeGrp;
-                        int dbg = dbGenderMap.containsKey(val) ? dbGenderMap.get(val) : 0;
-                        pv.gender = spkGender.containsKey(val) ? spkGender.get(val) : inferVoiceGender(!isEmptyStr(dispName) ? dispName : val, pv.group, dbg);
-                        String ma1 = spkManualAge.get(val);
-                        pv.ageGroup = !isEmptyStr(ma1) ? VoiceMetaStore.ageGroupKeyToLabel(ma1, pv.gender)
-                                : inferAgeGroupLabel(!isEmptyStr(dispName) ? dispName : val, pv.group, pv.gender);
-                        Boolean on = spkOnline.get(val);
-                        pv.isOnline = on != null ? on : (val.startsWith("cloud_") || val.startsWith("edgetts_") || val.startsWith("xfpeiyin_") || val.startsWith("bytedance_"));
-                        pv.isNarration = isNarrationVoice(pv.name + " " + val, pv.group);
-                        pv.tags = VoiceMetaStore.getCachedTags(ctx, pv.id);
-                        if (isEmptyStr(pv.tags)) pv.tags = VoiceTimbreAnalyzer.extractKeywordTags(pv.name, pv.group, pv.id);
-                        pv.isProtagonist = !protGrp.isEmpty() || pv.name.contains("主角");
-                        applyDictionaryInfo(pv, ctx);
-                        // fix125：只给真正激活并在声音池里的音色补录元数据；删掉的音色不会再被扫描复活
-                        ensureActivePoolVoiceMeta(ctx, val, dispName, pv.group, dbg, spkNativeGender.get(val));
-                        seenById.put(val, pv);
-                        list.add(pv);
-                    }
+                    PoolVoice pv = new PoolVoice();
+                    pv.id = val;
+                    pv.name = safeName;
+                    pv.group = !protGrp.isEmpty() ? protGrp : safeGrp;
+                    int dbg = dbGenderMap.containsKey(val) ? dbGenderMap.get(val) : 0;
+                    pv.gender = spkGender.containsKey(val) ? spkGender.get(val)
+                            : inferVoiceGender(!isEmptyStr(dispName) ? dispName : val, pv.group, dbg);
+                    String ma1 = spkManualAge.get(val);
+                    pv.ageGroup = !isEmptyStr(ma1) ? VoiceMetaStore.ageGroupKeyToLabel(ma1, pv.gender)
+                            : inferAgeGroupLabel(!isEmptyStr(dispName) ? dispName : val, pv.group, pv.gender);
+                    Boolean on = spkOnline.get(val);
+                    pv.isOnline = on != null ? on : (val.startsWith("cloud_") || val.startsWith("edgetts_") || val.startsWith("xfpeiyin_") || val.startsWith("bytedance_"));
+                    pv.isNarration = isNarrationVoice(pv.name + " " + val, pv.group);
+                    pv.tags = VoiceMetaStore.getCachedTags(ctx, pv.id);
+                    if (isEmptyStr(pv.tags)) pv.tags = VoiceTimbreAnalyzer.extractKeywordTags(pv.name, pv.group, pv.id);
+                    pv.isProtagonist = !protGrp.isEmpty() || pv.name.contains("主角");
+                    applyDictionaryInfo(pv, ctx);
+                    // fix125：只给真正激活并在声音池里的音色补录元数据；删掉的音色不会再被扫描复活
+                    ensureActivePoolVoiceMeta(ctx, val, dispName, pv.group, dbg, spkNativeGender.get(val));
+                    seenById.put(val, pv);
+                    list.add(pv);
                 }
             }
         } catch (Throwable ignored) {}

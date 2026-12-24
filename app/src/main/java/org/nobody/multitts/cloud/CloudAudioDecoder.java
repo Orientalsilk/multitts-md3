@@ -215,6 +215,10 @@ public final class CloudAudioDecoder {
                 int r = bb.getInt(pos + 12);
                 if (r >= 8000 && r <= 96000) sampleRate = r;
                 bitsPerSample = bb.getShort(pos + 22) & 0xFFFF;
+                if (audioFormat == 0xFFFE && pos + 40 <= wavOrPcm.length) {
+                    // WAVE_FORMAT_EXTENSIBLE：真实编码在 SubFormat GUID 的前 2 字节
+                    audioFormat = bb.getShort(pos + 8 + 24) & 0xFFFF;
+                }
             }
             long nextPos = (long) pos + 8L + (long) chunkSize + (chunkSize & 1L);
             if (nextPos < 0L || nextPos > wavOrPcm.length) break;
@@ -451,6 +455,7 @@ public final class CloudAudioDecoder {
                     idlePolls++;
                 }
             }
+            if (!outputDone) return null; // 解码超时/未拿到 EOS：绝不能用半截 PCM 冒充完整音频
             return pcmOut.toByteArray();
         } catch (Exception | LinkageError ignored) {
             return null;

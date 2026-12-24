@@ -219,7 +219,7 @@ public final class BookAssignUiHelper {
         String personKey = prefix + "+" + extractPureName(o6g).trim();
         String label = DialogueContextTracker.getRoleAbstractLabel(ctx, personKey);
         if (TextUtils.isEmpty(label)) label = inferAbstractLabelFromVoice(extractVoiceName(o6g));
-        return TextUtils.isEmpty(label) ? "🧑通用角色" : label;
+        return TextUtils.isEmpty(label) ? "通用角色" : label;
     }
 
     /** fix121：编辑弹窗里给按书分组条目回填“声线抽象角色”，避免“抽象角色”空白像没入组。 */
@@ -270,13 +270,16 @@ public final class BookAssignUiHelper {
             String prefix = extractPrefix(o6g).trim();
             if (isBookPrefix(prefix)) {
                 String label = normalizeAbstractLabel(picked);
-                if (!label.isEmpty() && !isBookPrefix(label) && !label.equals(prefix)) {
-                    String personKey = buildPersonKey(o6g);
-                    if (!personKey.isEmpty()) {
-                        try {
+                String personKey = buildPersonKey(o6g);
+                if (!personKey.isEmpty()) {
+                    try {
+                        if (label.isEmpty()) {
+                            // fix130：用户清空抽象角色选择时恢复自动分组
+                            DialogueContextTracker.clearRoleAbstractLabelManual(ctx, personKey);
+                        } else if (!isBookPrefix(label) && !label.equals(prefix)) {
                             DialogueContextTracker.recordRoleAbstractLabelManual(ctx, personKey, label);
-                        } catch (Throwable ignored) {}
-                    }
+                        }
+                    } catch (Throwable ignored) {}
                 }
                 return prefix;
             }

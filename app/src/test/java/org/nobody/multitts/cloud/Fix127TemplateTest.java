@@ -10,7 +10,7 @@ import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.List;
 
-/** fix127：男女主角不再作为「角色管理」抽象规则补全，声音池的音色槽分组保留。 */
+/** fix130：12 条角色模板全保留，男女主角是非抽象角色（regex 留空），旧抽象主角规则原地降级而非删除。 */
 public class Fix127TemplateTest {
 
     private static RoleTemplateHelper.SpeakerInfo speaker(String id, String name, String gender, String age) {
@@ -19,21 +19,47 @@ public class Fix127TemplateTest {
         return sp;
     }
 
+    private static String blockFor(String yaml, String name) {
+        String marker = "  name: " + name + "\n";
+        int idx = yaml.indexOf(marker);
+        if (idx < 0) return "";
+        int start = yaml.lastIndexOf("- activate:", idx);
+        int end = yaml.indexOf("\n- activate:", idx);
+        return end < 0 ? yaml.substring(start) : yaml.substring(start, end);
+    }
+
     @Test
-    public void roleTemplateNeverAddsLeadAbstractRoles() throws Exception {
-        File dir = Files.createTempDirectory("fix127_tpl").toFile();
+    public void roleTemplateKeepsLeadsAsConcreteRoles() throws Exception {
+        File dir = Files.createTempDirectory("fix130_tpl").toFile();
         try {
             File roles = new File(dir, "roles.yaml");
             List<RoleTemplateHelper.SpeakerInfo> speakers = Arrays.asList(
+                    speaker("f_c", "女童", "female", "女童"),
+                    speaker("m_c", "男童", "male", "男童"),
+                    speaker("f_t", "少女", "female", "女性少年"),
+                    speaker("m_t", "少年", "male", "男性少年"),
                     speaker("f_y", "女青年", "female", "女性青年"),
                     speaker("m_y", "男青年", "male", "男性青年"),
-                    speaker("girl", "女童", "female", "女童"));
+                    speaker("f_main", "女主晓晓", "female", "女性青年"),
+                    speaker("m_main", "男主云希", "male", "男性青年"),
+                    speaker("f_m", "中年女声", "female", "女性中年"),
+                    speaker("m_m", "中年男声", "male", "男性中年"),
+                    speaker("f_e", "老年女声", "female", "女性老年"),
+                    speaker("m_e", "老年男声", "male", "男性老年"));
             int added = RoleTemplateHelper.completeRolesYaml(roles, speakers);
-            assertTrue(added > 0);
+            assertEquals("12 条内置模板全部补齐", 12, added);
             String yaml = new String(Files.readAllBytes(roles.toPath()), StandardCharsets.UTF_8);
-            assertFalse("男性主角不能进角色管理抽象模板", yaml.contains("name: 男性主角"));
-            assertFalse("女性主角不能进角色管理抽象模板", yaml.contains("name: 女性主角"));
-            assertTrue(yaml.contains("name: 女性青年"));
+            String maleLead = blockFor(yaml, "男性主角");
+            String femaleLead = blockFor(yaml, "女性主角");
+            assertTrue(maleLead.contains("isAbstract: false"));
+            assertTrue(femaleLead.contains("isAbstract: false"));
+            assertTrue(maleLead.contains("regex: \"\""));
+            assertTrue(femaleLead.contains("regex: \"\""));
+            String femaleYoung = blockFor(yaml, "女性青年");
+            assertTrue(femaleYoung.contains("isAbstract: true"));
+            // 已使用的 speakerId 不重复分配
+            int countFy = yaml.split("speakerId: f_y", -1).length - 1;
+            assertTrue("同一个音色不能被多个模板重复占用", countFy <= 1);
         } finally {
             for (File f : dir.listFiles()) f.delete();
             dir.delete();
@@ -41,12 +67,12 @@ public class Fix127TemplateTest {
     }
 
     @Test
-    public void legacyLeadAbstractBlocksRemovedButConcreteRoleKept() throws Exception {
-        File dir = Files.createTempDirectory("fix127_legacy").toFile();
+    public void legacyLeadAbstractBlocksNormalizedNotDeleted() throws Exception {
+        File dir = Files.createTempDirectory("fix130_legacy").toFile();
         try {
             File roles = new File(dir, "roles.yaml");
             String legacy = "!!org.nobody.multitts.tts.role.RoleConfig\nroles:\n"
-                    + "- activate: true\n  group: 离线语音\n  isAbstract: true\n  name: 男性主角\n  regex: \"\"\n  speakerId: m1\n"
+                    + "- activate: true\n  group: 离线语音\n  isAbstract: true\n  name: 男性主角\n  regex: \"旧宽泛正则\"\n  speakerId: m1\n"
                     + "- activate: true\n  group: 离线语音\n  isAbstract: true\n  name: 女性主角\n  regex: \"\"\n  speakerId: f1\n"
                     + "- activate: true\n  group: 离线语音\n  isAbstract: false\n  name: 秦寿\n  regex: \"秦寿|唐潇\"\n  speakerId: m1\n";
             Files.write(roles.toPath(), legacy.getBytes(StandardCharsets.UTF_8));
@@ -54,10 +80,19 @@ public class Fix127TemplateTest {
                     speaker("f_y", "女青年", "female", "女性青年"),
                     speaker("m_y", "男青年", "male", "男性青年")));
             String yaml = new String(Files.readAllBytes(roles.toPath()), StandardCharsets.UTF_8);
-            assertFalse(yaml.contains("name: 男性主角"));
-            assertFalse(yaml.contains("name: 女性主角"));
+            String maleLead = blockFor(yaml, "男性主角");
+            String femaleLead = blockFor(yaml, "女性主角");
+            assertFalse(maleLead.isEmpty());
+            assertFalse(femaleLead.isEmpty());
+            assertTrue(maleLead.contains("isAbstract: false"));
+            assertTrue(femaleLead.contains("isAbstract: false"));
+            assertTrue(maleLead.contains("regex: \"\""));
+            assertTrue(maleLead.contains("speakerId: m1"));
+            assertTrue(femaleLead.contains("speakerId: f1"));
             assertTrue("具体人物规则必须保留", yaml.contains("name: 秦寿"));
+            assertTrue("具体人物正则不能被清掉", yaml.contains("秦寿|唐潇"));
             assertTrue("其他分类模板继续补齐", yaml.contains("name: 女性青年"));
+            assertEquals("主角块已存在，不应重复追加", 1, yaml.split("name: 男性主角", -1).length - 1);
         } finally {
             for (File f : dir.listFiles()) f.delete();
             dir.delete();

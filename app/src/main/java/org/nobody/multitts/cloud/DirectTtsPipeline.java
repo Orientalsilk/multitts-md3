@@ -685,6 +685,17 @@ public final class DirectTtsPipeline {
         return Math.max(0.0f, Math.min(3.0f, hv * sv));
     }
 
+    /**
+     * fix130：传给直连客户端的音量只包含「引擎归一化增益 × 旁白/对白系数」；
+     * 用户全局音量与角色音量由 AudioPostProcessCallback 在输出端统一乘一次，避免双重缩放。
+     */
+    static float resolveClientVolume(Context ctx, Engine engine, boolean isNarration) {
+        String engKey = engine != null ? engine.code : "";
+        float engGain = AudioGainProfile.gainFor(ctx, engKey);
+        float narrVol = NarrationTuning.volumeFactor(ctx, isNarration);
+        return Math.max(0.0f, Math.min(150.0f, 50.0f * engGain * narrVol));
+    }
+
     static final class SegmentPlan {
         final String text;
         final Speaker speaker;
@@ -1152,7 +1163,7 @@ public final class DirectTtsPipeline {
         final float effPitch;
         final float cloudSpeed;
         final float cloudPitch;
-        final float effVolume;
+        final float clientVolume;
         final int extraPauseMs;
         final boolean useCloud;
         final boolean useDirectBuiltIn;
@@ -1198,13 +1209,8 @@ public final class DirectTtsPipeline {
             float spkPitMul = (plan.speaker != null && plan.speaker.pitch > 0.0f) ? plan.speaker.pitch : 1.0f;
             this.cloudSpeed = Math.max(5.0f, Math.min(150.0f, this.effSpeed * spkSpdMul));
             this.cloudPitch = Math.max(10.0f, Math.min(150.0f, this.effPitch * spkPitMul));
-            float spkVolMul = (plan.speaker != null && plan.speaker.volume > 0.0f) ? plan.speaker.volume : 1.0f;
-            // 音量归一化：按引擎记一个增益，再叠旁白/对白分参，切音色不再忽大忽小
-            String engKey = plan.engine != null ? plan.engine.code : "";
-            float engGain = AudioGainProfile.gainFor(ctx, engKey);
-            float narrVol = NarrationTuning.volumeFactor(ctx, plan.isNarration);
-            this.effVolume = Math.max(0.0f, Math.min(150.0f,
-                    (host != null ? host.volume : 50.0f) * spkVolMul * engGain * narrVol));
+            // fix130：客户端只收引擎增益/旁白系数；用户全局音量与角色音量由后处理统一乘一次
+            this.clientVolume = resolveClientVolume(ctx, plan.engine, plan.isNarration);
             int rolePause = RoleProsodyManager.getExtraPauseMs(ctx, plan.roleName, spkDisplayName);
             int breathPause = computeInterSegmentBreathPauseMs(ctx, plan, nextPlan);
             int punctPause = emoCoversPunct ? 0 : punct.pauseMs;
@@ -1229,7 +1235,7 @@ public final class DirectTtsPipeline {
                         isShortFiller ? "" : edgeStyleKey,
                         isShortFiller ? "" : emo.instructionHint,
                         plan.text,
-                        Math.round(this.effVolume * 10f));
+                        Math.round(this.clientVolume * 10f));
             } else {
                 this.cacheKey = null;
             }
@@ -1362,7 +1368,7 @@ public final class DirectTtsPipeline {
                         }
                     };
                     if (directClient != null) {
-                        directClient.synthesizeToSink(ctx, prep.plan.speaker, prep.cloudSpeed, prep.cloudPitch, prep.effVolume, prep.plan.text, sink);
+                        directClient.synthesizeToSink(ctx, prep.plan.speaker, prep.cloudSpeed, prep.cloudPitch, prep.clientVolume, prep.plan.text, sink);
                     } else {
                         ttsEngine.synthesizeToSink(prep.cloudSpeed, prep.cloudPitch, prep.plan.text, sink);
                     }
@@ -1658,6 +1664,15 @@ public final class DirectTtsPipeline {
                             }
                         }
                         continue;
+                    }
+                    if (plan.speaker == null) {
+                        String msg = "分段缺少可用音色（" + (plan.roleName != null ? plan.roleName : "未知角色") + "）";
+                        TtsDiagnostics.record(plan.modeLabel, plan.text, plan.diagRoleLabel, "-", 0L, false, msg);
+                        if (errored.compareAndSet(false, true)) {
+                            errorMsg.compareAndSet(null, msg);
+                            callback.error(TextToSpeech.ERROR_SYNTHESIS);
+                        }
+                        break;
                     }
                     if (plan.speaker != null) {
                         String offLabel = plan.diagRoleLabel + " → " + plan.speaker.name;
@@ -2018,7 +2033,7 @@ public final class DirectTtsPipeline {
                             }
                             try {
                                 if (directClient != null) {
-                                    directClient.synthesizeToSink(host.ctx, plan.speaker, prep.cloudSpeed, prep.cloudPitch, prep.effVolume, plan.text, sink);
+                                    directClient.synthesizeToSink(host.ctx, plan.speaker, prep.cloudSpeed, prep.cloudPitch, prep.clientVolume, plan.text, sink);
                                 } else {
                                     ttsEngine.synthesizeToSink(prep.cloudSpeed, prep.cloudPitch, plan.text, sink);
                                 }
@@ -3051,7 +3066,7 @@ public final class DirectTtsPipeline {
                 float fbPitMul = (fbSpeaker != null && fbSpeaker.pitch > 0.0f) ? fbSpeaker.pitch : 1.0f;
                 float fbCloudSpeed = Math.max(5.0f, Math.min(150.0f, effSpeed * fbSpdMul));
                 float fbCloudPitch = Math.max(10.0f, Math.min(150.0f, effPitch * fbPitMul));
-                float fbVol = Math.max(10.0f, Math.min(100.0f, host.volume > 0f ? host.volume : 50.0f));
+                float fbVol = resolveClientVolume(host.ctx, fbEng, isNarration);
                 if (dc != null) dc.synthesizeToSink(host.ctx, fbSpeaker, fbCloudSpeed, fbCloudPitch, fbVol, text, sink);
                 else eng.synthesizeToSink(fbCloudSpeed, fbCloudPitch, text, sink);
             } finally {

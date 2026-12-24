@@ -109,10 +109,14 @@ public final class HostRoleDoctor {
                 String regex = (String) fRegex.get(rr);
                 boolean isAbstract = false;
                 try { isAbstract = fAbstract.getBoolean(rr); } catch (Throwable ignored) {}
-                // fix127：旧版「一键补全模板」把男女主角写成了抽象角色规则；抽象角色不能认人，
-                // 会跟具体角色名/别名抢台词，宿主层直接清掉，只保留声音池的音色槽分组。
+                // fix130：旧版「一键补全模板」把男女主角写成了抽象角色规则；不删除角色条目，
+                // 原地改成非抽象角色并清空宽泛正则，保留用户已选音色，同时不再自动抢台词。
                 if (isAbstract && RoleTemplateHelper.isLeadCategoryName(name)) {
-                    it.remove();
+                    try { fAbstract.setBoolean(rr, false); } catch (Throwable ignored) {}
+                    if (RoleTemplateHelper.isBuiltinTemplateBroadRegex(name, regex)) {
+                        fRegex.set(rr, "");
+                    }
+                    try { compileMethod.invoke(null, rr); } catch (Throwable ignored) {}
                     fixed++;
                     continue;
                 }
@@ -163,7 +167,7 @@ public final class HostRoleDoctor {
             return 0;
         }
 
-        int fixed = RoleTemplateHelper.removeLegacyLeadAbstractRoleBlocks(lines);
+        int fixed = RoleTemplateHelper.normalizeLegacyLeadAbstractRoleBlocks(lines);
         String currentName = "";
         for (int i = 0; i < lines.size(); i++) {
             String line = lines.get(i);

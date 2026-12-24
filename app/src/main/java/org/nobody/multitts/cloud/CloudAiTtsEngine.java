@@ -1781,6 +1781,7 @@ public class CloudAiTtsEngine implements h {
         byte[] bodyBytes = body.toString().getBytes(StandardCharsets.UTF_8);
         long deadlineMs = System.currentTimeMillis() + 15_000L;
         int ioFailures = 0;
+        final boolean[] sentAnyRef = {false};
         for (int attempt = 0; attempt < 2; attempt++) {
             if (isCancelled(epoch)) return true;
             long t0 = System.currentTimeMillis();
@@ -1788,7 +1789,7 @@ public class CloudAiTtsEngine implements h {
             HttpURLConnection conn = openConnection("POST", url);
             if (!registerConnection(conn, epoch)) return true;
             boolean completedCleanly = false;
-            boolean sentAny = false;
+            sentAnyRef[0] = false;
             try {
                 conn.setDoOutput(true);
                 conn.setFixedLengthStreamingMode(bodyBytes.length);
@@ -1805,28 +1806,26 @@ public class CloudAiTtsEngine implements h {
                     completedCleanly = true;
                     throw new IOException("HTTP " + code + (msg.isEmpty() ? "" : ": " + msg));
                 }
-                final boolean[] startedRef = {false};
                 DirectSink proxySink = new DirectSink() {
                     @Override public int getTargetSampleRate(int preferredRate) { return sink.getTargetSampleRate(preferredRate); }
-                    @Override public void onStart(int sampleRate) { startedRef[0] = true; sink.onStart(sampleRate); }
-                    @Override public void onPcmAvailable(byte[] pcm, int offset, int len) { sink.onPcmAvailable(pcm, offset, len); }
+                    @Override public void onStart(int sampleRate) { sentAnyRef[0] = true; sink.onStart(sampleRate); }
+                    @Override public void onPcmAvailable(byte[] pcm, int offset, int len) { sentAnyRef[0] = true; sink.onPcmAvailable(pcm, offset, len); }
                     @Override public void onDone() { sink.onDone(); }
                     @Override public void onError(String message) { sink.onError(message); }
                 };
                 try (InputStream is = conn.getInputStream()) {
                     completedCleanly = streamWavInputStream(is, t0, proxySink, epoch, fadeOutOnEnd);
                 }
-                sentAny = startedRef[0];
                 return true;
             } catch (java.net.SocketTimeoutException tex) {
                 ioFailures++;
-                if (sentAny || attempt >= 1 || !shouldRetryStreamTimeout(sentAny, isCancelled(epoch), ioFailures,
+                if (sentAnyRef[0] || attempt >= 1 || !shouldRetryStreamTimeout(sentAnyRef[0], isCancelled(epoch), ioFailures,
                         System.currentTimeMillis(), deadlineMs, 0, 1)) {
                     throw tex;
                 }
             } catch (IOException ioe) {
                 ioFailures++;
-                if (sentAny || attempt >= 1 || !shouldRetryStreamIoError(sentAny, isCancelled(epoch), ioFailures,
+                if (sentAnyRef[0] || attempt >= 1 || !shouldRetryStreamIoError(sentAnyRef[0], isCancelled(epoch), ioFailures,
                         System.currentTimeMillis(), deadlineMs, 0, 1)) {
                     throw ioe;
                 }

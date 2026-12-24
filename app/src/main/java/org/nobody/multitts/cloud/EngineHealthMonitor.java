@@ -289,7 +289,7 @@ public final class EngineHealthMonitor {
             }
         }
         if (bestKey == null || bestRemain <= 0L) return "";
-        return "当前暂用离线兜底 · " + bestKey + "（约 " + bestRemain + " 秒后自动探测恢复）";
+        return "引擎冷却中，朗读时将自动用离线兜底 · " + bestKey + "（约 " + bestRemain + " 秒后自动探测恢复）";
     }
 
     public static String buildSummaryReport() {

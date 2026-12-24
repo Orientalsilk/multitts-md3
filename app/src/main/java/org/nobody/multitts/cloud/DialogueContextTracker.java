@@ -177,7 +177,8 @@ public final class DialogueContextTracker {
         return true;
     }
     private static final List<String> RECENT_SPEAKERS = new ArrayList<>();
-    private static final Map<Object, String> SEG_ROLE_HINTS = new WeakHashMap<>();
+    private static final Map<Object, String> SEG_ROLE_HINTS =
+            java.util.Collections.synchronizedMap(new WeakHashMap<Object, String>());
     private static final Map<String, String> TRANSIENT_ROLE_VOICES = new HashMap<>();
     private static final Map<String, String> TRANSIENT_ROLE_GENDERS = new HashMap<>();
     private static final Map<String, Integer> TRANSIENT_ROLE_CONFIDENCE = new HashMap<>();
@@ -1312,7 +1313,7 @@ public final class DialogueContextTracker {
                     java.util.Iterator<String> it = obj.keys();
                     while (it.hasNext()) {
                         String k = it.next();
-                        String v = obj.optString(k, "");
+                        String v = stripAbstractLabelEmoji(obj.optString(k, ""));
                         if (!isEmptyStr(k) && !isEmptyStr(v)) ROLE_ABSTRACT_LABELS.put(k, v);
                     }
                 }
@@ -1353,27 +1354,43 @@ public final class DialogueContextTracker {
         boolean fem = "female".equals(g) || g.contains("女");
         boolean male = "male".equals(g) || g.contains("男");
         if (isProtagonist) {
-            if (fem) return "👩女性主角";
-            if (male) return "👨男性主角";
+            if (fem) return "女性主角";
+            if (male) return "男性主角";
         }
         if ("elder".equals(a) || a.contains("老")) {
-            if (fem) return "👵女性老年";
-            if (male) return "👴男性老年";
-            return "👵老年角色";
+            if (fem) return "女性老年";
+            if (male) return "男性老年";
+            return "老年角色";
         }
         if ("middle".equals(a) || a.contains("中")) {
-            if (fem) return "👩女性中年";
-            if (male) return "👨男性中年";
-            return "🧑中年角色";
+            if (fem) return "女性中年";
+            if (male) return "男性中年";
+            return "中年角色";
         }
         if ("teen".equals(a) || "child".equals(a) || a.contains("少") || a.contains("童")) {
-            if (fem) return "👧女性少年";
-            if (male) return "👦男性少年";
-            return "🧒少年角色";
+            if (fem) return "女性少年";
+            if (male) return "男性少年";
+            return "少年角色";
         }
-        if (fem) return "👩女性青年";
-        if (male) return "👨男性青年";
-        return "🧑通用角色";
+        if (fem) return "女性青年";
+        if (male) return "男性青年";
+        return "通用角色";
+    }
+
+    /** fix130：持久层统一存纯文本分组名；旧版本写入的 emoji 前缀在读写时自动剥掉。 */
+    static String stripAbstractLabelEmoji(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        while (!s.isEmpty()) {
+            int cp = s.codePointAt(0);
+            if ((cp >= 0x1F000 && cp <= 0x1FAFF) || (cp >= 0x2600 && cp <= 0x27BF)
+                    || cp == 0xFE0F || cp == 0x200D || cp == 0x20E3) {
+                s = s.substring(Character.charCount(cp)).trim();
+                continue;
+            }
+            break;
+        }
+        return s;
     }
 
     /** 自动识别/扫描写入抽象分组标签；fix129：用户手动改过的角色标签不再被自动分析覆盖。 */
@@ -1382,7 +1399,8 @@ public final class DialogueContextTracker {
         ensureAbstractLabelMapLoaded(ctx);
         String cleanKey = personKey.trim();
         if (ROLE_ABSTRACT_MANUAL.contains(cleanKey)) return;
-        String cleanVal = abstractLabel.trim();
+        String cleanVal = stripAbstractLabelEmoji(abstractLabel);
+        if (cleanVal.isEmpty()) return;
         String prev = ROLE_ABSTRACT_LABELS.put(cleanKey, cleanVal);
         if (!cleanVal.equals(prev)) {
             synchronized (ROLE_ABSTRACT_LABELS) {
@@ -1396,10 +1414,25 @@ public final class DialogueContextTracker {
         if (ctx == null || isEmptyStr(personKey) || isEmptyStr(abstractLabel)) return;
         ensureAbstractLabelMapLoaded(ctx);
         String cleanKey = personKey.trim();
-        String cleanVal = abstractLabel.trim();
+        String cleanVal = stripAbstractLabelEmoji(abstractLabel);
+        if (cleanVal.isEmpty()) return;
         boolean wasManual = ROLE_ABSTRACT_MANUAL.add(cleanKey);
         String prev = ROLE_ABSTRACT_LABELS.put(cleanKey, cleanVal);
         if (wasManual || !cleanVal.equals(prev)) {
+            synchronized (ROLE_ABSTRACT_LABELS) {
+                persistAbstractLabelsLocked(ctx);
+            }
+        }
+    }
+
+    /** fix130：清除手动分组标记，恢复该角色由自动分析/音色推断决定分组。 */
+    public static void clearRoleAbstractLabelManual(Context ctx, String personKey) {
+        if (ctx == null || isEmptyStr(personKey)) return;
+        ensureAbstractLabelMapLoaded(ctx);
+        String cleanKey = personKey.trim();
+        boolean changed = ROLE_ABSTRACT_MANUAL.remove(cleanKey);
+        String prev = ROLE_ABSTRACT_LABELS.remove(cleanKey);
+        if (changed || prev != null) {
             synchronized (ROLE_ABSTRACT_LABELS) {
                 persistAbstractLabelsLocked(ctx);
             }
@@ -1416,7 +1449,7 @@ public final class DialogueContextTracker {
         if (ctx == null || isEmptyStr(personKey)) return "";
         ensureAbstractLabelMapLoaded(ctx);
         String val = ROLE_ABSTRACT_LABELS.get(personKey.trim());
-        return val != null ? val : "";
+        return val != null ? stripAbstractLabelEmoji(val) : "";
     }
 
     public static void recordRoleAliases(Context ctx, String mainRole, java.util.Collection<String> aliases) {
@@ -1664,14 +1697,33 @@ public final class DialogueContextTracker {
             if (matchedName == null) {
                 matchedName = name;
                 matchedDist = dist;
-            } else if (matchedName.contains(name)) {
                 continue;
-            } else if (name.contains(matchedName)) {
-                matchedName = name;
-                matchedDist = dist;
+            }
+            if (name.equals(matchedName)) continue;
+            boolean nested = matchedName.contains(name) || name.contains(matchedName);
+            if (nested) {
+                // 嵌套名字（李丽 / 李丽质）必须结合距离判断：
+                // 距离接近时优先更长的具体名字；距离明显更远的长名不能抢走离引号更近的短名。
+                if (Math.abs(dist - matchedDist) <= 3) {
+                    if (name.length() > matchedName.length()) {
+                        matchedName = name;
+                        matchedDist = Math.min(matchedDist, dist);
+                    } else if (name.length() < matchedName.length()) {
+                        matchedDist = Math.min(matchedDist, dist);
+                    }
+                    ambiguous = false;
+                } else if (dist < matchedDist) {
+                    matchedName = name;
+                    matchedDist = dist;
+                    ambiguous = false;
+                }
             } else if (Math.abs(dist - matchedDist) <= 3) {
                 // 两个名字离引号一样近，宁可不切也不串音
                 ambiguous = true;
+                if (dist < matchedDist) {
+                    matchedName = name;
+                    matchedDist = dist;
+                }
             } else if (dist < matchedDist) {
                 matchedName = name;
                 matchedDist = dist;

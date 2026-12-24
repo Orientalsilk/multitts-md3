@@ -108,19 +108,14 @@ public final class RoleTemplateHelper {
     };
 
     /**
-     * fix127：男女主角不再作为「角色管理」抽象规则补全。
-     * 主角必须绑定具体人物名/别名（分配表或具体角色规则）；声音池仍保留「男性主角/女性主角」音色槽分组，
-     * 但那是选音色的桶，不是可自动认人的抽象角色。
+     * fix130：12 条角色模板全部保留，但男女主角以「非抽象角色」写入（isAbstract=false、regex 留空），
+     * 这样角色管理里看得见、可手动指派，但不会像抽象角色那样自动认人抢台词。
+     * 声音池仍保留「男性主角/女性主角」音色槽分组。
      */
     static final RoleTemplateDef[] ABSTRACT_ROLE_TEMPLATES = buildAbstractRoleTemplates();
 
     private static RoleTemplateDef[] buildAbstractRoleTemplates() {
-        List<RoleTemplateDef> out = new ArrayList<>();
-        for (RoleTemplateDef def : DEFAULT_ROLE_TEMPLATES) {
-            if (isLeadCategoryName(def.displayName)) continue;
-            out.add(def);
-        }
-        return out.toArray(new RoleTemplateDef[0]);
+        return DEFAULT_ROLE_TEMPLATES.clone();
     }
 
     static boolean isLeadCategoryName(String name) {
@@ -146,18 +141,21 @@ public final class RoleTemplateHelper {
         return isAbstract && isLeadCategoryName(name);
     }
 
-    /** fix127：从 roles.yaml 行列表里移除旧版男女主角抽象规则，返回移除条数。 */
-    static int removeLegacyLeadAbstractRoleBlocks(List<String> lines) {
+    /**
+     * fix130：旧版自动生成的男女主角抽象规则不再删除，而是原地改成非抽象角色 + 清空宽泛正则：
+     * 保留用户已经选好的 speakerId，同时避免抽象角色自动抢台词。
+     *
+     * @return 被修正的规则块数量
+     */
+    static int normalizeLegacyLeadAbstractRoleBlocks(List<String> lines) {
         if (lines == null || lines.isEmpty()) return 0;
-        List<String> kept = new ArrayList<>();
-        int removed = 0;
+        int normalized = 0;
         int i = 0;
         while (i < lines.size()) {
             String line = lines.get(i);
             String t = line == null ? "" : line.trim();
             boolean blockStart = t.startsWith("- ") || "-".equals(t);
             if (!blockStart) {
-                kept.add(line);
                 i++;
                 continue;
             }
@@ -169,17 +167,30 @@ public final class RoleTemplateHelper {
             }
             List<String> block = lines.subList(i, end);
             if (isLegacyLeadAbstractRoleBlock(block)) {
-                removed++;
-            } else {
-                kept.addAll(block);
+                for (int j = i; j < end; j++) {
+                    String raw = lines.get(j);
+                    String trimmed = raw == null ? "" : raw.trim();
+                    int indent = 0;
+                    while (raw != null && indent < raw.length()
+                            && (raw.charAt(indent) == ' ' || raw.charAt(indent) == '\t')) indent++;
+                    String pad = raw != null ? raw.substring(0, indent) : "";
+                    if (trimmed.startsWith("isAbstract:")) {
+                        lines.set(j, pad + "isAbstract: false");
+                    } else if (trimmed.startsWith("regex:")) {
+                        lines.set(j, pad + "regex: \"\"");
+                    }
+                }
+                normalized++;
             }
             i = end;
         }
-        if (removed > 0) {
-            lines.clear();
-            lines.addAll(kept);
-        }
-        return removed;
+        return normalized;
+    }
+
+    /** 兼容旧调用名：行为已改为“原地修正为非抽象”，不再删除主角规则。 */
+    @Deprecated
+    static int removeLegacyLeadAbstractRoleBlocks(List<String> lines) {
+        return normalizeLegacyLeadAbstractRoleBlocks(lines);
     }
 
     private RoleTemplateHelper() {}
@@ -506,7 +517,7 @@ public final class RoleTemplateHelper {
             // fix127：补全前先清掉旧版自动写入的男女主角抽象规则，避免继续遗留
             List<String> lines = new ArrayList<>();
             for (String l : existingText.split("\r?\n", -1)) lines.add(l);
-            if (removeLegacyLeadAbstractRoleBlocks(lines) > 0) {
+            if (normalizeLegacyLeadAbstractRoleBlocks(lines) > 0) {
                 StringBuilder cleaned = new StringBuilder();
                 for (int i = 0; i < lines.size(); i++) {
                     if (i > 0) cleaned.append('\n');
@@ -529,6 +540,15 @@ public final class RoleTemplateHelper {
         }
 
         Set<String> usedIds = new LinkedHashSet<>();
+        if (!existingText.isEmpty()) {
+            for (String line : existingText.split("\\r?\\n")) {
+                String t = line.trim();
+                if (t.startsWith("speakerId:")) {
+                    String id = unquoteYaml(t.substring("speakerId:".length()).trim());
+                    if (!id.isEmpty()) usedIds.add(id);
+                }
+            }
+        }
         StringBuilder appendBuf = new StringBuilder();
         int added = 0;
         for (RoleTemplateDef def : ABSTRACT_ROLE_TEMPLATES) {
@@ -539,9 +559,10 @@ public final class RoleTemplateHelper {
             if (picked == null) continue;
             usedIds.add(picked.id);
             String spkDisplay = (!picked.name.isEmpty() ? picked.name : picked.id);
+            boolean lead = isLeadCategoryName(def.displayName);
             appendBuf.append("- activate: true\n")
                     .append("  group: 离线语音\n")
-                    .append("  isAbstract: true\n")
+                    .append("  isAbstract: ").append(lead ? "false" : "true").append("\n")
                     .append("  matchAfter: true\n")
                     .append("  matchBefore: true\n")
                     .append("  message: null\n")

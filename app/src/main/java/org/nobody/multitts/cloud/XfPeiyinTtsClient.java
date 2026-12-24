@@ -347,10 +347,6 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
                     allPcm = processed;
                 }
             }
-            float volScale = Math.max(0.0f, Math.min(2.0f, volume / 50.0f));
-            if (Math.abs(volScale - 1.0f) > 0.02f) {
-                scalePcm16Mono(allPcm, volScale);
-            }
             Pcm16Framer.applyEdgeFadePcm16Mono(allPcm, streamRate, true, true);
             providerAudioReady.set(true);
             EngineHealthMonitor.recordSuccess(HEALTH_KEY, System.currentTimeMillis() - startMs, this);

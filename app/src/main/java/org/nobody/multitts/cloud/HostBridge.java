@@ -30,7 +30,11 @@ public final class HostBridge {
     private static volatile boolean hostPoolAvailable = false;
     private static volatile long lastEngineDeepTryMs = 0L;
     private static volatile long lastYamlEngineLoadMs = 0L;
+    private static volatile long lastEngineSyncMs = 0L;
+    private static volatile java.util.Map<String, String> lastHostRoleSnapshot = null;
+    private static volatile String lastVoicePoolSignature = "";
     private static final long CORE_SYNC_INTERVAL_MS = 800L;
+    private static final long ENGINE_SYNC_INTERVAL_MS = 5000L;
 
     private HostBridge() {
     }
@@ -172,6 +176,15 @@ public final class HostBridge {
         if (low.startsWith("vivo")) return "vivo";
         if (low.startsWith("ggtrans")) return "Google";
         if (low.startsWith("http_aispeech")) return "爱吆语音";
+        if (low.startsWith("cloud_dashscope") || low.startsWith("cloud_alibaba")) return "阿里云百炼";
+        if (low.startsWith("cloud_mimo")) return "小米 MiMo";
+        if (low.startsWith("cloud_fishaudio") || low.startsWith("cloud_fish")) return "Fish Audio";
+        if (low.startsWith("cloud_azure")) return "微软 Azure";
+        if (low.startsWith("cloud_polly")) return "Amazon Polly";
+        if (low.startsWith("cloud_volcengine")) return "火山引擎";
+        if (low.startsWith("cloud_gemini")) return "Google Gemini";
+        if (low.startsWith("cloud_openai_compat")) return "OpenAI 兼容";
+        if (low.startsWith("cloud_openai")) return "OpenAI";
         if (low.startsWith("cloud_")) return "云端引擎";
         return c;
     }
@@ -246,6 +259,16 @@ public final class HostBridge {
     /** fix118/120：把宿主 K6.d 引擎表 + YAML 权威名同步进自有目录，绝不允许 engines=0。 */
     private static java.util.List<String[]> syncEnginesFromHost(CoreKernel k, Context ctx) {
         java.util.ArrayList<String[]> out = new java.util.ArrayList<>();
+        long now = System.currentTimeMillis();
+        if (k != null && !k.catalog().engines().isEmpty() && now - lastEngineSyncMs < ENGINE_SYNC_INTERVAL_MS) {
+            for (EngineCatalog.EngineRec e : k.catalog().engines()) {
+                if (e != null && e.code != null && !e.code.trim().isEmpty()) {
+                    out.add(new String[]{e.code, e.name});
+                }
+            }
+            return out;
+        }
+        lastEngineSyncMs = now;
         try {
             Object enginesObj = readHostEngineListQuietly();
             if (enginesObj instanceof List) {
@@ -395,20 +418,61 @@ public final class HostBridge {
         } catch (Throwable ignored) {}
     }
 
-    private static boolean syncVoicePoolFromHost(CoreKernel k, java.util.List<String[]> hostEngines) {
-        if (k == null) return false;
-        java.util.ArrayList<VoicePoolStore.Entry> list = new java.util.ArrayList<>();
-        boolean accessible = false;
+    private static final class HostPoolSnapshot {
+        boolean accessible;
+        boolean complete;
+        java.util.List<VoicePoolStore.Entry> entries = new java.util.ArrayList<>();
+    }
+
+    private static java.util.List<?> snapshotList(java.util.List<?> src) throws Exception {
+        Throwable last = null;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            try {
+                return new java.util.ArrayList<Object>(src);
+            } catch (Throwable t) {
+                last = t;
+            }
+        }
+        if (last instanceof Exception) throw (Exception) last;
+        throw new IllegalStateException("host list unstable", last);
+    }
+
+    private static java.util.List<java.util.Map.Entry<?, ?>> snapshotEntries(java.util.Map<?, ?> map) throws Exception {
+        Throwable last = null;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            try {
+                java.util.ArrayList<java.util.Map.Entry<?, ?>> out = new java.util.ArrayList<>();
+                for (java.util.Map.Entry<?, ?> en : map.entrySet()) {
+                    out.add(en);
+                }
+                return out;
+            } catch (Throwable t) {
+                last = t;
+            }
+        }
+        if (last instanceof Exception) throw (Exception) last;
+        throw new IllegalStateException("host map unstable", last);
+    }
+
+    private static HostPoolSnapshot readHostVoicePoolSnapshot() {
+        HostPoolSnapshot snap = new HostPoolSnapshot();
         try {
             Class<?> o6j = Class.forName("O6.j");
             for (String fn : new String[]{"g", "f"}) {
-                Object mObj = o6j.getField(fn).get(null);
+                Object mObj;
+                try {
+                    mObj = o6j.getField(fn).get(null);
+                } catch (Throwable ignored) {
+                    continue;
+                }
                 if (!(mObj instanceof java.util.Map)) continue;
-                accessible = true;
-                for (java.util.Map.Entry<?, ?> en : ((java.util.Map<?, ?>) mObj).entrySet()) {
+                snap.accessible = true;
+                java.util.List<java.util.Map.Entry<?, ?>> entries = snapshotEntries((java.util.Map<?, ?>) mObj);
+                for (java.util.Map.Entry<?, ?> en : entries) {
                     if (!(en.getValue() instanceof List)) continue;
+                    java.util.List<?> items = snapshotList((List<?>) en.getValue());
                     String rawG = en.getKey() == null ? "" : String.valueOf(en.getKey());
-                    for (Object item : (List<?>) en.getValue()) {
+                    for (Object item : items) {
                         if (item == null) continue;
                         String id = null, name = "", group = rawG;
                         boolean active = true;
@@ -429,14 +493,49 @@ public final class HostBridge {
                             if (v instanceof Boolean) active = (Boolean) v;
                         } catch (Throwable ignored) {}
                         if (id != null && !id.trim().isEmpty()) {
-                            list.add(new VoicePoolStore.Entry(id.trim(), name, group, active));
+                            snap.entries.add(new VoicePoolStore.Entry(id.trim(), name, group, active));
                         }
                     }
                 }
             }
-        } catch (Throwable ignored) {}
-        hostPoolAvailable = accessible;
-        if (!accessible) return false;
+            snap.complete = true;
+        } catch (Throwable ignored) {
+            // 宿主 Map/List 正在被另一线程修改时放弃本轮快照，绝不能拿半截列表覆盖内核
+            snap.complete = false;
+        }
+        return snap;
+    }
+
+    private static String voicePoolSignature(java.util.List<VoicePoolStore.Entry> list) {
+        java.util.ArrayList<String> rows = new java.util.ArrayList<>();
+        if (list != null) {
+            for (VoicePoolStore.Entry e : list) {
+                if (e == null) continue;
+                rows.add((e.group == null ? "" : e.group) + "\u0001" + e.id + "\u0001"
+                        + (e.name == null ? "" : e.name) + "\u0001" + (e.enabled ? "1" : "0"));
+            }
+        }
+        java.util.Collections.sort(rows);
+        StringBuilder sb = new StringBuilder();
+        for (String r : rows) sb.append(r).append('\u0002');
+        return sb.toString();
+    }
+
+    private static boolean syncVoicePoolFromHost(CoreKernel k, java.util.List<String[]> hostEngines) {
+        if (k == null) return false;
+        HostPoolSnapshot snap = readHostVoicePoolSnapshot();
+        if (!snap.complete) {
+            // 保留上一次成功的宿主可读状态，临时并发异常不改写旧池
+            return false;
+        }
+        hostPoolAvailable = snap.accessible;
+        if (!snap.accessible) return false;
+        java.util.ArrayList<VoicePoolStore.Entry> list = new java.util.ArrayList<>(snap.entries);
+        String sig = voicePoolSignature(list);
+        boolean unchanged = sig.equals(lastVoicePoolSignature)
+                && k.voicePool().hasAny() == !list.isEmpty()
+                && k.catalog().speakers().size() == list.size();
+        if (unchanged) return true;
         k.voicePool().replaceAll(list);
         java.util.ArrayList<EngineCatalog.SpeakerRec> speakers = new java.util.ArrayList<>();
         java.util.Map<String, EngineCatalog.SpeakerRec> oldById = new java.util.LinkedHashMap<>();
@@ -462,6 +561,8 @@ public final class HostBridge {
         }
         k.catalog().replaceAllSpeakersPreserving(speakers);
         ensureEngineRecordsForSpeakers(k);
+        lastVoicePoolSignature = sig;
+        try { BackgroundRoleAnalyzer.invalidatePoolSnapshot(); } catch (Throwable ignored) {}
         return true;
     }
 
@@ -480,8 +581,42 @@ public final class HostBridge {
                     map.put(p.trim(), v.trim());
                 }
             }
-            k.roles().replaceAll(map);
-            return true;
+            synchronized (HostBridge.class) {
+                java.util.Map<String, String> prev = lastHostRoleSnapshot;
+                if (prev == null) {
+                    // 进程内首次同步：宿主 VoicePair 是持久化源，整表镜像进内核
+                    k.roles().replaceAll(map);
+                    lastHostRoleSnapshot = new java.util.LinkedHashMap<>(map);
+                    return true;
+                }
+                // 后续同步只做“相对上次宿主快照的差量合并”：
+                // 1) 宿主新改/新增的条目 → 应用到内核；
+                // 2) 宿主机删掉的条目 → 仅当内核值仍是旧快照值时才删，保护刚写入但宿主持久化滞后的本地绑定。
+                boolean changed = false;
+                for (java.util.Map.Entry<String, String> e : map.entrySet()) {
+                    String key = e.getKey();
+                    String newVal = e.getValue();
+                    String oldVal = prev.get(key);
+                    if (oldVal == null || !oldVal.equals(newVal)) {
+                        k.roles().put(key, newVal);
+                        changed = true;
+                    }
+                }
+                for (java.util.Map.Entry<String, String> e : prev.entrySet()) {
+                    String key = e.getKey();
+                    if (map.containsKey(key)) continue;
+                    String oldVal = e.getValue();
+                    String cur = k.roles().get(key);
+                    if (cur == null || cur.equals(oldVal)) {
+                        if (k.roles().remove(key) != null) changed = true;
+                    }
+                }
+                if (changed) {
+                    try { DialogueContextTracker.invalidateVoicePairCache(); } catch (Throwable ignored) {}
+                }
+                lastHostRoleSnapshot = new java.util.LinkedHashMap<>(map);
+                return true;
+            }
         } catch (Throwable ignored) {
             return false;
         }
@@ -580,25 +715,12 @@ public final class HostBridge {
             Object spk = Class.forName("Q6.b").getMethod("b", String.class).invoke(null, key);
             if (spk != null) return true;
         } catch (Throwable ignored) {}
-        // 2) 宿主内存声音池 O6.j.f/g（自有导入/删除都会同步到这里）
+        // 2) 宿主内存声音池 O6.j.f/g（安全快照，避免并发修改时无锁遍历 HashMap）
         try {
-            Class<?> o6j = Class.forName("O6.j");
-            for (String fn : new String[]{"g", "f"}) {
-                Object mObj = o6j.getField(fn).get(null);
-                if (!(mObj instanceof java.util.Map)) continue;
-                for (Object listObj : ((java.util.Map<?, ?>) mObj).values()) {
-                    if (!(listObj instanceof java.util.List)) continue;
-                    for (Object vi : (java.util.List<?>) listObj) {
-                        if (vi == null) continue;
-                        try {
-                            Object v = vi.getClass().getField("value").get(vi);
-                            if (v instanceof String && key.equals(((String) v).trim())) return true;
-                        } catch (Throwable ignored) {}
-                        try {
-                            Object v = vi.getClass().getField("id").get(vi);
-                            if (v instanceof String && key.equals(((String) v).trim())) return true;
-                        } catch (Throwable ignored) {}
-                    }
+            HostPoolSnapshot snap = readHostVoicePoolSnapshot();
+            if (snap.complete) {
+                for (VoicePoolStore.Entry e : snap.entries) {
+                    if (e != null && key.equals(e.id)) return true;
                 }
             }
         } catch (Throwable ignored) {}
@@ -655,13 +777,8 @@ public final class HostBridge {
      * 采用可重试状态机：仅当全部有效条目成功写入并核对存在后才标记完成；任何异常均保持未完成以便后续重试。
      */
     public static void ensureRoleCacheCapacity(Context ctx, int minCapacity) {
-        CoreKernel k = core(ctx);
-        if (k != null) {
-            // fix120：这里不要强制反向同步宿主旧表，否则 putRoleMemoryCache 刚写入的新绑定
-            // 在 VoicePair 落盘稍有延迟时会被旧快照覆盖；读路径已有自己的同步入口。
-            if (!roleCacheBackfilled) roleCacheBackfilled = true;
-        }
-        if (roleCacheBackfilled) return;
+        if (roleCacheBackfilled || roleCacheBackfillInProgress) return;
+        Context appCtx = ctx != null ? ctx : resolveHostAppContext();
         Object memCache = getRoleMemoryCache();
         if (memCache == null) return;
         synchronized (HostBridge.class) {
@@ -669,32 +786,53 @@ public final class HostBridge {
             roleCacheBackfillInProgress = true;
             try {
                 Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-                Object res = vpCls.getMethod("load").invoke(null);
-                if (!(res instanceof List)) {
-                    return;
+                java.util.Map<String, String> expected = new java.util.LinkedHashMap<>();
+                CoreKernel k = core(appCtx);
+                boolean fromCore = false;
+                if (k != null && k.roles().hasAny()) {
+                    // 自有角色表是最近一次写入的结果（含尚未完成宿主落盘/缓存的条目），优先用它回填 O6.j.d
+                    for (java.util.Map.Entry<String, String> e : k.roles().snapshot().entrySet()) {
+                        if (e.getKey() != null && !e.getKey().isEmpty()
+                                && e.getValue() != null && !e.getValue().isEmpty()) {
+                            expected.put(e.getKey(), e.getValue());
+                        }
+                    }
+                    fromCore = !expected.isEmpty();
                 }
-                List<?> vpList = (List<?>) res;
+                if (!fromCore) {
+                    Object res = vpCls.getMethod("load").invoke(null);
+                    if (!(res instanceof List)) return;
+                    for (Object item : (List<?>) res) {
+                        if (item == null) continue;
+                        String p = (String) vpCls.getField("person").get(item);
+                        String v = (String) vpCls.getField("voice").get(item);
+                        if (p != null && !p.isEmpty() && v != null && !v.isEmpty()) {
+                            expected.put(p, v);
+                        }
+                    }
+                }
+                if (expected.isEmpty()) return;
                 Method put = cachedGuavaPut;
                 if (put == null) {
                     put = Class.forName("com.google.common.cache.Cache").getMethod("put", Object.class, Object.class);
                     cachedGuavaPut = put;
                 }
-                java.util.Map<String, String> expected = new java.util.LinkedHashMap<>();
-                for (Object item : vpList) {
-                    if (item == null) continue;
-                    String p = (String) vpCls.getField("person").get(item);
-                    String v = (String) vpCls.getField("voice").get(item);
-                    if (p != null && !p.isEmpty() && v != null && !v.isEmpty()) {
-                        expected.put(p, v);
-                        Object cur = getRoleMemoryCacheIfPresent(p);
-                        if (cur == null || !v.equals(String.valueOf(cur))) {
-                            put.invoke(memCache, p, v);
-                        }
+                Method getIfPresent = cachedGuavaGetIfPresent;
+                if (getIfPresent == null) {
+                    getIfPresent = Class.forName("com.google.common.cache.Cache").getMethod("getIfPresent", Object.class);
+                    cachedGuavaGetIfPresent = getIfPresent;
+                }
+                for (java.util.Map.Entry<String, String> e : expected.entrySet()) {
+                    String p = e.getKey();
+                    String v = e.getValue();
+                    Object cur = getIfPresent.invoke(memCache, p);
+                    if (cur == null || !v.equals(String.valueOf(cur))) {
+                        put.invoke(memCache, p, v);
                     }
                 }
                 java.util.Map<String, String> actual = new java.util.HashMap<>();
                 for (String key : expected.keySet()) {
-                    Object cur = getRoleMemoryCacheIfPresent(key);
+                    Object cur = getIfPresent.invoke(memCache, key);
                     if (cur != null) {
                         actual.put(key, String.valueOf(cur));
                     }
@@ -741,12 +879,24 @@ public final class HostBridge {
         return verifyBackfillValues(expected, memCache);
     }
 
-    public static void putRoleMemoryCache(Object key, Object value) {
+    public static synchronized void putRoleMemoryCache(Object key, Object value) {
         if (key == null || value == null) return;
+        String ks = String.valueOf(key);
+        String vs = String.valueOf(value);
         CoreKernel k = coreFromApp();
         if (k != null) {
-            k.roles().put(String.valueOf(key), String.valueOf(value));
-            persistLegacyVoicePair(String.valueOf(key), String.valueOf(value));
+            k.roles().put(ks, vs);
+        }
+        // 宿主持久化成功后才更新“上次宿主快照”，失败时保留旧快照，
+        // 下一轮 syncRoleBindingsFromHost 看到宿主仍是旧值时不会擦掉刚写入的自有绑定。
+        boolean hostOk = persistLegacyVoicePair(ks, vs);
+        if (hostOk) {
+            java.util.Map<String, String> prev = lastHostRoleSnapshot;
+            if (prev != null) {
+                java.util.LinkedHashMap<String, String> next = new java.util.LinkedHashMap<>(prev);
+                next.put(ks, vs);
+                lastHostRoleSnapshot = next;
+            }
         }
         ensureRoleCacheCapacity(coreFromApp() != null && k != null ? resolveHostAppContext() : null, 500);
         Object memCache = getRoleMemoryCache();
@@ -793,7 +943,7 @@ public final class HostBridge {
     /**
      * 尝试从宿主 VoicePair 表删除指定角色映射，并通过重载确认是否已实际移除。
      */
-    public static boolean deleteVoicePairNoVerify(String personKey, String voiceId) {
+    public static synchronized boolean deleteVoicePairNoVerify(String personKey, String voiceId) {
         if (personKey == null || personKey.isEmpty()) return false;
         CoreKernel k = coreFromApp();
         boolean ownRemoved = false;
@@ -877,6 +1027,12 @@ public final class HostBridge {
             }
             if (invoked) {
                 invalidateRoleMemoryCacheKey(personKey);
+                java.util.Map<String, String> prev = lastHostRoleSnapshot;
+                if (prev != null && prev.containsKey(personKey)) {
+                    java.util.LinkedHashMap<String, String> next = new java.util.LinkedHashMap<>(prev);
+                    next.remove(personKey);
+                    lastHostRoleSnapshot = next;
+                }
             }
             return ownRemoved || invoked;
         } catch (Throwable ignored) {
@@ -951,7 +1107,7 @@ public final class HostBridge {
         java.util.List<String[]> out = new java.util.ArrayList<>();
         CoreKernel k = coreFromApp();
         if (k != null) {
-            syncCoreFromHost(resolveHostAppContext(), true);
+            syncCoreFromHost(resolveHostAppContext(), false);
             for (java.util.Map.Entry<String, String> e : k.roles().snapshot().entrySet()) {
                 out.add(new String[]{e.getKey(), e.getValue()});
             }
@@ -977,7 +1133,7 @@ public final class HostBridge {
         java.util.List<String> out = new java.util.ArrayList<>();
         CoreKernel k = coreFromApp();
         if (k != null) {
-            syncCoreFromHost(resolveHostAppContext(), true);
+            syncCoreFromHost(resolveHostAppContext(), false);
             out.addAll(k.roles().listBooks());
         }
         if (!out.isEmpty()) return out;
@@ -1006,7 +1162,7 @@ public final class HostBridge {
                 new java.util.ArrayList<>();
         CoreKernel k = coreFromApp();
         if (k != null) {
-            syncCoreFromHost(resolveHostAppContext(), true);
+            syncCoreFromHost(resolveHostAppContext(), false);
             out.addAll(k.roleRules().all());
         }
         if (!out.isEmpty()) return out;
@@ -1082,7 +1238,10 @@ public final class HostBridge {
         for (String fn : names) {
             try {
                 Object v = obj.getClass().getField(fn).get(obj);
-                if (v instanceof String) return (String) v;
+                if (v instanceof String) {
+                    String s = (String) v;
+                    if (!s.trim().isEmpty()) return s;
+                }
             } catch (Throwable ignored) {}
         }
         return "";
@@ -1135,8 +1294,8 @@ public final class HostBridge {
     }
 
     /** fix118：自有写入同步落宿主 VoicePair，保证 tt_core 与 file/voice 体系始终同源。 */
-    private static void persistLegacyVoicePair(String personKey, String voiceId) {
-        if (personKey == null || voiceId == null) return;
+    private static boolean persistLegacyVoicePair(String personKey, String voiceId) {
+        if (personKey == null || voiceId == null) return false;
         try {
             Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
             Object res = vpCls.getMethod("load").invoke(null);
@@ -1145,7 +1304,7 @@ public final class HostBridge {
                     if (item == null) continue;
                     Object p = vpCls.getField("person").get(item);
                     Object v = vpCls.getField("voice").get(item);
-                    if (personKey.equals(p) && voiceId.equals(v)) return;
+                    if (personKey.equals(p) && voiceId.equals(v)) return true;
                 }
                 java.util.ArrayList<Object> kept = new java.util.ArrayList<>();
                 for (Object item : (List<?>) res) {
@@ -1157,9 +1316,10 @@ public final class HostBridge {
                 Object vp = vpCls.getConstructor(String.class, String.class).newInstance(personKey, voiceId);
                 kept.add(vp);
                 vpCls.getMethod("save", List.class).invoke(null, kept);
-                return;
+                return true;
             }
         } catch (Throwable ignored) {}
+        return false;
     }
 
 
@@ -1718,13 +1878,6 @@ public final class HostBridge {
                 if (flagsObj instanceof boolean[]) {
                     java.util.Arrays.fill((boolean[]) flagsObj, true);
                 }
-            } catch (Throwable ignored) {}
-
-            try {
-                Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-                Object vp = vpCls.getConstructor(String.class, String.class)
-                        .newInstance(bookKey, pickedVoice);
-                vpCls.getMethod("add", vpCls).invoke(null, vp);
             } catch (Throwable ignored) {}
 
             return pickedVoice;
