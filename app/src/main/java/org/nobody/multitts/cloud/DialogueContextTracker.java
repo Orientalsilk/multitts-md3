@@ -111,6 +111,20 @@ public final class DialogueContextTracker {
         final String lastNarrationText;
         final long lastTimeMs;
         final List<String> recentSpeakers;
+        final String lastPairSpeaker;
+        final boolean unclosedGenericDialogue;
+        final String lastDialogueText;
+        final long quoteCarryStopMs;
+        final List<String> sceneSpeakerWindow;
+        final Map<String, String> lastRoleByVoice;
+        final Map<String, Integer> voiceTurns;
+        final Map<String, String> transientRoleVoices;
+        final Map<String, String> transientRoleGenders;
+        final Map<String, Integer> transientRoleCounts;
+        final Map<String, Integer> transientRoleConfidence;
+        final Map<String, Integer> transientGenderScore;
+        final List<String> recentDecisions;
+        final List<RecentSegment> recentSegments;
 
         StateSnapshot(long version, String speakerA, String speakerB,
                       String lastDialogueSpeaker, String quoteCarrySpeaker, String quoteCarryRole,
@@ -122,6 +136,23 @@ public final class DialogueContextTracker {
         StateSnapshot(long version, String speakerA, String speakerB, String speakerRoleA, String speakerRoleB,
                       String lastDialogueSpeaker, String quoteCarrySpeaker, String quoteCarryRole,
                       String lastNarrationText, long lastTimeMs, List<String> recentSpeakers) {
+            this(version, speakerA, speakerB, speakerRoleA, speakerRoleB,
+                    lastDialogueSpeaker, quoteCarrySpeaker, quoteCarryRole,
+                    lastNarrationText, lastTimeMs, recentSpeakers,
+                    null, false, null, 0L, null, null, null,
+                    null, null, null, null, null, null, null);
+        }
+
+        StateSnapshot(long version, String speakerA, String speakerB, String speakerRoleA, String speakerRoleB,
+                      String lastDialogueSpeaker, String quoteCarrySpeaker, String quoteCarryRole,
+                      String lastNarrationText, long lastTimeMs, List<String> recentSpeakers,
+                      String lastPairSpeaker, boolean unclosedGenericDialogue, String lastDialogueText,
+                      long quoteCarryStopMs, List<String> sceneSpeakerWindow,
+                      Map<String, String> lastRoleByVoice, Map<String, Integer> voiceTurns,
+                      Map<String, String> transientRoleVoices, Map<String, String> transientRoleGenders,
+                      Map<String, Integer> transientRoleCounts, Map<String, Integer> transientRoleConfidence,
+                      Map<String, Integer> transientGenderScore, List<String> recentDecisions,
+                      List<RecentSegment> recentSegments) {
             this.version = version;
             this.speakerA = speakerA;
             this.speakerB = speakerB;
@@ -133,10 +164,47 @@ public final class DialogueContextTracker {
             this.lastNarrationText = lastNarrationText;
             this.lastTimeMs = lastTimeMs;
             this.recentSpeakers = recentSpeakers;
+            this.lastPairSpeaker = lastPairSpeaker;
+            this.unclosedGenericDialogue = unclosedGenericDialogue;
+            this.lastDialogueText = lastDialogueText;
+            this.quoteCarryStopMs = quoteCarryStopMs;
+            this.sceneSpeakerWindow = sceneSpeakerWindow;
+            this.lastRoleByVoice = lastRoleByVoice;
+            this.voiceTurns = voiceTurns;
+            this.transientRoleVoices = transientRoleVoices;
+            this.transientRoleGenders = transientRoleGenders;
+            this.transientRoleCounts = transientRoleCounts;
+            this.transientRoleConfidence = transientRoleConfidence;
+            this.transientGenderScore = transientGenderScore;
+            this.recentDecisions = recentDecisions;
+            this.recentSegments = recentSegments;
         }
     }
 
+    private static Map<String, String> copyStringMap(Map<String, String> src) {
+        return src == null ? null : new LinkedHashMap<>(src);
+    }
+
+    private static Map<String, Integer> copyIntMap(Map<String, Integer> src) {
+        return src == null ? null : new LinkedHashMap<>(src);
+    }
+
     public static synchronized StateSnapshot captureStateSnapshot() {
+        List<String> sceneWindow;
+        synchronized (sSceneSpeakerWindow) {
+            sceneWindow = new ArrayList<>(sSceneSpeakerWindow);
+        }
+        List<String> recentDecisions;
+        synchronized (sRecentDecisions) {
+            recentDecisions = new ArrayList<>(sRecentDecisions);
+        }
+        List<RecentSegment> recentSegments;
+        synchronized (sRecentSegments) {
+            recentSegments = new ArrayList<>(sRecentSegments.size());
+            for (RecentSegment item : sRecentSegments) {
+                if (item != null) recentSegments.add(new RecentSegment(item));
+            }
+        }
         return new StateSnapshot(
                 STATE_VERSION.get(),
                 sSpeakerA,
@@ -148,7 +216,21 @@ public final class DialogueContextTracker {
                 sQuoteCarryRole,
                 sLastNarrationText,
                 sLastTimeMs,
-                new ArrayList<>(RECENT_SPEAKERS)
+                new ArrayList<>(RECENT_SPEAKERS),
+                sLastPairSpeaker,
+                sUnclosedGenericDialogue,
+                sLastDialogueText,
+                sQuoteCarryStopMs,
+                sceneWindow,
+                copyStringMap(sLastRoleByVoice),
+                copyIntMap(sVoiceTurns),
+                copyStringMap(TRANSIENT_ROLE_VOICES),
+                copyStringMap(TRANSIENT_ROLE_GENDERS),
+                copyIntMap(TRANSIENT_ROLE_COUNTS),
+                copyIntMap(TRANSIENT_ROLE_CONFIDENCE),
+                copyIntMap(TRANSIENT_GENDER_SCORE),
+                recentDecisions,
+                recentSegments
         );
     }
 
@@ -169,9 +251,63 @@ public final class DialogueContextTracker {
         sQuoteCarryRole = before.quoteCarryRole;
         sLastNarrationText = before.lastNarrationText;
         sLastTimeMs = before.lastTimeMs;
+        sLastPairSpeaker = before.lastPairSpeaker;
+        sUnclosedGenericDialogue = before.unclosedGenericDialogue;
+        sLastDialogueText = before.lastDialogueText;
+        sQuoteCarryStopMs = before.quoteCarryStopMs;
         RECENT_SPEAKERS.clear();
         if (before.recentSpeakers != null) {
             RECENT_SPEAKERS.addAll(before.recentSpeakers);
+        }
+        if (before.sceneSpeakerWindow != null) {
+            synchronized (sSceneSpeakerWindow) {
+                sSceneSpeakerWindow.clear();
+                sSceneSpeakerWindow.addAll(before.sceneSpeakerWindow);
+            }
+        }
+        if (before.lastRoleByVoice != null) {
+            sLastRoleByVoice.clear();
+            sLastRoleByVoice.putAll(before.lastRoleByVoice);
+        }
+        if (before.voiceTurns != null) {
+            sVoiceTurns.clear();
+            sVoiceTurns.putAll(before.voiceTurns);
+        }
+        if (before.transientRoleVoices != null) {
+            TRANSIENT_ROLE_VOICES.clear();
+            TRANSIENT_ROLE_VOICES.putAll(before.transientRoleVoices);
+        }
+        if (before.transientRoleGenders != null) {
+            TRANSIENT_ROLE_GENDERS.clear();
+            TRANSIENT_ROLE_GENDERS.putAll(before.transientRoleGenders);
+        }
+        if (before.transientRoleCounts != null) {
+            TRANSIENT_ROLE_COUNTS.clear();
+            TRANSIENT_ROLE_COUNTS.putAll(before.transientRoleCounts);
+        }
+        if (before.transientRoleConfidence != null) {
+            TRANSIENT_ROLE_CONFIDENCE.clear();
+            TRANSIENT_ROLE_CONFIDENCE.putAll(before.transientRoleConfidence);
+        }
+        if (before.transientGenderScore != null) {
+            TRANSIENT_GENDER_SCORE.clear();
+            TRANSIENT_GENDER_SCORE.putAll(before.transientGenderScore);
+        }
+        if (before.recentDecisions != null) {
+            synchronized (sRecentDecisions) {
+                sRecentDecisions.clear();
+                for (int i = before.recentDecisions.size() - 1; i >= 0; i--) {
+                    sRecentDecisions.addFirst(before.recentDecisions.get(i));
+                }
+            }
+        }
+        if (before.recentSegments != null) {
+            synchronized (sRecentSegments) {
+                sRecentSegments.clear();
+                for (RecentSegment item : before.recentSegments) {
+                    if (item != null) sRecentSegments.addLast(new RecentSegment(item));
+                }
+            }
         }
         STATE_VERSION.incrementAndGet();
         return true;
@@ -760,6 +896,15 @@ public final class DialogueContextTracker {
             this.voice = voice == null ? "" : voice;
             this.book = book == null ? "" : book;
             this.at = System.currentTimeMillis();
+        }
+
+        RecentSegment(RecentSegment other) {
+            this.text = other.text;
+            this.prevText = other.prevText;
+            this.role = other.role;
+            this.voice = other.voice;
+            this.book = other.book;
+            this.at = other.at;
         }
 
         public String label() {
@@ -1918,7 +2063,7 @@ public final class DialogueContextTracker {
         StringBuilder cleaned = new StringBuilder(raw.length());
         for (int i = 0; i < raw.length(); i++) {
             char c = raw.charAt(i);
-            if (c == '“' || c == '”' || c == '"' || c == '\'' || c == '‘' || c == '’'
+            if (c == '“' || c == '”' || c == '"' || c == '\uff02' || c == '\'' || c == '‘' || c == '’'
                     || c == '「' || c == '」' || c == '『' || c == '』' || Character.isWhitespace(c)) {
                 continue;
             }
@@ -2004,7 +2149,7 @@ public final class DialogueContextTracker {
         StringBuilder sb = new StringBuilder(raw.length());
         for (int i = 0; i < raw.length(); i++) {
             char c = raw.charAt(i);
-            if (c == '“' || c == '”' || c == '"' || c == '\'' || c == '‘' || c == '’'
+            if (c == '“' || c == '”' || c == '"' || c == '\uff02' || c == '\'' || c == '‘' || c == '’'
                     || c == '「' || c == '」' || c == '『' || c == '』' || Character.isWhitespace(c)) continue;
             sb.append(c);
         }
@@ -2409,6 +2554,7 @@ public final class DialogueContextTracker {
             if (ch == '\u201c') close = '\u201d';       // “ ”
             else if (ch == '\u300c') close = '\u300d';  // 「 」
             else if (ch == '\u300e') close = '\u300f';  // 『 』
+            else if (ch == '"' || ch == '\uff02') close = ch; // fix133：ASCII/全角直引号成对拆分
             if (close != 0) {
                 int j = text.indexOf(close, i + 1);
                 if (j < 0) break; // 未闭合：后面整体仍算旁白
@@ -2489,6 +2635,29 @@ public final class DialogueContextTracker {
         } catch (Throwable ignored) {}
     }
 
+    /** fix133：区分「张三说道：」和名词性「他的处世之道：」，防止无引号冒号拆分误伤旁白。 */
+    static boolean isNonSpeechColonCue(String cue) {
+        if (isEmptyStr(cue)) return true;
+        String c = cue.trim();
+        if (!c.endsWith("道")) return false;
+        String[] nounTail = {"知道", "味道", "街道", "频道", "轨道", "渠道", "隧道", "车道",
+                "楼道", "门道", "公道", "天道", "人道", "大道", "世道", "商道", "王道", "霸道",
+                "厚道", "地道", "难道", "怪道", "茶道", "武道", "剑道", "佛道", "医道"};
+        for (String tail : nounTail) {
+            if (c.endsWith(tail)) return true;
+        }
+        String head = c.substring(0, c.length() - 1);
+        if (head.contains("的") || head.contains("之")) return true;
+        String[] speechHeads = {"说", "问", "答", "笑", "喝", "喊", "叫", "叹", "怒", "骂", "哭",
+                "吼", "应", "接", "回", "解释", "补充", "提醒", "追问", "反问", "开口", "接着", "继续",
+                "沉声", "低声", "冷声", "轻声", "朗声", "高声", "大声", "缓缓", "淡淡", "喃喃"};
+        for (String h : speechHeads) {
+            if (head.endsWith(h)) return false;
+        }
+        // 古典白话「张三道：」允许，但超过 4 字的无动词长定语按普通旁白处理
+        return c.length() > 4;
+    }
+
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static void splitUnquotedDialogues(List rawList) {
         if (rawList == null || rawList.isEmpty()) return;
@@ -2517,7 +2686,8 @@ public final class DialogueContextTracker {
                     String cue = trimmed.substring(0, colon).trim();
                     if (cue.length() >= 1 && cue.length() <= 60
                             && SPEECH_CUE_ONLY.matcher(cue).matches()
-                            && !isInnerThoughtCue(cue)) {
+                            && !isInnerThoughtCue(cue)
+                            && !isNonSpeechColonCue(cue)) {
                         String prefixNarration = trimmed.substring(0, colon + 1);
                         String spokenBody = trimmed.substring(colon + 1).trim();
                         if (!spokenBody.isEmpty()) {
@@ -2555,9 +2725,8 @@ public final class DialogueContextTracker {
         if (trackDialogue) {
             // fix106：先把旁白里成对引号的台词抬成独立对话段，再走同一轮角色/音色匹配
             splitQuotedSpeechSegments(segments);
-            if (!hasAnyDialogueSegment(segments)) {
-                splitUnquotedDialogues(segments);
-            }
+            // fix133：同一批里「引号台词 + 张三：无引号台词」混排时，无引号冒号对白也要拆出来。
+            splitUnquotedDialogues(segments);
         }
 
         String swBook = ctx != null ? AudioPostProcessCallback.getActiveBookName(ctx) : "";
@@ -3626,7 +3795,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         String t = s.trim();
         if (t.isEmpty()) return false;
         char c = t.charAt(0);
-        return c == '“' || c == '「' || c == '『' || c == '"';
+        return c == '“' || c == '「' || c == '『' || c == '"' || c == '\uff02';
     }
 
     static boolean endsWithCloseQuote(String s) {
@@ -3634,7 +3803,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         String t = s.trim();
         if (t.isEmpty()) return false;
         char c = t.charAt(t.length() - 1);
-        return c == '”' || c == '」' || c == '』' || c == '"';
+        return c == '”' || c == '」' || c == '』' || c == '"' || c == '\uff02';
     }
 
     /**
@@ -3653,6 +3822,11 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
             String pure = stripBookPrefix(rn);
             if (isEmptyStr(pure) || pure.length() < 2) continue;
             int idx = t.indexOf(pure);
+            // fix133：跳过受事/提及宾语位置（「他拍了拍张三的肩膀」「想起张三」），只认句首施事主语。
+            while (idx >= 0 && idx <= 10
+                    && (hasObjectMarkerBefore(t, idx) || isMentionObject(t, idx))) {
+                idx = t.indexOf(pure, idx + pure.length());
+            }
             if (idx < 0 || idx > 10) continue;
             if (idx < bestIdx || (idx == bestIdx && pure.length() > bestLen)) {
                 bestIdx = idx;
@@ -3667,6 +3841,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         if (s == null) return 0;
         int n = 0;
         boolean asciiOpen = false;
+        boolean fullWidthOpen = false;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
             if (c == '“' || c == '「' || c == '『') {
@@ -3674,6 +3849,9 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
             } else if (c == '"') {
                 if (!asciiOpen) n++;
                 asciiOpen = !asciiOpen;
+            } else if (c == '\uff02') {
+                if (!fullWidthOpen) n++;
+                fullWidthOpen = !fullWidthOpen;
             }
         }
         return n;
@@ -3683,6 +3861,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         if (s == null) return 0;
         int n = 0;
         boolean asciiOpen = false;
+        boolean fullWidthOpen = false;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
             if (c == '”' || c == '」' || c == '』') {
@@ -3690,6 +3869,9 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
             } else if (c == '"') {
                 if (asciiOpen) n++;
                 asciiOpen = !asciiOpen;
+            } else if (c == '\uff02') {
+                if (fullWidthOpen) n++;
+                fullWidthOpen = !fullWidthOpen;
             }
         }
         return n;
@@ -3738,11 +3920,11 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                 } else {
                     leadingClose++;
                 }
-            } else if (c == '"') {
-                if (top > 0 && stack[top - 1] == '"') {
+            } else if (c == '"' || c == '\uff02') {
+                if (top > 0 && stack[top - 1] == c) {
                     top--;
                 } else if (top < stack.length) {
-                    stack[top++] = '"';
+                    stack[top++] = c;
                 }
             }
         }
