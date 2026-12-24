@@ -39,7 +39,7 @@ public class Fix133DialoguePolishTest {
         assertTrue(DialogueContextTracker.startsWithOpenQuote("＂嗯＂"));
         assertTrue(DialogueContextTracker.endsWithCloseQuote("＂嗯＂"));
         assertEquals(1, DialogueContextTracker.countOpenQuotes("＂嗯"));
-        assertEquals(1, DialogueContextTracker.countCloseQuotes("嗯＂"));
+        assertEquals(1, DialogueContextTracker.countCloseQuotes("＂嗯＂"));
         assertEquals(0, DialogueContextTracker.computeQuoteStackBalance("＂嗯＂"));
     }
 

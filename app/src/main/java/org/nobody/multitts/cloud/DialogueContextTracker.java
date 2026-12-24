@@ -3810,6 +3810,28 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
      * fix90：后置旁白主语回看（仅用于无归属对白即将退回通用兜底时）。
      * 要求旁白不是引导下一句的冒号句，且角色名出现在句首 0~10 字内，取最靠前的一个。
      */
+    /**
+     * fix133：后置旁白主语专用过滤。
+     * 「不明所以的李漱」中「的」前的定语修饰的是主语李漱，不能当受事标记；
+     * 但「他的朋友张三」「他拍了拍张三」里的张三仍是宾语/被提及对象。
+     */
+    private static boolean isNarrationSubjectObjectPosition(String t, int idx) {
+        if (idx > 0) {
+            char prev = t.charAt(idx - 1);
+            if (prev == '的' || prev == '之' || prev == '其') {
+                int limit = Math.max(0, idx - 6);
+                for (int k = idx - 2; k >= limit; k--) {
+                    char c = t.charAt(k);
+                    if ("，,。；;：:！？".indexOf(c) >= 0) break;
+                    if (c == '他' || c == '她' || c == '它') return true;
+                }
+                return false;
+            }
+            if (POSSESSIVE_OR_ATTR_MARKERS.indexOf(prev) >= 0) return true;
+        }
+        return hasObjectMarkerBefore(t, idx);
+    }
+
     static String extractLeadingNarrationSubject(String nextText, java.util.Collection<String> candidateRoles) {
         if (isEmptyStr(nextText) || candidateRoles == null || candidateRoles.isEmpty()) return null;
         if (isIntroducesNextNarration(nextText)) return null;
@@ -3824,7 +3846,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
             int idx = t.indexOf(pure);
             // fix133：跳过受事/提及宾语位置（「他拍了拍张三的肩膀」「想起张三」），只认句首施事主语。
             while (idx >= 0 && idx <= 10
-                    && (hasObjectMarkerBefore(t, idx) || isMentionObject(t, idx))) {
+                    && (isNarrationSubjectObjectPosition(t, idx) || isMentionObject(t, idx))) {
                 idx = t.indexOf(pure, idx + pure.length());
             }
             if (idx < 0 || idx > 10) continue;
