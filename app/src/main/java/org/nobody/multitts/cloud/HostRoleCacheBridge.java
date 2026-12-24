@@ -154,6 +154,21 @@ final class HostRoleCacheBridge {
         return verifyBackfillValues(expected, memCache);
     }
 
+    /** LoadingCache.getUnchecked：给主机原始键补查一次并返回音色；异常/未命中返回 null。 */
+    static String getUnchecked(Object key) {
+        if (key == null) return null;
+        Object memCache = getRoleMemoryCache();
+        if (memCache == null) return null;
+        try {
+            Method getUnchecked = Class.forName("com.google.common.cache.LoadingCache")
+                    .getMethod("getUnchecked", Object.class);
+            Object pickedObj = getUnchecked.invoke(memCache, key);
+            return pickedObj instanceof String ? (String) pickedObj : null;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
     /** 写入宿主角色内存缓存；失败静默降级，持久化由 HostBridge 负责。 */
     static void put(Object key, Object value) {
         if (key == null || value == null) return;

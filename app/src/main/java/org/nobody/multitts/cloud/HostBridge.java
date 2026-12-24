@@ -1538,18 +1538,10 @@ public final class HostBridge {
                 return cachedBookVoice;
             }
 
-            Object memCache = getRoleMemoryCache();
-            if (memCache == null) {
-                return null;
-            }
-
             String rawKey = roleGroup.trim() + "+" + cleanName;
             boolean rawWasPresent = getRoleMemoryCacheIfPresent(rawKey) != null;
 
-            Method getUnchecked = Class.forName("com.google.common.cache.LoadingCache")
-                    .getMethod("getUnchecked", Object.class);
-            Object pickedObj = getUnchecked.invoke(memCache, rawKey);
-            String pickedVoice = pickedObj instanceof String ? (String) pickedObj : null;
+            String pickedVoice = HostRoleCacheBridge.getUnchecked(rawKey);
             if (pickedVoice == null || pickedVoice.isEmpty()) {
                 return null;
             }
@@ -1593,7 +1585,7 @@ public final class HostBridge {
                 java.util.List<?> raw = HostVoicePairStore.loadRaw();
                 if (raw != null) vpCount = raw.size();
                 int cacheCount = -1;
-                Object memCache = getRoleMemoryCache();
+                Object memCache = HostRoleCacheBridge.getRoleMemoryCache();
                 if (memCache != null) {
                     Object mapObj = memCache.getClass().getMethod("asMap").invoke(memCache);
                     if (mapObj instanceof java.util.Map) cacheCount = ((java.util.Map<?, ?>) mapObj).size();
