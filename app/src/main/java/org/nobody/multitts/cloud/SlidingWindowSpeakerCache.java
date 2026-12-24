@@ -46,7 +46,7 @@ public final class SlidingWindowSpeakerCache {
     private static final int MAX_WINDOW_CHARS = 2600;
     private static final long MIN_REQ_INTERVAL_MS = 8_000L;
     private static final int PREV_HASH_CHARS = 96;
-    private static final String CACHE_KEY_VERSION = "v142";
+    private static final String CACHE_KEY_VERSION = "v143";
     private static final int MAX_OVERLAP_LINES = 8;
     /** fix135：较长且独特的台词额外存一份纯文本兜底键，避免前文轻微变化就整条缓存失效。 */
     private static final int PLAIN_FALLBACK_MIN_CHARS = 10;

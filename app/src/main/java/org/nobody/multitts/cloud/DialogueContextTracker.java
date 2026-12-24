@@ -3490,6 +3490,7 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                             fE.set(seg, cueVoice);
                             SEG_ROLE_HINTS.put(seg, cueRole);
                             recordActiveSpeakerStrong(cueVoice, cueRole);
+                            pinPairWithAddressedRole(ctx, swBook, cueRole, segText);
                             updateQuoteCarryAfterDialogue(segText, cueVoice, cueRole);
                             rememberSceneRoleForVoice(cueRole, cueVoice);
                             noteSegment(segText, prevText, cueRole, cueVoice, swBook);
@@ -3512,6 +3513,7 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                         fE.set(seg, surnameVoice);
                         SEG_ROLE_HINTS.put(seg, selfSurnameRole);
                         recordActiveSpeakerStrong(surnameVoice, selfSurnameRole);
+                        pinPairWithAddressedRole(ctx, swBook, selfSurnameRole, segText);
                         updateQuoteCarryAfterDialogue(segText, surnameVoice, selfSurnameRole);
                         rememberSceneRoleForVoice(selfSurnameRole, surnameVoice);
                         noteSegment(segText, prevText, selfSurnameRole, surnameVoice, swBook);
@@ -3534,6 +3536,7 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                         fE.set(seg, givenVoice);
                         SEG_ROLE_HINTS.put(seg, selfGivenRole);
                         recordActiveSpeakerStrong(givenVoice, selfGivenRole);
+                        pinPairWithAddressedRole(ctx, swBook, selfGivenRole, segText);
                         updateQuoteCarryAfterDialogue(segText, givenVoice, selfGivenRole);
                         rememberSceneRoleForVoice(selfGivenRole, givenVoice);
                         noteSegment(segText, prevText, selfGivenRole, givenVoice, swBook);
@@ -3795,6 +3798,61 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                             sLastDialogueText = segText;
                             continue;
                         }
+                    }
+                }
+
+                // fix143：连续短感叹句是同一人连说（“120丈高度！”“200多丈爆炸范围！”“比炼铁炉还高的温度？”），
+                // 不能按双人交替一人一句翻；假设旁白（“要是李世民…”）也不构成换人边界。
+                if (isEmptyStr(explicitSpk) || ignoreExplicit) {
+                    String preAltVoice = "";
+                    String preAltRole = "";
+                    String preAltSource = "";
+                    boolean noAddressHere = !isAddressOrReportOpening(segText)
+                            && isEmptyStr(findAddressedRoleInContext(segText));
+                    if (noAddressHere) {
+                        boolean prevNarrHypo = isHypotheticalNarration(prevText)
+                                && (prevFromLastNarration || prevIsNarration);
+                        if (prevNarrHypo && sSpeakerA != null && sSpeakerB != null
+                                && !isEmptyStr(sLastPairSpeaker)
+                                && (sLastPairSpeaker.equals(sSpeakerA) || sLastPairSpeaker.equals(sSpeakerB))) {
+                            preAltVoice = sLastPairSpeaker;
+                            preAltRole = preAltVoice.equals(sSpeakerA) ? sSpeakerRoleA : sSpeakerRoleB;
+                            preAltSource = "假设旁白保持说话人";
+                        }
+                        if (isEmptyStr(preAltVoice)) {
+                            String prevDlg = "";
+                            boolean prevWasDialogue = false;
+                            if (i > 0) {
+                                try {
+                                    Object pObj = segments.get(i - 1);
+                                    prevWasDialogue = pObj != null && fB.getBoolean(pObj);
+                                } catch (Throwable ignored) {}
+                            }
+                            if (prevWasDialogue) prevDlg = prevText;
+                            else if (isEmptyStr(prevText)) prevDlg = sLastDialogueText;
+                            if (!isEmptyStr(prevDlg) && looksLikeSameSpeakerExclamationRun(prevDlg, segText)
+                                    && !isEmptyStr(sLastDialogueSpeaker)
+                                    && !isNarrationVoiceIdOrName(sLastDialogueSpeaker)) {
+                                preAltVoice = sLastDialogueSpeaker;
+                                if (preAltVoice.equals(sSpeakerA) && !isEmptyStr(sSpeakerRoleA)) preAltRole = sSpeakerRoleA;
+                                else if (preAltVoice.equals(sSpeakerB) && !isEmptyStr(sSpeakerRoleB)) preAltRole = sSpeakerRoleB;
+                                else preAltRole = roleNameForVoice(preAltVoice);
+                                preAltSource = "连续感叹保持说话人";
+                            }
+                        }
+                    }
+                    if (!isEmptyStr(preAltVoice)) {
+                        TtsDiagnostics.recordRoleHitSource(preAltSource);
+                        noteDecision(segText, preAltSource + "=" + preAltRole);
+                        fB.setBoolean(seg, true);
+                        fC.setBoolean(seg, false);
+                        fE.set(seg, preAltVoice);
+                        if (!isEmptyStr(preAltRole)) SEG_ROLE_HINTS.put(seg, preAltRole);
+                        recordActiveSpeaker(preAltVoice, preAltRole);
+                        updateQuoteCarryAfterDialogue(segText, preAltVoice, preAltRole);
+                        noteSegment(segText, prevText, preAltRole, preAltVoice, swBook);
+                        sLastDialogueText = segText;
+                        continue;
                     }
                 }
 
@@ -4514,33 +4572,106 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         String t = segText.trim();
         while (!t.isEmpty() && "“\"「『".indexOf(t.charAt(0)) >= 0) t = t.substring(1).trim();
         if (t.isEmpty()) return false;
-        String[] reportHeads = {"启禀", "回禀", "启奏", "禀报", "禀告", "微臣", "属下", "奴才", "草民", "民女"};
+        String[] reportHeads = {"启禀", "回禀", "启奏", "禀报", "禀告"};
         for (String h : reportHeads) {
             if (t.startsWith(h)) return true;
         }
-        String head = t.substring(0, Math.min(t.length(), 14));
-        // 截到第一个句读再找称呼，避免把台词正文里的“皇上”误当呼语
-        int cut = head.length();
-        for (int i = 0; i < head.length(); i++) {
-            char c = head.charAt(i);
-            if (c == '，' || c == ',' || c == '。' || c == '：' || c == ':' || c == '？' || c == '!' || c == '！') {
-                cut = i;
-                break;
-            }
-        }
-        String lead = head.substring(0, Math.min(cut + 1, head.length()));
+        // fix143：不再在第一个逗号处截断——“这，皇上，微臣没试过…”的称呼在第二个分句里
+        String lead = t.substring(0, Math.min(t.length(), 22));
         String[] titles = {"皇上", "皇帝", "陛下", "父皇", "母后", "皇后", "娘娘", "殿下", "太后", "贵妃", "爱卿", "将军", "大人", "公子", "小姐", "夫人", "老爷", "少爷"};
         for (String title : titles) {
-            if (lead.startsWith(title) || lead.contains(" " + title) || lead.contains("~" + title)
-                    || lead.contains("，" + title) || lead.contains("、" + title)) return true;
-            // “嗯哼~秦爱卿，”“这，皇上，”：称呼在句读前的短前缀之后
             int ti = lead.indexOf(title);
-            if (ti > 0 && ti <= 6) {
+            while (ti >= 0) {
+                if (ti == 0) return true;
                 char before = lead.charAt(ti - 1);
-                if (isHanChar(before) || "~～，,、 ".indexOf(before) >= 0) return true;
+                if (!isHanChar(before) || "~～，,。！？!?：:、 ".indexOf(before) >= 0) return true;
+                // “秦爱卿”“李将军”：姓+称谓在句首前 6 字内
+                if (ti <= 6 && isHanChar(before)) {
+                    char prev2 = ti >= 2 ? lead.charAt(ti - 2) : '，';
+                    if (!isHanChar(prev2) || "~～，,。！？!?：:、 ".indexOf(prev2) >= 0) return true;
+                }
+                ti = lead.indexOf(title, ti + title.length());
             }
         }
         return false;
+    }
+
+    /** fix143：条件假设旁白（“要是李世民…”）不构成换人边界，下句通常还是上一位在说。 */
+    static boolean isHypotheticalNarration(String text) {
+        if (isEmptyStr(text)) return false;
+        String t = text.trim();
+        while (!t.isEmpty() && "“\"「『".indexOf(t.charAt(0)) >= 0) t = t.substring(1).trim();
+        String[] heads = {"要是", "如果", "若是", "假如", "假设", "万一", "一旦"};
+        for (String h : heads) if (t.startsWith(h)) return true;
+        return false;
+    }
+
+    /**
+     * fix143：连续短感叹/反问（“120丈高度！”“200多丈爆炸范围！”“比炼铁炉还高的温度？”）
+     * 大多是同一个人连说，不能按双人交替一人一句翻。
+     */
+    static boolean looksLikeSameSpeakerExclamationRun(String prevText, String curText) {
+        String a = stripQuotesAndSpace(prevText);
+        String b = stripQuotesAndSpace(curText);
+        if (a.length() < 6 || a.length() > 18 || b.length() < 6 || b.length() > 18) return false;
+        if (a.indexOf('，') >= 0 || a.indexOf(',') >= 0 || b.indexOf('，') >= 0 || b.indexOf(',') >= 0) return false;
+        if (!endsWithExclamation(a) || !endsWithExclamation(b)) return false;
+        if (SHORT_REPLY_OPENING.matcher(b).find()) return false;
+        return true;
+    }
+
+    private static String stripQuotesAndSpace(String s) {
+        if (s == null) return "";
+        String t = s.replaceAll("[“”\"「」『』\\s]", "").trim();
+        return t;
+    }
+
+    private static boolean endsWithExclamation(String s) {
+        for (int i = s.length() - 1; i >= 0; i--) {
+            char c = s.charAt(i);
+            if (c == '。' || c == '.' || c == '…') continue;
+            return c == '！' || c == '!' || c == '？' || c == '?';
+        }
+        return false;
+    }
+
+    /** fix143：从台词里找被称呼的已知角色（“秦爱卿”→秦寿），用于把主配角钉成正确的一对。 */
+    static String findAddressedRoleInContext(String text) {
+        if (isEmptyStr(text) || sSortedRoleNames == null || sSortedRoleNames.isEmpty()) return "";
+        java.util.List<String> candidates = new ArrayList<>();
+        if (!isEmptyStr(sSpeakerRoleA)) candidates.add(stripBookPrefix(sSpeakerRoleA));
+        if (!isEmptyStr(sSpeakerRoleB)) candidates.add(stripBookPrefix(sSpeakerRoleB));
+        candidates.addAll(snapshotRecentSceneRoles());
+        candidates.addAll(snapshotRecentMentionedRoles(8));
+        for (String rn : sSortedRoleNames) candidates.add(stripBookPrefix(rn));
+        java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+        for (String role : candidates) {
+            if (isEmptyStr(role) || role.length() < 2 || !seen.add(role)) continue;
+            if (isSelfAddressedVocative(text, role) || isGivenNameVocative(text, role)) return role;
+        }
+        return "";
+    }
+
+    /**
+     * fix143：自称线索把真正的说话人钉死（如“嗯哼~秦爱卿…朕…”→李世民）时，
+     * 如果同一句里正好在称呼另一个角色（秦爱卿=秦寿），说明这两个人才是当前对话对，
+     * 直接重建 [说话人 ↔ 被称呼人]，避免把旁听的李丽质留在配对里被交替轮上。
+     */
+    private static void pinPairWithAddressedRole(Context ctx, String book, String role, String text) {
+        String pureRole = stripBookPrefix(role);
+        if (isEmptyStr(pureRole)) return;
+        String addressed = findAddressedRoleInContext(text);
+        if (isEmptyStr(addressed) || addressed.equals(pureRole)) return;
+        String rv = resolveMappedVoiceForRole(ctx, pureRole);
+        if (isEmptyStr(rv)) rv = resolveRoleVoiceFromCache(ctx, book, pureRole);
+        String av = resolveMappedVoiceForRole(ctx, addressed);
+        if (isEmptyStr(av)) av = resolveRoleVoiceFromCache(ctx, book, addressed);
+        if (isEmptyStr(rv) || isEmptyStr(av) || rv.equals(av)) return;
+        sSpeakerA = rv;
+        sSpeakerRoleA = pureRole;
+        sSpeakerB = av;
+        sSpeakerRoleB = addressed;
+        sLastPairSpeaker = rv;
     }
 
     static String extractLeadingNarrationSubjectAny(String text) {
