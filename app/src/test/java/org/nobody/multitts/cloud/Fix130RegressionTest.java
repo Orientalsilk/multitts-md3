@@ -79,4 +79,17 @@ public class Fix130RegressionTest {
         assertEquals("", DialogueContextTracker.getRoleAbstractLabel(null, "男性主角+韩谦"));
         assertFalse(DialogueContextTracker.isRoleAbstractLabelManual(null, "男性主角+韩谦"));
     }
+
+    @Test
+    public void abstractRoleOptionsKeepLeadsAndCommonGroup() {
+        java.util.ArrayList<String> raw = new java.util.ArrayList<>(Arrays.asList("男性青年", "女性青年"));
+        java.util.ArrayList<String> out = org.nobody.multitts.cloud.ui.BookAssignUiHelper.augmentAbstractRoleOptions(raw);
+        assertTrue(out.contains("男性青年"));
+        assertTrue(out.contains("男性主角"));
+        assertTrue(out.contains("女性主角"));
+        assertTrue(out.contains("通用角色"));
+        int before = out.size();
+        org.nobody.multitts.cloud.ui.BookAssignUiHelper.augmentAbstractRoleOptions(out);
+        assertEquals("补充候选必须幂等", before, out.size());
+    }
 }

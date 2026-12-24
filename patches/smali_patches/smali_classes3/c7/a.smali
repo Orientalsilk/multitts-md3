@@ -193,6 +193,11 @@
     .line 63
     move-result-object v5
 
+    # fix130：补回男女主角/通用角色候选，避免非抽象主角在编辑弹窗里选不到
+    invoke-static {v5}, Lorg/nobody/multitts/cloud/ui/BookAssignUiHelper;->augmentAbstractRoleOptions(Ljava/util/ArrayList;)Ljava/util/ArrayList;
+
+    move-result-object v5
+
     .line 64
     new-instance v7, Ljava/util/ArrayList;
 
@@ -385,19 +390,22 @@
     .line 159
     invoke-direct/range {v11 .. v17}, Lg7/d;-><init>(Ljava/util/concurrent/atomic/AtomicReference;LO6/g;Landroid/widget/AutoCompleteTextView;Landroid/content/Context;Landroid/widget/AutoCompleteTextView;Ljava/util/concurrent/atomic/AtomicReference;)V
 
-    .line 160
-    .line 161
-    .line 162
-    invoke-static {v6, v7, v10, v1, v8}, Lr2/q;->i(Landroid/content/Context;Ljava/util/List;Ljava/lang/String;Landroid/widget/AutoCompleteTextView;LV6/c;)V
-
-    invoke-static {v6, v4, v1}, Lorg/nobody/multitts/cloud/ui/BookAssignUiHelper;->applyEditGroupText(Landroid/content/Context;Ljava/lang/Object;Landroid/widget/TextView;)V
-
-    # fix129：按书分组的条目弹窗显示的是抽象角色，原子引用也同步成该纯文本；否则只改音色直接确认会把《书名》当抽象角色保存
+    # fix130：先算当前分组并回填文本/候选，再设置宿主适配器。
+    # 旧顺序是 setAdapter 后再 setText，AutoCompleteTextView 会按文本把下拉列表过滤成只剩当前值一项，用户改不了分组。
     invoke-static {v6, v4}, Lorg/nobody/multitts/cloud/ui/BookAssignUiHelper;->getEditGroupSelectionForAtomic(Landroid/content/Context;Ljava/lang/Object;)Ljava/lang/String;
 
     move-result-object v10
 
+    invoke-static {v7, v10}, Lorg/nobody/multitts/cloud/ui/BookAssignUiHelper;->ensureAbstractOption(Ljava/util/ArrayList;Ljava/lang/String;)V
+
     invoke-virtual {v5, v10}, Ljava/util/concurrent/atomic/AtomicReference;->set(Ljava/lang/Object;)V
+
+    invoke-static {v6, v4, v1}, Lorg/nobody/multitts/cloud/ui/BookAssignUiHelper;->applyEditGroupText(Landroid/content/Context;Ljava/lang/Object;Landroid/widget/TextView;)V
+
+    .line 160
+    .line 161
+    .line 162
+    invoke-static {v6, v7, v10, v1, v8}, Lr2/q;->i(Landroid/content/Context;Ljava/util/List;Ljava/lang/String;Landroid/widget/AutoCompleteTextView;LV6/c;)V
 
     .line 163
     .line 164

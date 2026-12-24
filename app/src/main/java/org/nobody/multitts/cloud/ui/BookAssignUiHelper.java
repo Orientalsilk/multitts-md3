@@ -250,13 +250,40 @@ public final class BookAssignUiHelper {
         return s;
     }
 
-    /** fix129：给宿主编辑弹窗里的“抽象角色”原子引用回填当前真实取值（无 book 前缀）。 */
+    /** fix130：给宿主编辑弹窗里的“抽象角色”原子引用回填当前真实取值（无 book 前缀）。 */
     public static String getEditGroupSelectionForAtomic(Context ctx, Object o6g) {
         if (o6g == null) return "";
         String prefix = extractPrefix(o6g).trim();
         if (!isBookPrefix(prefix)) return prefix;
         String label = normalizeAbstractLabel(editGroupText(ctx, o6g));
         return label.isEmpty() ? "通用角色" : label;
+    }
+
+    /**
+     * fix130：宿主 O6.d.g() 只收集 isAbstract=true 的角色，导致 fix130 把男女主角改成非抽象后，
+     * 分配表编辑弹窗反而选不到“男性主角/女性主角”。这里只在编辑弹窗候选中补回这两个分组以及兜底项。
+     */
+    public static ArrayList<String> augmentAbstractRoleOptions(ArrayList<String> raw) {
+        ArrayList<String> out = raw != null ? raw : new ArrayList<String>();
+        for (String s : new String[]{"男性主角", "女性主角", "通用角色"}) {
+            if (!TextUtils.isEmpty(s) && !out.contains(s)) out.add(s);
+        }
+        return out;
+    }
+
+    /** fix130：确保当前显示的抽象角色一定在下拉候选里，避免宿主 r2.q.i 找不到 PairItem 时把输入框清空。 */
+    public static void ensureAbstractOption(ArrayList<Object> items, String value) {
+        if (items == null || TextUtils.isEmpty(value)) return;
+        try {
+            Class<?> pairCls = Class.forName("org.nobody.multitts.ui.common.PairItem");
+            for (Object item : items) {
+                if (item == null) continue;
+                Object v = pairCls.getField("value").get(item);
+                if (value.equals(v)) return;
+            }
+            Object created = pairCls.getConstructor(String.class, String.class).newInstance(value, value);
+            items.add(created);
+        } catch (Throwable ignored) {}
     }
 
     /**
