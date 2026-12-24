@@ -523,6 +523,21 @@ public final class DialogueContextTracker {
         while (!t.isEmpty() && (t.charAt(0) == '“' || t.charAt(0) == '"' || t.charAt(0) == '「' || t.charAt(0) == '『')) {
             t = t.substring(1).trim();
         }
+        // fix141：句中呼唤同样不是说话人（“没神么，薛高，人全撤了”里薛高是被吩咐的对象）
+        int search = 0;
+        while (true) {
+            int pos = t.indexOf(candidateRole, search);
+            if (pos < 0) break;
+            if (pos > 0) {
+                char prev = t.charAt(pos - 1);
+                int end = pos + candidateRole.length();
+                char next = end < t.length() ? t.charAt(end) : '。';
+                boolean prevBreak = "，,。！？!?…；;：:、".indexOf(prev) >= 0;
+                boolean nextBreak = "，,。！？!?…；;：:、".indexOf(next) >= 0;
+                if (prevBreak && nextBreak) return true;
+            }
+            search = pos + candidateRole.length();
+        }
         int headLen = Math.min(t.length(), 10);
         if (headLen < 2) return false;
         String head = t.substring(0, headLen);
@@ -1919,6 +1934,14 @@ public final class DialogueContextTracker {
         // fix138：句首主语优先，避免“袁神棍不知道秦寿……说道：”按最近距离误选宾语秦寿
         String leadingSubject = leadingSubjectBeforeSpeech(before);
         if (leadingSubject != null) return leadingSubject;
+        // fix141：后置旁白句首主语优先（“回禀皇上……”紧跟“太监薛高胆颤的话，差点气得李世民吐血”），
+        // 不能再按“最近出现的人名”把李世民当成说话人；仅在前文没有明确引导冒号时生效。
+        boolean beforeDirectCue = !before.isEmpty()
+                && (before.endsWith("：") || before.endsWith(":") || PREV_SPEECH_CUE.matcher(before).matches());
+        if (!beforeDirectCue && !after.isEmpty()) {
+            String afterLead = extractLeadingNarrationSubjectAny(after);
+            if (!isEmptyStr(afterLead)) return afterLead;
+        }
         // 1) Legado MD3 精确位置匹配：紧邻前文「人名 + 说话词 + ：」或紧邻后文「人名 + 说话词」
         //    句首 A、引号前 B 同时出现时，取"离引号最近"的那个（B），而不是直接弃权。
         for (String name : candidates) {
@@ -3702,10 +3725,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                             && segText.trim().length() >= 2;
                     if (quotedSpeech) {
                         // fix90：即将掉回通用兜底前，先回看紧跟的后置旁白句首主语（如「秦寿悲戚戚吟出一首…」）
-                        String postRole = extractLeadingNarrationSubject(nextText, sSortedRoleNames);
-                        if (isEmptyStr(postRole) && !sDiscoveredRoleNames.isEmpty()) {
-                            postRole = extractLeadingNarrationSubject(nextText, sDiscoveredRoleNames);
-                        }
+                        String postRole = extractLeadingNarrationSubjectAny(nextText);
                         String postVoice = !isEmptyStr(postRole) ? resolveRoleVoiceFromCache(ctx, swBook, postRole) : null;
                         if (!isEmptyStr(postRole) && isEmptyStr(postVoice) && ctx != null) {
                             postVoice = resolveMappedVoiceForRole(ctx, postRole);
@@ -4181,11 +4201,16 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         // 短应答句（“是，村掌！”“好！”“明白。”）通常是听者回应，不是旁白主语的自言自语
         String stripped = segText.replaceAll("[“”\"「」『』\\s]", "");
         if (stripped.length() <= 12 && SHORT_REPLY_OPENING.matcher(stripped).find()) return null;
-        String lead = extractLeadingNarrationSubject(prevNarration, sSortedRoleNames);
-        if (isEmptyStr(lead) && !sDiscoveredRoleNames.isEmpty()) {
-            lead = extractLeadingNarrationSubject(prevNarration, sDiscoveredRoleNames);
-        }
+        String lead = extractLeadingNarrationSubjectAny(prevNarration);
         return isEmptyStr(lead) ? null : lead;
+    }
+
+    static String extractLeadingNarrationSubjectAny(String text) {
+        String lead = extractLeadingNarrationSubject(text, sSortedRoleNames);
+        if (isEmptyStr(lead) && !sDiscoveredRoleNames.isEmpty()) {
+            lead = extractLeadingNarrationSubject(text, sDiscoveredRoleNames);
+        }
+        return lead;
     }
 
     static String extractLeadingNarrationSubject(String nextText, java.util.Collection<String> candidateRoles) {
