@@ -95,7 +95,19 @@ public final class DialogueContextTracker {
      */
     public static boolean shouldAbstainAlternation(int sceneSpeakerCount, boolean hasHighConfidencePrev,
                                                    boolean bothCandidatesConfirmed) {
+        return shouldAbstainAlternation(sceneSpeakerCount, hasHighConfidencePrev,
+                bothCandidatesConfirmed, false);
+    }
+
+    /**
+     * fix152：在原有“人数/置信度”判断之外，增加“配对已被第三位强线索角色打断”状态。
+     * 一旦打断，即使 A/B 槽位都有明确角色名也先弃权，避免把第三人的台词硬塞回 A↔B。
+     */
+    public static boolean shouldAbstainAlternation(int sceneSpeakerCount, boolean hasHighConfidencePrev,
+                                                   boolean bothCandidatesConfirmed,
+                                                   boolean pairInterruptedByThird) {
         if (!hasHighConfidencePrev) return true;
+        if (pairInterruptedByThird) return true;
         if (sceneSpeakerCount >= 6) return true;
         return sceneSpeakerCount >= 3 && !bothCandidatesConfirmed;
     }
@@ -106,6 +118,12 @@ public final class DialogueContextTracker {
      * 相位就被打乱，出现"4 句切给 3 个人"（真机日志 15:05~15:09）。
      */
     private static String sLastPairSpeaker = null;
+    /**
+     * fix152：当一位被强线索（旁白主语/宿主显式/自称/呼语）确认的第三位角色打断当前双人交替对时置位。
+     * 旧逻辑只按“人数”判断，A/B 都能反查角色名就永久允许交替；结果秦寿↔许姓村民的配对跨过钱羽馨、仙儿、
+     * 商贾们继续强切，把群戏对白来回分给两个人。打断后先弃权，等 A/B 成员重新被明确命中再恢复。
+     */
+    private static volatile boolean sPairInterruptedByThird = false;
     /** fix101：本场景每个音色说过几句，用来判断"新人有没有资格顶掉交替对"。 */
     private static final java.util.concurrent.ConcurrentHashMap<String, Integer> sVoiceTurns =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -145,6 +163,7 @@ public final class DialogueContextTracker {
         final Map<String, Integer> transientGenderScore;
         final List<String> recentDecisions;
         final List<RecentSegment> recentSegments;
+        final boolean pairInterruptedByThird;
 
         StateSnapshot(long version, String speakerA, String speakerB,
                       String lastDialogueSpeaker, String quoteCarrySpeaker, String quoteCarryRole,
@@ -173,6 +192,24 @@ public final class DialogueContextTracker {
                       Map<String, Integer> transientRoleCounts, Map<String, Integer> transientRoleConfidence,
                       Map<String, Integer> transientGenderScore, List<String> recentDecisions,
                       List<RecentSegment> recentSegments) {
+            this(version, speakerA, speakerB, speakerRoleA, speakerRoleB, lastDialogueSpeaker,
+                    quoteCarrySpeaker, quoteCarryRole, lastNarrationText, lastTimeMs, recentSpeakers,
+                    lastPairSpeaker, unclosedGenericDialogue, lastDialogueText, quoteCarryStopMs,
+                    sceneSpeakerWindow, lastRoleByVoice, voiceTurns, transientRoleVoices,
+                    transientRoleGenders, transientRoleCounts, transientRoleConfidence,
+                    transientGenderScore, recentDecisions, recentSegments, false);
+        }
+
+        StateSnapshot(long version, String speakerA, String speakerB, String speakerRoleA, String speakerRoleB,
+                      String lastDialogueSpeaker, String quoteCarrySpeaker, String quoteCarryRole,
+                      String lastNarrationText, long lastTimeMs, List<String> recentSpeakers,
+                      String lastPairSpeaker, boolean unclosedGenericDialogue, String lastDialogueText,
+                      long quoteCarryStopMs, List<String> sceneSpeakerWindow,
+                      Map<String, String> lastRoleByVoice, Map<String, Integer> voiceTurns,
+                      Map<String, String> transientRoleVoices, Map<String, String> transientRoleGenders,
+                      Map<String, Integer> transientRoleCounts, Map<String, Integer> transientRoleConfidence,
+                      Map<String, Integer> transientGenderScore, List<String> recentDecisions,
+                      List<RecentSegment> recentSegments, boolean pairInterruptedByThird) {
             this.version = version;
             this.speakerA = speakerA;
             this.speakerB = speakerB;
@@ -198,6 +235,7 @@ public final class DialogueContextTracker {
             this.transientGenderScore = transientGenderScore;
             this.recentDecisions = recentDecisions;
             this.recentSegments = recentSegments;
+            this.pairInterruptedByThird = pairInterruptedByThird;
         }
     }
 
@@ -250,7 +288,8 @@ public final class DialogueContextTracker {
                 copyIntMap(TRANSIENT_ROLE_CONFIDENCE),
                 copyIntMap(TRANSIENT_GENDER_SCORE),
                 recentDecisions,
-                recentSegments
+                recentSegments,
+                sPairInterruptedByThird
         );
     }
 
@@ -272,6 +311,7 @@ public final class DialogueContextTracker {
         sLastNarrationText = before.lastNarrationText;
         sLastTimeMs = before.lastTimeMs;
         sLastPairSpeaker = before.lastPairSpeaker;
+        sPairInterruptedByThird = before.pairInterruptedByThird;
         sUnclosedGenericDialogue = before.unclosedGenericDialogue;
         sLastDialogueText = before.lastDialogueText;
         sQuoteCarryStopMs = before.quoteCarryStopMs;
@@ -873,6 +913,7 @@ public final class DialogueContextTracker {
         sLastRoleByVoice.clear();
         sVoiceTurns.clear();
         sLastPairSpeaker = null;
+        sPairInterruptedByThird = false;
         sLastDialogueSpeaker = null;
         sQuoteCarrySpeaker = null;
         sQuoteCarryRole = null;
@@ -1429,6 +1470,7 @@ public final class DialogueContextTracker {
         sSpeakerRoleA = null;
         sSpeakerRoleB = null;
         sLastPairSpeaker = null;
+        sPairInterruptedByThird = false;
         sVoiceTurns.clear();
         sLastDialogueSpeaker = null;
         sLastDialogueText = null;
@@ -2277,9 +2319,11 @@ public final class DialogueContextTracker {
         if (pure.equals(roleA) || (!isEmptyStr(voice) && voice.equals(sSpeakerA))) {
             sLastPairSpeaker = sSpeakerA;
             sLastDialogueSpeaker = sSpeakerA;
+            sPairInterruptedByThird = false;
         } else if (pure.equals(roleB) || (!isEmptyStr(voice) && voice.equals(sSpeakerB))) {
             sLastPairSpeaker = sSpeakerB;
             sLastDialogueSpeaker = sSpeakerB;
+            sPairInterruptedByThird = false;
         }
     }
 
@@ -4309,7 +4353,8 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                             && (voiceRoleIsUnique(sSpeakerB) || !isEmptyStr(sSpeakerRoleB));
                     boolean altAbstain = sSpeakerA == null || sSpeakerB == null
                             || shouldAbstainAlternation(countRecentSceneSpeakers(),
-                                    sLastDialogueSpeaker != null, altConfirmed);
+                                    sLastDialogueSpeaker != null, altConfirmed,
+                                    sPairInterruptedByThird);
                     String altVoice = null;
                     if (!altAbstain) {
                         // fix101：相位以"配对成员里谁说的上一句"为准；夹进路人句不会把 A/B 反过来
@@ -4379,6 +4424,8 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                     if (sSpeakerA != null && sSpeakerB != null) {
                         if (sLastDialogueSpeaker == null) {
                             TtsDiagnostics.recordRoleHitSource("弃权-没有前句说话人");
+                        } else if (sPairInterruptedByThird) {
+                            TtsDiagnostics.recordRoleHitSource("弃权-交替对被第三人打断");
                         } else if (countRecentSceneSpeakers() >= 6) {
                             TtsDiagnostics.recordRoleHitSource("弃权-同场景6+音色或角色");
                         } else if (!altConfirmed) {
@@ -5442,6 +5489,13 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         if (sSpeakerB != null && sSpeakerB.equals(spk) && !isEmptyStr(pairRole)) sSpeakerRoleB = pairRole;
         String roleForSlot = !isEmptyStr(pairRole) ? pairRole : sLastRoleByVoice.get(spk);
         boolean isPairMember = spk.equals(sSpeakerA) || spk.equals(sSpeakerB);
+        boolean hadFullPair = sSpeakerA != null && sSpeakerB != null;
+        // fix152：只有强线索确认的“第三位具体角色”才打断配对；普通路人/未确认音色仍按旧规则不顶相位。
+        if (isPairMember) {
+            sPairInterruptedByThird = false;
+        } else if (hadFullPair && strongAnchor && isConcreteCharacterRole(role)) {
+            sPairInterruptedByThird = true;
+        }
         if (sSpeakerA == null) {
             sSpeakerA = spk;
             sSpeakerRoleA = roleForSlot;
@@ -5466,6 +5520,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                 sSpeakerB = null;
                 sSpeakerRoleB = null;
                 sLastPairSpeaker = spk;
+                sPairInterruptedByThird = false;
             } else if (turns >= 2 && turns > weakCnt) {
                 if (cntA <= cntB) {
                     sSpeakerA = spk;
@@ -5510,6 +5565,11 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
     /** fix120：测试/诊断用，配对槽位绑定的角色 A|B。 */
     static String pairRolesForTest() {
         return (sSpeakerRoleA == null ? "-" : sSpeakerRoleA) + "|" + (sSpeakerRoleB == null ? "-" : sSpeakerRoleB);
+    }
+
+    /** fix152：测试/诊断用，当前双人交替对是否已被第三位强线索角色打断。 */
+    static boolean isPairInterruptedByThirdForTest() {
+        return sPairInterruptedByThird;
     }
 
     /** fix101：测试/诊断用，A|B|上一句配对成员。 */

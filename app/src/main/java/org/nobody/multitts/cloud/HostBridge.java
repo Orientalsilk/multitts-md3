@@ -19,10 +19,6 @@ public final class HostBridge {
 
     private static volatile Method cachedZ6oReload;
     private static volatile Method cachedR6iReload;
-    private static volatile java.lang.reflect.Field cachedO6jCacheField;
-    private static volatile Method cachedGuavaPut;
-    private static volatile Method cachedGuavaGetIfPresent;
-    private static volatile boolean roleCacheBackfilled = false;
     private static volatile Method cachedQ6bDelete;
     private static volatile Method cachedQ6cReload;
     private static volatile Method cachedQ6cSaveSpeakers;
@@ -750,22 +746,7 @@ public final class HostBridge {
         return false;
     }
 
-    private static Object getRoleMemoryCache() {
-        try {
-            java.lang.reflect.Field f = cachedO6jCacheField;
-            if (f == null) {
-                f = Class.forName("O6.j").getField("d");
-                cachedO6jCacheField = f;
-            }
-            return f.get(null);
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
-            return null;
-        }
-    }
-
-    /**
-     * 同步读取宿主角色记忆缓存（O6.j.d）当前命中值。
-     */
+    /** fix152：宿主角色记忆缓存车道已拆到 HostRoleCacheBridge，本类只做上游编排与委托。 */
     public static String getRoleMemoryCacheIfPresent(Object key) {
         if (key == null) return null;
         CoreKernel k = coreFromApp();
@@ -774,122 +755,38 @@ public final class HostBridge {
             String own = k.roles().get(String.valueOf(key));
             if (own != null && !own.isEmpty()) return own;
         }
-        Object memCache = getRoleMemoryCache();
-        if (memCache == null) return null;
-        try {
-            Method get = cachedGuavaGetIfPresent;
-            if (get == null) {
-                get = Class.forName("com.google.common.cache.Cache").getMethod("getIfPresent", Object.class);
-                cachedGuavaGetIfPresent = get;
-            }
-            Object val = get.invoke(memCache, key);
-            return val instanceof String ? (String) val : null;
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
-            return null;
-        }
+        return HostRoleCacheBridge.getIfPresent(key);
     }
 
-    private static volatile boolean roleCacheBackfillInProgress = false;
-
     public static boolean isRoleCacheBackfilled() {
-        return roleCacheBackfilled;
+        return HostRoleCacheBridge.isBackfilled();
     }
 
     /**
-     * 从 VoicePair 表把尚未进入 O6.j.d 的角色映射补回宿主内存缓存（O6.j.d 最大容量由 O6/j.smali 初始化保证 >= 1000）。
-     * 采用可重试状态机：仅当全部有效条目成功写入并核对存在后才标记完成；任何异常均保持未完成以便后续重试。
+     * 从 VoicePair 表把尚未进入 O6.j.d 的角色映射补回宿主内存缓存；
+     * 自有角色表优先，空表时回落到 HostVoicePairStore。具体状态机与校验由 HostRoleCacheBridge 负责。
      */
     public static void ensureRoleCacheCapacity(Context ctx, int minCapacity) {
-        if (roleCacheBackfilled || roleCacheBackfillInProgress) return;
+        if (HostRoleCacheBridge.isBackfilled()) return;
         Context appCtx = ctx != null ? ctx : resolveHostAppContext();
-        Object memCache = getRoleMemoryCache();
-        if (memCache == null) return;
-        synchronized (HostBridge.class) {
-            if (roleCacheBackfilled || roleCacheBackfillInProgress) return;
-            roleCacheBackfillInProgress = true;
-            try {
-                java.util.Map<String, String> expected = new java.util.LinkedHashMap<>();
-                CoreKernel k = core(appCtx);
-                boolean fromCore = false;
-                if (k != null && k.roles().hasAny()) {
-                    // 自有角色表是最近一次写入的结果（含尚未完成宿主落盘/缓存的条目），优先用它回填 O6.j.d
-                    for (java.util.Map.Entry<String, String> e : k.roles().snapshot().entrySet()) {
-                        if (e.getKey() != null && !e.getKey().isEmpty()
-                                && e.getValue() != null && !e.getValue().isEmpty()) {
-                            expected.put(e.getKey(), e.getValue());
-                        }
-                    }
-                    fromCore = !expected.isEmpty();
-                }
-                if (!fromCore) {
-                    expected.putAll(HostVoicePairStore.loadAll());
-                }
-                if (expected.isEmpty()) return;
-                Method put = cachedGuavaPut;
-                if (put == null) {
-                    put = Class.forName("com.google.common.cache.Cache").getMethod("put", Object.class, Object.class);
-                    cachedGuavaPut = put;
-                }
-                Method getIfPresent = cachedGuavaGetIfPresent;
-                if (getIfPresent == null) {
-                    getIfPresent = Class.forName("com.google.common.cache.Cache").getMethod("getIfPresent", Object.class);
-                    cachedGuavaGetIfPresent = getIfPresent;
-                }
-                for (java.util.Map.Entry<String, String> e : expected.entrySet()) {
-                    String p = e.getKey();
-                    String v = e.getValue();
-                    Object cur = getIfPresent.invoke(memCache, p);
-                    if (cur == null || !v.equals(String.valueOf(cur))) {
-                        put.invoke(memCache, p, v);
-                    }
-                }
-                java.util.Map<String, String> actual = new java.util.HashMap<>();
-                for (String key : expected.keySet()) {
-                    Object cur = getIfPresent.invoke(memCache, key);
-                    if (cur != null) {
-                        actual.put(key, String.valueOf(cur));
-                    }
-                }
-                if (verifyBackfillValues(expected, actual)) {
-                    roleCacheBackfilled = true;
-                }
-            } catch (Throwable ignored) {
-                roleCacheBackfilled = false;
-            } finally {
-                roleCacheBackfillInProgress = false;
-            }
+        CoreKernel k = core(appCtx);
+        java.util.Map<String, String> coreRoles = null;
+        if (k != null && k.roles().hasAny()) {
+            coreRoles = k.roles().snapshot();
         }
+        HostRoleCacheBridge.ensureCapacity(coreRoles, minCapacity);
     }
 
     /** fix81：严格校验回填结果——不仅检查键存在，还必须校验缓存值与 VoicePair 持久化源完全一致。 */
     public static boolean verifyBackfillValues(java.util.Map<String, String> expected,
                                                java.util.Map<String, String> actual) {
-        if (expected == null || expected.isEmpty() || actual == null) return false;
-        for (java.util.Map.Entry<String, String> e : expected.entrySet()) {
-            String k = e.getKey();
-            String v = e.getValue();
-            if (k == null || k.isEmpty() || v == null || v.isEmpty()) continue;
-            if (!v.equals(actual.get(k))) return false;
-        }
-        return true;
+        return HostRoleCacheBridge.verifyBackfillValues(expected, actual);
     }
 
     /** fix82：将持久化源 dbSnapshot 同步到 memCache（缺失或值不一致均覆盖），并回读校验非空且键值全等。 */
     public static boolean backfillMap(java.util.Map<String, String> dbSnapshot,
                                       java.util.Map<String, String> memCache) {
-        if (dbSnapshot == null || dbSnapshot.isEmpty() || memCache == null) return false;
-        java.util.Map<String, String> expected = new java.util.LinkedHashMap<>();
-        for (java.util.Map.Entry<String, String> e : dbSnapshot.entrySet()) {
-            String k = e.getKey();
-            String v = e.getValue();
-            if (k == null || k.isEmpty() || v == null || v.isEmpty()) continue;
-            expected.put(k, v);
-            String cur = memCache.get(k);
-            if (cur == null || !v.equals(cur)) {
-                memCache.put(k, v);
-            }
-        }
-        return verifyBackfillValues(expected, memCache);
+        return HostRoleCacheBridge.backfillMap(dbSnapshot, memCache);
     }
 
     public static synchronized void putRoleMemoryCache(Object key, Object value) {
@@ -912,18 +809,7 @@ public final class HostBridge {
             }
         }
         ensureRoleCacheCapacity(coreFromApp() != null && k != null ? resolveHostAppContext() : null, 500);
-        Object memCache = getRoleMemoryCache();
-        if (memCache != null) {
-            try {
-                Method put = cachedGuavaPut;
-                if (put == null) {
-                    put = Class.forName("com.google.common.cache.Cache").getMethod("put", Object.class, Object.class);
-                    cachedGuavaPut = put;
-                }
-                put.invoke(memCache, key, value);
-            } catch (ReflectiveOperationException | RuntimeException ignored) {
-            }
-        }
+        HostRoleCacheBridge.put(key, value);
         DialogueContextTracker.invalidateVoicePairCache();
     }
 
@@ -943,13 +829,7 @@ public final class HostBridge {
         if (k != null) {
             k.roles().remove(String.valueOf(key));
         }
-        Object memCache = getRoleMemoryCache();
-        if (memCache != null) {
-            try {
-                Method inv = Class.forName("com.google.common.cache.Cache").getMethod("invalidate", Object.class);
-                inv.invoke(memCache, key);
-            } catch (Throwable ignored) {}
-        }
+        HostRoleCacheBridge.invalidate(key);
         DialogueContextTracker.invalidateVoicePairCache();
     }
 
