@@ -574,11 +574,26 @@ public final class DialogueContextTracker {
         return sSortedRoleNames != null && !sSortedRoleNames.isEmpty();
     }
 
+    /** fix140：从旁白里统计出的高频人名（如未导入角色库的“李漱”），用于旁白主语归因与 AI 候选池。 */
+    private static final Map<String, Integer> sDiscoveredRoleCounts = new ConcurrentHashMap<>();
+    private static final Set<String> sDiscoveredRoleNames = new LinkedHashSet<>();
+
+    /** fix140：行政/地点类后缀的名字（“长乐乡”“长安城”）不是说话人，不能进临时池或交替对。 */
+    private static boolean isLikelyPlaceName(String n) {
+        if (isEmptyStr(n)) return false;
+        String s = n.trim();
+        if (s.length() < 3) return false;
+        char last = s.charAt(s.length() - 1);
+        return "乡镇村县郡州府城关寨堡集庄".indexOf(last) >= 0;
+    }
+
     /** 名字本身是否可信：在角色库里、能解析成别名主角色、已在临时池、或是称谓/过场角色。 */
     static boolean isTrustedRoleName(Context ctx, String name) {
         if (isEmptyStr(name)) return false;
         String n = name.trim();
         if (n.length() < 2 || n.length() > 6) return false;
+        if (isLikelyPlaceName(n)) return false;
+        if (sDiscoveredRoleNames.contains(n)) return true;
         if (sSortedRoleNames.contains(n)) return true;
         if (!isEmptyStr(resolveAliasToMainRole(ctx, n))) return true;
         if (KINSHIP_ANONYMOUS.matcher(n).matches()) return true;
@@ -1179,6 +1194,8 @@ public final class DialogueContextTracker {
         TRANSIENT_ROLE_GENDERS.clear();
         TRANSIENT_ROLE_CONFIDENCE.clear();
         TRANSIENT_GENDER_SCORE.clear();
+        sDiscoveredRoleCounts.clear();
+        sDiscoveredRoleNames.clear();
     }
 
     private static String formatSpeakerWithRole(String spk) {
@@ -2847,6 +2864,10 @@ public final class DialogueContextTracker {
         }
 
         String swBook = ctx != null ? AudioPostProcessCallback.getActiveBookName(ctx) : "";
+        // fix140：先从旁白高频统计补捞未进角色库的常驻角色（如“李漱”），再喂给 AI 候选池和旁白主语归因
+        if (trackDialogue) {
+            accumulateDiscoveredRoleNames(segments);
+        }
         // fix111：滑动窗口 AI 必须在引号拆分之后调度，保证缓存键/前文与逐句匹配时看到的段落完全一致；
         // 以前在拆分前调度，AI 看到的是一大段混排旁白+多句台词，拆完后的台词命中不了缓存，还容易整段归错人。
         if (ctx != null && SlidingWindowSpeakerCache.isEnabled(ctx) && AiConfigHelper.isConfigured(ctx)) {
@@ -2870,6 +2891,7 @@ public final class DialogueContextTracker {
                         if (!isEmptyStr(pure)) swRoles.add(pure);
                     }
                 }
+                swRoles.addAll(sDiscoveredRoleNames);
                 boolean swFirstPerson = !isEmptyStr(AudioPostProcessCallback.getBookSelfVoice(ctx, swBook));
                 java.util.Set<String> swRecentScene = snapshotRecentSceneRoles();
                 SlidingWindowSpeakerCache.scheduleWindowAnalysis(ctx, swBook, swBatch, swRoles, swFirstPerson, swRecentScene);
@@ -3387,6 +3409,9 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                 if (!isEmptyStr(preNarrRole)) {
                     String preNarrVoice = resolveMappedVoiceForRole(ctx, preNarrRole);
                     if (isEmptyStr(preNarrVoice)) preNarrVoice = resolveRoleVoiceFromCache(ctx, swBook, preNarrRole);
+                    if (isEmptyStr(preNarrVoice) && ctx != null) {
+                        preNarrVoice = resolveTransientVoice(ctx, preNarrRole, prevText, segText);
+                    }
                     if (!isEmptyStr(preNarrVoice) && !isNarrationVoiceIdOrName(preNarrVoice)
                             && (speakerCueConflict(ctx, segText, preNarrRole, preNarrVoice)
                             || (!isEmptyStr(selfCueElderRole) && !selfCueElderRole.equals(preNarrRole)))) {
@@ -3678,7 +3703,14 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                     if (quotedSpeech) {
                         // fix90：即将掉回通用兜底前，先回看紧跟的后置旁白句首主语（如「秦寿悲戚戚吟出一首…」）
                         String postRole = extractLeadingNarrationSubject(nextText, sSortedRoleNames);
+                        if (isEmptyStr(postRole) && !sDiscoveredRoleNames.isEmpty()) {
+                            postRole = extractLeadingNarrationSubject(nextText, sDiscoveredRoleNames);
+                        }
                         String postVoice = !isEmptyStr(postRole) ? resolveRoleVoiceFromCache(ctx, swBook, postRole) : null;
+                        if (!isEmptyStr(postRole) && isEmptyStr(postVoice) && ctx != null) {
+                            postVoice = resolveMappedVoiceForRole(ctx, postRole);
+                            if (isEmptyStr(postVoice)) postVoice = resolveTransientVoice(ctx, postRole, prevText, segText);
+                        }
                         if (!isEmptyStr(postVoice) && !isNarrationVoiceIdOrName(postVoice)
                                 && !speakerCueConflict(ctx, segText, postRole, postVoice)
                                 && (isEmptyStr(selfCueElderRole) || selfCueElderRole.equals(postRole))) {
@@ -4044,6 +4076,99 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         return hasObjectMarkerBefore(t, idx);
     }
 
+    /** fix140：常见单姓；用于从旁白高频统计中补捞未进角色库但反复出场的人物名。 */
+    private static final String COMMON_SURNAMES =
+            "赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦许何吕施张孔曹严华金魏陶姜谢邹潘葛范彭马袁柳唐贺倪汤罗毕郝安常傅齐康伍余顾孟平黄萧尹姚汪毛米贝戴宋庞熊纪舒项祝董梁杜阮蓝席季贾路江童颜郭梅盛林钟徐邱骆高夏蔡田胡霍管卢莫房应宗丁邓郁单杭洪包左石崔龚程邢裴陆荣翁荀曲封靳段富巫焦巴全班秋仲伊宁仇甘厉祖武符刘景龙叶幸司黎薄印宿白怀蒲鄂索咸赖卓屠蒙池乔闻党翟谭申冉雍桑桂濮牛寿通边燕浦尚农温庄晏柴阎慕连茹艾鱼容向易慎戈廖终居衡步都耿满匡国文寇广欧沃利越隆师巩聂晁冷辛简饶曾沙鞠须丰巢关查后荆红游权盖益";
+    private static final String NAME_STOP_CHARS =
+            "的了是在有不这人他们上下来去说道也亮都就双还很大最更一二三四五六七八九十百千万年月日时天地家里外前后左右小老少先公子女儿某啊吧呢吗呀着过得我你要会能可把被给让从到与及或而但却只才已经将正刚便连每各该本此其之以所者么怎嘛咯哈和跟对向";
+    private static final Map<String, Integer> sDiscoveredStartCounts = new ConcurrentHashMap<>();
+
+    private static boolean isHanChar(char c) {
+        return c >= '\u4e00' && c <= '\u9fff';
+    }
+
+    private static void accumulateDiscoveredText(String text) {
+        if (isEmptyStr(text)) return;
+        String t = text;
+        int len = t.length();
+        for (int i = 0; i < len - 1; i++) {
+            char c0 = t.charAt(i);
+            if (COMMON_SURNAMES.indexOf(c0) < 0 || !isHanChar(c0)) continue;
+            char prev = i > 0 ? t.charAt(i - 1) : '\n';
+            boolean clauseStart = i == 0 || "。！？，；：\n“\"「".indexOf(prev) >= 0;
+            char c1 = t.charAt(i + 1);
+            if (!isHanChar(c1) || NAME_STOP_CHARS.indexOf(c1) >= 0) continue;
+            String n2 = t.substring(i, i + 2);
+            sDiscoveredRoleCounts.merge(n2, 1, Integer::sum);
+            if (clauseStart) sDiscoveredStartCounts.merge(n2, 1, Integer::sum);
+            if (i + 2 < len) {
+                char c2 = t.charAt(i + 2);
+                if (isHanChar(c2) && NAME_STOP_CHARS.indexOf(c2) < 0
+                        && "和与及跟对向把被给让的在是了着过".indexOf(c2) < 0) {
+                    String n3 = t.substring(i, i + 3);
+                    sDiscoveredRoleCounts.merge(n3, 1, Integer::sum);
+                    if (clauseStart) sDiscoveredStartCounts.merge(n3, 1, Integer::sum);
+                }
+            }
+        }
+    }
+
+    private static void rebuildDiscoveredRoleNames() {
+        Set<String> names = new LinkedHashSet<>();
+        for (Map.Entry<String, Integer> e : sDiscoveredRoleCounts.entrySet()) {
+            String n2 = e.getKey();
+            if (n2.length() != 2) continue;
+            int total = e.getValue();
+            int starts = sDiscoveredStartCounts.getOrDefault(n2, 0);
+            if (total < 4 || starts < 2) continue;
+            String best = n2;
+            int bestTotal = total;
+            for (Map.Entry<String, Integer> e3 : sDiscoveredRoleCounts.entrySet()) {
+                String n3 = e3.getKey();
+                if (n3.length() == 3 && n3.startsWith(n2)) {
+                    int c3 = e3.getValue();
+                    int s3 = sDiscoveredStartCounts.getOrDefault(n3, 0);
+                    if (c3 >= 3 && s3 >= 2 && c3 * 10 >= total * 6 && c3 > bestTotal) {
+                        best = n3;
+                        bestTotal = c3;
+                    }
+                }
+            }
+            if (isLikelyPlaceName(best) || !BackgroundRoleAnalyzer.isValidRoleName(best)) continue;
+            names.add(best);
+        }
+        sDiscoveredRoleNames.clear();
+        sDiscoveredRoleNames.addAll(names);
+    }
+
+    private static void accumulateDiscoveredRoleNames(List<?> segments) {
+        if (segments == null || segments.isEmpty()) return;
+        for (Object seg : segments) {
+            if (seg == null) continue;
+            try {
+                Class<?> sc = seg.getClass();
+                SegmentFields fields = getSegmentFields(sc);
+                if (fields == null) continue;
+                if (fields.dialogue.getBoolean(seg)) continue;
+                Object d = fields.text.get(seg);
+                if (d instanceof String) accumulateDiscoveredText((String) d);
+            } catch (Throwable ignored) {}
+        }
+        rebuildDiscoveredRoleNames();
+    }
+
+    /** 测试用：直接从一组旁白文本重新统计并返回发现的人名。 */
+    static Set<String> discoverRoleNamesForTest(java.util.Collection<String> narrationTexts) {
+        sDiscoveredRoleCounts.clear();
+        sDiscoveredStartCounts.clear();
+        sDiscoveredRoleNames.clear();
+        if (narrationTexts != null) {
+            for (String t : narrationTexts) accumulateDiscoveredText(t);
+        }
+        rebuildDiscoveredRoleNames();
+        return new LinkedHashSet<>(sDiscoveredRoleNames);
+    }
+
     /**
      * fix139：前一段是纯旁白、本段以引号开头时，用旁白句首主语推断说话人。
      * 遇到应答句或开头就是称呼（“啊？村掌，……”）时弃权，避免把“被叫的人”当成说话人。
@@ -4057,6 +4182,9 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         String stripped = segText.replaceAll("[“”\"「」『』\\s]", "");
         if (stripped.length() <= 12 && SHORT_REPLY_OPENING.matcher(stripped).find()) return null;
         String lead = extractLeadingNarrationSubject(prevNarration, sSortedRoleNames);
+        if (isEmptyStr(lead) && !sDiscoveredRoleNames.isEmpty()) {
+            lead = extractLeadingNarrationSubject(prevNarration, sDiscoveredRoleNames);
+        }
         return isEmptyStr(lead) ? null : lead;
     }
 
