@@ -158,6 +158,39 @@ public final class HostBridge {
         } catch (Throwable ignored) {}
     }
 
+    /** fix146：宿主 O6.j 是否把脏标记数组全部置 true（通知宿主下一轮重算缓存）。 */
+    private static void markHostDirtyFlags() {
+        Object dirty = HostReflection.getStaticField("O6.j", "c");
+        if (dirty instanceof boolean[]) {
+            java.util.Arrays.fill((boolean[]) dirty, true);
+        }
+    }
+
+    /** fix146：保证宿主 O6.d.k 角色列表非空，避免宿主 UI/规则页 NPE。 */
+    public static void ensureHostRoleListNonNull() {
+        Class<?> o6d = HostReflection.findClass("O6.d");
+        if (o6d == null) return;
+        if (HostReflection.getStaticField(o6d, "k") == null) {
+            HostReflection.setStaticField(o6d, "k", new java.util.ArrayList<Object>());
+        }
+    }
+
+    /** fix146：按分组名取宿主引擎（K6.d.e）；反射失败返回 null。 */
+    public static org.nobody.multitts.tts.engine.Engine resolveHostEngine(String speakerGroup) {
+        if (speakerGroup == null || speakerGroup.isEmpty()) return null;
+        Object res = HostReflection.callStatic("K6.d", "e", speakerGroup);
+        return res instanceof org.nobody.multitts.tts.engine.Engine
+                ? (org.nobody.multitts.tts.engine.Engine) res : null;
+    }
+
+    /** fix146：按音色名取宿主 Speaker（Q6.b.b）；反射失败返回 null。 */
+    public static org.nobody.multitts.tts.speaker.Speaker resolveHostSpeaker(String name) {
+        if (name == null || name.isEmpty()) return null;
+        Object res = HostReflection.callStatic("Q6.b", "b", name);
+        return res instanceof org.nobody.multitts.tts.speaker.Speaker
+                ? (org.nobody.multitts.tts.speaker.Speaker) res : null;
+    }
+
     /** fix120：常见引擎 code → 兜底显示名，宿主/K6.d 读取失败时也不再让引擎目录空着。 */
     private static String friendlyEngineName(String code) {
         if (code == null) return "";
@@ -569,49 +602,33 @@ public final class HostBridge {
     private static boolean syncRoleBindingsFromHost(CoreKernel k) {
         if (k == null) return false;
         try {
-            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-            Object res = vpCls.getMethod("load").invoke(null);
-            if (!(res instanceof List)) return false;
-            java.util.LinkedHashMap<String, String> map = new java.util.LinkedHashMap<>();
-            for (Object item : (List<?>) res) {
-                if (item == null) continue;
-                String p = (String) vpCls.getField("person").get(item);
-                String v = (String) vpCls.getField("voice").get(item);
-                if (p != null && v != null && !p.trim().isEmpty() && !v.trim().isEmpty()) {
-                    map.put(p.trim(), v.trim());
-                }
-            }
+            Class<?> vpCls = HostVoicePairStore.hostClass();
+            if (vpCls == null) return false;
+            java.util.List<?> raw = HostVoicePairStore.loadRaw(vpCls);
+            if (raw == null) return false;
+            java.util.LinkedHashMap<String, String> map = HostRoleSyncPolicy.parsePairs(raw, vpCls);
             synchronized (HostBridge.class) {
                 java.util.Map<String, String> prev = lastHostRoleSnapshot;
+                // fix146：同步策略抽成纯逻辑 HostRoleSyncPolicy，HostBridge 只负责加锁/落库/清缓存
+                HostRoleSyncPolicy.Plan plan = HostRoleSyncPolicy.plan(prev, map,
+                        new HostRoleSyncPolicy.CoreLookup() {
+                            @Override public String get(String key) {
+                                return k.roles().get(key);
+                            }
+                        });
                 if (prev == null) {
                     // 进程内首次同步：宿主 VoicePair 是持久化源，整表镜像进内核
                     k.roles().replaceAll(map);
                     lastHostRoleSnapshot = new java.util.LinkedHashMap<>(map);
                     return true;
                 }
-                // 后续同步只做“相对上次宿主快照的差量合并”：
-                // 1) 宿主新改/新增的条目 → 应用到内核；
-                // 2) 宿主机删掉的条目 → 仅当内核值仍是旧快照值时才删，保护刚写入但宿主持久化滞后的本地绑定。
-                boolean changed = false;
-                for (java.util.Map.Entry<String, String> e : map.entrySet()) {
-                    String key = e.getKey();
-                    String newVal = e.getValue();
-                    String oldVal = prev.get(key);
-                    if (oldVal == null || !oldVal.equals(newVal)) {
-                        k.roles().put(key, newVal);
-                        changed = true;
-                    }
+                for (java.util.Map.Entry<String, String> e : plan.toPut.entrySet()) {
+                    k.roles().put(e.getKey(), e.getValue());
                 }
-                for (java.util.Map.Entry<String, String> e : prev.entrySet()) {
-                    String key = e.getKey();
-                    if (map.containsKey(key)) continue;
-                    String oldVal = e.getValue();
-                    String cur = k.roles().get(key);
-                    if (cur == null || cur.equals(oldVal)) {
-                        if (k.roles().remove(key) != null) changed = true;
-                    }
+                for (String key : plan.toRemove) {
+                    k.roles().remove(key);
                 }
-                if (changed) {
+                if (plan.changed) {
                     try { DialogueContextTracker.invalidateVoicePairCache(); } catch (Throwable ignored) {}
                 }
                 lastHostRoleSnapshot = new java.util.LinkedHashMap<>(map);
@@ -625,46 +642,52 @@ public final class HostBridge {
     private static boolean syncRoleRulesFromHost(CoreKernel k) {
         if (k == null) return false;
         try {
-            Object listObj = Class.forName("O6.d").getField("k").get(null);
+            Object listObj = HostReflection.getStaticField("O6.d", "k");
             if (!(listObj instanceof List)) return false;
             java.util.ArrayList<org.nobody.multitts.cloud.core.RoleRuleStore.Rule> list = new java.util.ArrayList<>();
             for (Object rc : (List<?>) listObj) {
-                if (rc == null) continue;
-                String name = readStr(rc, "name", "role", "person", "title", "rule");
-                String voice = readStr(rc, "speakerId", "speakerName");
-                String regex = readStr(rc, "regex", "pattern");
-                boolean active = readBool(rc, "activate", true);
-                boolean isAbs = readBool(rc, "isAbstract", false);
-                if ((name == null || name.isEmpty()) && (regex == null || regex.isEmpty())) continue;
-                if (regex == null || regex.isEmpty()) {
-                    for (Field f : rc.getClass().getDeclaredFields()) {
-                        if (f.getType() != String.class) continue;
-                        try {
-                            f.setAccessible(true);
-                            String val = (String) f.get(rc);
-                            if (val == null) continue;
-                            String t = val.trim();
-                            if (t.length() > 6 && !t.equals(voice) && !t.equals(name)
-                                    && (t.contains("|") || t.contains("(") || t.contains("["))) {
-                                regex = t;
-                                break;
-                            }
-                        } catch (Throwable ignored) {}
-                    }
-                }
-                org.nobody.multitts.cloud.core.RoleRuleStore.Rule r =
-                        new org.nobody.multitts.cloud.core.RoleRuleStore.Rule(
-                                name == null ? "" : name,
-                                voice == null || voice.isEmpty() ? "HOST_MANUAL" : voice,
-                                regex == null ? "" : regex, isAbs);
-                r.enabled = active;
-                list.add(r);
+                org.nobody.multitts.cloud.core.RoleRuleStore.Rule r = parseHostRule(rc);
+                if (r != null) list.add(r);
             }
             k.roleRules().replaceAll(list);
             return true;
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    /** fix146：宿主 RoleRule 对象 → 自有 Rule 的单一解析入口，sync 与迁移共用，避免两份规则字段推断漂移。 */
+    private static org.nobody.multitts.cloud.core.RoleRuleStore.Rule parseHostRule(Object rc) {
+        if (rc == null) return null;
+        String name = readStr(rc, "name", "role", "person", "title", "rule");
+        String voice = readStr(rc, "speakerId", "speakerName");
+        String regex = readStr(rc, "regex", "pattern");
+        boolean active = readBool(rc, "activate", true);
+        boolean isAbs = readBool(rc, "isAbstract", false);
+        if ((name == null || name.isEmpty()) && (regex == null || regex.isEmpty())) return null;
+        if (regex == null || regex.isEmpty()) {
+            for (Field f : rc.getClass().getDeclaredFields()) {
+                if (f.getType() != String.class) continue;
+                try {
+                    f.setAccessible(true);
+                    String val = (String) f.get(rc);
+                    if (val == null) continue;
+                    String t = val.trim();
+                    if (t.length() > 6 && !t.equals(voice) && !t.equals(name)
+                            && (t.contains("|") || t.contains("(") || t.contains("["))) {
+                        regex = t;
+                        break;
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        org.nobody.multitts.cloud.core.RoleRuleStore.Rule r =
+                new org.nobody.multitts.cloud.core.RoleRuleStore.Rule(
+                        name == null ? "" : name,
+                        voice == null || voice.isEmpty() ? "HOST_MANUAL" : voice,
+                        regex == null ? "" : regex, isAbs);
+        r.enabled = active;
+        return r;
     }
 
     /**
@@ -785,7 +808,6 @@ public final class HostBridge {
             if (roleCacheBackfilled || roleCacheBackfillInProgress) return;
             roleCacheBackfillInProgress = true;
             try {
-                Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
                 java.util.Map<String, String> expected = new java.util.LinkedHashMap<>();
                 CoreKernel k = core(appCtx);
                 boolean fromCore = false;
@@ -800,16 +822,7 @@ public final class HostBridge {
                     fromCore = !expected.isEmpty();
                 }
                 if (!fromCore) {
-                    Object res = vpCls.getMethod("load").invoke(null);
-                    if (!(res instanceof List)) return;
-                    for (Object item : (List<?>) res) {
-                        if (item == null) continue;
-                        String p = (String) vpCls.getField("person").get(item);
-                        String v = (String) vpCls.getField("voice").get(item);
-                        if (p != null && !p.isEmpty() && v != null && !v.isEmpty()) {
-                            expected.put(p, v);
-                        }
-                    }
+                    expected.putAll(HostVoicePairStore.loadAll());
                 }
                 if (expected.isEmpty()) return;
                 Method put = cachedGuavaPut;
@@ -952,78 +965,14 @@ public final class HostBridge {
         }
         try {
             mirrorDeleteLegacyVoicePair(personKey, voiceId);
-            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-            Object targetObj = null;
-            if (voiceId != null) {
-                try {
-                    targetObj = vpCls.getConstructor(String.class, String.class).newInstance(personKey, voiceId);
-                } catch (ReflectiveOperationException | RuntimeException ignored) {}
-            }
-            boolean invoked = false;
-            String[] objMethods = {"delete", "remove", "del"};
-            if (targetObj != null) {
-                for (String mn : objMethods) {
-                    try {
-                        Method m = vpCls.getMethod(mn, vpCls);
-                        m.invoke(null, targetObj);
-                        invoked = true;
-                        break;
-                    } catch (ReflectiveOperationException | RuntimeException ignored) {}
-                }
-            }
-            if (!invoked) {
-                for (String mn : objMethods) {
-                    try {
-                        Method m = vpCls.getMethod(mn, String.class);
-                        m.invoke(null, personKey);
-                        invoked = true;
-                        break;
-                    } catch (ReflectiveOperationException | RuntimeException ignored) {}
-                }
-            }
-            boolean stillExists = false;
-            if (invoked) {
-                try {
-                    Object res = vpCls.getMethod("load").invoke(null);
-                    if (res instanceof List) {
-                        for (Object item : (List<?>) res) {
-                            if (item == null) continue;
-                            Object p = vpCls.getField("person").get(item);
-                            if (personKey.equals(p)) {
-                                stillExists = true;
-                                break;
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
+            Class<?> vpCls = HostVoicePairStore.hostClass();
+            boolean invoked = HostVoicePairStore.deleteViaHostApi(vpCls, personKey, voiceId);
+            boolean stillExists = invoked && HostVoicePairStore.stillHasPerson(vpCls, personKey);
             if (!invoked || stillExists) {
-                try {
-                    Object res = vpCls.getMethod("load").invoke(null);
-                    if (res instanceof List) {
-                        java.util.ArrayList<Object> kept = new java.util.ArrayList<>();
-                        boolean removedAny = false;
-                        for (Object item : (List<?>) res) {
-                            if (item == null) continue;
-                            Object p = vpCls.getField("person").get(item);
-                            if (personKey.equals(p)) {
-                                removedAny = true;
-                                continue;
-                            }
-                            kept.add(item);
-                        }
-                        if (removedAny) {
-                            vpCls.getMethod("save", List.class).invoke(null, kept);
-                            try {
-                                Object dirty = Class.forName("O6.j").getField("c").get(null);
-                                if (dirty instanceof boolean[]) {
-                                    java.util.Arrays.fill((boolean[]) dirty, true);
-                                }
-                            } catch (Throwable ignored) {}
-                            invoked = true;
-                        }
-                    }
-                } catch (Throwable ignored) {}
+                if (HostVoicePairStore.removePersonByRewrite(vpCls, personKey)) {
+                    markHostDirtyFlags();
+                    invoked = true;
+                }
             }
             if (invoked) {
                 invalidateRoleMemoryCacheKey(personKey);
@@ -1051,18 +1000,12 @@ public final class HostBridge {
             if (!out.isEmpty()) return out;
         }
         try {
-            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-            Object res = vpCls.getMethod("load").invoke(null);
-            if (res instanceof java.util.List) {
-                for (Object item : (java.util.List<?>) res) {
-                    if (item == null) continue;
-                    String p = (String) vpCls.getField("person").get(item);
-                    if (p == null) continue;
-                    if (cleanBook.equals(AudioPostProcessCallback.extractBookNameFromPersonKey(p))) {
-                        String name = AudioPostProcessCallback.stripBookPrefix(p);
-                        if (name != null && !name.trim().isEmpty() && !out.contains(name.trim())) {
-                            out.add(name.trim());
-                        }
+            for (String p : HostVoicePairStore.loadAll().keySet()) {
+                if (p == null) continue;
+                if (cleanBook.equals(AudioPostProcessCallback.extractBookNameFromPersonKey(p))) {
+                    String name = AudioPostProcessCallback.stripBookPrefix(p);
+                    if (name != null && !name.trim().isEmpty() && !out.contains(name.trim())) {
+                        out.add(name.trim());
                     }
                 }
             }
@@ -1081,17 +1024,12 @@ public final class HostBridge {
         }
         int legacyRemoved = 0;
         try {
-            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-            Object res = vpCls.getMethod("load").invoke(null);
-            if (res instanceof List) {
-                for (Object item : (List<?>) res) {
-                    if (item == null) continue;
-                    String p = (String) vpCls.getField("person").get(item);
-                    String v = (String) vpCls.getField("voice").get(item);
-                    if (p == null) continue;
-                    if (cleanBook.equals(AudioPostProcessCallback.extractBookNameFromPersonKey(p))) {
-                        if (deleteVoicePairNoVerify(p, v)) legacyRemoved++;
-                    }
+            java.util.LinkedHashMap<String, String> pairs = HostVoicePairStore.loadAll();
+            for (java.util.Map.Entry<String, String> e : pairs.entrySet()) {
+                String p = e.getKey();
+                if (p == null) continue;
+                if (cleanBook.equals(AudioPostProcessCallback.extractBookNameFromPersonKey(p))) {
+                    if (deleteVoicePairNoVerify(p, e.getValue())) legacyRemoved++;
                 }
             }
         } catch (Throwable ignored) {}
@@ -1114,15 +1052,8 @@ public final class HostBridge {
             if (!out.isEmpty()) return out;
         }
         try {
-            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-            Object res = vpCls.getMethod("load").invoke(null);
-            if (res instanceof List) {
-                for (Object item : (List<?>) res) {
-                    if (item == null) continue;
-                    String p = (String) vpCls.getField("person").get(item);
-                    String v = (String) vpCls.getField("voice").get(item);
-                    if (p != null && v != null && !p.isEmpty() && !v.isEmpty()) out.add(new String[]{p, v});
-                }
+            for (java.util.Map.Entry<String, String> e : HostVoicePairStore.loadAll().entrySet()) {
+                out.add(new String[]{e.getKey(), e.getValue()});
             }
         } catch (Throwable ignored) {}
         return out;
@@ -1138,15 +1069,9 @@ public final class HostBridge {
         }
         if (!out.isEmpty()) return out;
         try {
-            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-            Object res = vpCls.getMethod("load").invoke(null);
-            if (res instanceof List) {
-                for (Object item : (List<?>) res) {
-                    if (item == null) continue;
-                    String p = (String) vpCls.getField("person").get(item);
-                    String b = AudioPostProcessCallback.extractBookNameFromPersonKey(p);
-                    if (b != null && !b.isEmpty() && !out.contains(b)) out.add(b);
-                }
+            for (String p : HostVoicePairStore.loadAll().keySet()) {
+                String b = AudioPostProcessCallback.extractBookNameFromPersonKey(p);
+                if (b != null && !b.isEmpty() && !out.contains(b)) out.add(b);
             }
         } catch (Throwable ignored) {}
         java.util.Collections.sort(out);
@@ -1194,41 +1119,12 @@ public final class HostBridge {
     private static void migrateRoleRulesToCore(CoreKernel k) {
         if (k == null || k.roleRules().hasAny()) return;
         try {
-            Object listObj = Class.forName("O6.d").getField("k").get(null);
+            Object listObj = HostReflection.getStaticField("O6.d", "k");
             if (!(listObj instanceof List)) return;
             java.util.ArrayList<org.nobody.multitts.cloud.core.RoleRuleStore.Rule> list = new java.util.ArrayList<>();
             for (Object rc : (List<?>) listObj) {
-                if (rc == null) continue;
-                String name = readStr(rc, "name", "role", "person", "title", "rule");
-                String voice = readStr(rc, "speakerId", "speakerName");
-                String regex = readStr(rc, "regex", "pattern");
-                boolean active = readBool(rc, "activate", true);
-                boolean isAbs = readBool(rc, "isAbstract", false);
-                if ((name == null || name.isEmpty()) && (regex == null || regex.isEmpty())) continue;
-                if (regex == null || regex.isEmpty()) {
-                    // 懒迁移时和 BackgroundRoleAnalyzer 一样：从字符串字段里找可能是正则的值
-                    for (Field f : rc.getClass().getDeclaredFields()) {
-                        if (f.getType() != String.class) continue;
-                        try {
-                            f.setAccessible(true);
-                            String val = (String) f.get(rc);
-                            if (val == null) continue;
-                            String t = val.trim();
-                            if (t.length() > 6 && !t.equals(voice) && !t.equals(name)
-                                    && (t.contains("|") || t.contains("(") || t.contains("["))) {
-                                regex = t;
-                                break;
-                            }
-                        } catch (Throwable ignored) {}
-                    }
-                }
-                org.nobody.multitts.cloud.core.RoleRuleStore.Rule r =
-                        new org.nobody.multitts.cloud.core.RoleRuleStore.Rule(
-                                name == null ? "" : name,
-                                voice == null || voice.isEmpty() ? "HOST_MANUAL" : voice,
-                                regex == null ? "" : regex, isAbs);
-                r.enabled = active;
-                list.add(r);
+                org.nobody.multitts.cloud.core.RoleRuleStore.Rule r = parseHostRule(rc);
+                if (r != null) list.add(r);
             }
             if (!list.isEmpty()) k.roleRules().replaceAll(list);
         } catch (Throwable ignored) {}
@@ -1293,52 +1189,16 @@ public final class HostBridge {
         } catch (Throwable ignored) {}
     }
 
-    /** fix118：自有写入同步落宿主 VoicePair，保证 tt_core 与 file/voice 体系始终同源。 */
+    /** fix118/146：自有写入同步落宿主 VoicePair，保证 tt_core 与 file/voice 体系始终同源。 */
     private static boolean persistLegacyVoicePair(String personKey, String voiceId) {
-        if (personKey == null || voiceId == null) return false;
-        try {
-            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-            Object res = vpCls.getMethod("load").invoke(null);
-            if (res instanceof List) {
-                for (Object item : (List<?>) res) {
-                    if (item == null) continue;
-                    Object p = vpCls.getField("person").get(item);
-                    Object v = vpCls.getField("voice").get(item);
-                    if (personKey.equals(p) && voiceId.equals(v)) return true;
-                }
-                java.util.ArrayList<Object> kept = new java.util.ArrayList<>();
-                for (Object item : (List<?>) res) {
-                    if (item == null) continue;
-                    Object p = vpCls.getField("person").get(item);
-                    if (personKey.equals(p)) continue; // 同人只保留最新
-                    kept.add(item);
-                }
-                Object vp = vpCls.getConstructor(String.class, String.class).newInstance(personKey, voiceId);
-                kept.add(vp);
-                vpCls.getMethod("save", List.class).invoke(null, kept);
-                return true;
-            }
-        } catch (Throwable ignored) {}
-        return false;
+        return HostVoicePairStore.persist(personKey, voiceId);
     }
-
 
     /** 首次运行：把宿主 VoicePair 表迁入自有 role_bindings.json，之后读写都不再依赖宿主表。 */
     private static void migrateVoicePairsToCore(CoreKernel k) {
         if (k == null || k.roles().hasAny()) return;
         try {
-            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-            Object res = vpCls.getMethod("load").invoke(null);
-            if (!(res instanceof List)) return;
-            java.util.LinkedHashMap<String, String> map = new java.util.LinkedHashMap<>();
-            for (Object item : (List<?>) res) {
-                if (item == null) continue;
-                String p = (String) vpCls.getField("person").get(item);
-                String v = (String) vpCls.getField("voice").get(item);
-                if (p != null && v != null && !p.trim().isEmpty() && !v.trim().isEmpty()) {
-                    map.put(p.trim(), v.trim());
-                }
-            }
+            java.util.LinkedHashMap<String, String> map = HostVoicePairStore.loadAll();
             if (!map.isEmpty()) k.roles().putAll(map);
         } catch (Throwable ignored) {
         }
@@ -1346,26 +1206,7 @@ public final class HostBridge {
 
     /** 删除时同步清理宿主旧 VoicePair，避免宿主 UI 还显示旧绑定；宿主不存在则跳过。 */
     private static void mirrorDeleteLegacyVoicePair(String personKey, String voiceId) {
-        try {
-            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-            Object res = vpCls.getMethod("load").invoke(null);
-            if (!(res instanceof List)) return;
-            java.util.ArrayList<Object> kept = new java.util.ArrayList<>();
-            boolean removed = false;
-            for (Object item : (List<?>) res) {
-                if (item == null) continue;
-                String p = (String) vpCls.getField("person").get(item);
-                String v = (String) vpCls.getField("voice").get(item);
-                if (personKey.equals(p) && (voiceId == null || voiceId.trim().isEmpty() || voiceId.equals(v))) {
-                    removed = true;
-                    continue;
-                }
-                kept.add(item);
-            }
-            if (removed) {
-                try { vpCls.getMethod("save", List.class).invoke(null, kept); } catch (Throwable ignored) {}
-            }
-        } catch (Throwable ignored) {}
+        HostVoicePairStore.mirrorDelete(personKey, voiceId);
     }
 
     public static boolean deleteVoicePair(String personKey, String voiceId) {
@@ -1376,48 +1217,14 @@ public final class HostBridge {
             ownRemoved = k.roles().removeMatching(personKey, voiceId);
         }
         try {
-            Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-            Object targetObj = null;
-            if (voiceId != null) {
-                try {
-                    targetObj = vpCls.getConstructor(String.class, String.class).newInstance(personKey, voiceId);
-                } catch (ReflectiveOperationException | RuntimeException ignored) {}
-            }
-            boolean invoked = false;
-            String[] objMethods = {"delete", "remove", "del"};
-            if (targetObj != null) {
-                for (String mn : objMethods) {
-                    try {
-                        Method m = vpCls.getMethod(mn, vpCls);
-                        m.invoke(null, targetObj);
-                        invoked = true;
-                        break;
-                    } catch (ReflectiveOperationException | RuntimeException ignored) {}
-                }
-            }
-            if (!invoked) {
-                for (String mn : objMethods) {
-                    try {
-                        Method m = vpCls.getMethod(mn, String.class);
-                        m.invoke(null, personKey);
-                        invoked = true;
-                        break;
-                    } catch (ReflectiveOperationException | RuntimeException ignored) {}
-                }
-            }
+            Class<?> vpCls = HostVoicePairStore.hostClass();
+            boolean invoked = HostVoicePairStore.deleteViaHostApi(vpCls, personKey, voiceId);
             if (!invoked) return ownRemoved;
-            Object res = vpCls.getMethod("load").invoke(null);
-            if (res instanceof List) {
-                for (Object item : (List<?>) res) {
-                    if (item == null) continue;
-                    Object p = vpCls.getField("person").get(item);
-                    if (personKey.equals(p)) {
-                        return ownRemoved;
-                    }
-                }
-                return true;
+            java.util.List<?> res = HostVoicePairStore.loadRaw(vpCls);
+            if (res != null) {
+                return !HostVoicePairStore.stillHasPerson(vpCls, personKey) || ownRemoved;
             }
-        } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        } catch (Throwable ignored) {}
         return ownRemoved;
     }
 
@@ -1872,13 +1679,7 @@ public final class HostBridge {
                 invalidateRoleMemoryCacheKey(rawKey);
             }
 
-            try {
-                Class<?> o6jCls = Class.forName("O6.j");
-                Object flagsObj = o6jCls.getField("c").get(null);
-                if (flagsObj instanceof boolean[]) {
-                    java.util.Arrays.fill((boolean[]) flagsObj, true);
-                }
-            } catch (Throwable ignored) {}
+            try { markHostDirtyFlags(); } catch (Throwable ignored) {}
 
             return pickedVoice;
         } catch (Throwable ignored) {
@@ -1909,9 +1710,8 @@ public final class HostBridge {
             String extra = "";
             try {
                 int vpCount = -1;
-                Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
-                Object res = vpCls.getMethod("load").invoke(null);
-                if (res instanceof List) vpCount = ((List<?>) res).size();
+                java.util.List<?> raw = HostVoicePairStore.loadRaw();
+                if (raw != null) vpCount = raw.size();
                 int cacheCount = -1;
                 Object memCache = getRoleMemoryCache();
                 if (memCache != null) {

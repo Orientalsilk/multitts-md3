@@ -451,12 +451,7 @@ public final class DirectTtsPipeline {
     }
 
     private static void ensureHostRoleListNonNull() {
-        try {
-            Field fk = Class.forName("O6.d").getField("k");
-            if (fk.get(null) == null) {
-                fk.set(null, new ArrayList<>());
-            }
-        } catch (Throwable ignored) {}
+        HostBridge.ensureHostRoleListNonNull();
     }
 
     private static String jsHealthKey(Engine engine, Speaker speaker) {
@@ -490,12 +485,7 @@ public final class DirectTtsPipeline {
 
     private static Engine resolveEngine(Speaker speaker) {
         if (speaker == null || isEmptyStr(speaker.group)) return null;
-        try {
-            Class<?> resolverClass = Class.forName("K6.d");
-            Object res = engineResolverMethodFor(resolverClass).invoke(null, speaker.group);
-            if (res instanceof Engine) return (Engine) res;
-        } catch (Throwable ignored) {}
-        return null;
+        return HostBridge.resolveHostEngine(speaker.group);
     }
 
     private static boolean isOrphanSpeaker(Speaker spk, Engine eng, String spkKey) {
@@ -631,13 +621,7 @@ public final class DirectTtsPipeline {
 
     private static Speaker resolveSpeakerByName(String name) {
         if (isEmptyStr(name)) return null;
-        try {
-            Class<?> qb = Class.forName("Q6.b");
-            Method m = qb.getMethod("b", String.class);
-            Object res = m.invoke(null, name);
-            if (res instanceof Speaker) return (Speaker) res;
-        } catch (Throwable ignored) {}
-        return null;
+        return HostBridge.resolveHostSpeaker(name);
     }
 
     private static final class HostParams {
