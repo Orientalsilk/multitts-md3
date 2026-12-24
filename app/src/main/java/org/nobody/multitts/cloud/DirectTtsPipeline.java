@@ -523,7 +523,7 @@ public final class DirectTtsPipeline {
                 if (s != null && resolveEngine(s) != null) return s;
             }
         }
-        return findFallbackSpeaker(host.ctx, null, null, host.narrators);
+        return findFallbackSpeaker(host.ctx, null, null, host.narrators, null);
     }
 
     private static void replaceOrphanInHostPools(Object riObj, HostParams host, String badKey, String repKey) {
@@ -1827,7 +1827,7 @@ public final class DirectTtsPipeline {
                         if (PIPELINE_EPOCH.get() == myEpoch && !clientStopped.get()
                                 && AudioPostProcessCallback.isAutoFallbackEnabled(host.ctx)
                                 && !AudioPostProcessCallback.isVoiceLockOnFailure(host.ctx)) {
-                            List<Speaker> fbList = findFallbackCandidates(host.ctx, plan.speaker, plan.engine, host.narrators);
+                            List<Speaker> fbList = findFallbackCandidates(host.ctx, plan.speaker, plan.engine, host.narrators, plan.roleName);
                             StringBuilder fbErrAll = new StringBuilder();
                             boolean fbOk = false;
                             for (Speaker fbSpeaker : fbList) {
@@ -2126,7 +2126,7 @@ public final class DirectTtsPipeline {
                 String fallbackNote = "";
                 if (!segAudioWritten.get() && AudioPostProcessCallback.isAutoFallbackEnabled(host.ctx)
                         && !AudioPostProcessCallback.isVoiceLockOnFailure(host.ctx)) {
-                    List<Speaker> fbList = findFallbackCandidates(host.ctx, plan.speaker, plan.engine, host.narrators);
+                    List<Speaker> fbList = findFallbackCandidates(host.ctx, plan.speaker, plan.engine, host.narrators, plan.roleName);
                     StringBuilder fbErrAll = new StringBuilder();
                     for (Speaker fbSpeaker : fbList) {
                         if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) break;
@@ -2558,10 +2558,10 @@ public final class DirectTtsPipeline {
         }
     }
 
-    private static List<Speaker> findFallbackCandidates(Context ctx, Speaker primary, Engine primaryEngine, String[] narrators) {
+    private static List<Speaker> findFallbackCandidates(Context ctx, Speaker primary, Engine primaryEngine, String[] narrators, String roleName) {
         List<Speaker> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        Speaker first = findFallbackSpeaker(ctx, primary, primaryEngine, narrators);
+        Speaker first = findFallbackSpeaker(ctx, primary, primaryEngine, narrators, roleName);
         if (first != null && !isEmptyStr(first.name)) {
             out.add(first);
             seen.add(first.name);
@@ -2609,7 +2609,7 @@ public final class DirectTtsPipeline {
         return out;
     }
 
-    private static Speaker findFallbackSpeaker(Context ctx, Speaker primary, Engine primaryEngine, String[] narrators) {
+    private static Speaker findFallbackSpeaker(Context ctx, Speaker primary, Engine primaryEngine, String[] narrators, String roleName) {
         // 1. 优先从 SQLite 查找同性别的已安装离线 .so 音色 (type == 0)，尽量避开当前旁白音色以免对话串成旁白
         if (ctx != null) {
             Set<String> narratorEx = new HashSet<>();
@@ -2619,7 +2619,7 @@ public final class DirectTtsPipeline {
                 }
             }
             Speaker offlineMatch = findOfflineSpeakerFromDb(ctx, primary != null ? primary.gender : 0,
-                    primary != null ? primary.name : "", narratorEx, primaryEngine);
+                    primary != null ? primary.name : "", narratorEx, primaryEngine, roleName);
             if (offlineMatch != null) return offlineMatch;
         }
         // 2. 尝试旁白池中的健康音色
@@ -2645,19 +2645,20 @@ public final class DirectTtsPipeline {
     }
 
     private static Speaker findOfflineSpeakerFromDb(Context ctx, short targetGender, String excludeName) {
-        return findOfflineSpeakerFromDb(ctx, targetGender, excludeName, null, null);
+        return findOfflineSpeakerFromDb(ctx, targetGender, excludeName, null, null, null);
     }
 
     private static Speaker findOfflineSpeakerFromDb(Context ctx, short targetGender, String excludeName, Set<String> narratorEx) {
-        return findOfflineSpeakerFromDb(ctx, targetGender, excludeName, narratorEx, null);
+        return findOfflineSpeakerFromDb(ctx, targetGender, excludeName, narratorEx, null, null);
     }
 
     private static Speaker findOfflineSpeakerFromDb(Context ctx, short targetGender, String excludeName,
-                                                   Set<String> narratorEx, Engine primaryEngine) {
+                                                   Set<String> narratorEx, Engine primaryEngine, String roleName) {
         String[] dbNames = ctx.databaseList();
         if (dbNames == null) return null;
         String firstNeutralKey = null;
         String firstNarratorKey = null;
+        List<String> normalKeys = new ArrayList<>();
         for (String dbName : dbNames) {
             if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
             File dbFile = ctx.getDatabasePath(dbName);
@@ -2682,7 +2683,7 @@ public final class DirectTtsPipeline {
                                 continue;
                             }
                             Speaker s = resolveSpeakerByName(key);
-                            if (s != null && !sameEngineFamily(primaryEngine, resolveEngine(s))) return s;
+                            if (s != null && !sameEngineFamily(primaryEngine, resolveEngine(s))) normalKeys.add(key);
                         } else if (g == targetGender) {
                             String nLow = name != null ? name : "";
                             if (nLow.contains("女童") || nLow.contains("男童") || nLow.contains("老年")) {
@@ -2694,13 +2695,19 @@ public final class DirectTtsPipeline {
                                 continue;
                             }
                             Speaker s = resolveSpeakerByName(key);
-                            if (s != null && !sameEngineFamily(primaryEngine, resolveEngine(s))) return s;
+                            if (s != null && !sameEngineFamily(primaryEngine, resolveEngine(s))) normalKeys.add(key);
                         } else if (g == 0 && firstNeutralKey == null && !isNarratorVoice) {
                             firstNeutralKey = key;
                         }
                     }
                 } catch (Throwable ignored) {}
             } catch (Throwable ignored) {}
+        }
+        // fix145：同一角色降级时固定落到同一个离线音色，不同角色按稳定哈希分散，避免几个男声全撞第一个
+        String pickedKey = FallbackVoiceSelector.pick(normalKeys, roleName);
+        if (!isEmptyStr(pickedKey)) {
+            Speaker s = resolveSpeakerByName(pickedKey);
+            if (s != null) return s;
         }
         if (firstNeutralKey != null) {
             Speaker s = resolveSpeakerByName(firstNeutralKey);

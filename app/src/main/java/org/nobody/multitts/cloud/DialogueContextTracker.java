@@ -73,16 +73,10 @@ public final class DialogueContextTracker {
     private static final java.util.concurrent.ConcurrentHashMap<String, String> sLastRoleByVoice = new java.util.concurrent.ConcurrentHashMap<>();
     /**
      * fix144：亲属称谓（父皇/母后/皇兄…）本身不是角色名，isSelfAddressedVocative 抓不到“父皇=李世民”。
-     * 从已确认说话人的台词里学习“称呼→谁会说”（如李丽质自报后记住“父皇→李丽质”），
-     * 后续“啊！父皇你…”这类短句直接回指，避免被双人交替分给被叫的人（李世民）。
+     * fix145：记忆状态已拆到 KinshipVocativeMemory，这里只保留兼容入口与音色解析。
      */
-    private static final String[] KINSHIP_VOCATIVE_TERMS = {
-            "父皇", "母后", "父王", "母妃", "太后", "皇兄", "皇姐", "皇弟", "皇妹",
-            "阿玛", "额娘", "父汗", "母汗", "儿臣", "臣女", "皇儿"
-    };
-    private static final java.util.concurrent.ConcurrentHashMap<String, String> sKinshipTermRole =
-            new java.util.concurrent.ConcurrentHashMap<>();
-    private static final java.util.concurrent.ConcurrentHashMap<String, String> sKinshipTermVoice =
+    /** fix145：仅为整段回放单测提供稳定的“角色→测试音色”，生产路径永远为空。 */
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> sRoleVoiceTestOverrides =
             new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
@@ -598,55 +592,16 @@ public final class DialogueContextTracker {
      * 避免把错误归属继续扩散。
      */
     static void noteKinshipSpeakerHint(String quoteText, String role, String voice) {
-        if (isEmptyStr(quoteText) || isEmptyStr(role) || isEmptyStr(voice)) return;
-        String r = stripBookPrefix(role);
-        if (isEmptyStr(r) || r.length() < 2) return;
-        for (String term : KINSHIP_VOCATIVE_TERMS) {
-            if (quoteText.contains(term)) {
-                sKinshipTermRole.put(term, r);
-                sKinshipTermVoice.put(term, voice);
-            }
-        }
-    }
-
-    /** 提取句首附近的亲属呼语；要求后面紧接标点或第二人称/语气词，避免把“父皇驾崩”当呼唤。 */
-    private static String findKinshipVocativeTerm(String quoteText) {
-        if (isEmptyStr(quoteText)) return null;
-        String t = quoteText.trim();
-        while (!t.isEmpty() && (t.charAt(0) == '“' || t.charAt(0) == '"' || t.charAt(0) == '「' || t.charAt(0) == '『')) {
-            t = t.substring(1).trim();
-        }
-        for (String term : KINSHIP_VOCATIVE_TERMS) {
-            int idx = t.indexOf(term);
-            if (idx < 0 || idx > 18) continue;
-            int end = idx + term.length();
-            if (end >= t.length()) return term;
-            char next = t.charAt(end);
-            if ("，,。！？!?…；;：:、~～ 　".indexOf(next) >= 0) return term;
-            if ("你您我啊呀呢吧且可不快别要请".indexOf(next) >= 0) return term;
-            // “父皇母后”连呼
-            if (next == '母' || next == '父') return term;
-        }
-        return null;
+        KinshipVocativeMemory.note(quoteText, role, voice);
     }
 
     /** 短句里出现可回指的亲属称呼时，返回此前学会的说话人角色；无记录/非呼唤/长者自称句返回 null。 */
     static String resolveKinshipVocativeRole(String quoteText) {
-        if (isEmptyStr(quoteText)) return null;
-        // “父皇，朕…”这类明显是皇帝本人在说，不能回指成皇子/公主
-        if (quoteText.contains("朕") || quoteText.contains("寡人")
-                || quoteText.contains("本王") || quoteText.contains("本宫")) {
-            return null;
-        }
-        String term = findKinshipVocativeTerm(quoteText);
-        if (isEmptyStr(term)) return null;
-        String role = sKinshipTermRole.get(term);
-        return isEmptyStr(role) ? null : role;
+        return KinshipVocativeMemory.roleFor(quoteText);
     }
 
     private static String resolveKinshipVocativeVoice(Context ctx, String book, String segText, String role) {
-        String term = findKinshipVocativeTerm(segText);
-        String voice = !isEmptyStr(term) ? sKinshipTermVoice.get(term) : null;
+        String voice = KinshipVocativeMemory.voiceFor(segText);
         if (isEmptyStr(voice)) voice = resolveMappedVoiceForRole(ctx, role);
         if (isEmptyStr(voice)) voice = resolveRoleVoiceFromCache(ctx, book, role);
         return voice;
@@ -771,7 +726,13 @@ public final class DialogueContextTracker {
         return resolveElderRoleFromContext(null, prev, next);
     }
 
+    static void bindRoleVoiceForTest(String role, String voice) {
+        if (isEmptyStr(role) || isEmptyStr(voice)) return;
+        sRoleVoiceTestOverrides.put(stripBookPrefix(role.trim()), voice.trim());
+    }
+
     static void setRoleLibraryForTest(java.util.Collection<String> names) {
+        if (names == null) sRoleVoiceTestOverrides.clear();
         java.util.List<String> sorted = new java.util.ArrayList<>();
         if (names != null) {
             for (String n : names) {
@@ -1441,8 +1402,7 @@ public final class DialogueContextTracker {
         TRANSIENT_GENDER_SCORE.clear();
         sDiscoveredRoleCounts.clear();
         sDiscoveredRoleNames.clear();
-        sKinshipTermRole.clear();
-        sKinshipTermVoice.clear();
+        KinshipVocativeMemory.clear();
     }
 
     private static String formatSpeakerWithRole(String spk) {
@@ -2892,6 +2852,8 @@ public final class DialogueContextTracker {
 
     private static String resolveMappedVoiceForRole(Context ctx, String roleName) {
         if (isEmptyStr(roleName)) return null;
+        String testVoice = sRoleVoiceTestOverrides.get(stripBookPrefix(roleName.trim()));
+        if (!isEmptyStr(testVoice)) return testVoice;
         ensureVoicePairCache(ctx);
         try {
             String voice = null;
@@ -4675,44 +4637,14 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         return lead;
     }
 
-    /** fix142：句首为启禀/回禀类报告语或当面称呼（皇上/父皇/母后/爱卿/微臣…）时，前句旁白主语不可靠。 */
+    /** fix142/fix145：句形规则已拆到 DialogueTurnRules，这里保留入口兼容旧调用。 */
     private static boolean isAddressOrReportOpening(String segText) {
-        if (isEmptyStr(segText)) return false;
-        String t = segText.trim();
-        while (!t.isEmpty() && "“\"「『".indexOf(t.charAt(0)) >= 0) t = t.substring(1).trim();
-        if (t.isEmpty()) return false;
-        String[] reportHeads = {"启禀", "回禀", "启奏", "禀报", "禀告"};
-        for (String h : reportHeads) {
-            if (t.startsWith(h)) return true;
-        }
-        // fix143：不再在第一个逗号处截断——“这，皇上，微臣没试过…”的称呼在第二个分句里
-        String lead = t.substring(0, Math.min(t.length(), 22));
-        String[] titles = {"皇上", "皇帝", "陛下", "父皇", "母后", "皇后", "娘娘", "殿下", "太后", "贵妃", "爱卿", "将军", "大人", "公子", "小姐", "夫人", "老爷", "少爷"};
-        for (String title : titles) {
-            int ti = lead.indexOf(title);
-            while (ti >= 0) {
-                if (ti == 0) return true;
-                char before = lead.charAt(ti - 1);
-                if (!isHanChar(before) || "~～，,。！？!?：:、 ".indexOf(before) >= 0) return true;
-                // “秦爱卿”“李将军”：姓+称谓在句首前 6 字内
-                if (ti <= 6 && isHanChar(before)) {
-                    char prev2 = ti >= 2 ? lead.charAt(ti - 2) : '，';
-                    if (!isHanChar(prev2) || "~～，,。！？!?：:、 ".indexOf(prev2) >= 0) return true;
-                }
-                ti = lead.indexOf(title, ti + title.length());
-            }
-        }
-        return false;
+        return DialogueTurnRules.isAddressOrReportOpening(segText);
     }
 
     /** fix143：条件假设旁白（“要是李世民…”）不构成换人边界，下句通常还是上一位在说。 */
     static boolean isHypotheticalNarration(String text) {
-        if (isEmptyStr(text)) return false;
-        String t = text.trim();
-        while (!t.isEmpty() && "“\"「『".indexOf(t.charAt(0)) >= 0) t = t.substring(1).trim();
-        String[] heads = {"要是", "如果", "若是", "假如", "假设", "万一", "一旦"};
-        for (String h : heads) if (t.startsWith(h)) return true;
-        return false;
+        return DialogueTurnRules.isHypotheticalNarration(text);
     }
 
     /**
@@ -4720,29 +4652,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
      * 大多是同一个人连说，不能按双人交替一人一句翻。
      */
     static boolean looksLikeSameSpeakerExclamationRun(String prevText, String curText) {
-        String a = stripQuotesAndSpace(prevText);
-        String b = stripQuotesAndSpace(curText);
-        // 含句末标点总长至少 7（“120丈高度！”=7），排除“臣回家自尽！”这种 6 字短句
-        if (a.length() < 7 || a.length() > 18 || b.length() < 7 || b.length() > 18) return false;
-        if (a.indexOf('，') >= 0 || a.indexOf(',') >= 0 || b.indexOf('，') >= 0 || b.indexOf(',') >= 0) return false;
-        if (!endsWithExclamation(a) || !endsWithExclamation(b)) return false;
-        if (SHORT_REPLY_OPENING.matcher(b).find()) return false;
-        return true;
-    }
-
-    private static String stripQuotesAndSpace(String s) {
-        if (s == null) return "";
-        String t = s.replaceAll("[“”\"「」『』\\s]", "").trim();
-        return t;
-    }
-
-    private static boolean endsWithExclamation(String s) {
-        for (int i = s.length() - 1; i >= 0; i--) {
-            char c = s.charAt(i);
-            if (c == '。' || c == '.' || c == '…') continue;
-            return c == '！' || c == '!' || c == '？' || c == '?';
-        }
-        return false;
+        return DialogueTurnRules.looksLikeSameSpeakerExclamationRun(prevText, curText);
     }
 
     /** fix143：从台词里找被称呼的已知角色（“秦爱卿”→秦寿），用于把主配角钉成正确的一对。 */

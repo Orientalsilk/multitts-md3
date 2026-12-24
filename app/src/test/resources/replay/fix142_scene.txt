@@ -1,0 +1,6 @@
+# fix142 真机场景（卷3第46章“小心眼的李世民”）
+# 格式：kind|expectedRole|text；每个非注释行都按生产方式单独作为一个 singleton 批次喂给 enhanceSegments。
+# narration 行的 expectedRole 留空；dialogue 行断言角色提示与音色。
+narration||李世民待掌孙皇后与李丽质离去，沉默片刻问出内心的疑问，李世民一直认为烟花可利国利民，只是造价太高。
+dialogue|李丽质|“启禀父皇母后，丽质见过寿…秦将军烟花，比石末还要大…”
+dialogue|李丽质|“啊！父皇你…”
