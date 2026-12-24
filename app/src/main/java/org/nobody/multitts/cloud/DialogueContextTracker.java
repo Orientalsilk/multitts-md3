@@ -4194,6 +4194,81 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         return TRANSIENT_ROLE_VOICES.get(roleName);
     }
 
+    /** fix136：后台 AI 滑窗在首段合成期间返回后，后续段落合成前可延迟升级成真实角色。 */
+    public static final class LateBoundSpeaker {
+        public final String roleName;
+        public final String voiceName;
+        public final String addressee;
+
+        LateBoundSpeaker(String roleName, String voiceName, String addressee) {
+            this.roleName = roleName == null ? "" : roleName;
+            this.voiceName = voiceName == null ? "" : voiceName;
+            this.addressee = addressee == null ? "" : addressee;
+        }
+    }
+
+    /**
+     * fix136：只对规划阶段落成「对话」泛化标签的段落调用。
+     * 查 AI 滑窗缓存（含上下文键/纯文本兜底键），映射到分配表音色，复用正常归因的信任闸门与自称冲突校验。
+     * 纯内存/SQLite 查表，不发起网络请求、不阻塞等待。
+     */
+    public static LateBoundSpeaker tryLateBindDialogue(Context ctx, String segText, String prevText, String nextText) {
+        if (ctx == null || isEmptyStr(segText)) return null;
+        if (!SlidingWindowSpeakerCache.isEnabled(ctx)) return null;
+        String book = AudioPostProcessCallback.getActiveBookName(ctx);
+        SlidingWindowSpeakerCache.Attribution attr =
+                SlidingWindowSpeakerCache.getCachedAttribution(ctx, book, prevText == null ? "" : prevText, segText);
+        if (attr == null || isEmptyStr(attr.speaker)) return null;
+        String role = attr.speaker.trim();
+        if (SlidingWindowSpeakerCache.LABEL_NARRATOR.equals(role)
+                || SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(role)) return null;
+        if (isBarePronoun(role) || isSelfAddressedVocative(segText, role)) return null;
+
+        String voice;
+        String roleOut;
+        if (SlidingWindowSpeakerCache.LABEL_SELF.equals(role)) {
+            voice = AudioPostProcessCallback.getBookSelfVoice(ctx, book);
+            roleOut = SlidingWindowSpeakerCache.LABEL_SELF;
+        } else {
+            String trusted = resolveTrustedRoleForVoice(ctx, role);
+            if (isEmptyStr(trusted)) return null;
+            voice = resolveRoleVoiceFromCache(ctx, book, trusted);
+            if (isEmptyStr(voice)) voice = resolveMappedVoiceForRole(ctx, trusted);
+            if (isEmptyStr(voice) && trusted.trim().length() >= 2) {
+                voice = resolveTransientVoice(ctx, trusted, prevText == null ? "" : prevText,
+                        nextText == null ? "" : nextText);
+            }
+            roleOut = trusted;
+        }
+        if (isEmptyStr(voice)) return null;
+        if (speakerCueConflict(ctx, segText, roleOut, voice)) return null;
+        return new LateBoundSpeaker(roleOut, voice, attr.addressee);
+    }
+
+    /** fix136：延迟绑定生效后同步最近归属、场景记忆与活跃说话人，保证诊断列表与实际朗读一致。 */
+    public static void applyLateBinding(Context ctx, String text, String prevText, String role, String voice,
+                                        String addressee) {
+        if (isEmptyStr(text) || isEmptyStr(role) || isEmptyStr(voice)) return;
+        String book = ctx != null ? AudioPostProcessCallback.getActiveBookName(ctx) : "";
+        String pure = stripBookPrefix(role);
+        String addr = stripBookPrefix(addressee == null ? "" : addressee);
+        if ("不确定".equals(addr) || "旁白".equals(addr) || pure.equals(addr)) addr = "";
+        recordActiveSpeaker(voice, pure);
+        rememberSceneRoleForVoice(pure, voice);
+        if (!isEmptyStr(addr)) DialogueSceneMemory.pinAddressee(book, text, addr);
+        DialogueSceneMemory.record(book, text, pure, addr, voice, "ai", 1.0f);
+        String t = text.trim();
+        synchronized (sRecentSegments) {
+            for (RecentSegment item : sRecentSegments) {
+                if (item.book.equals(book.trim()) && item.text.trim().equals(t)) {
+                    item.role = pure;
+                    item.voice = voice;
+                    if (!isEmptyStr(addr)) item.addressee = addr;
+                }
+            }
+        }
+    }
+
     /** 音色反查角色名：诊断页别记 "A"/"B"，这两个槽位会随着说话轮换。 */
     static boolean isBarePronoun(String role) {
         if (isEmptyStr(role)) return false;

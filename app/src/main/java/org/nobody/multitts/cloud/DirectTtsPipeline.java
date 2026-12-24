@@ -817,7 +817,41 @@ public final class DirectTtsPipeline {
                 && !strEq(prev.roleName, cur.roleName)) {
             return false;
         }
+        // fix136：两段都是「对话」泛化标签时不合并，保留逐句粒度，供 AI 滑窗结果回来后延迟绑定真实角色
+        if (!prev.isNarration && isGenericRoleLabel(prev.roleName) && isGenericRoleLabel(cur.roleName)
+                && SlidingWindowSpeakerCache.isEnabled(ctx)) {
+            return false;
+        }
         return true;
+    }
+
+    /** fix136：泛化对话段且启用 AI 滑窗时，可能被后台归因结果延迟升级。 */
+    private static boolean isLateBindCandidate(Context ctx, SegmentPlan plan) {
+        return ctx != null && plan != null && !plan.isNarration && isGenericRoleLabel(plan.roleName)
+                && SlidingWindowSpeakerCache.isEnabled(ctx);
+    }
+
+    /**
+     * fix136：在真正合成某段前做一次纯本地查表（内存/SQLite，不等待网络）。
+     * 若后台 AI 滑窗已经给出可信角色与音色，就替换当前泛化对话计划，让首次播放的后续段落也能用对音色。
+     */
+    private static SegmentPlan tryLateBindPlan(HostParams host, List<SegmentPlan> plans, int idx) {
+        if (host == null || host.ctx == null || plans == null || idx < 0 || idx >= plans.size()) return null;
+        SegmentPlan cur = plans.get(idx);
+        if (!isLateBindCandidate(host.ctx, cur)) return null;
+        String prevText = (idx > 0 && plans.get(idx - 1) != null) ? plans.get(idx - 1).text : "";
+        String nextText = (idx + 1 < plans.size() && plans.get(idx + 1) != null) ? plans.get(idx + 1).text : "";
+        DialogueContextTracker.LateBoundSpeaker lb =
+                DialogueContextTracker.tryLateBindDialogue(host.ctx, cur.text, prevText, nextText);
+        if (lb == null || isEmptyStr(lb.voiceName)) return null;
+        Speaker ns = resolveSpeakerByName(lb.voiceName);
+        if (ns == null) return null;
+        Engine ne = resolveEngine(ns);
+        if (ne == null) return null;
+        DialogueContextTracker.applyLateBinding(host.ctx, cur.text, prevText, lb.roleName, lb.voiceName, lb.addressee);
+        SlidingWindowSpeakerCache.noteApplied();
+        TtsDiagnostics.recordRoleHitSource("AI窗口-延迟绑定");
+        return new SegmentPlan(cur.text, ns, ne, lb.roleName, "对话(" + lb.roleName + ")", cur.modeLabel, false);
     }
 
     static int computeInterSegmentBreathPauseMs(Context ctx, SegmentPlan cur, SegmentPlan next) {
@@ -1601,6 +1635,21 @@ public final class DirectTtsPipeline {
                     break;
                 }
 
+                // fix136：合成前最后查一次本地 AI 归因缓存；首段合成耗时给后台滑窗留出了返回窗口
+                if (isLateBindCandidate(host.ctx, preps.get(idx).plan)) {
+                    SegmentPlan upgraded = tryLateBindPlan(host, plans, idx);
+                    if (upgraded != null) {
+                        if (prefetches[idx] != null) {
+                            try { prefetches[idx].cancelAll(); } catch (Throwable ignored) {}
+                            prefetches[idx] = null;
+                        }
+                        plans.set(idx, upgraded);
+                        SegmentPlan prevP = idx > 0 ? plans.get(idx - 1) : null;
+                        SegmentPlan nextP = (idx + 1 < total) ? plans.get(idx + 1) : null;
+                        preps.set(idx, new SegmentPrep(host.ctx, upgraded, prevP, nextP, host, fallbackRate, enablePrefetchCache));
+                    }
+                }
+
                 if (enablePrefetchCache) {
                     SegmentPrep curPrepCheck = preps.get(idx);
                     boolean curUsesRiObj = !curPrepCheck.useCloud && !curPrepCheck.useDirectBuiltIn;
@@ -1620,6 +1669,8 @@ public final class DirectTtsPipeline {
                     for (int j = idx + 1; j <= limit; j++) {
                         if (prefetches[j] != null) continue;
                         SegmentPrep fp = preps.get(j);
+                        // fix136：可能被 AI 延迟升级的泛化对话不提前发请求，避免音色变更后白耗一次在线配额
+                        if (isLateBindCandidate(host.ctx, fp.plan)) continue;
                         if ((fp.useCloud || fp.useDirectBuiltIn) && fp.allowPrefetch) {
                             if (fp.cacheKey == null || CloudPcmCache.get(host.ctx, fp.cacheKey, cacheGenerationAtStart) == null) {
                                 prefetches[j] = submitPrefetch(host.ctx, fp, fallbackRate, myEpoch, errored, clientStopped);
