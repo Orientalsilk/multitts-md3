@@ -26,7 +26,7 @@ public class Fix135SlidingWindowRobustnessTest {
         assertEquals(2, parsed.size());
         assertEquals("秦寿", parsed.get(0).speaker);
         assertEquals("high", parsed.get(0).confidence);
-        assertEquals("", parsed.get(0).addressee);
+        assertEquals("不确定", parsed.get(0).addressee);
         assertEquals("秦寿", parsed.get(1).speaker);
         assertEquals("朱游郜", parsed.get(1).addressee);
     }
