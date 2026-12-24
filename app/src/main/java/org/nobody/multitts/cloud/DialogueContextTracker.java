@@ -4613,7 +4613,8 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
     static boolean looksLikeSameSpeakerExclamationRun(String prevText, String curText) {
         String a = stripQuotesAndSpace(prevText);
         String b = stripQuotesAndSpace(curText);
-        if (a.length() < 6 || a.length() > 18 || b.length() < 6 || b.length() > 18) return false;
+        // 含句末标点总长至少 7（“120丈高度！”=7），排除“臣回家自尽！”这种 6 字短句
+        if (a.length() < 7 || a.length() > 18 || b.length() < 7 || b.length() > 18) return false;
         if (a.indexOf('，') >= 0 || a.indexOf(',') >= 0 || b.indexOf('，') >= 0 || b.indexOf(',') >= 0) return false;
         if (!endsWithExclamation(a) || !endsWithExclamation(b)) return false;
         if (SHORT_REPLY_OPENING.matcher(b).find()) return false;
