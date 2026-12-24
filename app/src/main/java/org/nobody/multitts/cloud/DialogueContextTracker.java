@@ -886,14 +886,20 @@ public final class DialogueContextTracker {
         /** 不是 final：手动纠正后要原地刷新，否则"最近 20 句"还显示旧角色，用户会以为没存上。 */
         public volatile String role;
         public volatile String voice;
+        public volatile String addressee;
         public final String book;
         public final long at;
 
         RecentSegment(String text, String prevText, String role, String voice, String book) {
+            this(text, prevText, role, voice, book, "");
+        }
+
+        RecentSegment(String text, String prevText, String role, String voice, String book, String addressee) {
             this.text = text == null ? "" : text;
             this.prevText = prevText == null ? "" : prevText;
             this.role = role == null ? "" : role;
             this.voice = voice == null ? "" : voice;
+            this.addressee = addressee == null ? "" : addressee;
             this.book = book == null ? "" : book;
             this.at = System.currentTimeMillis();
         }
@@ -903,6 +909,7 @@ public final class DialogueContextTracker {
             this.prevText = other.prevText;
             this.role = other.role;
             this.voice = other.voice;
+            this.addressee = other.addressee;
             this.book = other.book;
             this.at = other.at;
         }
@@ -919,7 +926,11 @@ public final class DialogueContextTracker {
             } catch (Throwable e) {
                 stamp = "--:--";
             }
-            return "[" + stamp + "] 「" + t + "」 → " + r;
+            String out = "[" + stamp + "] 「" + t + "」";
+            String a = stripBookPrefix(addressee);
+            if (!a.isEmpty() && !a.equals(r)) out += "（对 " + a + "）";
+            out += " → " + r;
+            return out;
         }
     }
 
@@ -981,16 +992,33 @@ public final class DialogueContextTracker {
 
     static void noteSegment(String text, String prevText, String role, String voice, String book) {
         if (text == null || text.trim().isEmpty()) return;
+        String b = book == null ? "" : book.trim();
+        String pureRole = stripBookPrefix(role);
+        String speaker = isEmptyStr(pureRole) ? "" : pureRole;
+        boolean narrative = speaker.isEmpty() || "旁白".equals(speaker) || "未知".equals(speaker)
+                || "未归属".equals(speaker) || "不确定".equals(speaker) || "对话".equals(speaker);
+        String addressee = "";
+        if (!narrative) {
+            addressee = DialogueSceneMemory.consumePinnedAddressee(b, text);
+            if (isEmptyStr(addressee)) {
+                DialogueSceneMemory.Turn last = DialogueSceneMemory.lastTurn(b);
+                String prevSpk = last == null ? "" : last.speaker;
+                String prevAddr = last == null ? "" : last.addressee;
+                addressee = DialogueSceneMemory.resolveAddressee(text, speaker, sSortedRoleNames,
+                        prevSpk, prevAddr);
+            }
+            if (stripBookPrefix(addressee).equals(speaker)) addressee = "";
+            DialogueSceneMemory.record(b, text, speaker, addressee, voice, "local", 0.7f);
+        }
         synchronized (sRecentSegments) {
             // 换书/换章时先清空，避免"最近 20 句"里混着上一本书的残留
             if (!sRecentSegments.isEmpty()) {
                 String headBook = sRecentSegments.peekFirst().book;
-                String newBook = book == null ? "" : book.trim();
-                if (!headBook.isEmpty() && !newBook.isEmpty() && !headBook.equals(newBook)) {
+                if (!headBook.isEmpty() && !b.isEmpty() && !headBook.equals(b)) {
                     sRecentSegments.clear();
                 }
             }
-            sRecentSegments.addFirst(new RecentSegment(text, prevText, role, voice, book));
+            sRecentSegments.addFirst(new RecentSegment(text, prevText, role, voice, book, addressee));
             while (sRecentSegments.size() > 20) sRecentSegments.removeLast();
         }
     }
@@ -3114,7 +3142,10 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                         String rt = getSegText(segments, ri);
                         if (rt != null && !rt.trim().isEmpty()) { swRawPrev = rt.trim(); break; }
                     }
-                    String swPreRole = SlidingWindowSpeakerCache.getCachedSpeaker(ctx, swBook, swRawPrev, segText);
+                    SlidingWindowSpeakerCache.Attribution swAttr =
+                            SlidingWindowSpeakerCache.getCachedAttribution(ctx, swBook, swRawPrev, segText);
+                    String swPreRole = swAttr == null ? "" : swAttr.speaker;
+                    String swPreAddr = swAttr == null ? "" : swAttr.addressee;
                     if (SlidingWindowSpeakerCache.LABEL_NARRATOR.equals(swPreRole)) {
                         TtsDiagnostics.recordRoleHitSource("AI窗口-旁白");
                         fB.setBoolean(seg, false);
@@ -3169,7 +3200,14 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                             recordActiveSpeaker(swPreVoice, swPreRole);
                             updateQuoteCarryAfterDialogue(segText, swPreVoice, swPreRole);
                             rememberSceneRoleForVoice(swPreRole, swPreVoice);
-noteSegment(segText, prevText, swPreRole, swPreVoice, swBook);
+                            if (!isEmptyStr(swPreAddr)
+                                    && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(swPreAddr)
+                                    && !SlidingWindowSpeakerCache.LABEL_NARRATOR.equals(swPreAddr)
+                                    && !swPreAddr.equals(swPreRole)) {
+                                DialogueSceneMemory.pinAddressee(swBook, segText, stripBookPrefix(swPreAddr));
+                                noteDecision(segText, "AI窗口受话人=" + stripBookPrefix(swPreAddr));
+                            }
+                            noteSegment(segText, prevText, swPreRole, swPreVoice, swBook);
                             sLastDialogueText = segText;
                             continue;
                         } else {
@@ -3310,6 +3348,14 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                     }
                     if (isDeferentialReply(segText)) {
                         String addressedRole = resolveAddressedRoleFromText(sLastDialogueText, null);
+                        DialogueSceneMemory.Turn lastMem = DialogueSceneMemory.lastTurn(swBook);
+                        if (isEmptyStr(addressedRole) && lastMem != null) {
+                            if (!isEmptyStr(lastMem.addressee)) addressedRole = lastMem.addressee;
+                            else if (!isEmptyStr(lastMem.speaker)
+                                    && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(lastMem.speaker)) {
+                                addressedRole = lastMem.speaker;
+                            }
+                        }
                         String addressedVoice = !isEmptyStr(addressedRole) ? resolveMappedVoiceForRole(ctx, addressedRole) : null;
                         if (!isEmptyStr(addressedVoice)) {
                             fB.setBoolean(seg, true);
@@ -3317,6 +3363,11 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                             fC.setBoolean(seg, false);
                             SEG_ROLE_HINTS.put(seg, addressedRole);
                             recordActiveSpeaker(addressedVoice, addressedRole);
+                            if (lastMem != null && !isEmptyStr(lastMem.speaker)
+                                    && !lastMem.speaker.equals(stripBookPrefix(addressedRole))) {
+                                DialogueSceneMemory.pinAddressee(swBook, segText, stripBookPrefix(lastMem.speaker));
+                            }
+                            noteSegment(segText, prevText, addressedRole, addressedVoice, swBook);
                             sLastDialogueText = segText;
                             continue;
                         }
@@ -3327,7 +3378,10 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                             String rt = getSegText(segments, ri);
                             if (rt != null && !rt.trim().isEmpty()) { swRawPrev2 = rt.trim(); break; }
                         }
-                        String cachedRole = SlidingWindowSpeakerCache.getCachedSpeaker(ctx, swBook, swRawPrev2, segText);
+                        SlidingWindowSpeakerCache.Attribution cachedAttr =
+                                SlidingWindowSpeakerCache.getCachedAttribution(ctx, swBook, swRawPrev2, segText);
+                        String cachedRole = cachedAttr == null ? "" : cachedAttr.speaker;
+                        String cachedAddr = cachedAttr == null ? "" : cachedAttr.addressee;
                         if (SlidingWindowSpeakerCache.LABEL_NARRATOR.equals(cachedRole)) {
                             fB.setBoolean(seg, false);
                             fC.setBoolean(seg, true);
@@ -3373,6 +3427,12 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                                 SEG_ROLE_HINTS.put(seg, cachedRole);
                                 recordActiveSpeaker(cachedVoice, cachedRole);
                                 updateQuoteCarryAfterDialogue(segText, cachedVoice, cachedRole);
+                                if (!isEmptyStr(cachedAddr)
+                                        && !SlidingWindowSpeakerCache.LABEL_UNCERTAIN.equals(cachedAddr)
+                                        && !SlidingWindowSpeakerCache.LABEL_NARRATOR.equals(cachedAddr)
+                                        && !cachedAddr.equals(cachedRole)) {
+                                    DialogueSceneMemory.pinAddressee(swBook, segText, stripBookPrefix(cachedAddr));
+                                }
                                 noteSegment(segText, prevText, cachedRole, cachedVoice, swBook);
                                 sLastDialogueText = segText;
                                 continue;

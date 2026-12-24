@@ -123,6 +123,9 @@ public final class BookRoleScanner {
         public String gender = "";
         public String ageGroup = "";
         public String importance = "supporting";
+        /** fix134：保留原始层级与对白证据量，供分配表/体检统一判定核心角色。 */
+        public String roleTier = "";
+        public int evidence = 0;
         public List<String> aliases = new ArrayList<>();
         public boolean isProtagonist() { return "protagonist".equalsIgnoreCase(importance); }
     }
@@ -146,6 +149,8 @@ public final class BookRoleScanner {
         rm.gender = rc.gender == null ? "" : rc.gender.trim().toLowerCase(java.util.Locale.ROOT);
         rm.ageGroup = rc.ageGroup == null ? "" : rc.ageGroup.trim().toLowerCase(java.util.Locale.ROOT);
         rm.importance = rolePriorityToImportance(rc.roleTier);
+        rm.roleTier = rc.roleTier == null ? "" : rc.roleTier;
+        rm.evidence = Math.max(rc.attributed, rc.dialogueHits);
         if (rc.aliases != null) rm.aliases.addAll(rc.aliases);
         return rm;
     }
@@ -175,6 +180,8 @@ public final class BookRoleScanner {
                 o.put("gender", rm.gender == null ? "" : rm.gender);
                 o.put("age", rm.ageGroup == null ? "" : rm.ageGroup);
                 o.put("importance", rm.importance == null ? "supporting" : rm.importance);
+                o.put("role_tier", rm.roleTier == null ? "" : rm.roleTier);
+                o.put("evidence", rm.evidence);
                 JSONArray arr = new JSONArray();
                 if (rm.aliases != null) for (String a : rm.aliases) if (!TextUtils.isEmpty(a)) arr.put(a);
                 o.put("aliases", arr);
@@ -207,6 +214,8 @@ public final class BookRoleScanner {
                     rm.gender = o.optString("gender", "");
                     rm.ageGroup = o.optString("age", "");
                     rm.importance = o.optString("importance", "supporting");
+                    rm.roleTier = o.optString("role_tier", "");
+                    rm.evidence = o.optInt("evidence", 0);
                     JSONArray arr = o.optJSONArray("aliases");
                     if (arr != null) for (int i = 0; i < arr.length(); i++) {
                         String a = arr.optString(i, "");
@@ -1074,6 +1083,7 @@ public final class BookRoleScanner {
         int reused = 0;
 
         // 先锁定已有绑定并计入 usageCount（避免后续角色撞到已占音色或相近 F0）
+        Set<String> coreVoiceIds = new HashSet<>();
         List<RoleCandidate> pending = new ArrayList<>();
         for (RoleCandidate rc : ordered) {
             String keepVoice = existingBindings.get(rc.name);
@@ -1082,6 +1092,7 @@ public final class BookRoleScanner {
                 if (kept != null) {
                     pickedByRole.put(rc.name, kept);
                     usageCount.put(kept.id, usageCount.getOrDefault(kept.id, 0) + 1);
+                    if (VoiceCastingPolicy.isCore(rc)) coreVoiceIds.add(kept.id);
                     keptBindings++;
                     continue;
                 }
@@ -1089,10 +1100,43 @@ public final class BookRoleScanner {
             pending.add(rc);
         }
         for (RoleCandidate rc : pending) {
-            RoleTemplateHelper.SpeakerInfo picked = pickSpeakerForRoleUnified(speakers, speakerById, poolVoices, rc, usageCount, poolStrategy);
+            RoleTemplateHelper.SpeakerInfo picked = null;
+            // fix134：龙套/低戏份配角优先复用“非核心已占用”的共享音色池（尽量同性别/年龄、混合策略下偏离线），
+            // 不再每个虾米角色都独占新音色；核心角色音色受保护。
+            if (VoiceCastingPolicy.isExtra(rc) && poolVoices != null && !poolVoices.isEmpty()) {
+                List<BackgroundRoleAnalyzer.PoolVoice> shared = new ArrayList<>();
+                List<BackgroundRoleAnalyzer.PoolVoice> sharedOffline = new ArrayList<>();
+                for (BackgroundRoleAnalyzer.PoolVoice pv : poolVoices) {
+                    if (pv == null || TextUtils.isEmpty(pv.id) || pv.isProtagonist) continue;
+                    if (coreVoiceIds.contains(pv.id)) continue;
+                    if (usageCount.getOrDefault(pv.id, 0) <= 0) continue;
+                    shared.add(pv);
+                    if (!pv.isOnline) sharedOffline.add(pv);
+                }
+                List<BackgroundRoleAnalyzer.PoolVoice> sharedChoice =
+                        (poolStrategy == 0 && !sharedOffline.isEmpty()) ? sharedOffline : shared;
+                if (!sharedChoice.isEmpty()) {
+                    String age = rc.ageGroup == null ? "" : rc.ageGroup;
+                    String traits = VoiceTimbreAnalyzer.extractRoleTraits(rc.name + " " + age);
+                    BackgroundRoleAnalyzer.PoolVoice pvPicked = BackgroundRoleAnalyzer.pickBalancedVoice(
+                            sharedChoice, rc.gender == null ? "" : rc.gender,
+                            age, usageCount, poolStrategy, false, traits);
+                    if (pvPicked == null && !age.isEmpty()) {
+                        pvPicked = BackgroundRoleAnalyzer.pickBalancedVoice(sharedChoice, rc.gender == null ? "" : rc.gender,
+                                "", usageCount, poolStrategy, false, traits);
+                    }
+                    if (pvPicked != null && speakerById.containsKey(pvPicked.id)) {
+                        picked = speakerById.get(pvPicked.id);
+                    }
+                }
+            }
+            if (picked == null) {
+                picked = pickSpeakerForRoleUnified(speakers, speakerById, poolVoices, rc, usageCount, poolStrategy);
+            }
             if (picked == null) continue;
             if (usageCount.getOrDefault(picked.id, 0) > 0) reused++;
             usageCount.put(picked.id, usageCount.getOrDefault(picked.id, 0) + 1);
+            if (VoiceCastingPolicy.isCore(rc)) coreVoiceIds.add(picked.id);
             pickedByRole.put(rc.name, picked);
         }
         if (pickedByRole.isEmpty()) {

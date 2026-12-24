@@ -22,7 +22,8 @@ public final class BookHealthChecker {
         public int roles;
         public int missingGender;
         public int missingAge;
-        public int voiceClashes;          // 一本书内多个角色共用同一音色
+        public int voiceClashes;          // 核心角色撞音（含与核心共用音色的情况）
+        public int sharedVoices;          // fix134：非核心角色之间有界共享音色（正常策略，不算故障）
         public int aliasConflicts;        // 同一别名指向不同角色
         public int badNames;              // 名字不可编译成正则
         public int crossBook;             // 同名角色已绑在别的书上
@@ -36,7 +37,8 @@ public final class BookHealthChecker {
             if (roles == 0) return "本书还没有角色表";
             StringBuilder sb = new StringBuilder();
             sb.append("角色 ").append(roles).append(" 位");
-            if (voiceClashes > 0) sb.append("；撞音 ").append(voiceClashes).append(" 处");
+            if (voiceClashes > 0) sb.append("；核心撞音 ").append(voiceClashes).append(" 处");
+            if (sharedVoices > 0) sb.append("；龙套共享 ").append(sharedVoices).append(" 组（正常）");
             if (aliasConflicts > 0) sb.append("；别名打架 ").append(aliasConflicts).append(" 处");
             if (badNames > 0) sb.append("；名字异常 ").append(badNames).append(" 个");
             if (missingGender > 0) sb.append("；缺性别 ").append(missingGender).append(" 位");
@@ -56,7 +58,7 @@ public final class BookHealthChecker {
         r.roles = roles.size();
 
         Map<String, String> aliasOwner = new HashMap<>();
-        Map<String, List<String>> byVoice = new LinkedHashMap<>();
+        Map<String, List<BookRoleScanner.RoleCandidate>> byVoice = new LinkedHashMap<>();
 
         for (BookRoleScanner.RoleCandidate rc : roles) {
             if (rc == null) continue;
@@ -68,12 +70,12 @@ public final class BookHealthChecker {
             }
             String v = rc.voiceId == null ? "" : rc.voiceId.trim();
             if (!v.isEmpty()) {
-                List<String> owners = byVoice.get(v);
+                List<BookRoleScanner.RoleCandidate> owners = byVoice.get(v);
                 if (owners == null) {
                     owners = new ArrayList<>();
                     byVoice.put(v, owners);
                 }
-                owners.add(rc.name);
+                owners.add(rc);
             }
             if (rc.aliases != null) {
                 for (String a : rc.aliases) {
@@ -87,10 +89,23 @@ public final class BookHealthChecker {
             }
         }
 
-        for (Map.Entry<String, List<String>> e : byVoice.entrySet()) {
-            if (e.getValue().size() > 1) {
+        // fix134：只有音色组里出现核心角色（男女主/高戏份主要角色）才算撞音；
+        // 纯配角/龙套共享同一音色是有界复用策略，单独计数提示，不再当成故障。
+        for (Map.Entry<String, List<BookRoleScanner.RoleCandidate>> e : byVoice.entrySet()) {
+            List<BookRoleScanner.RoleCandidate> owners = e.getValue();
+            if (owners == null || owners.size() <= 1) continue;
+            boolean hasCore = false;
+            List<String> names = new ArrayList<>();
+            for (BookRoleScanner.RoleCandidate rc : owners) {
+                if (rc == null) continue;
+                names.add(rc.name);
+                if (VoiceCastingPolicy.isCore(rc)) hasCore = true;
+            }
+            if (hasCore) {
                 r.voiceClashes++;
-                r.details.add("撞音：" + join(e.getValue()) + " 都用音色 " + shortVoice(e.getKey()));
+                r.details.add("核心撞音：" + join(names) + " 共用音色 " + shortVoice(e.getKey()));
+            } else {
+                r.sharedVoices++;
             }
         }
 
@@ -253,7 +268,11 @@ public final class BookHealthChecker {
     }
 
     /**
-     * 一键把撞音改掉：同一音色被多个角色占用时，保留第一个，其余换成本书没用过、同性别同年龄段的音色。
+     * 一键把核心撞音改掉（fix134）：
+     * - 核心角色（男女主/高戏份主要角色）先占坑，核心之间撞音才保留第一个、其余换新音色；
+     * - 与核心共用音色的龙套/配角必须挪走，但优先复用其它非核心角色已占用的音色，
+     *   不强行消耗新音色、也尽量不把请求压给在线/云端音色；
+     * - 纯龙套之间共享同一音色是正常策略，不处理。
      * 不动播放链路，只改分配表。
      */
     public static int fixClashes(Context ctx, String book, List<BookRoleScanner.RoleCandidate> roles) {
@@ -263,39 +282,103 @@ public final class BookHealthChecker {
         List<RoleTemplateHelper.SpeakerInfo> pool = RoleTemplateHelper.loadAllSpeakers(ctx);
         if (pool == null || pool.isEmpty()) return 0;
 
-        Map<String, String> voiceOwner = new LinkedHashMap<>();
+        Map<String, BookRoleScanner.RoleCandidate> roleMap = new HashMap<>();
+        if (roles != null) {
+            for (BookRoleScanner.RoleCandidate rc : roles) {
+                if (rc != null && rc.name != null) roleMap.put(rc.name, rc);
+            }
+        }
         java.util.Set<String> usedVoices = new java.util.HashSet<>(bindings.values());
-        int changed = 0;
+        Map<String, String> coreOwner = new LinkedHashMap<>();
+        Map<String, String> nonCoreOwner = new LinkedHashMap<>();
+        List<String> coreMoves = new ArrayList<>();
+        List<String> extraMoves = new ArrayList<>();
+
+        // 第一轮：核心角色先占音色（按分配表顺序保留第一个核心）
         for (Map.Entry<String, String> e : bindings.entrySet()) {
             String role = e.getKey();
             String voice = e.getValue();
             if (voice == null || voice.isEmpty()) continue;
-            if (!voiceOwner.containsKey(voice)) {
-                voiceOwner.put(voice, role);
-                continue;
+            BookRoleScanner.RoleCandidate rc = roleMap.get(role);
+            if (!VoiceCastingPolicy.isCore(rc)) continue;
+            if (!coreOwner.containsKey(voice)) coreOwner.put(voice, role);
+            else coreMoves.add(role);
+        }
+        // 第二轮：非核心不能蹭核心音色；非核心之间共享允许
+        for (Map.Entry<String, String> e : bindings.entrySet()) {
+            String role = e.getKey();
+            String voice = e.getValue();
+            if (voice == null || voice.isEmpty()) continue;
+            BookRoleScanner.RoleCandidate rc = roleMap.get(role);
+            if (VoiceCastingPolicy.isCore(rc)) continue;
+            if (coreOwner.containsKey(voice)) {
+                extraMoves.add(role);
+            } else if (!nonCoreOwner.containsKey(voice)) {
+                nonCoreOwner.put(voice, role);
             }
-            String gender = "";
-            String age = "";
-            if (roles != null) {
-                for (BookRoleScanner.RoleCandidate rc : roles) {
-                    if (rc != null && role.equals(rc.name)) {
-                        gender = rc.gender == null ? "" : rc.gender;
-                        age = rc.ageGroup == null ? "" : rc.ageGroup;
-                        break;
-                    }
-                }
-            }
+        }
+
+        int changed = 0;
+        // 先安置核心，保证核心拿到真正独占的音色
+        for (String role : coreMoves) {
+            BookRoleScanner.RoleCandidate rc = roleMap.get(role);
+            String gender = rc == null || rc.gender == null ? "" : rc.gender;
+            String age = rc == null || rc.ageGroup == null ? "" : rc.ageGroup;
             RoleTemplateHelper.SpeakerInfo alt = RoleTemplateHelper.pickSpeakerForCategory(pool, gender, age, usedVoices, "");
-            if (alt == null) {
-                alt = RoleTemplateHelper.pickSpeakerForCategory(pool, gender, age, null, "");
-            }
-            if (alt == null || alt.id == null || alt.id.equals(voice)) continue;
-            if (setBookVoice(book, role, voice, alt.id)) {
+            if (alt == null) alt = RoleTemplateHelper.pickSpeakerForCategory(pool, gender, age, null, "");
+            if (alt == null || alt.id == null || alt.id.equals(bindings.get(role))) continue;
+            if (setBookVoice(book, role, bindings.get(role), alt.id)) {
                 usedVoices.add(alt.id);
-                voiceOwner.put(alt.id, role);
+                coreOwner.put(alt.id, role);
+                bindings.put(role, alt.id);
+                changed++;
+            }
+        }
+        // 再安置与核心撞音的配角/龙套：优先复用非核心已占用音色
+        for (String role : extraMoves) {
+            BookRoleScanner.RoleCandidate rc = roleMap.get(role);
+            String gender = rc == null || rc.gender == null ? "" : rc.gender;
+            String age = rc == null || rc.ageGroup == null ? "" : rc.ageGroup;
+            String oldVoice = bindings.get(role);
+            RoleTemplateHelper.SpeakerInfo alt = null;
+            for (String nv : nonCoreOwner.keySet()) {
+                if (nv == null || nv.isEmpty() || coreOwner.containsKey(nv)) continue;
+                RoleTemplateHelper.SpeakerInfo sp = findSpeakerInPool(pool, nv);
+                if (sp == null) continue;
+                if (sharedVoiceFits(sp, gender, age)) { alt = sp; break; }
+            }
+            if (alt == null) {
+                alt = RoleTemplateHelper.pickSpeakerForCategory(pool, gender, age, usedVoices, "");
+            }
+            if (alt == null) alt = RoleTemplateHelper.pickSpeakerForCategory(pool, gender, age, null, "");
+            if (alt == null || alt.id == null || alt.id.equals(oldVoice)) continue;
+            if (setBookVoice(book, role, oldVoice, alt.id)) {
+                usedVoices.add(alt.id);
+                nonCoreOwner.put(alt.id, role);
+                bindings.put(role, alt.id);
                 changed++;
             }
         }
         return changed;
+    }
+
+    private static RoleTemplateHelper.SpeakerInfo findSpeakerInPool(List<RoleTemplateHelper.SpeakerInfo> pool, String id) {
+        if (pool == null || id == null) return null;
+        for (RoleTemplateHelper.SpeakerInfo sp : pool) {
+            if (sp != null && id.equals(sp.id)) return sp;
+        }
+        return null;
+    }
+
+    /** 复用非核心共享音色时，尽量同性别、同年龄段；未知性别不硬凑。 */
+    private static boolean sharedVoiceFits(RoleTemplateHelper.SpeakerInfo sp, String gender, String age) {
+        if (sp == null) return false;
+        String g = gender == null ? "" : gender.trim().toLowerCase();
+        String sg = sp.gender == null ? "" : sp.gender.trim().toLowerCase();
+        if (!g.isEmpty() && !sg.isEmpty() && !g.equals(sg)) return false;
+        String a = age == null ? "" : age.trim();
+        String sa = sp.ageGroup == null ? "" : sp.ageGroup.trim();
+        if (!a.isEmpty() && !sa.isEmpty() && !a.equals(sa)) return false;
+        return true;
     }
 }

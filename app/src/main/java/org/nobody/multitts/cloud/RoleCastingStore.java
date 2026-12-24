@@ -39,6 +39,11 @@ public final class RoleCastingStore {
         public boolean available = false;
         public boolean missing = false;
         public boolean clash = false;
+        /** fix134：非核心角色共享音色（有界复用，不再当撞音故障）。 */
+        public boolean shared = false;
+        /** fix134：人物表等级 male_lead / female_lead / major / minor（兼容 protagonist/supporting）。 */
+        public String roleTier = "";
+        public int evidence = 0;
         public String aliases = "";
         public String recentLine = "";
         public String genderGuess = "unknown";
@@ -242,12 +247,6 @@ public final class RoleCastingStore {
         }
         Map<String, BookRoleScanner.RoleMeta> roleMetas = BookRoleScanner.loadRoleMeta(ctx, cleanBook);
 
-        Map<String, Integer> voiceUseCount = new HashMap<>();
-        for (String v : bindings.values()) {
-            String id = resolveSpeakerId(speakers, v);
-            String key = id.isEmpty() ? (v == null ? "" : v.trim()) : id;
-            if (!key.isEmpty()) voiceUseCount.put(key, voiceUseCount.getOrDefault(key, 0) + 1);
-        }
         for (Map.Entry<String, String> e : bindings.entrySet()) {
             RoleRow row = new RoleRow();
             row.name = e.getKey() == null ? "" : e.getKey().trim();
@@ -276,11 +275,9 @@ public final class RoleCastingStore {
                     case VoiceAgeGender.AGE_ELDER: row.ageLabel = "老年"; break;
                     default: row.ageLabel = sp.ageGroup == null ? "" : sp.ageGroup;
                 }
-                if (voiceUseCount.getOrDefault(sid, 0) > 1) row.clash = true;
             } else {
                 row.engineLabel = engineLabelFor(rawVoice, rawVoice);
                 row.voiceName = cleanVoiceDisplayName(rawVoice);
-                if (!rawVoice.isEmpty()) row.clash = voiceUseCount.getOrDefault(rawVoice, 0) > 1;
             }
             List<String> aliases = DialogueContextTracker.getAliasesForRole(ctx, cleanBook, row.name);
             if (!aliases.isEmpty()) row.aliases = TextUtils.join("、", aliases);
@@ -291,10 +288,33 @@ public final class RoleCastingStore {
             if (rm != null) {
                 if (!TextUtils.isEmpty(rm.gender)) row.genderGuess = rm.gender;
                 row.isProtagonist = rm.isProtagonist();
+                row.roleTier = TextUtils.isEmpty(rm.roleTier) ? (rm.importance == null ? "" : rm.importance) : rm.roleTier;
+                row.evidence = rm.evidence;
             }
             if (!row.isProtagonist) {
                 String probe = row.name == null ? "" : row.name;
                 row.isProtagonist = probe.contains("主角") || probe.contains("男主") || probe.contains("女主");
+            }
+            if (row.isProtagonist) row.roleTier = "protagonist";
+            rows.add(row);
+        }
+        // fix134：分级判定撞音。核心角色（男女主/高戏份主要角色）共用音色才算撞音；
+        // 非核心角色之间共享同一音色是正常策略，标“共享”，不再报故障。
+        Map<String, Integer> voiceRoleCount = new HashMap<>();
+        for (RoleRow row : rows) {
+            String key = voiceKey(row);
+            if (!key.isEmpty()) voiceRoleCount.put(key, voiceRoleCount.getOrDefault(key, 0) + 1);
+        }
+        for (RoleRow row : rows) {
+            String key = voiceKey(row);
+            boolean dup = !key.isEmpty() && voiceRoleCount.getOrDefault(key, 0) > 1;
+            boolean core = VoiceCastingPolicy.isCore(row);
+            if (dup && core) {
+                row.clash = true;
+                row.shared = false;
+            } else if (dup) {
+                row.clash = false;
+                row.shared = true;
             }
             if (row.missing) {
                 row.status = STATUS_MISSING;
@@ -307,9 +327,8 @@ public final class RoleCastingStore {
                 row.statusLabel = "撞音";
             } else {
                 row.status = STATUS_OK;
-                row.statusLabel = "已绑定";
+                row.statusLabel = row.shared ? "共享" : "已绑定";
             }
-            rows.add(row);
         }
         Collections.sort(rows, (a, b) -> {
             int sa = statusPriority(a.status), sb = statusPriority(b.status);
@@ -317,6 +336,13 @@ public final class RoleCastingStore {
             return a.name.compareToIgnoreCase(b.name);
         });
         return rows;
+    }
+
+    private static String voiceKey(RoleRow row) {
+        if (row == null) return "";
+        String key = row.available && !TextUtils.isEmpty(row.resolvedVoiceId)
+                ? row.resolvedVoiceId : row.voiceId;
+        return key == null ? "" : key.trim();
     }
 
     private static int statusPriority(int status) {
@@ -379,12 +405,17 @@ public final class RoleCastingStore {
         // 导致配角抢走男主声、真正主角每次补全拿到不同普通男声（听感上主角音色乱跳/偶发女声）。
         Set<String> leadSlotUsedByGender = new LinkedHashSet<>();
         Set<String> protagonistDoneByGender = new LinkedHashSet<>();
+        // fix134：核心角色音色受保护；非核心角色补全时优先复用非核心已占用的音色池
+        Set<String> coreVoices = new LinkedHashSet<>();
+        Set<String> nonCoreVoices = new LinkedHashSet<>();
         for (RoleRow row : rows) {
             if (!row.missing && row.available) {
                 String sid = resolveSpeakerId(speakers, row.voiceId);
                 if (!sid.isEmpty()) {
                     used.add(sid);
                     usage.put(sid, usage.getOrDefault(sid, 0) + 1);
+                    if (VoiceCastingPolicy.isCore(row)) coreVoices.add(sid);
+                    else nonCoreVoices.add(sid);
                     BackgroundRoleAnalyzer.PoolVoice pv = findPoolVoice(pool, sid);
                     if (pv != null && pv.isProtagonist) {
                         String g = pv.gender == null ? "" : pv.gender.toLowerCase(Locale.US);
@@ -410,8 +441,9 @@ public final class RoleCastingStore {
                     && !leadSlotUsedByGender.contains(gender)
                     && !protagonistDoneByGender.contains(gender);
             String traits = VoiceTimbreAnalyzer.extractRoleTraits(row.name + " " + age);
+            boolean allowShared = VoiceCastingPolicy.isExtra(row);
             String pickedId = pickVoiceIdFromPool(pool, strategy, gender, age, usage, used,
-                    preferProtagonist, traits);
+                    preferProtagonist, traits, allowShared, coreVoices, nonCoreVoices);
             if (pickedId.isEmpty()) {
                 res.unresolved++;
                 continue;
@@ -421,6 +453,8 @@ public final class RoleCastingStore {
             } else {
                 res.unresolved++;
             }
+            if (row.isProtagonist) coreVoices.add(pickedId);
+            else if (allowShared) nonCoreVoices.add(pickedId);
             if (row.isProtagonist && !gender.isEmpty()) protagonistDoneByGender.add(gender);
             BackgroundRoleAnalyzer.PoolVoice pickedPv = findPoolVoice(pool, pickedId);
             if (pickedPv != null && pickedPv.isProtagonist) {
@@ -440,8 +474,20 @@ public final class RoleCastingStore {
                 if (row != null && (row.missing || !row.available)) pending.add(row);
             }
         }
-        Collections.sort(pending, (a, b) -> Boolean.compare(b.isProtagonist, a.isProtagonist));
+        Collections.sort(pending, (a, b) -> {
+            int ra = autoBindRank(a);
+            int rb = autoBindRank(b);
+            if (ra != rb) return Integer.compare(ra, rb);
+            return 0;
+        });
         return pending;
+    }
+
+    private static int autoBindRank(RoleRow row) {
+        if (row == null) return 3;
+        if (row.isProtagonist) return 0;
+        if ("minor".equalsIgnoreCase(row.roleTier)) return 2;
+        return 1;
     }
 
     private static BackgroundRoleAnalyzer.PoolVoice findPoolVoice(List<BackgroundRoleAnalyzer.PoolVoice> pool, String id) {
@@ -473,10 +519,51 @@ public final class RoleCastingStore {
     static String pickVoiceIdFromPool(List<BackgroundRoleAnalyzer.PoolVoice> pool, int strategy,
                                       String gender, String ageBucket, Map<String, Integer> usage,
                                       Set<String> used, boolean preferProtagonist, String roleTraits) {
+        return pickVoiceIdFromPool(pool, strategy, gender, ageBucket, usage, used,
+                preferProtagonist, roleTraits, false, null, null);
+    }
+
+    /**
+     * fix134：支持“龙套共享池”。allowShared=true 时先在同性别/年龄的非核心已用音色里复用
+     * （核心音色受 protectedVoices 保护，主角槽不共享）；混合策略下优先离线音色。
+     * 共享候选缺失时再走原有“未使用音色优先”逻辑。
+     */
+    static String pickVoiceIdFromPool(List<BackgroundRoleAnalyzer.PoolVoice> pool, int strategy,
+                                      String gender, String ageBucket, Map<String, Integer> usage,
+                                      Set<String> used, boolean preferProtagonist, String roleTraits,
+                                      boolean allowShared, Set<String> protectedVoices,
+                                      Set<String> reusableVoices) {
         if (pool == null || pool.isEmpty()) return "";
         if (usage == null) usage = new LinkedHashMap<>();
         String g = ("male".equalsIgnoreCase(gender) || "female".equalsIgnoreCase(gender)) ? gender.toLowerCase(Locale.US) : "";
         String age = ageBucket == null ? "" : ageBucket;
+        if (allowShared) {
+            List<BackgroundRoleAnalyzer.PoolVoice> shared = new ArrayList<>();
+            List<BackgroundRoleAnalyzer.PoolVoice> sharedOffline = new ArrayList<>();
+            for (BackgroundRoleAnalyzer.PoolVoice pv : pool) {
+                if (pv == null || pv.id == null || pv.id.isEmpty() || pv.isProtagonist) continue;
+                if (protectedVoices != null && protectedVoices.contains(pv.id)) continue;
+                boolean alreadyUsed = usage.getOrDefault(pv.id, 0) > 0
+                        || (reusableVoices != null && reusableVoices.contains(pv.id));
+                if (!alreadyUsed) continue;
+                shared.add(pv);
+                if (!pv.isOnline) sharedOffline.add(pv);
+            }
+            List<BackgroundRoleAnalyzer.PoolVoice> sharedChoice =
+                    (strategy == 0 && !sharedOffline.isEmpty()) ? sharedOffline : shared;
+            BackgroundRoleAnalyzer.PoolVoice pickedShared = null;
+            if (!sharedChoice.isEmpty()) {
+                pickedShared = BackgroundRoleAnalyzer.pickBalancedVoice(sharedChoice, g, age, usage, strategy, false, roleTraits);
+                if (pickedShared == null && !age.isEmpty()) {
+                    pickedShared = BackgroundRoleAnalyzer.pickBalancedVoice(sharedChoice, g, "", usage, strategy, false, roleTraits);
+                }
+            }
+            if (pickedShared != null && pickedShared.id != null && !pickedShared.id.isEmpty()) {
+                usage.put(pickedShared.id, usage.getOrDefault(pickedShared.id, 0) + 1);
+                if (used != null) used.add(pickedShared.id);
+                return pickedShared.id;
+            }
+        }
         List<BackgroundRoleAnalyzer.PoolVoice> available = new ArrayList<>();
         for (BackgroundRoleAnalyzer.PoolVoice pv : pool) {
             if (pv == null || pv.id == null || pv.id.isEmpty()) continue;
@@ -546,7 +633,12 @@ public final class RoleCastingStore {
         int invalid = countStatus(rows, STATUS_INVALID);
         int clash = countStatus(rows, STATUS_CLASH);
         int ok = countStatus(rows, STATUS_OK);
+        int shared = 0;
+        if (rows != null) {
+            for (RoleRow r : rows) if (r != null && r.shared) shared++;
+        }
         return "共 " + (rows == null ? 0 : rows.size()) + " 个角色 · 已绑定 " + ok
-                + " · 未绑定 " + missing + " · 失效 " + invalid + " · 撞音 " + clash;
+                + " · 未绑定 " + missing + " · 失效 " + invalid + " · 撞音 " + clash
+                + " · 龙套共享 " + shared;
     }
 }

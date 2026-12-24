@@ -21,12 +21,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 /**
- * 后台滑动窗口 LLM 逐句归因缓存：
+ * 后台滑动窗口 LLM 逐句归因缓存（fix134：说话人 + 受话人 + 置信度）：
  * - 非阻塞：主播放链路仅查内存/SQLite，未命中立即返回空串交回兜底逻辑，绝不卡顿等网络。
- * - 极短输出：只要求模型返回 {"3":"张三","5":"我","7":"李四"}，严格白名单校验（仅接收已知角色 / 我 / 旁白 / 不确定）。
- * - 持久化复用：按 (bookName, paragraphHash) 缓存到本地 SQLite（上限 5000 条自动淘汰）。
+ * - 结构化输出：{"3":{"speaker":"张三","addressee":"李四","confidence":"high"}}，严格白名单校验。
+ * - 兼容旧版 {"3":"张三"} 缓存与旧版 SQLite 行（受话人为空，按需重新分析）。
+ * - 持久化复用：按 (bookName, contextParagraphHash) 缓存到本地 SQLite（上限 5000 条自动淘汰）。
  */
 public final class SlidingWindowSpeakerCache {
 
@@ -38,18 +40,41 @@ public final class SlidingWindowSpeakerCache {
     private static final int MAX_MEM_ENTRIES = 1500;
     private static final int MAX_DB_ENTRIES = 5000;
     private static final int MAX_WINDOW_PARAS = 32;
-    private static final int MAX_WINDOW_CHARS = 1800;
+    /** fix134：扩大窗口，让模型能看到完整问答回合，而不是只能靠一句猜测。 */
+    private static final int MAX_WINDOW_CHARS = 2600;
     private static final long MIN_REQ_INTERVAL_MS = 8_000L;
+    private static final int PREV_HASH_CHARS = 96;
+    private static final int MAX_OVERLAP_LINES = 8;
 
-    private static final LinkedHashMap<String, String> MEM_CACHE =
-            new LinkedHashMap<String, String>(256, 0.75f, true) {
+    /** 单句归因结果：说话人 + 受话人 + 置信度。 */
+    public static final class Attribution {
+        public final String speaker;
+        public final String addressee;
+        public final String confidence;
+
+        public Attribution(String speaker, String addressee, String confidence) {
+            this.speaker = speaker == null ? "" : speaker.trim();
+            this.addressee = addressee == null ? "" : addressee.trim();
+            String c = confidence == null ? "" : confidence.trim().toLowerCase(Locale.ROOT);
+            if (!"high".equals(c) && !"medium".equals(c) && !"low".equals(c)) c = "medium";
+            this.confidence = c;
+        }
+
+        public boolean isEmpty() {
+            return speaker.isEmpty();
+        }
+    }
+
+    public static final Attribution EMPTY = new Attribution("", "", "low");
+
+    private static final LinkedHashMap<String, Attribution> MEM_CACHE =
+            new LinkedHashMap<String, Attribution>(256, 0.75f, true) {
                 @Override
-                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                protected boolean removeEldestEntry(Map.Entry<String, Attribution> eldest) {
                     return size() > MAX_MEM_ENTRIES;
                 }
             };
     private static final Set<String> IN_FLIGHT = Collections.synchronizedSet(new HashSet<String>());
-    private static final int MAX_OVERLAP_LINES = 4;
     private static final Map<String, List<String>> LAST_WINDOW_OVERLAP =
             Collections.synchronizedMap(new HashMap<String, List<String>>());
     private static volatile CacheDb sDb;
@@ -137,38 +162,45 @@ public final class SlidingWindowSpeakerCache {
 
     /**
      * 结合上一句末尾片段计算上下文哈希，避免全书重复短句（如「嗯。」「好。」「什么？」）互相撞缓存。
+     * fix134：从上一句末 32 字扩到 96 字，长句里的主谓宾也能区分上下文。
      */
     public static String contextParagraphHash(String prevText, String curText) {
         String curNorm = curText == null ? "" : curText.replaceAll("\\s+", "").trim();
         if (curNorm.isEmpty()) return "";
         String prevNorm = prevText == null ? "" : prevText.replaceAll("\\s+", "").trim();
-        if (prevNorm.length() > 32) {
-            prevNorm = prevNorm.substring(prevNorm.length() - 32);
+        if (prevNorm.length() > PREV_HASH_CHARS) {
+            prevNorm = prevNorm.substring(prevNorm.length() - PREV_HASH_CHARS);
         }
         return paragraphHash(prevNorm + "\n" + curNorm);
     }
 
     public static String buildSystemPrompt(boolean isFirstPerson) {
-        String domain = isFirstPerson
+        String speakerDomain = isFirstPerson
                 ? "本段/前情候选角色名、\"我\"、\"旁白\"、\"不确定\""
                 : "本段/前情候选角色名、\"旁白\"、\"不确定\"";
+        String addresseeDomain = isFirstPerson
+                ? "本段/前情候选角色名、\"我\"、\"不确定\""
+                : "本段/前情候选角色名、\"不确定\"";
         String example = isFirstPerson
-                ? "{\"2\":\"张三\",\"4\":\"我\",\"6\":\"旁白\",\"7\":\"不确定\"}"
-                : "{\"2\":\"张三\",\"4\":\"李四\",\"6\":\"旁白\",\"7\":\"不确定\"}";
+                ? "{\"2\":{\"speaker\":\"张三\",\"addressee\":\"我\",\"confidence\":\"high\"},\"4\":{\"speaker\":\"我\",\"addressee\":\"张三\",\"confidence\":\"medium\"},\"6\":{\"speaker\":\"旁白\",\"addressee\":\"不确定\",\"confidence\":\"high\"},\"7\":{\"speaker\":\"不确定\",\"addressee\":\"不确定\",\"confidence\":\"low\"}}"
+                : "{\"2\":{\"speaker\":\"张三\",\"addressee\":\"李四\",\"confidence\":\"high\"},\"4\":{\"speaker\":\"李四\",\"addressee\":\"张三\",\"confidence\":\"medium\"},\"6\":{\"speaker\":\"旁白\",\"addressee\":\"不确定\",\"confidence\":\"high\"},\"7\":{\"speaker\":\"不确定\",\"addressee\":\"不确定\",\"confidence\":\"low\"}}";
         StringBuilder sb = new StringBuilder();
-        sb.append("你是小说对白说话人归因器。仅输出紧凑单行 JSON 对象，严禁 Markdown、代码块或任何解释。\n")
-          .append("键为待判行的编号字符串；值仅限：").append(domain).append("。\n")
+        sb.append("你是小说对白说话人与受话人归因器。仅输出紧凑单行 JSON 对象，严禁 Markdown、代码块或任何解释。\n")
+          .append("键为待判行的编号字符串；值为对象 {\"speaker\":\"说话人\",\"addressee\":\"受话人\",\"confidence\":\"high|medium|low\"}。\n")
+          .append("speaker 仅限：").append(speakerDomain).append("。\n")
+          .append("addressee 仅限：").append(addresseeDomain).append("，且必须与 speaker 不同（自言自语填 speaker 或 \"不确定\"）；无法判断填 \"不确定\"。\n")
           .append("示例：").append(example).append("\n")
           .append("按以下顺序判定每一行（命中即定，勿发散）：\n")
-          .append("1. 非对白引号：引号内仅作强调、术语、外号、书名或概念引用（非人物开口/内心独白）→ \"旁白\"。\n")
-          .append("2. 叙述行动作归属：同时看引号前与引号后的叙述行，锁定发出「说/问/笑/喝/动作」的施事者；被问、被看、被拉住的受话人不是说话人。\n")
-          .append("3. 称呼排除：台词句首/句中呼唤的姓名、昵称、头衔通常是听者而非说话人（如「X小姐，此人…」绝非 X小姐 所说）；引号内「某/某人」等谦称自指通常是说话人自称。\n")
-          .append("4. 无标签连续对白：连续多段引号且中间无叙述行时，默认不是同一人，优先按问答呼应、语气承接与「你/您」指向交替归属；短应答、单字惊叫同样按此判定，勿因短而漏标。\n")
-          .append("5. 安全出口：群体齐声/泛指起哄、或未在候选/前情中出现的角色，一律标 \"不确定\"，严禁硬猜。\n");
+          .append("1. 非对白引号：引号内仅作强调、术语、外号、书名或概念引用（非人物开口/内心独白）→ speaker=\"旁白\"，addressee=\"不确定\"。\n")
+          .append("2. 叙述行动作归属：同时看引号前与引号后的叙述行，锁定发出「说/问/笑/喝/动作」的施事者；被问、被看、被拉住的受话人不是说话人，而是受话人的强候选。\n")
+          .append("3. 称呼排除与受话人提取：台词句首/句中呼唤的姓名、昵称、头衔通常是听者而非说话人（如「X小姐，此人…」绝非 X小姐 所说，且 addressee 优先是 X小姐）；引号内「某/某人」等谦称自指通常是说话人自称。\n")
+          .append("4. 受话人判定：结合「对/向/朝/看着/告诉/问/叫/喊+对象」、前一句提问者、近期对话记忆（谁→谁）判断；一句对白可以同时有说话人与受话人，答句的说话人通常就是上一句的受话人，答句的受话人通常就是上一句的说话人。\n")
+          .append("5. 无标签连续对白：连续多段引号且中间无叙述行时，默认不是同一人，优先按问答呼应、语气承接与「你/您」指向交替归属；短应答、单字惊叫同样按此判定，勿因短而漏标。\n")
+          .append("6. 安全出口：群体齐声/泛指起哄、或未在候选/前情中出现的角色，一律标 \"不确定\"，严禁硬猜。\n");
         if (isFirstPerson) {
-            sb.append("6. 第一人称视角下，\"我\"固定指叙述者本人；他人台词里自称的\"我\"按叙述归属写对方角色名。");
+            sb.append("7. 第一人称视角下，\"我\"固定指叙述者本人；他人台词里自称的\"我\"按叙述归属写对方角色名。");
         } else {
-            sb.append("6. 第三人称视角下严禁输出\"我\"\"你\"\"她\"等代词，无法确定具体角色名时输出\"不确定\"。");
+            sb.append("7. 第三人称视角下严禁输出\"我\"\"你\"\"她\"等代词，无法确定具体角色名时输出\"不确定\"。");
         }
         return sb.toString();
     }
@@ -178,20 +210,23 @@ public final class SlidingWindowSpeakerCache {
         return b + "\u0000" + paraHash;
     }
 
-    /**
-     * 仅查内存 LRU，不做任何磁盘 SQLite I/O，可安全在触发/主链路高频调用。
-     */
+    /** 仅查内存 LRU，返回说话人（兼容旧调用）。 */
     public static String getMemCachedSpeaker(String bookName, String paraText) {
         return getMemCachedSpeakerWithContext(bookName, "", paraText);
     }
 
     public static String getMemCachedSpeakerWithContext(String bookName, String prevText, String paraText) {
+        Attribution a = getMemCachedAttribution(bookName, prevText, paraText);
+        return a == null ? "" : a.speaker;
+    }
+
+    public static Attribution getMemCachedAttribution(String bookName, String prevText, String paraText) {
         String hash = contextParagraphHash(prevText, paraText);
-        if (hash.isEmpty()) return "";
+        if (hash.isEmpty()) return EMPTY;
         String key = cacheKey(bookName, hash);
         synchronized (MEM_CACHE) {
-            String mem = MEM_CACHE.get(key);
-            return mem == null ? "" : mem;
+            Attribution a = MEM_CACHE.get(key);
+            return a == null ? EMPTY : a;
         }
     }
 
@@ -200,45 +235,57 @@ public final class SlidingWindowSpeakerCache {
     }
 
     public static String getCachedSpeaker(Context ctx, String bookName, String prevText, String paraText) {
+        Attribution a = getCachedAttribution(ctx, bookName, prevText, paraText);
+        return a == null ? "" : a.speaker;
+    }
+
+    public static Attribution getCachedAttribution(Context ctx, String bookName, String prevText, String paraText) {
         String hash = contextParagraphHash(prevText, paraText);
-        if (hash.isEmpty()) return "";
+        if (hash.isEmpty()) return EMPTY;
         String key = cacheKey(bookName, hash);
         synchronized (MEM_CACHE) {
-            String mem = MEM_CACHE.get(key);
+            Attribution mem = MEM_CACHE.get(key);
             if (mem != null) {
                 if (!mem.isEmpty()) sHitCount.incrementAndGet();
                 return mem;
             }
         }
-        if (ctx == null) return "";
+        if (ctx == null) return EMPTY;
         try {
             SQLiteDatabase db = getDb(ctx).getReadableDatabase();
             try (Cursor c = db.rawQuery(
-                    "SELECT speaker FROM speaker_attr_cache WHERE book=? AND para_hash=? LIMIT 1",
+                    "SELECT speaker, addressee, confidence FROM speaker_attr_cache WHERE book=? AND para_hash=? LIMIT 1",
                     new String[]{bookName == null ? "" : bookName.trim(), hash})) {
                 if (c.moveToFirst()) {
                     String spk = c.getString(0);
+                    String addr = c.getColumnCount() > 1 ? c.getString(1) : "";
+                    String conf = c.getColumnCount() > 2 ? c.getString(2) : "";
                     if (spk != null && !spk.isEmpty()) {
+                        Attribution a = new Attribution(spk, addr, conf);
                         synchronized (MEM_CACHE) {
-                            MEM_CACHE.put(key, spk);
+                            MEM_CACHE.put(key, a);
                         }
                         sHitCount.incrementAndGet();
-                        return spk;
+                        return a;
                     }
                 }
             }
         } catch (Throwable t) {
             TtsDiagnostics.recordRuntimeWarning("SlidingWindowSpeakerCache", "dbRead:" + t.getClass().getSimpleName());
         }
-        return "";
+        return EMPTY;
     }
 
     static void putCachedSpeaker(Context ctx, String bookName, String paraHash, String speaker) {
-        if (paraHash == null || paraHash.isEmpty() || speaker == null || speaker.isEmpty()) return;
+        putCachedAttribution(ctx, bookName, paraHash, new Attribution(speaker, "", "medium"));
+    }
+
+    static void putCachedAttribution(Context ctx, String bookName, String paraHash, Attribution attr) {
+        if (paraHash == null || paraHash.isEmpty() || attr == null || attr.speaker.isEmpty()) return;
         String b = bookName == null ? "" : bookName.trim();
         String key = cacheKey(b, paraHash);
         synchronized (MEM_CACHE) {
-            MEM_CACHE.put(key, speaker);
+            MEM_CACHE.put(key, attr);
         }
         if (ctx == null) return;
         try {
@@ -246,7 +293,9 @@ public final class SlidingWindowSpeakerCache {
             ContentValues cv = new ContentValues();
             cv.put("book", b);
             cv.put("para_hash", paraHash);
-            cv.put("speaker", speaker);
+            cv.put("speaker", attr.speaker);
+            cv.put("addressee", attr.addressee);
+            cv.put("confidence", attr.confidence);
             cv.put("updated_at", System.currentTimeMillis());
             db.insertWithOnConflict("speaker_attr_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
             // 定期裁剪超过上限的旧记录
@@ -261,10 +310,6 @@ public final class SlidingWindowSpeakerCache {
         }
     }
 
-    /**
-     * fix78：仅保留在当前滑窗文本或前情参考中实际出现过的已知角色。
-     * 避免把全书无关的 50+ 角色塞进 prompt 诱发模型把不在场的角色硬安给本段对白。
-     */
     public static Set<String> scopePresentRoles(Set<String> knownRoles, String windowText, List<String> overlapLines) {
         return scopePresentRoles(knownRoles, windowText, overlapLines, null);
     }
@@ -284,8 +329,13 @@ public final class SlidingWindowSpeakerCache {
                 if (ol == null || ol.isEmpty()) continue;
                 int colon = ol.indexOf(':');
                 String head = colon > 0 ? ol.substring(0, colon).trim() : "";
-                if (!head.isEmpty() && !LABEL_UNCERTAIN.equals(head) && !LABEL_NARRATOR.equals(head)) {
-                    ovRoleSet.add(head);
+                if (head.isEmpty()) continue;
+                // fix134：前情行可能是「说话人→受话人: 文本」，双方都算在场
+                for (String part : head.split("[→\\-]>|→|->")) {
+                    String p = part.trim();
+                    if (!p.isEmpty() && !LABEL_UNCERTAIN.equals(p) && !LABEL_NARRATOR.equals(p)) {
+                        ovRoleSet.add(p);
+                    }
                 }
             }
         }
@@ -313,17 +363,29 @@ public final class SlidingWindowSpeakerCache {
         return present;
     }
 
-    /**
-     * 严格白名单解析 LLM 返回的极短 JSON（如 {"3":"张三","5":"我","7":"不确定"}）。
-     * 只接受已知角色名、"我"、"旁白"、"不确定"，丢弃一切幻觉角色名。
-     */
+    /** 兼容旧版：返回编号→说话人。 */
     public static Map<Integer, String> parseAttributionJson(String rawResponse, Set<String> knownRoles) {
         return parseAttributionJson(rawResponse, knownRoles, true);
     }
 
-    /** fix79：第三人称视角（isFirstPerson=false）严格拦截模型误输出的 "我"。 */
     public static Map<Integer, String> parseAttributionJson(String rawResponse, Set<String> knownRoles, boolean isFirstPerson) {
-        Map<Integer, String> out = new java.util.TreeMap<>();
+        Map<Integer, String> out = new TreeMap<>();
+        Map<Integer, Attribution> full = parseAttributionObjects(rawResponse, knownRoles, isFirstPerson);
+        for (Map.Entry<Integer, Attribution> e : full.entrySet()) {
+            if (e.getValue() != null && !e.getValue().speaker.isEmpty()) {
+                out.put(e.getKey(), e.getValue().speaker);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * fix134：解析新结构化输出（speaker/addressee/confidence），并兼容旧版纯字符串输出。
+     * 只接受已知角色名、"我"（仅第一人称）、"旁白"（仅说话人）、"不确定"，丢弃一切幻觉角色名。
+     */
+    public static Map<Integer, Attribution> parseAttributionObjects(String rawResponse, Set<String> knownRoles,
+                                                                     boolean isFirstPerson) {
+        Map<Integer, Attribution> out = new TreeMap<>();
         if (rawResponse == null || rawResponse.trim().isEmpty()) return out;
         String text = rawResponse.trim();
         int l = text.indexOf('{');
@@ -341,23 +403,57 @@ public final class SlidingWindowSpeakerCache {
                 } catch (NumberFormatException ignored) {
                     continue;
                 }
-                String val = obj.optString(k, "").trim();
-                if (val.isEmpty()) continue;
-                boolean allowed = (isFirstPerson && LABEL_SELF.equals(val))
-                        || LABEL_NARRATOR.equals(val)
-                        || LABEL_UNCERTAIN.equals(val)
-                        || (knownRoles != null && knownRoles.contains(val));
-                if (allowed) {
-                    out.put(idx, val);
+                Object rawVal = obj.opt(k);
+                String speaker = "";
+                String addressee = "";
+                String confidence = "medium";
+                if (rawVal instanceof JSONObject) {
+                    JSONObject o = (JSONObject) rawVal;
+                    speaker = safeOpt(o, "speaker");
+                    addressee = safeOpt(o, "addressee");
+                    String c = safeOpt(o, "confidence").toLowerCase(Locale.ROOT);
+                    if ("high".equals(c) || "medium".equals(c) || "low".equals(c)) confidence = c;
+                } else if (rawVal instanceof String) {
+                    // 旧版纯字符串：{"1":"张三"}
+                    speaker = ((String) rawVal).trim();
+                } else {
+                    continue;
                 }
+                if (speaker.isEmpty()) continue;
+                if (!isAllowedSpeaker(speaker, knownRoles, isFirstPerson)) continue;
+                if (!isAllowedAddressee(addressee, speaker, knownRoles, isFirstPerson)) addressee = "";
+                out.put(idx, new Attribution(speaker, addressee, confidence));
             }
         } catch (Throwable ignored) {}
         return out;
     }
 
-    /**
-     * 异步触发滑动窗口预分析：仅将尚未缓存的段落打包发送给 AiConfigHelper 配置的模型。
-     */
+    private static String safeOpt(JSONObject o, String key) {
+        try {
+            String v = o.optString(key, "");
+            return v == null ? "" : v.trim();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static boolean isAllowedSpeaker(String val, Set<String> knownRoles, boolean isFirstPerson) {
+        if (val == null || val.isEmpty()) return false;
+        return (isFirstPerson && LABEL_SELF.equals(val))
+                || LABEL_NARRATOR.equals(val)
+                || LABEL_UNCERTAIN.equals(val)
+                || (knownRoles != null && knownRoles.contains(val));
+    }
+
+    private static boolean isAllowedAddressee(String val, String speaker, Set<String> knownRoles, boolean isFirstPerson) {
+        if (val == null || val.isEmpty()) return false;
+        if (LABEL_UNCERTAIN.equals(val)) return true;
+        if (LABEL_NARRATOR.equals(val)) return false;
+        if (!isAllowedSpeaker(val, knownRoles, isFirstPerson)) return false;
+        // 受话人不能等于说话人；自言自语/独白直接留空，避免 UI 显示“张三→张三”
+        return !val.equals(speaker);
+    }
+
     public static void scheduleWindowAnalysis(final Context ctx, final String bookName,
                                               final List<String> paragraphs, final Set<String> knownRoles) {
         scheduleWindowAnalysis(ctx, bookName, paragraphs, knownRoles, false);
@@ -419,7 +515,7 @@ public final class SlidingWindowSpeakerCache {
                     String wt = window.get(i);
                     winTextSb.append(wt).append('\n');
                     if (!dbHasUncachedDialogue && hasDialogueQuote(wt)
-                            && getCachedSpeaker(appCtx, bookKey, prevTexts.get(i), wt).isEmpty()) {
+                            && getMemCachedSpeakerWithContext(bookKey, prevTexts.get(i), wt).isEmpty()) {
                         dbHasUncachedDialogue = true;
                     }
                 }
@@ -453,13 +549,19 @@ public final class SlidingWindowSpeakerCache {
                     }
                     prompt.append("\n");
                 }
+                // fix134：近期结构化场景记忆（谁→谁），比纯片段更能帮助判断短应答/称谓
+                String sceneMem = DialogueSceneMemory.formatForPrompt(bookKey, 12, 1000);
+                if (sceneMem != null && !sceneMem.isEmpty()) {
+                    prompt.append("[近期对话记忆，按发生先后排列，仅供判断，不要输出]\n")
+                            .append(sceneMem).append("\n");
+                }
                 if (!overlapSnap.isEmpty()) {
-                    prompt.append("[前情参考，不要输出行号]\n");
+                    prompt.append("[上次窗口尾部前情，不要输出行号]\n");
                     for (String ol : overlapSnap) {
                         prompt.append(ol).append("\n");
                     }
                 }
-                prompt.append("请仅对下列编号行中有引号的对白句判断说话人，返回极短 JSON（键为行号，值只能取上方候选角色名、我、旁白、不确定）。不要解释，不要复述原文：\n");
+                prompt.append("请仅对下列编号行中有引号的对白句判断说话人和受话人，返回 JSON 对象（键为行号，值形如 {\"speaker\":\"说话人\",\"addressee\":\"受话人\",\"confidence\":\"high|medium|low\"}）。speaker/addressee 只能取上方候选角色名、我、旁白、不确定，addressee 不能用旁白且不能与 speaker 相同；不要解释，不要复述原文：\n");
                 for (int i = 0; i < window.size(); i++) {
                     prompt.append(i).append(": ").append(window.get(i)).append("\n");
                 }
@@ -467,17 +569,21 @@ public final class SlidingWindowSpeakerCache {
                 sLastReqMs = System.currentTimeMillis();
                 sReqCount.incrementAndGet();
                 sLastStatus = "请求中";
-                String resp = AiConfigHelper.chatCompletion(appCtx, sys, prompt.toString(), 384);
-                Map<Integer, String> parsed = parseAttributionJson(resp, allowedForParse, isFirstPerson);
+                String resp = AiConfigHelper.chatCompletion(appCtx, sys, prompt.toString(), 640);
+                Map<Integer, Attribution> parsed = parseAttributionObjects(resp, allowedForParse, isFirstPerson);
                 List<String> nextOverlap = new ArrayList<>();
                 for (int idx = 0; idx < hashes.size(); idx++) {
-                    String spk = parsed.get(idx);
-                    if (spk == null || spk.isEmpty()) continue;
-                    putCachedSpeaker(appCtx, bookKey, hashes.get(idx), spk);
-                    if (!LABEL_UNCERTAIN.equals(spk) && !LABEL_NARRATOR.equals(spk)) {
+                    Attribution a = parsed.get(idx);
+                    if (a == null || a.speaker.isEmpty()) continue;
+                    putCachedAttribution(appCtx, bookKey, hashes.get(idx), a);
+                    if (!LABEL_UNCERTAIN.equals(a.speaker) && !LABEL_NARRATOR.equals(a.speaker)) {
                         String snip = window.get(idx);
-                        if (snip.length() > 36) snip = snip.substring(0, 36) + "…";
-                        nextOverlap.add(spk + ": " + snip);
+                        if (snip.length() > 56) snip = snip.substring(0, 56) + "…";
+                        String head = a.speaker;
+                        if (!a.addressee.isEmpty() && !LABEL_UNCERTAIN.equals(a.addressee)) {
+                            head += "→" + a.addressee;
+                        }
+                        nextOverlap.add(head + ": " + snip);
                     }
                 }
                 sConsecErrs.set(0);
@@ -532,7 +638,7 @@ public final class SlidingWindowSpeakerCache {
 
     private static final class CacheDb extends SQLiteOpenHelper {
         CacheDb(Context ctx) {
-            super(ctx, "sliding_speaker_cache.db", null, 1);
+            super(ctx, "sliding_speaker_cache.db", null, 2);
         }
 
         @Override
@@ -541,6 +647,8 @@ public final class SlidingWindowSpeakerCache {
                     + "book TEXT NOT NULL,"
                     + "para_hash TEXT NOT NULL,"
                     + "speaker TEXT NOT NULL,"
+                    + "addressee TEXT NOT NULL DEFAULT '',"
+                    + "confidence TEXT NOT NULL DEFAULT 'medium',"
                     + "updated_at INTEGER NOT NULL,"
                     + "PRIMARY KEY(book, para_hash))");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_sac_time ON speaker_attr_cache(updated_at)");
@@ -548,8 +656,15 @@ public final class SlidingWindowSpeakerCache {
 
         @Override
         public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-            db.execSQL("DROP TABLE IF EXISTS speaker_attr_cache");
-            onCreate(db);
+            // fix134：v1→v2 原地加列，保留旧说话人缓存（受话人为空，后续命中会补分析）
+            if (oldVersion < 2) {
+                try {
+                    db.execSQL("ALTER TABLE speaker_attr_cache ADD COLUMN addressee TEXT NOT NULL DEFAULT ''");
+                } catch (Throwable ignored) {}
+                try {
+                    db.execSQL("ALTER TABLE speaker_attr_cache ADD COLUMN confidence TEXT NOT NULL DEFAULT 'medium'");
+                } catch (Throwable ignored) {}
+            }
         }
     }
 }
