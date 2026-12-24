@@ -61,6 +61,16 @@ public class RoleNameGateTest {
     }
 
     @Test
+    public void commonRoleTitlesPassButDescriptionsStillRejected() {
+        // fix135：真机日志「老道」被库外角色一刀切弃权，导致整段对白落回通用星河
+        assertEquals("老道", DialogueContextTracker.resolveTrustedRoleForVoiceForTest("老道"));
+        assertEquals("小道姑", DialogueContextTracker.resolveTrustedRoleForVoiceForTest("小道姑"));
+        assertEquals("年轻村民", DialogueContextTracker.resolveTrustedRoleForVoiceForTest("年轻村民"));
+        // 情绪/状态描述词不能混进角色
+        assertNull(DialogueContextTracker.resolveTrustedRoleForVoiceForTest("心惊胆颤"));
+    }
+
+    @Test
     public void withoutRoleLibraryBehaviorIsUnchanged() {
         DialogueContextTracker.setRoleLibraryForTest(null);
         // 没有导入角色表的书保持旧行为，不因为闸门把对白全弃权

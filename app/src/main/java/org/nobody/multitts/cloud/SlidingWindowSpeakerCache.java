@@ -22,6 +22,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 后台滑动窗口 LLM 逐句归因缓存（fix134：说话人 + 受话人 + 置信度）：
@@ -45,6 +47,14 @@ public final class SlidingWindowSpeakerCache {
     private static final long MIN_REQ_INTERVAL_MS = 8_000L;
     private static final int PREV_HASH_CHARS = 96;
     private static final int MAX_OVERLAP_LINES = 8;
+    /** fix135：较长且独特的台词额外存一份纯文本兜底键，避免前文轻微变化就整条缓存失效。 */
+    private static final int PLAIN_FALLBACK_MIN_CHARS = 10;
+    private static final Pattern LOOSE_INDEXED_OBJECT =
+            Pattern.compile("\"(\\d+)\"\\s*:\\s*\\{([^{}]*)\\}");
+    private static final Pattern LOOSE_INDEXED_STRING =
+            Pattern.compile("\"(\\d+)\"\\s*:\\s*\"([^\"]*)\"");
+    private static final Pattern LOOSE_FIELD =
+            Pattern.compile("\"(speaker|addressee|confidence)\"\\s*:\\s*\"([^\"]*)\"");
 
     /** 单句归因结果：说话人 + 受话人 + 置信度。 */
     public static final class Attribution {
@@ -80,6 +90,7 @@ public final class SlidingWindowSpeakerCache {
     private static volatile CacheDb sDb;
     private static final java.util.concurrent.atomic.AtomicLong sReqCount = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong sHitCount = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong sAppliedCount = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong sErrCount = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicInteger sConsecErrs = new java.util.concurrent.atomic.AtomicInteger(0);
     private static volatile long sCooldownUntilMs = 0L;
@@ -102,8 +113,14 @@ public final class SlidingWindowSpeakerCache {
         String tail = remSec > 0 ? (" (冷却" + remSec + "s)") : "";
         return "AI滑窗: 请求=" + sReqCount.get()
                 + " · 命中=" + sHitCount.get()
+                + " · 采纳=" + sAppliedCount.get()
                 + " · 错误=" + sErrCount.get()
                 + " · 状态=" + sLastStatus + tail;
+    }
+
+    /** 真正采纳为最终说话人时记一次，区分“查到缓存”和“缓存起了作用”。 */
+    public static void noteApplied() {
+        sAppliedCount.incrementAndGet();
     }
 
     static String formatShortError(Throwable t) {
@@ -223,10 +240,15 @@ public final class SlidingWindowSpeakerCache {
     public static Attribution getMemCachedAttribution(String bookName, String prevText, String paraText) {
         String hash = contextParagraphHash(prevText, paraText);
         if (hash.isEmpty()) return EMPTY;
-        String key = cacheKey(bookName, hash);
         synchronized (MEM_CACHE) {
-            Attribution a = MEM_CACHE.get(key);
-            return a == null ? EMPTY : a;
+            Attribution a = MEM_CACHE.get(cacheKey(bookName, hash));
+            if (a != null) return a;
+            String plainHash = plainFallbackHash(paraText);
+            if (!plainHash.isEmpty()) {
+                a = MEM_CACHE.get(cacheKey(bookName, plainHash));
+                if (a != null) return a;
+            }
+            return EMPTY;
         }
     }
 
@@ -242,6 +264,18 @@ public final class SlidingWindowSpeakerCache {
     public static Attribution getCachedAttribution(Context ctx, String bookName, String prevText, String paraText) {
         String hash = contextParagraphHash(prevText, paraText);
         if (hash.isEmpty()) return EMPTY;
+        Attribution a = getCachedByHash(ctx, bookName, hash);
+        if (!a.isEmpty()) return a;
+        // fix135：上下文键没命中时，较长且独特的台词退到纯文本键兜底（避免换行/前文轻微变化整条失效）
+        String plainHash = plainFallbackHash(paraText);
+        if (!plainHash.isEmpty()) {
+            a = getCachedByHash(ctx, bookName, plainHash);
+            if (!a.isEmpty()) return a;
+        }
+        return EMPTY;
+    }
+
+    private static Attribution getCachedByHash(Context ctx, String bookName, String hash) {
         String key = cacheKey(bookName, hash);
         synchronized (MEM_CACHE) {
             Attribution mem = MEM_CACHE.get(key);
@@ -276,6 +310,14 @@ public final class SlidingWindowSpeakerCache {
         return EMPTY;
     }
 
+    /** 仅对足够长、辨识度较高的台词启用纯文本兜底键，避免「嗯。」等短句跨场景误命中。 */
+    static String plainFallbackHash(String paraText) {
+        if (paraText == null) return "";
+        String norm = paraText.replaceAll("\\s+", "").trim();
+        if (norm.length() < PLAIN_FALLBACK_MIN_CHARS) return "";
+        return "plain:" + paragraphHash(norm);
+    }
+
     static void putCachedSpeaker(Context ctx, String bookName, String paraHash, String speaker) {
         putCachedAttribution(ctx, bookName, paraHash, new Attribution(speaker, "", "medium"));
     }
@@ -308,6 +350,12 @@ public final class SlidingWindowSpeakerCache {
         } catch (Throwable t) {
             TtsDiagnostics.recordRuntimeWarning("SlidingWindowSpeakerCache", "dbWrite:" + t.getClass().getSimpleName());
         }
+    }
+
+    static void putPlainFallback(Context ctx, String bookName, String paraText, Attribution attr) {
+        String ph = plainFallbackHash(paraText);
+        if (ph.isEmpty() || attr == null || attr.speaker.isEmpty()) return;
+        putCachedAttribution(ctx, bookName, ph, attr);
     }
 
     public static Set<String> scopePresentRoles(Set<String> knownRoles, String windowText, List<String> overlapLines) {
@@ -390,42 +438,112 @@ public final class SlidingWindowSpeakerCache {
         String text = rawResponse.trim();
         int l = text.indexOf('{');
         int r = text.lastIndexOf('}');
-        if (l < 0 || r <= l) return out;
-        String jsonStr = text.substring(l, r + 1);
-        try {
-            JSONObject obj = new JSONObject(jsonStr);
-            Iterator<String> keys = obj.keys();
-            while (keys.hasNext()) {
-                String k = keys.next();
+        if (l >= 0 && r > l) {
+            String jsonStr = text.substring(l, r + 1);
+            try {
+                JSONObject obj = new JSONObject(jsonStr);
+                Iterator<String> keys = obj.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    int idx;
+                    try {
+                        idx = Integer.parseInt(k.trim());
+                    } catch (NumberFormatException ignored) {
+                        continue;
+                    }
+                    Object rawVal = obj.opt(k);
+                    String speaker = "";
+                    String addressee = "";
+                    String confidence = "medium";
+                    if (rawVal instanceof JSONObject) {
+                        JSONObject o = (JSONObject) rawVal;
+                        speaker = safeOpt(o, "speaker");
+                        addressee = safeOpt(o, "addressee");
+                        confidence = safeOpt(o, "confidence").toLowerCase(Locale.ROOT);
+                    } else if (rawVal instanceof String) {
+                        // 旧版纯字符串：{"1":"张三"}
+                        speaker = ((String) rawVal).trim();
+                    } else {
+                        continue;
+                    }
+                    putIfAllowed(out, idx, speaker, addressee, confidence, knownRoles, isFirstPerson);
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (!out.isEmpty()) return out;
+
+        // fix135：模型偶发把多个条目拼成 {"0":{...},{"1":{...}}}（缺一行键/大括号错位），
+        // 或直接返回 [{...},{...}]；逐对象宽松提取，不能整包判 0 条。
+        Matcher im = LOOSE_INDEXED_OBJECT.matcher(text);
+        while (im.find()) {
+            int idx;
+            try {
+                idx = Integer.parseInt(im.group(1));
+            } catch (NumberFormatException ignored) {
+                continue;
+            }
+            Map<String, String> fields = parseLooseFields(im.group(2));
+            putIfAllowed(out, idx, fields.get("speaker"), fields.get("addressee"),
+                    fields.get("confidence"), knownRoles, isFirstPerson);
+        }
+        if (out.isEmpty()) {
+            Matcher sm = LOOSE_INDEXED_STRING.matcher(text);
+            while (sm.find()) {
                 int idx;
                 try {
-                    idx = Integer.parseInt(k.trim());
+                    idx = Integer.parseInt(sm.group(1));
                 } catch (NumberFormatException ignored) {
                     continue;
                 }
-                Object rawVal = obj.opt(k);
-                String speaker = "";
-                String addressee = "";
-                String confidence = "medium";
-                if (rawVal instanceof JSONObject) {
-                    JSONObject o = (JSONObject) rawVal;
-                    speaker = safeOpt(o, "speaker");
-                    addressee = safeOpt(o, "addressee");
-                    String c = safeOpt(o, "confidence").toLowerCase(Locale.ROOT);
-                    if ("high".equals(c) || "medium".equals(c) || "low".equals(c)) confidence = c;
-                } else if (rawVal instanceof String) {
-                    // 旧版纯字符串：{"1":"张三"}
-                    speaker = ((String) rawVal).trim();
-                } else {
-                    continue;
-                }
-                if (speaker.isEmpty()) continue;
-                if (!isAllowedSpeaker(speaker, knownRoles, isFirstPerson)) continue;
-                if (!isAllowedAddressee(addressee, speaker, knownRoles, isFirstPerson)) addressee = "";
-                out.put(idx, new Attribution(speaker, addressee, confidence));
+                putIfAllowed(out, idx, sm.group(2), "", "medium", knownRoles, isFirstPerson);
             }
-        } catch (Throwable ignored) {}
+        }
+        if (out.isEmpty()) {
+            int arrayStart = text.indexOf('[');
+            int arrayEnd = text.lastIndexOf(']');
+            if (arrayStart >= 0 && arrayEnd > arrayStart) {
+                int idx = 0;
+                int pos = arrayStart + 1;
+                while (pos < arrayEnd) {
+                    int ob = text.indexOf('{', pos);
+                    if (ob < 0 || ob >= arrayEnd) break;
+                    int oe = text.indexOf('}', ob + 1);
+                    if (oe < 0 || oe > arrayEnd) break;
+                    String body = text.substring(ob + 1, oe);
+                    Map<String, String> fields = parseLooseFields(body);
+                    putIfAllowed(out, idx, fields.get("speaker"), fields.get("addressee"),
+                            fields.get("confidence"), knownRoles, isFirstPerson);
+                    idx++;
+                    pos = oe + 1;
+                }
+            }
+        }
         return out;
+    }
+
+    private static Map<String, String> parseLooseFields(String body) {
+        Map<String, String> fields = new HashMap<>();
+        if (body == null) return fields;
+        Matcher fm = LOOSE_FIELD.matcher(body);
+        while (fm.find()) {
+            String key = fm.group(1);
+            String val = fm.group(2) == null ? "" : fm.group(2).trim();
+            if (!val.isEmpty()) fields.put(key, val);
+        }
+        return fields;
+    }
+
+    private static void putIfAllowed(Map<Integer, Attribution> out, int idx, String speaker,
+                                     String addressee, String confidence, Set<String> knownRoles,
+                                     boolean isFirstPerson) {
+        String spk = speaker == null ? "" : speaker.trim();
+        if (spk.isEmpty()) return;
+        if (!isAllowedSpeaker(spk, knownRoles, isFirstPerson)) return;
+        String addr = addressee == null ? "" : addressee.trim();
+        if (!isAllowedAddressee(addr, spk, knownRoles, isFirstPerson)) addr = "";
+        String conf = confidence == null ? "" : confidence.trim().toLowerCase(Locale.ROOT);
+        if (!"high".equals(conf) && !"medium".equals(conf) && !"low".equals(conf)) conf = "medium";
+        out.put(idx, new Attribution(spk, addr, conf));
     }
 
     private static String safeOpt(JSONObject o, String key) {
@@ -576,6 +694,7 @@ public final class SlidingWindowSpeakerCache {
                     Attribution a = parsed.get(idx);
                     if (a == null || a.speaker.isEmpty()) continue;
                     putCachedAttribution(appCtx, bookKey, hashes.get(idx), a);
+                    putPlainFallback(appCtx, bookKey, window.get(idx), a);
                     if (!LABEL_UNCERTAIN.equals(a.speaker) && !LABEL_NARRATOR.equals(a.speaker)) {
                         String snip = window.get(idx);
                         if (snip.length() > 56) snip = snip.substring(0, 56) + "…";
@@ -592,11 +711,7 @@ public final class SlidingWindowSpeakerCache {
                     String rawSnip = resp == null ? "null" : resp.replace('\r', ' ').replace('\n', ' ').trim();
                     if (rawSnip.length() > 140) rawSnip = rawSnip.substring(0, 140) + "…";
                     sLastStatus = "返回0条有效归因(候选" + rolesCopy.size() + "个)";
-                    try {
-                        TtsDiagnostics.record("AI滑窗", "0条有效归因", bookKey, "SlidingWindow", 0L, false,
-                                "候选角色=" + rolesCopy.size() + " · 原文=" + rawSnip);
-                    } catch (Throwable ignored) {
-                    }
+                    // fix135：AI 滑窗是内部归因任务，不是 TTS 引擎；不再写入引擎健康/合成记录，避免污染「SlidingWindow 0/1 失败」
                 } else {
                     sLastStatus = "成功(+" + parsed.size() + "条)";
                 }

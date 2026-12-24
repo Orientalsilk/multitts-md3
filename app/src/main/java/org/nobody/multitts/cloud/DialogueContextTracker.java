@@ -552,6 +552,11 @@ public final class DialogueContextTracker {
     private static final Pattern GENERIC_PASSERBY_ROLE = Pattern.compile(
             "^(?:(?:刀)?疤脸|独眼|胖|瘦|高|矮|黑|白|老|小|年轻|中年|青年|少年|女|男)?(?:汉子|男子|女子|青年|少年|少女|老汉|老者|老头|老妇|老婆子|妇人|女孩|男孩|小孩|孩子|丫鬟|婢女|侍卫|护卫|兵士|士兵|军汉|将领|太监|宫女|女宫|内侍|小厮|仆人|奴才|家丁|下人|店小二|小二|伙计|掌柜|船夫|车夫|樵夫|渔夫|乞丐|路人|众人|旁人|行人|百姓|村民|乡民|商贩|客商|食客|宾客|道士|和尚|僧人|尼姑|捕快|衙役|差役|狱卒|官差|密探|探子|刺客|杀手|贼人|强盗|山贼|土匪|保安|司机|驾驶员|服务员|侍应|收银员|外卖员|快递员|前台|客服|清洁工|保洁|宿管|门卫|医生|护士|护工|警员|警察|交警|民警|消防员|记者|主播|摄影师|游客|乘客|顾客|客人|病人|患者|家属|围观群众|群众|大爷|大妈|大姐|大哥|阿姨|大叔|白领|职员|员工|工人|师傅|同学|室友|警卫|哨兵|通讯兵|斥候|弟子|门人|喽啰|杂役|小妖)(?:[甲乙丙丁戊己庚辛一二三四五六七八九十\\d])?$");
 
+    // fix135：高频通用称谓（老道/小道姑/年轻村民…）不是描述词，应允许参与归因，不能被“库外角色”一刀切弃权
+    private static final Pattern COMMON_ROLE_TITLE = Pattern.compile(
+            "^(?:(?:老|小|年轻|中年|青年|少年)?(?:道|道士|道姑|道童|和尚|僧人|尼姑|村民|乡民|掌柜|伙计)"
+                    + "|(?:老|小|年轻|中年|青年|少年)(?:妇人|女子|男子|汉子|姑娘|公子|小姐|婆子|老汉|老者|丫鬟|侍卫|家丁|仆人))$");
+
     // fix102：库外名字进配音色池前的唯一闸门。
     // 真机里出现过「程妖精单手」「车夫眼看慌」「王八羔子」这类从句/状态描述/骂名被当角色去配了音色
     // （程咬金配成少年女声、车夫配成女声）。这里规定：不在角色库、也不是可信称谓的名字一律弃权。
@@ -574,6 +579,7 @@ public final class DialogueContextTracker {
         if (KINSHIP_ANONYMOUS.matcher(n).matches()) return true;
         if (ChineseSpeechCue.isAnonymousTitle(n)) return true;
         if (GENERIC_PASSERBY_ROLE.matcher(n).matches()) return true;
+        if (COMMON_ROLE_TITLE.matcher(n).matches()) return true;
         if (SURNAME_TITLE_ROLE.matcher(n).matches()) return true;
         return false;
     }
@@ -3193,6 +3199,7 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                         if (!isEmptyStr(swPreVoice)) {
                             TtsDiagnostics.recordRoleHitSource(
                                     SlidingWindowSpeakerCache.LABEL_SELF.equals(swPreRole) ? "AI窗口-第一人称" : "AI窗口-角色");
+                            SlidingWindowSpeakerCache.noteApplied();
                             fB.setBoolean(seg, true);
                             fC.setBoolean(seg, false);
                             fE.set(seg, swPreVoice);
@@ -3421,6 +3428,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                                 }
                             }
                             if (!isEmptyStr(cachedRole) && !isEmptyStr(cachedVoice)) {
+                                SlidingWindowSpeakerCache.noteApplied();
                                 fB.setBoolean(seg, true);
                                 fC.setBoolean(seg, false);
                                 fE.set(seg, cachedVoice);
