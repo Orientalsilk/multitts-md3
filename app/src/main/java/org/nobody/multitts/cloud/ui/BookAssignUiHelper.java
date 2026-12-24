@@ -1162,7 +1162,9 @@ public final class BookAssignUiHelper {
                 String k = extractPrefix(item).toLowerCase(Locale.ROOT);
                 String n = extractPureName(item).toLowerCase(Locale.ROOT);
                 String v = extractVoiceName(item).toLowerCase(Locale.ROOT);
-                if (!k.contains(q) && !n.contains(q) && !v.contains(q)) {
+                // fix129：橙色列显示的抽象角色也要可搜索，否则用户搜“男性中年”找不到按书分组的人
+                String roleLabel = editGroupText(ctx, item).toLowerCase(Locale.ROOT);
+                if (!k.contains(q) && !n.contains(q) && !v.contains(q) && !roleLabel.contains(q)) {
                     continue;
                 }
             }
