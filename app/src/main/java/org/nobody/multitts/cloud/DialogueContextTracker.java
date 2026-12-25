@@ -1225,9 +1225,26 @@ public final class DialogueContextTracker {
         return t.trim();
     }
 
+    /** fix162：群体/复数名词（“蚕农们”“商贾们”“群臣”）不是具体说话人，不能拿来承载第一人称台词。 */
+    private static final java.util.Set<String> COLLECTIVE_ROLE_NAMES = new java.util.HashSet<>(java.util.Arrays.asList(
+            "众人", "大家", "所有人", "群臣", "百官", "百姓", "民众", "群众", "人群",
+            "士兵", "军士", "将士", "侍卫", "护卫", "家丁", "丫鬟", "婆子", "小厮",
+            "随从", "手下", "商贾", "蚕农", "村民", "工匠", "路人", "围观者"));
+
+    static boolean isCollectiveRoleName(String role) {
+        String pure = stripBookPrefix(role);
+        if (isEmptyStr(pure) || pure.length() < 2) return false;
+        if (pure.endsWith("们") || pure.endsWith("人群")) return true;
+        return COLLECTIVE_ROLE_NAMES.contains(pure);
+    }
+
+    static boolean isCollectiveCharacterRoleForTest(String role) {
+        return isConcreteCharacterRole(role);
+    }
+
     static boolean isConcreteCharacterRole(String role) {
         String pure = stripBookPrefix(role);
-        if (isEmptyStr(pure) || isBarePronoun(pure)) return false;
+        if (isEmptyStr(pure) || isBarePronoun(pure) || isCollectiveRoleName(pure)) return false;
         return !"旁白".equals(pure) && !"对话".equals(pure) && !"未知".equals(pure)
                 && !"不确定".equals(pure) && !"交替对另一人".equals(pure)
                 && !"用户指定".equals(pure) && !pure.startsWith("对话(")
@@ -2950,7 +2967,7 @@ public final class DialogueContextTracker {
                 if (isEmptyStr(spk) || isNarrationVoiceIdOrName(spk)) continue;
                 if (pass == 0 && spk.equals(sLastPairSpeaker)) continue;
                 String role = roleNameForVoiceFromMap(sVoicePairByPureName, spk, null);
-                if (isEmptyStr(role)) continue;
+                if (isEmptyStr(role) || isCollectiveRoleName(role)) continue;
                 if (isSelfAddressedVocative(segText, role) || isGivenNameVocative(segText, role)) continue;
                 if (voiceMatchesSelfGenderCue(ctx, role, spk, cue)) return role;
             }
@@ -2959,6 +2976,7 @@ public final class DialogueContextTracker {
         java.util.List<String> recent = new ArrayList<>(snapshotRecentSceneRoles());
         for (int i = recent.size() - 1; i >= 0; i--) {
             String role = stripBookPrefix(recent.get(i));
+            if (isCollectiveRoleName(role)) continue;
             if (isSelfAddressedVocative(segText, role) || isGivenNameVocative(segText, role)) continue;
             String v = resolveMappedVoiceForRole(ctx, role);
             if (isEmptyStr(v)) v = resolveRoleVoiceFromCache(ctx, null, role);
@@ -2969,7 +2987,7 @@ public final class DialogueContextTracker {
         //     排除被称呼的秦寿后，男性候选只剩李世民。
         java.util.List<String> mentioned = snapshotRecentMentionedRoles(8);
         for (String role : mentioned) {
-            if (isEmptyStr(role)) continue;
+            if (isEmptyStr(role) || isCollectiveRoleName(role)) continue;
             if (isSelfAddressedVocative(segText, role) || isGivenNameVocative(segText, role)) continue;
             String v = resolveMappedVoiceForRole(ctx, role);
             if (isEmptyStr(v)) v = resolveRoleVoiceFromCache(ctx, null, role);
@@ -3018,7 +3036,7 @@ public final class DialogueContextTracker {
                     if (isEmptyStr(spk) || isNarrationVoiceIdOrName(spk)) continue;
                     if (pass == 0 && spk.equals(sLastPairSpeaker)) continue;
                     String role = roleNameForVoiceFromMap(sVoicePairByPureName, spk, null);
-                    if (isEmptyStr(role)) continue;
+                    if (isEmptyStr(role) || isCollectiveRoleName(role)) continue;
                     if (isSelfAddressedVocative(text, role) || isGivenNameVocative(text, role)) continue;
                     if (voiceMatchesSelfGenderCue(ctx, role, spk, cue)) return spk;
                 }
@@ -3033,7 +3051,7 @@ public final class DialogueContextTracker {
             }
             java.util.List<String> mentioned = snapshotRecentMentionedRoles(8);
             for (String role : mentioned) {
-                if (isEmptyStr(role)) continue;
+                if (isEmptyStr(role) || isCollectiveRoleName(role)) continue;
                 if (isSelfAddressedVocative(text, role) || isGivenNameVocative(text, role)) continue;
                 String v = resolveMappedVoiceForRole(ctx, role);
                 if (isEmptyStr(v)) v = resolveRoleVoiceFromCache(ctx, null, role);
@@ -3547,7 +3565,14 @@ public final class DialogueContextTracker {
                     swRoles.addAll(sDiscoveredRoleNames);
                     boolean swFirstPerson = !isEmptyStr(AudioPostProcessCallback.getBookSelfVoice(ctx, swBook));
                     java.util.Set<String> swRecentScene = snapshotRecentSceneRoles();
-                    SlidingWindowSpeakerCache.scheduleWindowAnalysis(ctx, swBook, swBatch, swRoles, swFirstPerson, swRecentScene);
+                    // fix162：窗口里若没装入历史段，当前首段的真实前文就是 prevCtxPara，必须传给缓存键计算。
+                    int nonEmptyCur = 0;
+                    for (int si = 0; si < segments.size(); si++) {
+                        if (!getSegText(segments, si).isEmpty()) nonEmptyCur++;
+                    }
+                    String swInitialPrev = swBatch.size() > nonEmptyCur ? "" : prevCtxPara.trim();
+                    SlidingWindowSpeakerCache.scheduleWindowAnalysis(
+                            ctx, swBook, swBatch, swRoles, swFirstPerson, swRecentScene, swInitialPrev);
                 }
             }
         }

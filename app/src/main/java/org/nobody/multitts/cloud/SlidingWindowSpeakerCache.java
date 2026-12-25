@@ -619,6 +619,18 @@ public final class SlidingWindowSpeakerCache {
                                               final List<String> paragraphs, final Set<String> knownRoles,
                                               final boolean isFirstPerson,
                                               final java.util.Collection<String> recentSceneRoles) {
+        scheduleWindowAnalysis(ctx, bookName, paragraphs, knownRoles, isFirstPerson, recentSceneRoles, "");
+    }
+
+    /**
+     * fix162：窗口因字数预算没装进任何历史段时，第一条“当前段”的缓存键必须以真实上一段为前文，
+     * 否则 AI 回写用空前文做 hash、逐句读取用真实前文做 hash，永远错位（真机表现为 请求27/命中0）。
+     */
+    public static void scheduleWindowAnalysis(final Context ctx, final String bookName,
+                                              final List<String> paragraphs, final Set<String> knownRoles,
+                                              final boolean isFirstPerson,
+                                              final java.util.Collection<String> recentSceneRoles,
+                                              final String initialPrev) {
         if (ctx == null || paragraphs == null || paragraphs.isEmpty()) return;
         if (!isEnabled(ctx) || !AiConfigHelper.isConfigured(ctx)) return;
         long nowMs = System.currentTimeMillis();
@@ -630,7 +642,7 @@ public final class SlidingWindowSpeakerCache {
         final List<String> hashes = new ArrayList<>();
         int totalChars = 0;
         boolean hasUncachedDialogue = false;
-        String runningPrev = "";
+        String runningPrev = initialPrev == null ? "" : initialPrev.trim();
         for (int i = 0; i < paragraphs.size() && window.size() < MAX_WINDOW_PARAS && totalChars < MAX_WINDOW_CHARS; i++) {
             String p = paragraphs.get(i);
             if (p == null) continue;
