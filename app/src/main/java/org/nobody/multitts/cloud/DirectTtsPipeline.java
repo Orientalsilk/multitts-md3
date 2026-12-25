@@ -1668,9 +1668,30 @@ public final class DirectTtsPipeline {
                 final AtomicBoolean completed = new AtomicBoolean(false);
                 final AtomicLong lastAudioMs = new AtomicLong(0L);
                 final AtomicReference<String> errRef = new AtomicReference<>(null);
-                final HostPcmNormalizer normalizer = new HostPcmNormalizer(0);
+                // fix167：离线预取也走与实时路径相同的小米起播防咔哒（10ms 零静音 + 24ms 升余弦淡入），
+                // 并统一按 fallbackRate 归一化，保证预取缓冲的样本率与淡入长度一致。
+                final HostPcmNormalizer normalizer = new HostPcmNormalizer(fallbackRate);
+                final OfflinePcmOnsetSmoother onsetSmoother = isXiaomiVoiceSpeaker(prep.plan.speaker)
+                        ? new OfflinePcmOnsetSmoother(fallbackRate) : null;
                 final Pcm16ChunkConsumer consumer = new Pcm16ChunkConsumer() {
                     @Override public void onPcm(byte[] pcm, int offset, int length) {
+                        if (length <= 0) return;
+                        if (onsetSmoother != null) {
+                            byte[] lead = onsetSmoother.takeLeadInBytes();
+                            if (lead != null && lead.length > 0 && !overflow.get()) {
+                                if (!bos.append(lead, 0, lead.length)) {
+                                    overflow.set(true);
+                                    bos.discard();
+                                    return;
+                                }
+                            }
+                            byte[] faded = onsetSmoother.applyFadeIn(pcm, offset, length);
+                            if (faded != null) {
+                                pcm = faded;
+                                offset = 0;
+                                length = faded.length;
+                            }
+                        }
                         if (length > 0 && !overflow.get()) {
                             if (!bos.append(pcm, offset, length)) {
                                 overflow.set(true);
@@ -1736,7 +1757,8 @@ public final class DirectTtsPipeline {
                         byte[] cachePcm = prepareHostPcmForCache(pcm);
                         if (cachePcm != null && cachePcm.length > 0) {
                             res.pcm = cachePcm;
-                            res.sampleRate = normalizer.getSrcRate();
+                            // 预取缓冲已按 fallbackRate 归一化（带小米起播淡入），不能再用源采样率
+                            res.sampleRate = fallbackRate;
                         }
                     } else if (res.error == null) {
                         res.error = !isEmptyStr(offError) ? offError
