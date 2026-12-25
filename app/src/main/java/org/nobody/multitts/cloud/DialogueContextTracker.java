@@ -4450,7 +4450,9 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                         } else if (!isEmptyStr(altVoice) && altVoice.equals(sSpeakerB) && !isEmptyStr(sSpeakerRoleB)) {
                             altRole = sSpeakerRoleB;
                         } else {
-                            altRole = roleNameForVoice(altVoice);
+                            // fix156：配对槽位没有角色名时，不能拿音色 ID 反查角色名来填。
+                            // 通用对话发音人可能恰好和某角色同 ID，反查会造出伪角色并写坏后续归属。
+                            altRole = "";
                         }
                     }
                     // fix128：称呼 A、句中提到 B 时先切到 B（如“恪哥儿……丽质……”是丽质在说）。
