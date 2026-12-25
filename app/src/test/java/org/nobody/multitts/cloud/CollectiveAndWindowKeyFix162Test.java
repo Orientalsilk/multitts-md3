@@ -25,5 +25,9 @@ public class CollectiveAndWindowKeyFix162Test {
                 android.content.Context.class, String.class, java.util.List.class, java.util.Set.class,
                 boolean.class, java.util.Collection.class, String.class);
         assertTrue(m.getParameterTypes().length == 7);
+        Method m2 = SlidingWindowSpeakerCache.class.getMethod("scheduleWindowAnalysis",
+                android.content.Context.class, String.class, java.util.List.class, java.util.Set.class,
+                boolean.class, java.util.Collection.class, String.class, int.class);
+        assertTrue(m2.getParameterTypes().length == 8);
     }
 }

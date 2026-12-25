@@ -631,6 +631,19 @@ public final class SlidingWindowSpeakerCache {
                                               final boolean isFirstPerson,
                                               final java.util.Collection<String> recentSceneRoles,
                                               final String initialPrev) {
+        scheduleWindowAnalysis(ctx, bookName, paragraphs, knownRoles, isFirstPerson
+                , recentSceneRoles, initialPrev, -1);
+    }
+
+    /**
+     * fix164：只回写“当前批”的对白，不把模型顺手答出的历史行当成新结果；
+     * 历史行 key 已带各自旧前文，写进来也不会被再次查到，只会造成“成功 +N 条、命中 0”。
+     */
+    public static void scheduleWindowAnalysis(final Context ctx, final String bookName,
+                                              final List<String> paragraphs, final Set<String> knownRoles,
+                                              final boolean isFirstPerson,
+                                              final java.util.Collection<String> recentSceneRoles,
+                                              final String initialPrev, final int currentTailCount) {
         if (ctx == null || paragraphs == null || paragraphs.isEmpty()) return;
         if (!isEnabled(ctx) || !AiConfigHelper.isConfigured(ctx)) return;
         long nowMs = System.currentTimeMillis();
@@ -739,11 +752,15 @@ public final class SlidingWindowSpeakerCache {
                     parsed = parseAttributionObjects(resp, rolesCopy, isFirstPerson);
                 }
                 List<String> nextOverlap = new ArrayList<>();
-                for (int idx = 0; idx < hashes.size(); idx++) {
+                int tailStart = currentTailCount >= 0 && currentTailCount < window.size()
+                        ? window.size() - currentTailCount : 0;
+                int writtenCurrent = 0;
+                for (int idx = tailStart; idx < hashes.size(); idx++) {
                     Attribution a = parsed.get(idx);
                     if (a == null || a.speaker.isEmpty()) continue;
                     putCachedAttribution(appCtx, bookKey, hashes.get(idx), a);
                     putPlainFallback(appCtx, bookKey, window.get(idx), a);
+                    writtenCurrent++;
                     if (!LABEL_UNCERTAIN.equals(a.speaker) && !LABEL_NARRATOR.equals(a.speaker)) {
                         String snip = window.get(idx);
                         if (snip.length() > 56) snip = snip.substring(0, 56) + "…";
@@ -764,7 +781,7 @@ public final class SlidingWindowSpeakerCache {
                     // fix135：AI 滑窗是内部归因任务，不是 TTS 引擎；不再写入引擎健康/合成记录，避免污染「SlidingWindow 0/1 失败」
                     // fix137：把原文片段带进状态栏，便于直接定位是格式漂移还是白名单拒绝
                 } else {
-                    sLastStatus = "成功(+" + parsed.size() + "条)";
+                    sLastStatus = "成功(+" + parsed.size() + "条/当前" + writtenCurrent + ")";
                 }
                 if (!nextOverlap.isEmpty()) {
                     int from = Math.max(0, nextOverlap.size() - MAX_OVERLAP_LINES);

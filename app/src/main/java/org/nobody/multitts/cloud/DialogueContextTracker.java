@@ -3572,7 +3572,8 @@ public final class DialogueContextTracker {
                     }
                     String swInitialPrev = swBatch.size() > nonEmptyCur ? "" : prevCtxPara.trim();
                     SlidingWindowSpeakerCache.scheduleWindowAnalysis(
-                            ctx, swBook, swBatch, swRoles, swFirstPerson, swRecentScene, swInitialPrev);
+                            ctx, swBook, swBatch, swRoles, swFirstPerson, swRecentScene,
+                            swInitialPrev, nonEmptyCur);
                 }
             }
         }
