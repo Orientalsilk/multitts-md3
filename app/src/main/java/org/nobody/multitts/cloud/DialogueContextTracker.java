@@ -2927,6 +2927,15 @@ public final class DialogueContextTracker {
         return "";
     }
 
+    /** fix169：带身份头衔的强自称，比普通“我/本夫人”更依赖当前说话人身份。 */
+    static boolean isStrongSelfTitleCue(String raw) {
+        if (isEmptyStr(raw)) return false;
+        String t = raw.replaceAll("[“”\"「」『』\\s]", "");
+        String[] cues = {"本将军", "本官", "本座", "本侯", "本王", "本少爷", "本公子", "朕", "孤王", "老夫"};
+        for (String c : cues) if (t.contains(c)) return true;
+        return false;
+    }
+
     /**
      * fix137：古风自称「秦某」「魏某」= 姓氏+某，是比双人交替更强的确定性线索。
      * 只有该姓氏在角色库里唯一对应一个角色时才采信，避免「李某」这种同姓多角色硬猜。
@@ -2996,6 +3005,22 @@ public final class DialogueContextTracker {
         String prev = fullPrev;
         if (next.length() > 96) next = next.substring(0, 96);
         if (prev.length() > 96) prev = prev.substring(prev.length() - 96);
+        // 0-pre) fix169：强自称头衔（本将军/本官/本座/本侯/本王/本少爷/本公子/朕/孤王/老夫）
+        // 在完整双人交替对里优先按“轮到另一方”判断，避免句首/句尾旁白提到谁就抢给谁。
+        // 真机例：上一句“将军！”是斐玉对秦寿说，下一句“本将军…”却被旁白带成了斐玉。
+        if (isStrongSelfTitleCue(segText) && isCompleteAlternationPair(sSpeakerA, sSpeakerB)) {
+            String[] strongPair = { sSpeakerA, sSpeakerB };
+            for (int pass = 0; pass < 2; pass++) {
+                for (String spk : strongPair) {
+                    if (isEmptyStr(spk) || isNarrationVoiceIdOrName(spk)) continue;
+                    if (pass == 0 && spk.equals(sLastPairSpeaker)) continue;
+                    String role = roleNameForVoiceFromMap(sVoicePairByPureName, spk, null);
+                    if (isEmptyStr(role) || isCollectiveRoleName(role)) continue;
+                    if (isSelfAddressedVocative(segText, role) || isGivenNameVocative(segText, role)) continue;
+                    if (voiceMatchesSelfGenderCue(ctx, role, spk, cue)) return role;
+                }
+            }
+        }
         // 0) fix165：长旁白以“角色+动作/言语动词”开头时，句首主语比句尾另一个角色更可信。
         //    例：“秦寿摸着下巴询问仇万福他们几个，…潘安现在正缺人手”应以秦寿为准，不能被句尾潘安抢走。
         String leadingRole = leadingSubjectWithSpeechVerb(fullPrev, sSortedRoleNames);

@@ -91,6 +91,8 @@ public final class SlidingWindowSpeakerCache {
     private static volatile CacheDb sDb;
     private static final java.util.concurrent.atomic.AtomicLong sReqCount = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong sHitCount = new java.util.concurrent.atomic.AtomicLong(0L);
+    // fix169：累计“AI 回写确实落到当前批”的条数，避免诊断只看最后一条（常为请求中）误判为 0。
+    private static final java.util.concurrent.atomic.AtomicLong sWrittenCurrentCount = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong sAppliedCount = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong sErrCount = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicInteger sConsecErrs = new java.util.concurrent.atomic.AtomicInteger(0);
@@ -114,6 +116,7 @@ public final class SlidingWindowSpeakerCache {
         String tail = remSec > 0 ? (" (冷却" + remSec + "s)") : "";
         return "AI滑窗: 请求=" + sReqCount.get()
                 + " · 命中=" + sHitCount.get()
+                + " · 写入当前=" + sWrittenCurrentCount.get()
                 + " · 采纳=" + sAppliedCount.get()
                 + " · 错误=" + sErrCount.get()
                 + " · 状态=" + sLastStatus + tail;
@@ -771,6 +774,7 @@ public final class SlidingWindowSpeakerCache {
                     putCachedAttribution(appCtx, bookKey, hashes.get(idx), a);
                     putPlainFallback(appCtx, bookKey, window.get(idx), a);
                     writtenCurrent++;
+                    sWrittenCurrentCount.incrementAndGet();
                     if (!LABEL_UNCERTAIN.equals(a.speaker) && !LABEL_NARRATOR.equals(a.speaker)) {
                         String snip = window.get(idx);
                         if (snip.length() > 56) snip = snip.substring(0, 56) + "…";
