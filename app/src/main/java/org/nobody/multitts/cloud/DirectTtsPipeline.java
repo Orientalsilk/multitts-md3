@@ -1610,6 +1610,149 @@ public final class DirectTtsPipeline {
         return handle;
     }
 
+    /**
+     * fix166：离线严格提前 1 句预取。当前句若已经占用宿主对象，则不并发提交；
+     * 只有当下一句仍是离线直通且未命中缓存、未处在泛化对话延迟绑定候选时才预取。
+     */
+    private static boolean canPrefetchOfflineNext(int nextIdx, int total, SegmentPrep fp, Context ctx,
+                                                  long cacheGeneration, boolean alreadyPrefetched) {
+        if (fp == null || fp.plan == null) return false;
+        boolean cached = fp.cacheKey != null && CloudPcmCache.get(ctx, fp.cacheKey, cacheGeneration) != null;
+        return OfflinePrefetchPolicy.shouldPrefetchNext(nextIdx - 1, total,
+                fp.useOfflineBridge, fp.allowPrefetch, isLateBindCandidate(ctx, fp.plan),
+                alreadyPrefetched, cached, true,
+                fp.plan.speaker != null, fp.plan.text);
+    }
+
+    private static void maybeSubmitOfflineNext(int idx, int total, List<SegmentPrep> preps,
+                                               PrefetchHandle[] prefetches, Object riObj, HostParams host,
+                                               Context ctx, int fallbackRate, long myEpoch,
+                                               AtomicBoolean errored, AtomicBoolean clientStopped,
+                                               long cacheGeneration) {
+        int next = idx + 1;
+        if (next >= total || next >= prefetches.length || prefetches[next] != null) return;
+        if (errored.get() || clientStopped.get() || PIPELINE_EPOCH.get() != myEpoch) return;
+        SegmentPrep fp = preps.get(next);
+        if (!canPrefetchOfflineNext(next, total, fp, ctx, cacheGeneration, false)) return;
+        prefetches[next] = submitOfflinePrefetch(riObj, host, fp, fallbackRate, myEpoch, errored, clientStopped);
+    }
+
+    /**
+     * fix166：离线宿主桥预取捕获。与在线 JS 预取一样只做“合成→PCM 缓冲”，
+     * 不在后台线程里触碰客户端播放回调；宿主对象锁仍由 runHostInvocationWithSampleRate 串行化。
+     */
+    private static PrefetchHandle submitOfflinePrefetch(final Object riObj, final HostParams host,
+                                                        final SegmentPrep prep, final int fallbackRate,
+                                                        final long myEpoch, final AtomicBoolean errored,
+                                                        final AtomicBoolean clientStopped) {
+        final PrefetchHandle handle = new PrefetchHandle();
+        final AtomicBoolean localAborted = new AtomicBoolean(false);
+        handle.cancelHook.set(new Runnable() {
+            @Override public void run() { localAborted.set(true); }
+        });
+        handle.future = submitPrefetchTask(new Callable<PrefetchResult>() {
+            @Override
+            public PrefetchResult call() {
+                PrefetchResult res = new PrefetchResult();
+                if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
+                    res.error = "cancelled";
+                    return res;
+                }
+                if (riObj == null || prep == null || prep.plan == null || prep.plan.speaker == null) {
+                    res.error = "invalid";
+                    return res;
+                }
+                final PcmCaptureBuffer bos = new PcmCaptureBuffer(MAX_CACHEABLE_PCM_BYTES);
+                final AtomicBoolean overflow = new AtomicBoolean(false);
+                final AtomicBoolean ok = new AtomicBoolean(false);
+                final AtomicBoolean completed = new AtomicBoolean(false);
+                final AtomicLong lastAudioMs = new AtomicLong(0L);
+                final AtomicReference<String> errRef = new AtomicReference<>(null);
+                final HostPcmNormalizer normalizer = new HostPcmNormalizer(0);
+                final Pcm16ChunkConsumer consumer = new Pcm16ChunkConsumer() {
+                    @Override public void onPcm(byte[] pcm, int offset, int length) {
+                        if (length > 0 && !overflow.get()) {
+                            if (!bos.append(pcm, offset, length)) {
+                                overflow.set(true);
+                                bos.discard();
+                            }
+                        }
+                    }
+                };
+                final SynthesisCallback memCb = new SynthesisCallback() {
+                    @Override public int getMaxBufferSize() { return 8192; }
+                    @Override public int start(int sampleRateInHz, int audioFormat, int channelCount) {
+                        if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
+                            return TextToSpeech.ERROR;
+                        }
+                        if (!normalizer.configure(sampleRateInHz, audioFormat, channelCount)) {
+                            errRef.compareAndSet(null, "Unsupported offline PCM format: "
+                                    + CloudAudioDecoder.describePcmEncoding(audioFormat) + " ch=" + channelCount);
+                            return TextToSpeech.ERROR;
+                        }
+                        return TextToSpeech.SUCCESS;
+                    }
+                    @Override public int audioAvailable(byte[] buffer, int offset, int length) {
+                        if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) {
+                            return TextToSpeech.ERROR;
+                        }
+                        if (length > 0) {
+                            ok.set(true);
+                            lastAudioMs.set(System.currentTimeMillis());
+                            normalizer.push(buffer, offset, length, consumer);
+                        }
+                        return TextToSpeech.SUCCESS;
+                    }
+                    @Override public int done() {
+                        normalizer.finish(consumer);
+                        if (localAborted.get() || PIPELINE_EPOCH.get() != myEpoch
+                                || errored.get() || clientStopped.get()) return TextToSpeech.ERROR;
+                        completed.set(true);
+                        return TextToSpeech.SUCCESS;
+                    }
+                    @Override public void error() { errRef.compareAndSet(null, "Offline prefetch error"); }
+                    @Override public void error(int errorCode) { errRef.compareAndSet(null, "Offline prefetch error " + errorCode); }
+                    @Override public boolean hasStarted() { return ok.get(); }
+                    @Override public boolean hasFinished() { return false; }
+                };
+                try {
+                    invokeHostRpWithWatchdog(riObj, host, prep.plan.text, prep.plan.speaker,
+                            prep.effSpeed, prep.effPitch, fallbackRate, prep.plan.isNarration,
+                            memCb, myEpoch, clientStopped, localAborted, ok, lastAudioMs, errRef,
+                            OFFLINE_HOST_FIRST_AUDIO_TIMEOUT_MS, OFFLINE_HOST_STALL_TIMEOUT_MS,
+                            OFFLINE_HOST_TOTAL_TIMEOUT_MS, "离线预取");
+                    String offError = errRef.get();
+                    boolean current = isPrefetchResultCurrent(localAborted.get(), myEpoch, PIPELINE_EPOCH.get(),
+                            errored.get(), clientStopped.get());
+                    if (!current) {
+                        bos.discard();
+                        res.pcm = null;
+                        res.error = "cancelled";
+                    } else if (overflow.get()) {
+                        res.pcm = null;
+                        res.error = null;
+                    } else if (ok.get() && isPrefetchAudioComplete(completed.get(), !isEmptyStr(offError), bos.size() > 0)) {
+                        byte[] pcm = bos.toByteArray();
+                        byte[] cachePcm = prepareHostPcmForCache(pcm);
+                        if (cachePcm != null && cachePcm.length > 0) {
+                            res.pcm = cachePcm;
+                            res.sampleRate = normalizer.getSrcRate();
+                        }
+                    } else if (res.error == null) {
+                        res.error = !isEmptyStr(offError) ? offError
+                                : (!completed.get() ? "离线预取未正常完成" : "离线预取未返回音频");
+                    }
+                } catch (Throwable t) {
+                    res.error = t.getMessage();
+                } finally {
+                    localAborted.set(true);
+                }
+                return res;
+            }
+        });
+        return handle;
+    }
+
     private static String executePlans(Object riObj, HostParams host, List<SegmentPlan> plans, final SynthesisCallback callback) {
         return executePlans(riObj, host, plans, callback, null, null);
     }
@@ -1694,6 +1837,10 @@ public final class DirectTtsPipeline {
                                     && (fp.cacheKey == null || CloudPcmCache.get(host.ctx, fp.cacheKey, cacheGenerationAtStart) == null)) {
                                 prefetches[j] = submitOnlineJsPrefetch(riObj, host, fp, fallbackRate, myEpoch, errored, clientStopped);
                             }
+                        } else if (!curUsesRiObj && j == idx + 1 && canPrefetchOfflineNext(j, total, fp, host.ctx,
+                                cacheGenerationAtStart, false)) {
+                            // fix166：当前段不走宿主对象时，可安全提前 1 句离线预取
+                            prefetches[j] = submitOfflinePrefetch(riObj, host, fp, fallbackRate, myEpoch, errored, clientStopped);
                         }
                     }
                 }
@@ -1755,7 +1902,8 @@ public final class DirectTtsPipeline {
                         }
                         if ((offCached == null || offCached.length == 0) && prefetches[idx] != null) {
                             try {
-                                PrefetchResult pr = prefetches[idx].future.get(10_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+                                long pfWaitMs = prep.useOfflineBridge ? 45_000L : 10_000L;
+                                PrefetchResult pr = prefetches[idx].future.get(pfWaitMs, java.util.concurrent.TimeUnit.MILLISECONDS);
                                 if (pr != null && pr.pcm != null && pr.pcm.length > 0) {
                                     offCached = pr.pcm;
                                     offRate = (pr.sampleRate >= 8000 && pr.sampleRate <= 96000) ? pr.sampleRate : fallbackRate;
@@ -1787,6 +1935,9 @@ public final class DirectTtsPipeline {
                                 offCached = CloudAudioDecoder.resamplePcm16Mono(offCached, offRate, activeRate.get());
                             }
                             int playRate = activeRate.get() > 0 ? activeRate.get() : offRate;
+                            // fix166：当前句直接从缓存/预取播放时，立刻为下一句排严格 1 句离线预取
+                            maybeSubmitOfflineNext(idx, total, preps, prefetches, riObj, host, host.ctx,
+                                    fallbackRate, myEpoch, errored, clientStopped, cacheGenerationAtStart);
                             writePcmChunked(callback, offCached, 0, offCached.length, myEpoch, errored, clientStopped, null, null);
                             if (PIPELINE_EPOCH.get() != myEpoch || errored.get() || clientStopped.get()) break;
                             if (extraPauseMs > 0) {
@@ -1832,6 +1983,9 @@ public final class DirectTtsPipeline {
                                     : (prep.useOfflineBridge ? "离线直通" : "离线混排");
                             TtsDiagnostics.recordDetailed(plan.modeLabel, plan.text, offLabel, offEng, offMs, true,
                                     offTag, offFirstMs, -1L, false, -1L, "NONE", "OK", offTransport);
+                            // fix166：当前句合成完成、宿主锁已释放，趁客户端还在播当前句立刻预取下一句
+                            maybeSubmitOfflineNext(idx, total, preps, prefetches, riObj, host, host.ctx,
+                                    fallbackRate, myEpoch, errored, clientStopped, cacheGenerationAtStart);
                             continue;
                         }
                         if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) {
@@ -1868,7 +2022,11 @@ public final class DirectTtsPipeline {
                                 if (fbErrAll.length() > 0) fbErrAll.append("; ");
                                 fbErrAll.append("降级【").append(fbSpeaker.name).append("】失败: ").append(safeMsg(fbErr));
                             }
-                            if (fbOk) continue;
+                            if (fbOk) {
+                                maybeSubmitOfflineNext(idx, total, preps, prefetches, riObj, host, host.ctx,
+                                        fallbackRate, myEpoch, errored, clientStopped, cacheGenerationAtStart);
+                                continue;
+                            }
                             if (fbErrAll.length() > 0) {
                                 offErr = safeMsg(offErr) + " / " + fbErrAll.toString();
                             }
