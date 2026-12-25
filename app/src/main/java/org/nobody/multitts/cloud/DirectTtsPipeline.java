@@ -1483,7 +1483,7 @@ public final class DirectTtsPipeline {
                 }
                 final long timeoutMs = resolveHostJsTimeoutMs(prep.plan.engine, prep.plan.speaker);
                 final long effFirstMs = timeoutMs > 0L ? timeoutMs : HOST_JS_FIRST_AUDIO_TIMEOUT_MS;
-                final ByteArrayOutputStream bos = new ByteArrayOutputStream(32768);
+                final PcmCaptureBuffer bos = new PcmCaptureBuffer(MAX_CACHEABLE_PCM_BYTES);
                 final AtomicBoolean overflow = new AtomicBoolean(false);
                 final AtomicBoolean ok = new AtomicBoolean(false);
                 final AtomicBoolean completed = new AtomicBoolean(false);
@@ -1494,11 +1494,9 @@ public final class DirectTtsPipeline {
                 final Pcm16ChunkConsumer jsConsumer = new Pcm16ChunkConsumer() {
                     @Override public void onPcm(byte[] pcm, int offset, int length) {
                         if (length > 0 && !overflow.get()) {
-                            if (bos.size() + length <= MAX_CACHEABLE_PCM_BYTES) {
-                                bos.write(pcm, offset, length);
-                            } else {
+                            if (!bos.append(pcm, offset, length)) {
                                 overflow.set(true);
-                                bos.reset();
+                                bos.discard();
                             }
                         }
                     }
@@ -1575,7 +1573,7 @@ public final class DirectTtsPipeline {
                                         : (!completed.get() ? "在线JS预取未正常完成" : "在线JS预取未返回音频"), probeOwner);
                     }
                     if (!current) {
-                        bos.reset();
+                        bos.discard();
                         res.pcm = null;
                         res.error = "cancelled";
                     } else if (overflow.get()) {
@@ -3193,7 +3191,7 @@ public final class DirectTtsPipeline {
             final AtomicBoolean bridgeAborted = new AtomicBoolean(false);
             final java.util.concurrent.atomic.AtomicLong lastAudioMs = new java.util.concurrent.atomic.AtomicLong(0L);
             final AtomicReference<String> err = new AtomicReference<>(null);
-            final ByteArrayOutputStream offTee = (cacheKey != null) ? new ByteArrayOutputStream(32768) : null;
+            final PcmCaptureBuffer offTee = (cacheKey != null) ? new PcmCaptureBuffer(MAX_CACHEABLE_PCM_BYTES) : null;
             final AtomicBoolean offOverflow = new AtomicBoolean(false);
             final int initialBridgeTarget = activeRate.get() > 0 ? activeRate.get() : fallbackRate;
             final HostPcmNormalizer pcmNormalizer = new HostPcmNormalizer(initialBridgeTarget);
@@ -3207,11 +3205,7 @@ public final class DirectTtsPipeline {
                         byte[] lead = xiaomiOnsetSmoother.takeLeadInBytes();
                         if (lead != null && lead.length > 0) {
                             if (offTee != null && !offOverflow.get()) {
-                                if (offTee.size() + lead.length <= MAX_CACHEABLE_PCM_BYTES) {
-                                    offTee.write(lead, 0, lead.length);
-                                } else {
-                                    offOverflow.set(true);
-                                }
+                                if (!offTee.append(lead, 0, lead.length)) offOverflow.set(true);
                             }
                             writePcmChunked(mainCallback, lead, 0, lead.length, myEpoch, bridgeAborted, clientStopped, null, null);
                         }
@@ -3223,11 +3217,7 @@ public final class DirectTtsPipeline {
                         }
                     }
                     if (length > 0 && offTee != null && !offOverflow.get()) {
-                        if (offTee.size() + length <= MAX_CACHEABLE_PCM_BYTES) {
-                            offTee.write(pcm, offset, length);
-                        } else {
-                            offOverflow.set(true);
-                        }
+                        if (!offTee.append(pcm, offset, length)) offOverflow.set(true);
                     }
                     writePcmChunked(mainCallback, pcm, offset, length, myEpoch, bridgeAborted, clientStopped, null, null);
                 }
@@ -3333,11 +3323,12 @@ public final class DirectTtsPipeline {
             if (isOfflineFallbackComplete(completed.get(), ok.get(), err.get(),
                     clientStopped.get(), PIPELINE_EPOCH.get() == myEpoch)) {
                 if (!offOverflow.get() && offTee != null && offTee.size() > 0 && cacheKey != null) {
-                    byte[] cachedBytes = prepareHostPcmForCache(offTee.toByteArray());
-                    if (cachedBytes != null && cachedBytes.length > 0) {
-                        // Publish only a fully completed host synthesis, never partial PCM.
-                        int cacheRate = activeRate.get() > 0 ? activeRate.get() : fallbackRate;
-                        CloudPcmCache.putNativeAsync(host.ctx, cacheKey, cacheRate, cachedBytes, expectedCacheGeneration);
+                    // Publish only a fully completed host synthesis, never partial PCM.
+                    // fix159：直接一次拼出 MPC1 头+PCM，去掉 toByteArray + prepare + wrapNative 的多次整段拷贝。
+                    int cacheRate = activeRate.get() > 0 ? activeRate.get() : fallbackRate;
+                    byte[] wrappedNative = offTee.toNativeWrapped(cacheRate);
+                    if (wrappedNative != null) {
+                        CloudPcmCache.putWrappedNativeAsync(host.ctx, cacheKey, wrappedNative, expectedCacheGeneration);
                     }
                 }
                 return null;

@@ -263,16 +263,15 @@ public final class VoicePoolStore {
     /** 用宿主快照整表替换；无条目时写空表，对应宿主“清空声音池”后不能残留旧缓存。 */
     public synchronized void replaceAll(List<Entry> list) {
         entries.clear();
-        if (list != null) {
-            int idx = 0;
-            for (Entry e : list) {
-                if (e == null || e.id == null || e.id.trim().isEmpty()) continue;
-                Entry copy = e.copy();
-                copy.id = copy.id.trim();
-                if (copy.order == 0) copy.order = idx;
-                entries.put(copy.id, copy);
-                idx++;
-            }
+        // fix159：存储层再做一次按 id 归一化，任何上游（宿主快照、导入、恢复）传来重复项
+        // 都不会把主角分组覆盖成普通分组。
+        List<Entry> merged = VoicePoolMerge.merge(list);
+        int idx = 0;
+        for (Entry e : merged) {
+            Entry copy = e.copy();
+            if (copy.order == 0) copy.order = idx;
+            entries.put(copy.id, copy);
+            idx++;
         }
         flush();
     }

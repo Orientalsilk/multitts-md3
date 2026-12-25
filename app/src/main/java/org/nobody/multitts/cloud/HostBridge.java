@@ -453,85 +453,12 @@ public final class HostBridge {
         java.util.List<VoicePoolStore.Entry> entries = new java.util.ArrayList<>();
     }
 
-    private static java.util.List<?> snapshotList(java.util.List<?> src) throws Exception {
-        Throwable last = null;
-        for (int attempt = 0; attempt < 4; attempt++) {
-            try {
-                return new java.util.ArrayList<Object>(src);
-            } catch (Throwable t) {
-                last = t;
-            }
-        }
-        if (last instanceof Exception) throw (Exception) last;
-        throw new IllegalStateException("host list unstable", last);
-    }
-
-    private static java.util.List<java.util.Map.Entry<?, ?>> snapshotEntries(java.util.Map<?, ?> map) throws Exception {
-        Throwable last = null;
-        for (int attempt = 0; attempt < 4; attempt++) {
-            try {
-                java.util.ArrayList<java.util.Map.Entry<?, ?>> out = new java.util.ArrayList<>();
-                for (java.util.Map.Entry<?, ?> en : map.entrySet()) {
-                    out.add(en);
-                }
-                return out;
-            } catch (Throwable t) {
-                last = t;
-            }
-        }
-        if (last instanceof Exception) throw (Exception) last;
-        throw new IllegalStateException("host map unstable", last);
-    }
-
     private static HostPoolSnapshot readHostVoicePoolSnapshot() {
+        HostVoicePoolSnapshot.Result result = HostVoicePoolSnapshot.read();
         HostPoolSnapshot snap = new HostPoolSnapshot();
-        try {
-            Class<?> o6j = Class.forName("O6.j");
-            for (String fn : new String[]{"g", "f"}) {
-                Object mObj;
-                try {
-                    mObj = o6j.getField(fn).get(null);
-                } catch (Throwable ignored) {
-                    continue;
-                }
-                if (!(mObj instanceof java.util.Map)) continue;
-                snap.accessible = true;
-                java.util.List<java.util.Map.Entry<?, ?>> entries = snapshotEntries((java.util.Map<?, ?>) mObj);
-                for (java.util.Map.Entry<?, ?> en : entries) {
-                    if (!(en.getValue() instanceof List)) continue;
-                    java.util.List<?> items = snapshotList((List<?>) en.getValue());
-                    String rawG = en.getKey() == null ? "" : String.valueOf(en.getKey());
-                    for (Object item : items) {
-                        if (item == null) continue;
-                        String id = null, name = "", group = rawG;
-                        boolean active = true;
-                        try {
-                            Object v = item.getClass().getField("value").get(item);
-                            if (v instanceof String) id = (String) v;
-                        } catch (Throwable ignored) {}
-                        try {
-                            Object v = item.getClass().getField("name").get(item);
-                            if (v instanceof String) name = (String) v;
-                        } catch (Throwable ignored) {}
-                        try {
-                            Object v = item.getClass().getField("group").get(item);
-                            if (v instanceof String && !((String) v).isEmpty()) group = (String) v;
-                        } catch (Throwable ignored) {}
-                        try {
-                            Object v = item.getClass().getField("activate").get(item);
-                            if (v instanceof Boolean) active = (Boolean) v;
-                        } catch (Throwable ignored) {}
-                        if (id != null && !id.trim().isEmpty()) {
-                            snap.entries.add(new VoicePoolStore.Entry(id.trim(), name, group, active));
-                        }
-                    }
-                }
-            }
-            snap.complete = true;
-        } catch (Throwable ignored) {
-            // 宿主 Map/List 正在被另一线程修改时放弃本轮快照，绝不能拿半截列表覆盖内核
-            snap.complete = false;
-        }
+        snap.accessible = result.accessible;
+        snap.complete = result.complete;
+        snap.entries.addAll(result.entries);
         return snap;
     }
 

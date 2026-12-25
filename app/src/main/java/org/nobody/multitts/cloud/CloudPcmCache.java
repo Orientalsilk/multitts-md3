@@ -24,13 +24,14 @@ public final class CloudPcmCache {
 
     private static final int MAX_MEM_BYTES = 16 * 1024 * 1024;
     private static final long MAX_DISK_BYTES = 80L * 1024L * 1024L;
-    private static final int MAX_ENTRY_BYTES = 8 * 1024 * 1024;
+    static final int MAX_ENTRY_BYTES = 8 * 1024 * 1024;
     private static final String CACHE_DIR_NAME = "tts_pcm_cache";
 
     private static final LinkedHashMap<String, byte[]> MEM_LRU = new LinkedHashMap<>(64, 0.75f, true);
     // Keep slow filesystem work off the memory-cache monitor. Lock order is
     // DISK_LOCK -> MEM_LRU; clear() never holds both in the opposite order.
     private static final Object DISK_LOCK = new Object();
+    private static final PcmDiskBudget DISK_BUDGET = new PcmDiskBudget();
     private static int sMemBytes = 0;
     private static long sCacheGeneration = 0L;
     private static final java.util.concurrent.atomic.AtomicLong sSessionHits = new java.util.concurrent.atomic.AtomicLong(0L);
@@ -126,7 +127,11 @@ public final class CloudPcmCache {
                 MEM_LRU.clear();
                 sMemBytes = 0;
             }
-            if (ctx != null) clearDiskFiles(getCacheDir(ctx), clearedKeys);
+            if (ctx != null) {
+                File dir = getCacheDir(ctx);
+                clearDiskFiles(dir, clearedKeys);
+                DISK_BUDGET.reset(dir);
+            }
         }
         return clearedKeys.size();
     }
@@ -146,7 +151,19 @@ public final class CloudPcmCache {
     static boolean publishTempFileIfCurrent(File tmp, File target, long generation) {
         synchronized (DISK_LOCK) {
             synchronized (MEM_LRU) {
-                return generation == sCacheGeneration && tmp != null && target != null && tmp.renameTo(target);
+                if (generation != sCacheGeneration || tmp == null || target == null) return false;
+                long oldBytes = 0L;
+                long newBytes = 0L;
+                try {
+                    if (target.exists()) oldBytes = target.length();
+                    newBytes = tmp.length();
+                } catch (Throwable ignored) {}
+                boolean published = tmp.renameTo(target);
+                if (published) {
+                    File dir = target.getParentFile();
+                    if (dir != null) DISK_BUDGET.recordPublished(dir, oldBytes, newBytes);
+                }
+                return published;
             }
         }
     }
@@ -258,10 +275,30 @@ public final class CloudPcmCache {
         return putOwned(ctx, key, wrapped, expectedGeneration, true);
     }
 
+    /**
+     * fix159：接收已经带 MPC1 头、由调用方独占的 PCM 数组（如 PcmCaptureBuffer.toNativeWrapped），
+     * 不再做整段拷贝，直接进内存缓存并排队异步落盘。
+     */
+    public static boolean putWrappedNativeAsync(Context ctx, String key, byte[] wrappedNative, long expectedGeneration) {
+        if (!isWrappedNative(wrappedNative)) return false;
+        return putOwned(ctx, key, wrappedNative, expectedGeneration, true);
+    }
+
     static boolean putNativeAsyncToDir(File dir, String key, int sampleRate, byte[] pcm, long expectedGeneration) {
         byte[] wrapped = wrapNative(sampleRate, pcm);
         if (wrapped == null) return false;
         return putOwnedToDir(dir, key, wrapped, expectedGeneration, true);
+    }
+
+    static boolean putWrappedNativeAsyncToDir(File dir, String key, byte[] wrappedNative, long expectedGeneration) {
+        if (!isWrappedNative(wrappedNative)) return false;
+        return putOwnedToDir(dir, key, wrappedNative, expectedGeneration, true);
+    }
+
+    private static boolean isWrappedNative(byte[] wrapped) {
+        if (wrapped == null || wrapped.length <= 8 || wrapped.length > MAX_ENTRY_BYTES) return false;
+        return wrapped[0] == NATIVE_MAGIC[0] && wrapped[1] == NATIVE_MAGIC[1]
+                && wrapped[2] == NATIVE_MAGIC[2] && wrapped[3] == NATIVE_MAGIC[3];
     }
 
     private static byte[] wrapNative(int sampleRate, byte[] pcm) {
@@ -417,6 +454,9 @@ public final class CloudPcmCache {
             synchronized (MEM_LRU) {
                 if (generation != sCacheGeneration) return false;
             }
+            // fix159：平时 O(1) 查账本，只有真的超过 80MB 才扫描目录并淘汰，
+            // 不再每写一个分段就遍历整个缓存目录。
+            if (DISK_BUDGET.ensure(dir) <= MAX_DISK_BYTES) return true;
             // Sorting and deleting files can be slow. Do not hold MEM_LRU here:
             // cache hits and memory inserts must remain responsive during eviction.
             trimDiskIfNeededLocked(dir);
@@ -443,7 +483,10 @@ public final class CloudPcmCache {
 
     private static void trimDiskIfNeededLocked(File dir) {
         File[] listed = dir.listFiles();
-        if (listed == null || listed.length == 0) return;
+        if (listed == null || listed.length == 0) {
+            DISK_BUDGET.set(dir, 0L);
+            return;
+        }
         // Temporary files belong to active writers; never count or evict them.
         java.util.ArrayList<File> files = new java.util.ArrayList<>(listed.length);
         long total = 0L;
@@ -453,7 +496,10 @@ public final class CloudPcmCache {
                 total += f.length();
             }
         }
-        if (total <= MAX_DISK_BYTES) return;
+        if (total <= MAX_DISK_BYTES) {
+            DISK_BUDGET.set(dir, total);
+            return;
+        }
 
         Collections.sort(files, new Comparator<File>() {
             @Override
@@ -466,5 +512,6 @@ public final class CloudPcmCache {
             long len = f.length();
             if (f.delete()) total -= len;
         }
+        DISK_BUDGET.set(dir, total);
     }
 }
