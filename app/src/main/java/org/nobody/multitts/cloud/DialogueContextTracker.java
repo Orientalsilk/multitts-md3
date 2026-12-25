@@ -2921,7 +2921,8 @@ public final class DialogueContextTracker {
         for (String c : femaleCues) if (t.contains(c)) return "female";
         String[] maleCues = {
                 "你爹我", "你父亲我", "你老子", "老子我", "为父", "本少爷", "本公子", "本王", "本官",
-                "本将军", "本侯", "本座", "朕", "孤王", "老爷我", "大爷我", "哥哥我", "你爷爷我", "老夫"
+                "本将军", "本侯", "本座", "朕", "孤王", "寡人", "本太子", "本殿下", "老爷我", "大爷我",
+                "哥哥我", "你爷爷我", "老夫"
         };
         for (String c : maleCues) if (t.contains(c)) return "male";
         return "";
@@ -2931,9 +2932,34 @@ public final class DialogueContextTracker {
     static boolean isStrongSelfTitleCue(String raw) {
         if (isEmptyStr(raw)) return false;
         String t = raw.replaceAll("[“”\"「」『』\\s]", "");
-        String[] cues = {"本将军", "本官", "本座", "本侯", "本王", "本少爷", "本公子", "朕", "孤王", "老夫"};
+        // fix171：补“寡人/本太子/本殿下”，太子/帝王自称常出现在多男性同场，缺它会把台词错给旁白主语。
+        String[] cues = {"本将军", "本官", "本座", "本侯", "本王", "本少爷", "本公子", "朕", "孤王",
+                "寡人", "本太子", "本殿下", "老夫"};
         for (String c : cues) if (t.contains(c)) return true;
         return false;
+    }
+
+    private static final Pattern GROUP_SELF_ROLE = Pattern.compile(
+            "(?:我们|咱们|俺们)(?:可是|都是|全是|也是|是|乃是|身为)?([\\u4e00-\\u9fff]{1,4}(?:国人|人|军|派|帮|族|门|教|会|营|队))");
+    private static final java.util.Set<String> GROUP_SELF_STOP = new java.util.HashSet<>(java.util.Arrays.asList(
+            "自己人", "普通人", "一般人", "男人", "女人", "好人", "坏人", "老人", "年轻人", "大家",
+            "兄弟", "朋友", "客人", "生意人", "读书人", "外人", "熟人", "路人"));
+
+    /**
+     * fix171：群戏新角色常以“我们倭国人/我们漕帮/我们黑虎军”这类群体自称出现。
+     * 抽出群体名后给独立瞬时音色，避免旧双人交替对把第三方台词硬塞给在场主角。
+     */
+    static String inferGroupSelfRole(String raw) {
+        if (isEmptyStr(raw)) return "";
+        String t = raw.replaceAll("[“”\"「」『』\\s]", "");
+        Matcher m = GROUP_SELF_ROLE.matcher(t);
+        while (m.find()) {
+            String g = m.group(1);
+            if (isEmptyStr(g) || GROUP_SELF_STOP.contains(g)) continue;
+            if (g.startsWith("个") || g.startsWith("些") || g.startsWith("位")) continue;
+            return g;
+        }
+        return "";
     }
 
     /**
@@ -4572,6 +4598,27 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                                 continue;
                             }
                         }
+                    }
+                    // fix171：第三方群体自称（“我们倭国人…”）先独立成瞬时空角色，不能继续套旧双人配对。
+                    String groupRole = inferGroupSelfRole(segText);
+                    if (!isEmptyStr(groupRole)) {
+                        String groupVoice = resolveMappedVoiceForRole(ctx, groupRole);
+                        if (isEmptyStr(groupVoice) && ctx != null) {
+                            groupVoice = resolveTransientVoice(ctx, groupRole, prevText, segText);
+                        }
+                        if (!isEmptyStr(groupVoice) && !isNarrationVoiceIdOrName(groupVoice)) {
+                            TtsDiagnostics.recordRoleHitSource("群体自称=" + groupRole);
+                            noteDecision(segText, "群体自称=" + groupRole);
+                            fB.setBoolean(seg, true);
+                            fC.setBoolean(seg, false);
+                            fE.set(seg, groupVoice);
+                            SEG_ROLE_HINTS.put(seg, groupRole);
+                            noteSegment(segText, prevText, groupRole, groupVoice, swBook);
+                            sLastDialogueText = segText;
+                            continue;
+                        }
+                        // 即使瞬时池没给到音色，也不能退回旧双人配对硬套主角。
+                        sPairInterruptedByThird = true;
                     }
                     // fix120：共用音色会让 voiceRoleIsUnique=false，但配对槽位已经明确角色时也算确认，
                     // 否则真实双人对话会被弃权成通用兜底，随机切出第三、第四个音色。

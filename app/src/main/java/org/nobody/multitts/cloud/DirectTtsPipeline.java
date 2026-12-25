@@ -1989,6 +1989,19 @@ public final class DirectTtsPipeline {
                             offErr = runFallbackSegment(riObj, host, plan.text, plan.speaker, effSpeed, effPitch,
                                     fallbackRate, activeRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration,
                                     enablePrefetchCache ? prep.cacheKey : null, timeoutMs, cacheGenerationAtStart, offTiming);
+                            // fix171：真机连续多次在章节标题首句出现“completed without audio”，此时尚未输出 PCM，
+                            // 间隔 200ms 重试同一音色一次即可恢复，避免直接报错或降级。
+                            if (offErr != null && prep.useOfflineBridge && !started.get() && !clientStopped.get()
+                                    && isOfflineNoAudioFailure(offErr)) {
+                                try { Thread.sleep(200L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                                if (PIPELINE_EPOCH.get() == myEpoch && !clientStopped.get()) {
+                                    long[] retryTiming = new long[] {-1L, -1L};
+                                    offErr = runFallbackSegment(riObj, host, plan.text, plan.speaker, effSpeed, effPitch,
+                                            fallbackRate, activeRate, callback, started, clientStopped, myEpoch, isLast, extraPauseMs, plan.isNarration,
+                                            enablePrefetchCache ? prep.cacheKey : null, timeoutMs, cacheGenerationAtStart, retryTiming);
+                                    if (offErr == null) offTiming = retryTiming;
+                                }
+                            }
                         }
                         long offMs = System.currentTimeMillis() - segStartMs;
                         if (offErr == null) {
@@ -2428,6 +2441,11 @@ public final class DirectTtsPipeline {
 
     static boolean isFallbackCloudComplete(boolean completed, boolean audioWritten, String error) {
         return completed && audioWritten && error == null;
+    }
+
+    /** fix171：宿主离线首次调用未吐任何 PCM 的可重试错误。 */
+    static boolean isOfflineNoAudioFailure(String err) {
+        return err != null && err.contains("completed without audio");
     }
 
     static boolean isOfflineFallbackComplete(boolean completed, boolean audioWritten, String error,
