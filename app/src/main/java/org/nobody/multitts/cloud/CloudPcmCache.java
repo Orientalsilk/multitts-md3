@@ -11,6 +11,10 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 本地 PCM 音频 LRU 缓存（内存 16MB + 磁盘 80MB）：
@@ -31,6 +35,25 @@ public final class CloudPcmCache {
     private static long sCacheGeneration = 0L;
     private static final java.util.concurrent.atomic.AtomicLong sSessionHits = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong sSessionMisses = new java.util.concurrent.atomic.AtomicLong(0L);
+    // fix158：内存缓存同步命中，磁盘落盘异步执行，避免合成路径（尤其离线直通）
+    // 被 File.createTempFile/write/flush/目录扫描阻塞，也让下一段能更早开始合成。
+    private static final int DISK_WRITE_QUEUE = 16;
+    private static final ThreadPoolExecutor DISK_WRITER = createDiskWriter();
+
+    private static ThreadPoolExecutor createDiskWriter() {
+        ThreadPoolExecutor ex = new ThreadPoolExecutor(1, 1, 15L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<Runnable>(DISK_WRITE_QUEUE),
+                new ThreadFactory() {
+                    @Override public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "multitts-pcm-cache-disk");
+                        t.setDaemon(true);
+                        return t;
+                    }
+                },
+                new ThreadPoolExecutor.DiscardPolicy());
+        ex.allowCoreThreadTimeOut(true);
+        return ex;
+    }
 
     public static long getSessionHits() { return sSessionHits.get(); }
     public static long getSessionMisses() { return sSessionMisses.get(); }
@@ -220,10 +243,32 @@ public final class CloudPcmCache {
     }
 
     public static boolean putNative(Context ctx, String key, int sampleRate, byte[] pcm, long expectedGeneration) {
-        if (((key) == null || (key).isEmpty()) || pcm == null || pcm.length == 0
+        byte[] wrapped = wrapNative(sampleRate, pcm);
+        if (wrapped == null) return false;
+        return putOwned(ctx, key, wrapped, expectedGeneration, false);
+    }
+
+    /**
+     * 与 putNative 相同的数据格式与代际校验，但先同步写入内存缓存，再把磁盘写入
+     * 交给后台单线程队列。磁盘写失败或队列已满时静默丢弃，绝不阻塞/打断朗读。
+     */
+    public static boolean putNativeAsync(Context ctx, String key, int sampleRate, byte[] pcm, long expectedGeneration) {
+        byte[] wrapped = wrapNative(sampleRate, pcm);
+        if (wrapped == null) return false;
+        return putOwned(ctx, key, wrapped, expectedGeneration, true);
+    }
+
+    static boolean putNativeAsyncToDir(File dir, String key, int sampleRate, byte[] pcm, long expectedGeneration) {
+        byte[] wrapped = wrapNative(sampleRate, pcm);
+        if (wrapped == null) return false;
+        return putOwnedToDir(dir, key, wrapped, expectedGeneration, true);
+    }
+
+    private static byte[] wrapNative(int sampleRate, byte[] pcm) {
+        if (((pcm) == null) || pcm.length == 0
                 || sampleRate < 8000 || sampleRate > 96000
                 || pcm.length + 8 > MAX_ENTRY_BYTES) {
-            return false;
+            return null;
         }
         byte[] wrapped = new byte[8 + pcm.length];
         System.arraycopy(NATIVE_MAGIC, 0, wrapped, 0, 4);
@@ -232,7 +277,7 @@ public final class CloudPcmCache {
         wrapped[6] = (byte) ((sampleRate >>> 8) & 0xFF);
         wrapped[7] = (byte) (sampleRate & 0xFF);
         System.arraycopy(pcm, 0, wrapped, 8, pcm.length);
-        return put(ctx, key, wrapped, expectedGeneration);
+        return wrapped;
     }
 
     public static byte[] get(Context ctx, String key) {
@@ -284,15 +329,56 @@ public final class CloudPcmCache {
 
     static boolean put(Context ctx, String key, byte[] pcm, long expectedGeneration) {
         if (((key) == null || (key).isEmpty()) || pcm == null || pcm.length == 0 || pcm.length > MAX_ENTRY_BYTES) return false;
-        final long generation = expectedGeneration;
         final byte[] snapshot = java.util.Arrays.copyOf(pcm, pcm.length);
+        return putOwned(ctx, key, snapshot, expectedGeneration, false);
+    }
+
+    private static boolean putOwned(Context ctx, String key, byte[] owned, long expectedGeneration, boolean asyncDisk) {
+        if (((key) == null || (key).isEmpty()) || owned == null || owned.length == 0 || owned.length > MAX_ENTRY_BYTES) return false;
+        File dir = null;
+        if (ctx != null) {
+            try {
+                dir = getCacheDir(ctx);
+            } catch (Throwable ignored) {
+                dir = null;
+            }
+        }
+        return putOwnedToDir(dir, key, owned, expectedGeneration, asyncDisk);
+    }
+
+    private static boolean putOwnedToDir(File dir, String key, byte[] owned,
+                                         long expectedGeneration, boolean asyncDisk) {
+        if (((key) == null || key.isEmpty()) || owned == null || owned.length == 0 || owned.length > MAX_ENTRY_BYTES) return false;
+        final long generation = expectedGeneration;
         synchronized (MEM_LRU) {
             if (generation != sCacheGeneration) return false;
-            putMemoryLocked(key, snapshot);
+            putMemoryLocked(key, owned);
         }
-        if (ctx == null) return true;
-        File dir = getCacheDir(ctx);
-        if (!dir.exists() && !dir.mkdirs()) return true;
+        return putOwned(dir, key, owned, generation, asyncDisk);
+    }
+
+    private static boolean putOwned(final File dir, final String key, final byte[] owned,
+                                    final long generation, final boolean asyncDisk) {
+        if (dir == null) return true;
+        if (asyncDisk) {
+            try {
+                DISK_WRITER.execute(new Runnable() {
+                    @Override public void run() {
+                        writeDiskFile(dir, key, owned, generation);
+                    }
+                });
+            } catch (Throwable ignored) {
+                // Async disk cache is best-effort; memory cache already holds the entry.
+            }
+            return true;
+        }
+        writeDiskFile(dir, key, owned, generation);
+        return true;
+    }
+
+    private static void writeDiskFile(File dir, String key, byte[] snapshot, long generation) {
+        if (dir == null || key == null || key.isEmpty() || snapshot == null || snapshot.length == 0) return;
+        if (!dir.exists() && !dir.mkdirs()) return;
         File f = new File(dir, key + ".pcm");
         // A fixed key.tmp collides when the same segment is cached concurrently
         // (for example, foreground synthesis and a prefetch finishing together).
@@ -319,7 +405,6 @@ public final class CloudPcmCache {
         // A stale writer must not run global eviction after clear(): it could
         // otherwise delete valid files published by the new cache generation.
         if (published) trimDiskIfNeededIfCurrent(dir, generation);
-        return true;
     }
 
     /**
