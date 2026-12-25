@@ -2163,7 +2163,7 @@ public final class DirectTtsPipeline {
         }
 
         if (errored.get()) {
-            return errorMsg.get() != null ? errorMsg.get() : "Cloud TTS Error";
+            return hostFacingError(errorMsg.get() != null ? errorMsg.get() : "Cloud TTS Error");
         }
         if (!clientStopped.get() && PIPELINE_EPOCH.get() == myEpoch) {
             if (!started.get()) {
@@ -2197,7 +2197,7 @@ public final class DirectTtsPipeline {
             }
         }
         if (errored.get()) {
-            return errorMsg.get() != null ? errorMsg.get() : "Host audio callback completion failed";
+            return hostFacingError(errorMsg.get() != null ? errorMsg.get() : "Host audio callback completion failed");
         }
         return null;
     }
@@ -2209,6 +2209,21 @@ public final class DirectTtsPipeline {
     static boolean isOfflineFallbackComplete(boolean completed, boolean audioWritten, String error,
                                              boolean clientStopped, boolean epochCurrent) {
         return completed && audioWritten && error == null && !clientStopped && epochCurrent;
+    }
+
+    /**
+     * fix154：宿主 TTSService 只要收到非 null 错误串就 Toast/通知（O5/v.b）。
+     * 离线兜底/降级链路的内部失败已经写入诊断日志，不再把技术细节反复弹给用户。
+     */
+    static String hostFacingError(String err) {
+        if (isEmptyStr(err)) return null;
+        String lower = err.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("offline fallback") || lower.contains("offline bridge")
+                || err.contains("离线兜底") || err.contains("离线直通")
+                || err.contains("降级【") || err.contains("降级失败")) {
+            return null;
+        }
+        return err;
     }
 
     private static String safeMsg(String m) {

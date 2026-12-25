@@ -53,6 +53,13 @@ final class SelfIdentityResolver {
             "([村镇乡县市省州府郡])掌"
     );
 
+    /** 古白话自称「某」：秦某/张某/李某，只提取姓，是否唯一角色由调用方结合当前场景判定。 */
+    private static final java.util.regex.Pattern SURNAME_SELF_REFERENCE = java.util.regex.Pattern.compile(
+            "([\\u4e00-\\u9fa5])某"
+    );
+    /** 「某」后接这些字通常是泛指（某地/某人/某事），不是自称。 */
+    private static final String SURNAME_REFERENCE_BLOCK_NEXT = "某地人氏物事处时国城村东西南北";
+
     /**
      * 提取“我是/我乃/在下/本人…”后的身份候选词。
      * 例：{@code 大家好，我是长乐乡村掌！ -> ["长乐乡村掌"]}。
@@ -69,6 +76,36 @@ final class SelfIdentityResolver {
             if (isPlausibleIdentity(cand) && !out.contains(cand)) out.add(cand);
         }
         return out;
+    }
+
+    /**
+     * 提取对话里「姓+某」的自称候选姓（如“秦某感谢诸位”→“秦”）。
+     * 只处理有前边界、且“某”后不是泛指名词的片段；排除“某某”和“赵秦某”这类复合。
+     */
+    static List<String> extractSurnameSelfReferences(String raw) {
+        Set<String> out = new LinkedHashSet<>();
+        if (raw == null || raw.trim().isEmpty()) return new ArrayList<>();
+        String text = raw.replace('“', ' ').replace('”', ' ')
+                .replace('"', ' ').replace('「', ' ').replace('」', ' ')
+                .replace('『', ' ').replace('』', ' ');
+        java.util.regex.Matcher m = SURNAME_SELF_REFERENCE.matcher(text);
+        while (m.find()) {
+            int surnamePos = m.start(1);
+            char surname = m.group(1).charAt(0);
+            if (surname == '某') continue;
+            if (surnamePos > 0) {
+                char prev = text.charAt(surnamePos - 1);
+                if (isHanChar(prev) && "我俺咱".indexOf(prev) < 0) continue;
+            }
+            int after = m.end();
+            if (after < text.length() && SURNAME_REFERENCE_BLOCK_NEXT.indexOf(text.charAt(after)) >= 0) continue;
+            out.add(String.valueOf(surname));
+        }
+        return new ArrayList<>(out);
+    }
+
+    private static boolean isHanChar(char c) {
+        return c >= '\u4e00' && c <= '\u9fa5';
     }
 
     /**

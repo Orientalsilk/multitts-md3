@@ -517,6 +517,8 @@ public final class DialogueContextTracker {
             "^[\u4e00-\u9fa5]{1,2}[使官将帅郎君王公侯伯爵主师老长娘姐妹兄弟爷奶叔姨婶妇人子卿相书督领守史令抚尉丞尹判宪台座卫保傅辅士事客姑婆嫂姬婢造]$");
     // 现代高频「姓氏 + 单字职务/称谓」（严格限定后续呼语边界，避免“王总算/周工作”误判）
     private static final Pattern VOCATIVE_SINGLE_CHAR_SUFFIX = Pattern.compile("^[总董局厅部处科队导工哥姐叔姨伯婶]$");
+    /** fix153：古白话「秦郎/李娘/三兄」这类“姓/排行 + 单字亲称”也常作句首呼语，填入两字呼语缺口。 */
+    private static final Pattern VOCATIVE_SINGLE_ADDRESS = Pattern.compile("^[郎娘兄姐弟妹哥嫂公婆]$");
     private static final Pattern SINGLE_CHAR_KIN_OR_TITLE = Pattern.compile("^[姐哥弟妹叔姨伯婶总董局厅部处科]$");
     private static final Pattern VOCATIVE_SINGLE_FOLLOW = Pattern.compile(
             "^(?:$|[，。？！、：；,.?!:;“”\"「」『』\\s]|啊|呀|呐|呢|吧|您|你|咱|这|那|请|别|快|帮|看|听|说|来|走|坐|有|没|是|在|也|还|不|怎|何|谁)");
@@ -644,6 +646,10 @@ public final class DialogueContextTracker {
                     && VOCATIVE_SINGLE_FOLLOW.matcher(head.substring(2)).find()) {
                 return true;
             }
+            if (head.length() >= 3 && VOCATIVE_SINGLE_ADDRESS.matcher(head.substring(1, 2)).matches()
+                    && VOCATIVE_SINGLE_FOLLOW.matcher(head.substring(2)).find()) {
+                return true;
+            }
             for (int len = 3; len >= 2; len--) {
                 if (head.length() >= 1 + len) {
                     String titlePart = head.substring(1, 1 + len);
@@ -698,6 +704,10 @@ public final class DialogueContextTracker {
             int after = i + 1;
             if (after >= t.length()) continue;
             String rest = t.substring(after, Math.min(t.length(), after + 10));
+            if (!rest.isEmpty() && VOCATIVE_SINGLE_ADDRESS.matcher(rest.substring(0, 1)).matches()) {
+                String addrTail = rest.substring(1);
+                if (addrTail.isEmpty() || VOCATIVE_FOLLOW_BOUNDARY.matcher(addrTail).find()) return true;
+            }
             Matcher tm = VOCATIVE_TITLES.matcher(rest);
             if (tm.find() && tm.start() == 0) {
                 String tail = rest.substring(tm.end());
@@ -2162,6 +2172,9 @@ public final class DialogueContextTracker {
      */
     static String resolveSelfIdentityRole(Context ctx, String book, String text) {
         List<String> ids = SelfIdentityResolver.extractIdentityCandidates(text);
+        // fix153：古白话“秦某/张某感谢诸位”也是强自称；优先在当前配对/场景内解析唯一同姓角色。
+        String surnameSelfRole = resolveSurnameSelfReferenceRole(ctx, text);
+        if (!isEmptyStr(surnameSelfRole)) return surnameSelfRole;
         if (ids.isEmpty()) return "";
         ensureAliasMapLoaded(ctx);
         for (String id : ids) {
@@ -2184,6 +2197,64 @@ public final class DialogueContextTracker {
         String phonetic = resolvePhoneticIdentityRole(ctx, book, ids);
         if (!isEmptyStr(phonetic)) return phonetic;
         return "";
+    }
+
+    /**
+     * fix153：解析「姓+某」自称。只在当前配对成员/最近场景角色/角色库中唯一同姓时返回，
+     * 多候选（如同时有秦寿、秦叔宝）一律弃权，避免把自称硬指给错误同姓角色。
+     */
+    private static String resolveSurnameSelfReferenceRole(Context ctx, String text) {
+        List<String> surnames = SelfIdentityResolver.extractSurnameSelfReferences(text);
+        if (surnames.isEmpty()) return "";
+        for (String surname : surnames) {
+            // 1) 当前双人配对里恰好一位同姓 → 最可信
+            String pairHit = null;
+            int pairHits = 0;
+            String roleA = stripBookPrefix(sSpeakerRoleA);
+            String roleB = stripBookPrefix(sSpeakerRoleB);
+            if (roleA.startsWith(surname) && roleA.length() >= 2 && isRoleBindable(ctx, roleA)) {
+                pairHit = roleA;
+                pairHits++;
+            }
+            if (roleB.startsWith(surname) && roleB.length() >= 2 && isRoleBindable(ctx, roleB)
+                    && !roleB.equals(roleA)) {
+                pairHit = roleB;
+                pairHits++;
+            }
+            if (pairHits == 1) return pairHit;
+            if (pairHits > 1) continue;
+            // 2) 最近场景/提到的角色里唯一同姓
+            Set<String> sceneHits = new LinkedHashSet<>();
+            collectSurnameRoles(ctx, surname, snapshotRecentSceneRoles(), sceneHits);
+            collectSurnameRoles(ctx, surname, snapshotRecentMentionedRoles(12), sceneHits);
+            if (sceneHits.size() == 1) return sceneHits.iterator().next();
+            if (sceneHits.size() > 1) continue;
+            // 3) 角色库唯一同姓
+            Set<String> libraryHits = new LinkedHashSet<>();
+            collectSurnameRoles(ctx, surname, sortedKnownRoles(), libraryHits);
+            if (libraryHits.size() == 1) return libraryHits.iterator().next();
+        }
+        return "";
+    }
+
+    private static void collectSurnameRoles(Context ctx, String surname, java.util.Collection<String> roles,
+                                            Set<String> out) {
+        if (roles == null) return;
+        for (String rn : roles) {
+            String pure = stripBookPrefix(rn);
+            if (pure.length() >= 2 && pure.startsWith(surname) && isRoleBindable(ctx, pure)) out.add(pure);
+        }
+    }
+
+    private static java.util.List<String> sortedKnownRoles() {
+        java.util.List<String> out = new ArrayList<>();
+        if (sSortedRoleNames != null) {
+            for (String rn : sSortedRoleNames) {
+                String pure = stripBookPrefix(rn);
+                if (!isEmptyStr(pure) && !out.contains(pure)) out.add(pure);
+            }
+        }
+        return out;
     }
 
     /**
@@ -4348,7 +4419,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                         }
                     }
                     // fix120：共用音色会让 voiceRoleIsUnique=false，但配对槽位已经明确角色时也算确认，
-                    // 否则真实双人对话会被弃权成通用兜底，随机切出第三/第四个音色。
+                    // 否则真实双人对话会被弃权成通用兜底，随机切出第三、第四个音色。
                     boolean altConfirmed = (voiceRoleIsUnique(sSpeakerA) || !isEmptyStr(sSpeakerRoleA))
                             && (voiceRoleIsUnique(sSpeakerB) || !isEmptyStr(sSpeakerRoleB));
                     boolean altAbstain = sSpeakerA == null || sSpeakerB == null
