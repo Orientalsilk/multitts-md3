@@ -1309,6 +1309,7 @@ public final class DirectTtsPipeline {
 
     private static final class PrefetchResult {
         byte[] pcm;
+        byte[] cacheWrapped;
         int sampleRate;
         String error;
     }
@@ -1757,6 +1758,8 @@ public final class DirectTtsPipeline {
                         byte[] cachePcm = prepareHostPcmForCache(pcm);
                         if (cachePcm != null && cachePcm.length > 0) {
                             res.pcm = cachePcm;
+                            // fix172：预取结果同时产出 MPC1 封装，后续落盘不再二次拷贝原始 PCM。
+                            res.cacheWrapped = bos.toNativeWrapped(fallbackRate);
                             // 预取缓冲已按 fallbackRate 归一化（带小米起播淡入），不能再用源采样率
                             res.sampleRate = fallbackRate;
                         }
@@ -1931,7 +1934,12 @@ public final class DirectTtsPipeline {
                                     offRate = (pr.sampleRate >= 8000 && pr.sampleRate <= 96000) ? pr.sampleRate : fallbackRate;
                                     offFromPrefetch = true;
                                     if (prep.cacheKey != null) {
-                                        CloudPcmCache.putNativeAsync(host.ctx, prep.cacheKey, offRate, offCached, cacheGenerationAtStart);
+                                        if (pr.cacheWrapped != null) {
+                                            CloudPcmCache.putWrappedNativeAsync(host.ctx, prep.cacheKey,
+                                                    pr.cacheWrapped, cacheGenerationAtStart);
+                                        } else {
+                                            CloudPcmCache.putNativeAsync(host.ctx, prep.cacheKey, offRate, offCached, cacheGenerationAtStart);
+                                        }
                                     }
                                 }
                             } catch (java.util.concurrent.TimeoutException te) {
@@ -2113,7 +2121,12 @@ public final class DirectTtsPipeline {
                                 readyRate = (pr.sampleRate >= 8000 && pr.sampleRate <= 96000) ? pr.sampleRate : fallbackRate;
                                 hitTag = "并发预取命中";
                                 if (prep.cacheKey != null) {
-                                    CloudPcmCache.putNativeAsync(host.ctx, prep.cacheKey, readyRate, readyPcm, cacheGenerationAtStart);
+                                    if (pr.cacheWrapped != null) {
+                                        CloudPcmCache.putWrappedNativeAsync(host.ctx, prep.cacheKey,
+                                                pr.cacheWrapped, cacheGenerationAtStart);
+                                    } else {
+                                        CloudPcmCache.putNativeAsync(host.ctx, prep.cacheKey, readyRate, readyPcm, cacheGenerationAtStart);
+                                    }
                                 }
                             } else if (pr != null) {
                                 prefetchErr = pr.error;

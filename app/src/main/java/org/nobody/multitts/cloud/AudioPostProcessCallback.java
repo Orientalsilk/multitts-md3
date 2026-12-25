@@ -1189,12 +1189,40 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     }
 
     private static final SpeakerGainCache SPEAKER_GAINS = new SpeakerGainCache(64);
+    private static volatile Context sGainPersistCtx = null;
+    private static final String KEY_SPEAKER_GAIN_PREFIX = "speaker_gain_v1_";
     private volatile String activeSpeakerKey = "default";
     private volatile float volumeScale = 1.0f;
 
     public void setVolumeScale(float scale) {
         if (Float.isNaN(scale) || Float.isInfinite(scale)) return;
         this.volumeScale = Math.max(0.0f, Math.min(3.0f, scale));
+    }
+
+    private static String speakerGainPrefKey(String key) {
+        String k = key == null ? "default" : key;
+        return KEY_SPEAKER_GAIN_PREFIX + Integer.toHexString(k.hashCode()) + "_" + k.length();
+    }
+
+    private static Float loadPersistedSpeakerGain(String key) {
+        Context ctx = sGainPersistCtx;
+        if (ctx == null || key == null) return null;
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            float v = sp.getFloat(speakerGainPrefKey(key), -1.0f);
+            if (v >= 0.65f && v <= 1.30f) return v;
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static void persistSpeakerGain(String key, float gain) {
+        Context ctx = sGainPersistCtx;
+        if (ctx == null || key == null || Float.isNaN(gain) || Float.isInfinite(gain)) return;
+        float clamped = Math.max(0.65f, Math.min(1.30f, gain));
+        try {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit().putFloat(speakerGainPrefKey(key), clamped).apply();
+        } catch (Throwable ignored) {}
     }
 
     static String normalizeSpeakerKey(String key) {
@@ -1269,6 +1297,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     private AudioPostProcessCallback(Context ctx, SynthesisRequest req, SynthesisCallback delegate) {
         this.delegate = delegate;
+        if (ctx != null) sGainPersistCtx = ctx.getApplicationContext();
         this.fadeInEnabled = (ctx != null);
         SharedPreferences sp = ctx != null ? ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) : null;
         this.postProcessEnabled = sp != null && sp.getBoolean(KEY_POST_PROCESS_V2, false);
@@ -1510,17 +1539,24 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         if (autoLoudnessRuntime) {
             double sumSq = 0.0;
             int peakAbs = 0;
+            int voicedSamples = 0;
             for (int i = 0; i < sampleValues; i++) {
                 int bi = workOff + (i * 2);
                 short s = (short) ((work[bi] & 0xFF) | ((work[bi + 1] & 0xFF) << 8));
                 int a = s < 0 ? -s : s;
                 if (a > peakAbs) peakAbs = a;
-                sumSq += (double) s * (double) s;
+                // fix172：响度只按有效语音帧统计，排除首尾静音/停顿，避免长静音拉低 RMS 把增益推高。
+                if (a >= 180) {
+                    sumSq += (double) s * (double) s;
+                    voicedSamples++;
+                }
             }
-            float rms = (float) Math.sqrt(sumSq / Math.max(1, sampleValues));
+            float rms = voicedSamples > 0
+                    ? (float) Math.sqrt(sumSq / voicedSamples) : 0.0f;
 
             String key = normalizeSpeakerKey(activeSpeakerKey);
             Float cached = SPEAKER_GAINS.get(key);
+            if (cached == null) cached = loadPersistedSpeakerGain(key);
             float targetGain = cached != null ? cached : 1.0f;
             if (rms >= 650.0f) {
                 float rawDesired = TARGET_RMS / rms;
@@ -1532,6 +1568,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                 if (targetGain < 0.65f) targetGain = 0.65f;
                 if (targetGain > 1.30f) targetGain = 1.30f;
                 SPEAKER_GAINS.put(key, targetGain);
+                persistSpeakerGain(key, targetGain);
             }
 
             startGain = hasAppliedGain ? lastAppliedGain : targetGain;

@@ -566,12 +566,12 @@ public final class DialogueContextTracker {
         if (given.length() == 1) {
             if (t.length() >= 3 && t.charAt(0) == given.charAt(0)) {
                 String rest = t.substring(1);
-                String[] suffixes = {"哥儿", "姐儿", "兄弟", "妹子", "妹妹", "哥哥", "姐姐", "郎君", "公子", "姑娘", "少爷", "小姐", "大人", "将军", "殿下", "王爷"};
+                String[] suffixes = {"哥儿", "姐儿", "兄弟", "妹子", "弟弟", "妹妹", "哥哥", "姐姐", "儿", "弟", "妹", "哥", "姐", "兄", "郎君", "公子", "姑娘", "少爷", "小姐", "大人", "将军", "殿下", "王爷"};
                 for (String suf : suffixes) {
                     if (rest.startsWith(suf)) {
                         String after = rest.substring(suf.length());
                         if (after.isEmpty() || "，。？！、：；,.?!:; ".indexOf(after.charAt(0)) >= 0
-                                || "呀啊呢吧您你咱这那请别快帮看听说来走坐既若虽因可要就还又".indexOf(after.charAt(0)) >= 0) return true;
+                                || "呀啊呢吧您你咱这那请别快帮看听说来走坐既若虽因可要就还又怎何谁哪".indexOf(after.charAt(0)) >= 0) return true;
                     }
                 }
             }
@@ -1106,16 +1106,28 @@ public final class DialogueContextTracker {
      */
     private static void maybeResetStalePairForNewScene(String narration) {
         if (sSpeakerA == null || sSpeakerB == null) return;
-        String roleA = sSpeakerRoleA, roleB = sSpeakerRoleB;
+        String roleA = stripBookPrefix(sSpeakerRoleA == null ? "" : sSpeakerRoleA);
+        String roleB = stripBookPrefix(sSpeakerRoleB == null ? "" : sSpeakerRoleB);
         if (isEmptyStr(roleA) || isEmptyStr(roleB)) return;
         String t = narration == null ? "" : narration.trim();
         if (t.length() < 12) return;
-        if (t.contains(roleA) || t.contains(roleB)) return;
         java.util.Set<String> mentioned = new java.util.LinkedHashSet<>();
         for (String name : sSortedRoleNames) {
-            if (!isEmptyStr(name) && name.length() >= 2 && t.contains(name)) mentioned.add(name);
+            String pure = stripBookPrefix(name);
+            if (!isEmptyStr(pure) && pure.length() >= 2 && t.contains(pure)) mentioned.add(pure);
         }
-        if (mentioned.size() >= 2) {
+        java.util.Set<String> newcomers = new java.util.LinkedHashSet<>(mentioned);
+        newcomers.remove(roleA);
+        newcomers.remove(roleB);
+        // fix172：旧逻辑只要旁白提到旧配对成员就放弃清场；但“阎立德知道秦寿…”“韦贵妃…莫侍卫…”
+        // 常把旧成员当话题提及，新场景的说话人早已换人。两位新角色同场，或句首主语是明确的新角色，就直接清旧对。
+        boolean reset = newcomers.size() >= 2;
+        if (!reset && newcomers.size() == 1) {
+            String lead = stripBookPrefix(extractLeadingNarrationSubjectAny(t));
+            reset = !isEmptyStr(lead) && !lead.equals(roleA) && !lead.equals(roleB)
+                    && newcomers.contains(lead);
+        }
+        if (reset) {
             TtsDiagnostics.recordRoleHitSource("换场清旧配对=" + roleA + "/" + roleB);
             resetSceneAlternation();
         }
@@ -2956,7 +2968,15 @@ public final class DialogueContextTracker {
         while (m.find()) {
             String g = m.group(1);
             if (isEmptyStr(g) || GROUP_SELF_STOP.contains(g)) continue;
-            if (g.startsWith("个") || g.startsWith("些") || g.startsWith("位")) continue;
+            if (g.startsWith("个") || g.startsWith("些") || g.startsWith("位")
+                    || g.startsWith("这") || g.startsWith("那") || g.startsWith("哪")
+                    || g.startsWith("来") || g.startsWith("去") || g.startsWith("刚")
+                    || g.startsWith("先") || g.startsWith("再") || g.startsWith("不")
+                    || g.startsWith("等") || g.startsWith("要") || g.startsWith("能")
+                    || g.startsWith("会")) continue;
+            if (g.endsWith("会") && (g.contains("一会") || g.contains("待会") || g.contains("不会") || g.contains("误会"))) continue;
+            if (g.endsWith("门") && (g.contains("出门") || g.contains("上门") || g.contains("入门") || g.contains("开门") || g.contains("关门"))) continue;
+            if (g.endsWith("人") && (g.contains("救人") || g.contains("杀人") || g.contains("找人") || g.contains("抓人") || g.contains("外乡人"))) continue;
             return g;
         }
         return "";
@@ -3012,6 +3032,110 @@ public final class DialogueContextTracker {
         }
         // 同名前缀多角色时宁可不猜
         return found.size() == 1 ? found.iterator().next() : "";
+    }
+
+    /**
+     * fix172：古风/口语里常用「名+儿/弟/妹」作第三人称自称或昵称（“父皇，泰儿句句属实”
+     * “爹爹，寿儿不敢”）。句首独立出现（“泰儿，事情是否属实？”）是呼语、不是自称，
+     * 这里只认句中/称呼语之后出现的小名，并返回唯一匹配的角色。
+     */
+    static String resolveSelfNicknameRole(String raw) {
+        if (isEmptyStr(raw) || sSortedRoleNames == null || sSortedRoleNames.isEmpty()) return "";
+        String t = raw.replaceAll("[“”\"「」『』\\s]", "").trim();
+        if (t.length() < 2) return "";
+        java.util.LinkedHashSet<String> found = new java.util.LinkedHashSet<>();
+        for (String r : sSortedRoleNames) {
+            String pure = stripBookPrefix(r);
+            if (pure == null || pure.length() != 2) continue;
+            String given = pure.substring(1);
+            if (given.length() != 1) continue;
+            for (String suf : new String[]{"儿", "弟", "妹", "哥", "姐"}) {
+                String nick = given + suf;
+                int idx = t.indexOf(nick);
+                while (idx >= 0) {
+                    // 句首的“泰儿，…”/“寿儿！”是称呼对方；只有句中出现的才当自指。
+                    boolean atSelf = idx > 0;
+                    // 排除“叫泰儿/喊泰儿/是泰儿”这类把昵称当宾语的叙述性引语
+                    if (atSelf) {
+                        char before = t.charAt(idx - 1);
+                        if ("找叫喊问给让被把跟和与同对向".indexOf(before) < 0) found.add(pure);
+                    }
+                    idx = t.indexOf(nick, idx + nick.length());
+                }
+            }
+        }
+        return found.size() == 1 ? found.iterator().next() : "";
+    }
+
+    /** fix172：亲属称谓 + 自称「孩儿/儿臣」时，从紧邻旁白最近点名者反推说话孩子。 */
+    static String resolveChildKinshipSelfRole(String raw, String prevRaw, String nextRaw) {
+        if (isEmptyStr(raw)) return "";
+        String t = raw.replaceAll("[“”\"「」『』\\s]", "").trim();
+        if (!(t.contains("孩儿") || t.contains("儿臣") || t.contains("女儿") || t.contains("儿子"))) return "";
+        boolean addressesParent = t.startsWith("爹爹") || t.startsWith("父亲") || t.startsWith("爹")
+                || t.startsWith("母后") || t.startsWith("母亲") || t.startsWith("娘");
+        if (!addressesParent) return "";
+        String role = lastMentionedRoleInText(prevRaw, "");
+        if (isEmptyStr(role)) role = lastMentionedRoleInText(nextRaw, "");
+        return role;
+    }
+
+    private static String lastMentionedRoleInText(String text, String excludeRole) {
+        if (isEmptyStr(text) || sSortedRoleNames == null || sSortedRoleNames.isEmpty()) return "";
+        String excl = stripBookPrefix(excludeRole == null ? "" : excludeRole);
+        String bestRole = "";
+        int bestIdx = -1;
+        for (String r : sSortedRoleNames) {
+            String pure = stripBookPrefix(r);
+            if (pure == null || pure.length() < 2 || pure.equals(excl)) continue;
+            int idx = text.lastIndexOf(pure);
+            if (idx > bestIdx) {
+                bestIdx = idx;
+                bestRole = pure;
+            }
+        }
+        return bestRole;
+    }
+
+    /** fix172：给强自称角色找当前对话的另一方，优先已建配对，其次呼语/旁白点名。 */
+    private static String resolveContextOtherRole(String selfRole, String segText, String prevText, String nextText) {
+        String self = stripBookPrefix(selfRole);
+        if (isEmptyStr(self)) return "";
+        String a = stripBookPrefix(sSpeakerRoleA == null ? "" : sSpeakerRoleA);
+        String b = stripBookPrefix(sSpeakerRoleB == null ? "" : sSpeakerRoleB);
+        if (self.equals(a) && !isEmptyStr(b)) return b;
+        if (self.equals(b) && !isEmptyStr(a)) return a;
+        String addressed = findAddressedRoleInContext(segText);
+        addressed = stripBookPrefix(addressed);
+        if (!isEmptyStr(addressed) && !addressed.equals(self)) return addressed;
+        String leadPrev = stripBookPrefix(extractLeadingNarrationSubjectAny(prevText));
+        if (!isEmptyStr(leadPrev) && !leadPrev.equals(self)) return leadPrev;
+        String lastPrev = lastMentionedRoleInText(prevText, self);
+        if (!isEmptyStr(lastPrev)) return lastPrev;
+        String leadNext = stripBookPrefix(extractLeadingNarrationSubjectAny(nextText));
+        if (!isEmptyStr(leadNext) && !leadNext.equals(self)) return leadNext;
+        String lastNext = lastMentionedRoleInText(nextText, self);
+        if (!isEmptyStr(lastNext)) return lastNext;
+        return "";
+    }
+
+    /** fix172：强自称角色结合上下文重建当前对话对，解决场景冷启动掉通用女声。 */
+    private static void pinPairWithSelfContext(Context ctx, String book, String role,
+                                               String segText, String prevText, String nextText) {
+        String pureRole = stripBookPrefix(role);
+        if (isEmptyStr(pureRole)) return;
+        String other = resolveContextOtherRole(pureRole, segText, prevText, nextText);
+        if (isEmptyStr(other) || other.equals(pureRole)) return;
+        String rv = resolveMappedVoiceForRole(ctx, pureRole);
+        if (isEmptyStr(rv)) rv = resolveRoleVoiceFromCache(ctx, book, pureRole);
+        String ov = resolveMappedVoiceForRole(ctx, other);
+        if (isEmptyStr(ov)) ov = resolveRoleVoiceFromCache(ctx, book, other);
+        if (isEmptyStr(rv) || isEmptyStr(ov) || rv.equals(ov)) return;
+        sSpeakerA = rv;
+        sSpeakerRoleA = pureRole;
+        sSpeakerB = ov;
+        sSpeakerRoleB = other;
+        sLastPairSpeaker = rv;
     }
 
     static boolean voiceMatchesSelfGenderCue(Context ctx, String role, String voice, String cue) {
@@ -4125,6 +4249,33 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                     }
                 }
 
+                // fix172：第三人称昵称自称（“父皇，泰儿句句属实”“爹爹，寿儿不敢”）。
+                // 放在 AI/前句旁白之前，直接锁说话人，并用紧邻旁白重建对话对，解决冷启动掉女声。
+                String selfNickRole = resolveSelfNicknameRole(segText);
+                if (isEmptyStr(selfNickRole)) {
+                    selfNickRole = resolveChildKinshipSelfRole(segText, prevText, nextText);
+                }
+                if (!isEmptyStr(selfNickRole)) {
+                    String nickVoice = resolveMappedVoiceForRole(ctx, selfNickRole);
+                    if (isEmptyStr(nickVoice)) nickVoice = resolveRoleVoiceFromCache(ctx, swBook, selfNickRole);
+                    if (!isEmptyStr(nickVoice) && !speakerCueConflict(ctx, segText, selfNickRole, nickVoice)) {
+                        TtsDiagnostics.recordRoleHitSource("自称线索-昵称");
+                        noteDecision(segText, "自称昵称=" + selfNickRole);
+                        fB.setBoolean(seg, true);
+                        fC.setBoolean(seg, false);
+                        fE.set(seg, nickVoice);
+                        SEG_ROLE_HINTS.put(seg, selfNickRole);
+                        noteKinshipSpeakerHint(segText, selfNickRole, nickVoice);
+                        recordActiveSpeakerStrong(nickVoice, selfNickRole);
+                        pinPairWithSelfContext(ctx, swBook, selfNickRole, segText, prevText, nextText);
+                        updateQuoteCarryAfterDialogue(segText, nickVoice, selfNickRole);
+                        rememberSceneRoleForVoice(selfNickRole, nickVoice);
+                        noteSegment(segText, prevText, selfNickRole, nickVoice, swBook);
+                        sLastDialogueText = segText;
+                        continue;
+                    }
+                }
+
                 // fix144：亲属称谓回指——“啊！父皇你…”从场景里已确认过的“父皇→李丽质”取值。
                 // 放在 AI 滑窗之前：自报名字等强线索学到的称谓映射，不应被“看见父皇就猜李世民”的模型结果覆盖。
                 if (isEmptyStr(explicitSpk) || ignoreExplicit) {
@@ -4168,6 +4319,7 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                             && !isRoleInCurrentPair(swPreRole)
                             && !SlidingWindowSpeakerCache.LABEL_NARRATOR.equals(swPreRole)) {
                         TtsDiagnostics.recordRoleHitSource("弃权-AI低置信度");
+                        SlidingWindowSpeakerCache.noteLowConfidence();
                         noteDecision(segText, "AI低置信度弃权=" + swPreRole);
                         swPreRole = "";
                         swPreAddr = "";
@@ -4197,6 +4349,7 @@ noteSegment(segText, prevText, correctedRole, correctedVoice, swBook);
                             // fix142：AI 结果必须落地在当前句/前后文/当前交替对/最近若干段，否则视为幻觉弃权
                             if (!isEmptyStr(swPreRole) && !isAiSpeakerGrounded(swPreRole, prevText, segText, nextText)) {
                                 TtsDiagnostics.recordRoleHitSource("弃权-AI脱离上下文");
+                                SlidingWindowSpeakerCache.noteOutOfContext();
                                 noteDecision(segText, "AI窗口角色不在近期上下文=" + swPreRole);
                                 swPreRole = "";
                             }
@@ -4529,6 +4682,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                                 && !isRoleInCurrentPair(cachedRole)
                                 && !SlidingWindowSpeakerCache.LABEL_NARRATOR.equals(cachedRole)) {
                             TtsDiagnostics.recordRoleHitSource("弃权-AI低置信度");
+                            SlidingWindowSpeakerCache.noteLowConfidence();
                             cachedRole = "";
                             cachedAddr = "";
                         }
@@ -4554,6 +4708,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                                     && !SlidingWindowSpeakerCache.LABEL_SELF.equals(cachedRole)
                                     && !isAiSpeakerGrounded(cachedRole, prevText, segText, nextText)) {
                                 TtsDiagnostics.recordRoleHitSource("弃权-AI脱离上下文");
+                                SlidingWindowSpeakerCache.noteOutOfContext();
                                 noteDecision(segText, "AI窗口角色不在近期上下文=" + cachedRole);
                                 cachedRole = "";
                             }
@@ -5668,9 +5823,15 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         if (isBarePronoun(role) || isSelfAddressedVocative(segText, role)
                 || isGivenNameVocative(segText, role)) return null;
         // fix142：延迟绑定同样过信任闸门，避免旧缓存里的远景角色（韦贵妃/房遗玉）把它升级
-        if ("low".equalsIgnoreCase(attr.confidence) && !isRoleInCurrentPair(role)) return null;
+        if ("low".equalsIgnoreCase(attr.confidence) && !isRoleInCurrentPair(role)) {
+            SlidingWindowSpeakerCache.noteLowConfidence();
+            return null;
+        }
         if (!SlidingWindowSpeakerCache.LABEL_SELF.equals(role)
-                && !isAiSpeakerGrounded(role, prevText, segText, nextText)) return null;
+                && !isAiSpeakerGrounded(role, prevText, segText, nextText)) {
+            SlidingWindowSpeakerCache.noteOutOfContext();
+            return null;
+        }
 
         String voice;
         String roleOut;
@@ -5690,6 +5851,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         }
         if (isEmptyStr(voice)) return null;
         if (speakerCueConflict(ctx, segText, roleOut, voice)) return null;
+        SlidingWindowSpeakerCache.noteApplied();
         return new LateBoundSpeaker(roleOut, voice, attr.addressee);
     }
 

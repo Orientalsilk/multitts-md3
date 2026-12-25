@@ -94,6 +94,11 @@ public final class SlidingWindowSpeakerCache {
     // fix169：累计“AI 回写确实落到当前批”的条数，避免诊断只看最后一条（常为请求中）误判为 0。
     private static final java.util.concurrent.atomic.AtomicLong sWrittenCurrentCount = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong sAppliedCount = new java.util.concurrent.atomic.AtomicLong(0L);
+    // fix172：细化“写入多、命中/采纳少”的读路径损耗，便于真机直接定位是空键/无缓存/低置信/脱上下文。
+    private static final java.util.concurrent.atomic.AtomicLong sMissEmptyKeyCount = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong sMissNotFoundCount = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong sMissLowConfCount = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong sMissOutOfContextCount = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong sErrCount = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicInteger sConsecErrs = new java.util.concurrent.atomic.AtomicInteger(0);
     private static volatile long sCooldownUntilMs = 0L;
@@ -114,10 +119,19 @@ public final class SlidingWindowSpeakerCache {
     public static String getStatsSummary() {
         long remSec = Math.max(0L, (sCooldownUntilMs - System.currentTimeMillis() + 999L) / 1000L);
         String tail = remSec > 0 ? (" (冷却" + remSec + "s)") : "";
+        long missEmpty = sMissEmptyKeyCount.get();
+        long missNotFound = sMissNotFoundCount.get();
+        long missLow = sMissLowConfCount.get();
+        long missOoc = sMissOutOfContextCount.get();
+        long missTotal = missEmpty + missNotFound + missLow + missOoc;
+        String missPart = " · 未命中=" + missTotal
+                + "(空键:" + missEmpty + "/无缓存:" + missNotFound
+                + "/低置信:" + missLow + "/脱上下文:" + missOoc + ")";
         return "AI滑窗: 请求=" + sReqCount.get()
                 + " · 命中=" + sHitCount.get()
                 + " · 写入当前=" + sWrittenCurrentCount.get()
                 + " · 采纳=" + sAppliedCount.get()
+                + missPart
                 + " · 错误=" + sErrCount.get()
                 + " · 状态=" + sLastStatus + tail;
     }
@@ -125,6 +139,26 @@ public final class SlidingWindowSpeakerCache {
     /** 真正采纳为最终说话人时记一次，区分“查到缓存”和“缓存起了作用”。 */
     public static void noteApplied() {
         sAppliedCount.incrementAndGet();
+    }
+
+    public static void noteLowConfidence() {
+        sMissLowConfCount.incrementAndGet();
+    }
+
+    public static void noteOutOfContext() {
+        sMissOutOfContextCount.incrementAndGet();
+    }
+
+    static void resetCountersForTest() {
+        sReqCount.set(0L);
+        sHitCount.set(0L);
+        sWrittenCurrentCount.set(0L);
+        sAppliedCount.set(0L);
+        sErrCount.set(0L);
+        sMissEmptyKeyCount.set(0L);
+        sMissNotFoundCount.set(0L);
+        sMissLowConfCount.set(0L);
+        sMissOutOfContextCount.set(0L);
     }
 
     static String formatShortError(Throwable t) {
@@ -273,7 +307,10 @@ public final class SlidingWindowSpeakerCache {
 
     public static Attribution getCachedAttribution(Context ctx, String bookName, String prevText, String paraText) {
         String hash = contextParagraphHash(prevText, paraText);
-        if (hash.isEmpty()) return EMPTY;
+        if (hash.isEmpty()) {
+            sMissEmptyKeyCount.incrementAndGet();
+            return EMPTY;
+        }
         Attribution a = getCachedByHash(ctx, bookName, hash);
         if (!a.isEmpty()) return a;
         // fix135：上下文键没命中时，较长且独特的台词退到纯文本键兜底（避免换行/前文轻微变化整条失效）
@@ -282,6 +319,7 @@ public final class SlidingWindowSpeakerCache {
             a = getCachedByHash(ctx, bookName, plainHash);
             if (!a.isEmpty()) return a;
         }
+        sMissNotFoundCount.incrementAndGet();
         return EMPTY;
     }
 
@@ -838,14 +876,17 @@ public final class SlidingWindowSpeakerCache {
         // fix170：先看整张 map 的键集合判断编号模式，再统一映射。
         // 以前逐键判断会让 count=2、{1,2} 的 1-based 返回撞到同一个 start+1；
         // 模型只要返回过 1-based，就必须整体按 1-based 处理，不能一半 0-based 一半 1-based。
+        boolean hasLocalZeroKey = parsed.containsKey(0);
         boolean hasLocalOneBasedMax = false;
-        for (Integer key : parsed.keySet()) {
-            if (key == null) continue;
-            int k = key;
-            boolean outsideGlobal = !(start > 0 && k >= start && k < windowSize);
-            if (k == count && outsideGlobal) {
-                hasLocalOneBasedMax = true;
-                break;
+        if (!hasLocalZeroKey) {
+            for (Integer key : parsed.keySet()) {
+                if (key == null) continue;
+                int k = key;
+                boolean outsideGlobal = !(start > 0 && k >= start && k < windowSize);
+                if (k == count && outsideGlobal) {
+                    hasLocalOneBasedMax = true;
+                    break;
+                }
             }
         }
         for (Map.Entry<Integer, Attribution> e : parsed.entrySet()) {
