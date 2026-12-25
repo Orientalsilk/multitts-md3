@@ -66,12 +66,15 @@ public class PerformanceStabilityFix174Test {
         assertNotNull(again);
         assertEquals(pcm[0], again.pcm[0]);
 
-        // 普通 get() 仍保持“返回副本”的对外语义。
+        // 普通 get() 仍返回完整 MPC1 封装的副本，改它不能污染缓存。
         byte[] copy = CloudPcmCache.get(null, key, gen);
         assertNotNull(copy);
-        assertArrayEquals(pcm, copy);
-        copy[0] ^= 0x33;
-        assertArrayEquals(pcm, CloudPcmCache.get(null, key, gen));
+        assertTrue(copy.length > 8);
+        assertArrayEquals(pcm, java.util.Arrays.copyOfRange(copy, 8, copy.length));
+        copy[8] ^= 0x33;
+        byte[] fresh = CloudPcmCache.get(null, key, gen);
+        assertNotNull(fresh);
+        assertArrayEquals(pcm, java.util.Arrays.copyOfRange(fresh, 8, fresh.length));
         CloudPcmCache.clear(null);
     }
 
