@@ -736,26 +736,36 @@ public final class SlidingWindowSpeakerCache {
                         prompt.append(ol).append("\n");
                     }
                 }
+                // fix168：历史行只作前情参考、不再编号；只给“当前批”编号（从 0 开始）。
+                // 真机曾出现 成功(+10条/当前0)：模型把上下文里的历史对白也逐条输出，1024 token 还没写到末尾当前句就被截断。
+                final int curStart = currentTailCount >= 0 && currentTailCount < window.size()
+                        ? window.size() - currentTailCount : 0;
+                if (curStart > 0) {
+                    prompt.append("[前情参考，仅帮助判断，不要输出]\n");
+                    for (int i = 0; i < curStart; i++) {
+                        prompt.append("- ").append(window.get(i)).append("\n");
+                    }
+                }
                 prompt.append("请仅对下列编号行中有引号的对白句判断说话人和受话人，返回 JSON 对象（键为行号，值形如 {\"speaker\":\"说话人\",\"addressee\":\"受话人\",\"confidence\":\"high|medium|low\"}）。speaker/addressee 只能取上方候选角色名、我、旁白、不确定，addressee 不能用旁白且不能与 speaker 相同；不要解释，不要复述原文：\n");
-                for (int i = 0; i < window.size(); i++) {
-                    prompt.append(i).append(": ").append(window.get(i)).append("\n");
+                for (int i = curStart; i < window.size(); i++) {
+                    prompt.append(i - curStart).append(": ").append(window.get(i)).append("\n");
                 }
                 String sys = buildSystemPrompt(isFirstPerson);
                 sLastReqMs = System.currentTimeMillis();
                 sReqCount.incrementAndGet();
                 sLastStatus = "请求中";
                 String resp = AiConfigHelper.chatCompletion(appCtx, sys, prompt.toString(), 1024);
-                Map<Integer, Attribution> parsed = parseAttributionObjects(resp, allowedForParse, isFirstPerson);
+                Map<Integer, Attribution> parsedRaw = parseAttributionObjects(resp, allowedForParse, isFirstPerson);
                 // fix137：scopePresentRoles 只收“窗口里字面出现过”的角色，间接叙述/代词场景容易漏掉真说话人；
                 // 缩圈内一条都收不到时，退回全书角色库再解析一次（仍是可信角色库白名单，不放幻觉名）。
-                if (parsed.isEmpty() && !allowedForParse.equals(rolesCopy) && !rolesCopy.isEmpty()) {
-                    parsed = parseAttributionObjects(resp, rolesCopy, isFirstPerson);
+                if (parsedRaw.isEmpty() && !allowedForParse.equals(rolesCopy) && !rolesCopy.isEmpty()) {
+                    parsedRaw = parseAttributionObjects(resp, rolesCopy, isFirstPerson);
                 }
+                // fix168：把模型返回的“当前批局部行号”映射回窗口全局下标；兼容模型仍按全局/1-based 返回。
+                Map<Integer, Attribution> parsed = mapCurrentWindowAttributions(parsedRaw, curStart, window.size());
                 List<String> nextOverlap = new ArrayList<>();
-                int tailStart = currentTailCount >= 0 && currentTailCount < window.size()
-                        ? window.size() - currentTailCount : 0;
                 int writtenCurrent = 0;
-                for (int idx = tailStart; idx < hashes.size(); idx++) {
+                for (int idx = curStart; idx < hashes.size(); idx++) {
                     Attribution a = parsed.get(idx);
                     if (a == null || a.speaker.isEmpty()) continue;
                     putCachedAttribution(appCtx, bookKey, hashes.get(idx), a);
@@ -804,6 +814,32 @@ public final class SlidingWindowSpeakerCache {
                 IN_FLIGHT.remove(flightKey);
             }
         });
+    }
+
+    /**
+     * fix168：滑窗提示词只给当前批编号（0..currentCount-1），历史行不编号。
+     * 这里把返回键映射回窗口全局下标，兼容三种实际返回：局部 0-based、全局下标、局部 1-based；
+     * 落在历史区间或越界的键一律丢弃，避免“解析到 10 条但当前写入 0 条”。
+     */
+    static Map<Integer, Attribution> mapCurrentWindowAttributions(Map<Integer, Attribution> parsed,
+                                                                   int currentStart, int windowSize) {
+        Map<Integer, Attribution> out = new TreeMap<>();
+        if (parsed == null || parsed.isEmpty() || windowSize <= 0) return out;
+        int start = Math.max(0, Math.min(currentStart, windowSize));
+        int count = windowSize - start;
+        for (Map.Entry<Integer, Attribution> e : parsed.entrySet()) {
+            if (e == null || e.getValue() == null || e.getKey() == null) continue;
+            int k = e.getKey();
+            int target = -1;
+            if (k >= 0 && k < count) target = start + k;                // 局部 0-based
+            else if (k >= start && k < windowSize) target = k;          // 全局下标
+            else if (k >= 1 && k <= count) target = start + k - 1;      // 局部 1-based
+            if (target >= start && target < windowSize) {
+                Attribution prev = out.get(target);
+                if (prev == null) out.put(target, e.getValue());
+            }
+        }
+        return out;
     }
 
     public static void clearAll(Context ctx) {
