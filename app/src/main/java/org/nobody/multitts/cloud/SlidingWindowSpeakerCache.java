@@ -189,6 +189,10 @@ public final class SlidingWindowSpeakerCache {
         String curNorm = curText == null ? "" : curText.replaceAll("\\s+", "").trim();
         if (curNorm.isEmpty()) return "";
         String prevNorm = prevText == null ? "" : prevText.replaceAll("\\s+", "").trim();
+        // fix170：没有前文的极短句（“将军！”“打开！”“嗯。”）不能跨场景复用缓存。
+        // 真机日志里天牢的“将军！”命中了旧场景残留的“潘安”，说明空前文+短句键会撞车。
+        String bare = curNorm.replaceAll("[\\p{Punct}“”‘’「」『』，。！？、；：…—\\-·\\s]", "");
+        if (prevNorm.isEmpty() && bare.length() <= 4) return "";
         if (prevNorm.length() > PREV_HASH_CHARS) {
             prevNorm = prevNorm.substring(prevNorm.length() - PREV_HASH_CHARS);
         }
@@ -831,13 +835,33 @@ public final class SlidingWindowSpeakerCache {
         if (parsed == null || parsed.isEmpty() || windowSize <= 0) return out;
         int start = Math.max(0, Math.min(currentStart, windowSize));
         int count = windowSize - start;
+        // fix170：先看整张 map 的键集合判断编号模式，再统一映射。
+        // 以前逐键判断会让 count=2、{1,2} 的 1-based 返回撞到同一个 start+1；
+        // 模型只要返回过 1-based，就必须整体按 1-based 处理，不能一半 0-based 一半 1-based。
+        boolean hasLocalOneBasedMax = false;
+        for (Integer key : parsed.keySet()) {
+            if (key == null) continue;
+            int k = key;
+            boolean outsideGlobal = !(start > 0 && k >= start && k < windowSize);
+            if (k == count && outsideGlobal) {
+                hasLocalOneBasedMax = true;
+                break;
+            }
+        }
         for (Map.Entry<Integer, Attribution> e : parsed.entrySet()) {
             if (e == null || e.getValue() == null || e.getKey() == null) continue;
             int k = e.getKey();
             int target = -1;
-            if (k >= 0 && k < count) target = start + k;                // 局部 0-based
-            else if (k >= start && k < windowSize) target = k;          // 全局下标
-            else if (k >= 1 && k <= count) target = start + k - 1;      // 局部 1-based
+            boolean isGlobal = start > 0 && k >= start && k < windowSize;
+            if (isGlobal) {
+                target = k;                                             // 全局窗口下标
+            } else if (k == 0) {
+                target = start;                                         // 局部 0-based 第一行
+            } else if (hasLocalOneBasedMax && k >= 1 && k <= count) {
+                target = start + k - 1;                                 // 局部 1-based
+            } else if (k >= 0 && k < count) {
+                target = start + k;                                     // 局部 0-based
+            }
             if (target >= start && target < windowSize) {
                 Attribution prev = out.get(target);
                 if (prev == null) out.put(target, e.getValue());

@@ -3005,22 +3005,11 @@ public final class DialogueContextTracker {
         String prev = fullPrev;
         if (next.length() > 96) next = next.substring(0, 96);
         if (prev.length() > 96) prev = prev.substring(prev.length() - 96);
-        // 0-pre) fix169：强自称头衔（本将军/本官/本座/本侯/本王/本少爷/本公子/朕/孤王/老夫）
-        // 在完整双人交替对里优先按“轮到另一方”判断，避免句首/句尾旁白提到谁就抢给谁。
-        // 真机例：上一句“将军！”是斐玉对秦寿说，下一句“本将军…”却被旁白带成了斐玉。
-        if (isStrongSelfTitleCue(segText) && isCompleteAlternationPair(sSpeakerA, sSpeakerB)) {
-            String[] strongPair = { sSpeakerA, sSpeakerB };
-            for (int pass = 0; pass < 2; pass++) {
-                for (String spk : strongPair) {
-                    if (isEmptyStr(spk) || isNarrationVoiceIdOrName(spk)) continue;
-                    if (pass == 0 && spk.equals(sLastPairSpeaker)) continue;
-                    String role = roleNameForVoiceFromMap(sVoicePairByPureName, spk, null);
-                    if (isEmptyStr(role) || isCollectiveRoleName(role)) continue;
-                    if (isSelfAddressedVocative(segText, role) || isGivenNameVocative(segText, role)) continue;
-                    if (voiceMatchesSelfGenderCue(ctx, role, spk, cue)) return role;
-                }
-            }
-        }
+        // fix170：先采信明确的句首/紧邻旁白主语。fix169 把强自称头衔放到这里之前，
+        // 会在“秦寿沉声道：‘本将军……’”时被残留交替对强行切走，制造新串名。
+        // 因此强自称头衔只在旁白没有可信同性主语，或旁白候选正好是上一句配对成员时兜底。
+        String narratedRole = null;
+        String narratedVoice = null;
         // 0) fix165：长旁白以“角色+动作/言语动词”开头时，句首主语比句尾另一个角色更可信。
         //    例：“秦寿摸着下巴询问仇万福他们几个，…潘安现在正缺人手”应以秦寿为准，不能被句尾潘安抢走。
         String leadingRole = leadingSubjectWithSpeechVerb(fullPrev, sSortedRoleNames);
@@ -3028,19 +3017,29 @@ public final class DialogueContextTracker {
                 && !isSelfAddressedVocative(segText, leadingRole) && !isGivenNameVocative(segText, leadingRole)) {
             String lv = resolveMappedVoiceForRole(ctx, leadingRole);
             if (isEmptyStr(lv)) lv = resolveRoleVoiceFromCache(ctx, null, leadingRole);
-            if (!isEmptyStr(lv) && voiceMatchesSelfGenderCue(ctx, leadingRole, lv, cue)) return leadingRole;
-        }
-        // 1) 紧邻旁白直接点名的角色（“柳氏笑道：…”）
-        String guess = guessTransientSpeakerName(prev, next);
-        String trusted = resolveTrustedRoleForVoice(ctx, guess);
-        if (!isEmptyStr(trusted)
-                && !isSelfAddressedVocative(segText, trusted) && !isGivenNameVocative(segText, trusted)) {
-            String v = resolveMappedVoiceForRole(ctx, trusted);
-            if (isEmptyStr(v)) v = resolveRoleVoiceFromCache(ctx, null, trusted);
-            if (!isEmptyStr(v) && voiceMatchesSelfGenderCue(ctx, trusted, v, cue)) {
-                return trusted;
+            if (!isEmptyStr(lv) && voiceMatchesSelfGenderCue(ctx, leadingRole, lv, cue)) {
+                narratedRole = leadingRole;
+                narratedVoice = lv;
             }
         }
+        // 1) 紧邻旁白直接点名的角色（“柳氏笑道：…”）
+        if (narratedRole == null) {
+            String guess = guessTransientSpeakerName(prev, next);
+            String trusted = resolveTrustedRoleForVoice(ctx, guess);
+            if (!isEmptyStr(trusted)
+                    && !isSelfAddressedVocative(segText, trusted) && !isGivenNameVocative(segText, trusted)) {
+                String v = resolveMappedVoiceForRole(ctx, trusted);
+                if (isEmptyStr(v)) v = resolveRoleVoiceFromCache(ctx, null, trusted);
+                if (!isEmptyStr(v) && voiceMatchesSelfGenderCue(ctx, trusted, v, cue)) {
+                    narratedRole = trusted;
+                    narratedVoice = v;
+                }
+            }
+        }
+        String strongRole = (isStrongSelfTitleCue(segText) && isCompleteAlternationPair(sSpeakerA, sSpeakerB))
+                ? resolveStrongSelfTitlePairRole(ctx, segText, cue) : "";
+        String chosenNarrated = chooseNarratedOrStrongPair(narratedRole, narratedVoice, strongRole, sLastPairSpeaker);
+        if (!isEmptyStr(chosenNarrated)) return chosenNarrated;
         // 2) 当前双人交替对（已去自配对）：只有完整 A/B 对才优先交替。
         //    fix165：残缺对（A↔-）往往是一次误归属留下的残影，不能压过句首主语/近期场景证据。
         //    fix142：候选若是本句称呼对象（“嗯哼~秦爱卿…朕…”里的秦爱卿=秦寿）则排除，否则会把臣子当皇帝。
@@ -3050,7 +3049,7 @@ public final class DialogueContextTracker {
                 for (String spk : pair) {
                     if (isEmptyStr(spk) || isNarrationVoiceIdOrName(spk)) continue;
                     if (pass == 0 && spk.equals(sLastPairSpeaker)) continue;
-                    String role = roleNameForVoiceFromMap(sVoicePairByPureName, spk, null);
+                    String role = pairRoleForSpeaker(spk);
                     if (isEmptyStr(role) || isCollectiveRoleName(role)) continue;
                     if (isSelfAddressedVocative(segText, role) || isGivenNameVocative(segText, role)) continue;
                     if (voiceMatchesSelfGenderCue(ctx, role, spk, cue)) return role;
@@ -4626,8 +4625,24 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                     }
                     if (!altAbstain && !isEmptyStr(altRole)
                             && (isSelfAddressedVocative(segText, altRole) || isGivenNameVocative(segText, altRole))) {
-                        altAbstain = true;
-                        TtsDiagnostics.recordRoleHitSource("弃权-交替对命中称呼对象");
+                        // fix170：短称呼句（“将军，差不多残了！”“秦将军，刘某的案子…”）里被叫到的人不是说话人。
+                        // 若当前是完整双人交替对，直接反推给另一人，而不是弃权掉进通用女声；其余情况仍保守弃权。
+                        String otherVoice = !isEmptyStr(altVoice) && altVoice.equals(sSpeakerA) ? sSpeakerB : sSpeakerA;
+                        String otherRole = isCompleteAlternationPair(sSpeakerA, sSpeakerB) ? pairRoleForSpeaker(otherVoice) : "";
+                        boolean canInvert = !isEmptyStr(otherVoice) && !isEmptyStr(otherRole)
+                                && !otherVoice.equals(altVoice) && !otherRole.equals(altRole)
+                                && !isNarrationVoiceIdOrName(otherVoice)
+                                && !isSelfAddressedVocative(segText, otherRole) && !isGivenNameVocative(segText, otherRole)
+                                && !speakerCueConflict(ctx, segText, otherRole, otherVoice)
+                                && (isEmptyStr(selfCueElderRole) || selfCueElderRole.equals(otherRole));
+                        if (canInvert) {
+                            altVoice = otherVoice;
+                            altRole = otherRole;
+                            TtsDiagnostics.recordRoleHitSource("称呼反推-双人交替");
+                        } else {
+                            altAbstain = true;
+                            TtsDiagnostics.recordRoleHitSource("弃权-交替对命中称呼对象");
+                        }
                     }
                     if (!altAbstain && (speakerCueConflict(ctx, segText, altRole, altVoice)
                             || (!isEmptyStr(selfCueElderRole) && !selfCueElderRole.equals(altRole)))) {
@@ -5680,6 +5695,56 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         // fix115：魏玉/秦寿共用同一个兜底音色时，不能把 TreeSet 字典序第一个名字硬贴上去
         // （哪怕那个角色根本还没出场）；只有一个候选才允许自动反查，多个候选且上下文没命中就弃权。
         if (names.size() == 1) return names.iterator().next();
+        return "";
+    }
+
+    /**
+     * fix170：明确旁白主语 vs 强自称交替对兜底的纯决策。
+     * 旁白没有可信同性主语时用强自称角色；旁白候选正好是上一句配对成员时允许翻到另一方；
+     * 否则明确旁白主语优先，避免“秦寿沉声道：‘本将军……’”被残留配对抢走。
+     */
+    static String chooseNarratedOrStrongPair(String narratedRole, String narratedVoice,
+                                             String strongRole, String lastPairVoice) {
+        if (isEmptyStr(strongRole)) return narratedRole;
+        if (isEmptyStr(narratedRole)) return strongRole;
+        if (!isEmptyStr(narratedVoice) && narratedVoice.equals(lastPairVoice)
+                && !strongRole.equals(narratedRole)) {
+            return strongRole;
+        }
+        return narratedRole;
+    }
+
+    /**
+     * fix170：从交替对槽位取角色名，槽位角色优先于按音色反查。
+     * 两个角色共用同一音色时，按音色反查会返回空或串给另一人，槽位绑定不会。
+     */
+    static String pairRoleForVoice(String spk, String speakerA, String roleA,
+                                   String speakerB, String roleB, Map<String, String> voiceMap) {
+        if (isEmptyStr(spk)) return "";
+        if (!isEmptyStr(speakerA) && spk.equals(speakerA) && !isEmptyStr(roleA)) return stripBookRolePrefix(roleA);
+        if (!isEmptyStr(speakerB) && spk.equals(speakerB) && !isEmptyStr(roleB)) return stripBookRolePrefix(roleB);
+        String mapped = roleNameForVoiceFromMap(voiceMap, spk, null);
+        return isEmptyStr(mapped) ? "" : stripBookRolePrefix(mapped);
+    }
+
+    private static String pairRoleForSpeaker(String spk) {
+        return pairRoleForVoice(spk, sSpeakerA, sSpeakerRoleA, sSpeakerB, sSpeakerRoleB, sVoicePairByPureName);
+    }
+
+    /** fix170：强自称头衔在完整交替对里的兜底角色；显式传槽位角色，共用音色也能判。 */
+    private static String resolveStrongSelfTitlePairRole(Context ctx, String segText, String cue) {
+        if (!isStrongSelfTitleCue(segText) || !isCompleteAlternationPair(sSpeakerA, sSpeakerB)) return "";
+        String[] strongPair = { sSpeakerA, sSpeakerB };
+        for (int pass = 0; pass < 2; pass++) {
+            for (String spk : strongPair) {
+                if (isEmptyStr(spk) || isNarrationVoiceIdOrName(spk)) continue;
+                if (pass == 0 && spk.equals(sLastPairSpeaker)) continue;
+                String role = pairRoleForSpeaker(spk);
+                if (isEmptyStr(role) || isCollectiveRoleName(role)) continue;
+                if (isSelfAddressedVocative(segText, role) || isGivenNameVocative(segText, role)) continue;
+                if (voiceMatchesSelfGenderCue(ctx, role, spk, cue)) return role;
+            }
+        }
         return "";
     }
 

@@ -36,6 +36,24 @@ public class SlidingWindowCurrentIndexFix168Test {
     }
 
     @Test
+    public void oneBasedReturnIsMappedAsWholeAndDoesNotCollide() {
+        Map<Integer, SlidingWindowSpeakerCache.Attribution> in = new HashMap<>();
+        in.put(1, attr("甲"));
+        in.put(2, attr("乙"));
+        Map<Integer, SlidingWindowSpeakerCache.Attribution> out =
+                SlidingWindowSpeakerCache.mapCurrentWindowAttributions(in, 28, 30);
+        assertEquals(2, out.size());
+        assertEquals("甲", out.get(28).speaker);
+        assertEquals("乙", out.get(29).speaker);
+    }
+
+    @Test
+    public void shortLineWithoutContextIsNotCached() {
+        assertEquals("", SlidingWindowSpeakerCache.contextParagraphHash("", "“将军！”"));
+        assertTrue(SlidingWindowSpeakerCache.contextParagraphHash("秦寿到来大理寺。", "“将军！”").length() > 0);
+    }
+
+    @Test
     public void historyOnlyKeysAreDropped() {
         Map<Integer, SlidingWindowSpeakerCache.Attribution> in = new HashMap<>();
         in.put(0, attr("历史甲")); // 局部 0 仍代表当前第一行，不能丢
