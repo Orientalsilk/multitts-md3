@@ -2956,8 +2956,8 @@ public final class DialogueContextTracker {
     }
 
     /**
-     * fix116：通用对话兜底先问本书自有角色/双人交替对，避免把已绑定角色的书又丢回宿主全局对话池，
-     * 出现第三、第四个音色乱入。返回空串时才允许调用方退回宿主全局池。
+     * fix155：仅作为宿主未配置通用对话池（dialogue_voices 为空）时的最后兜底。
+     * 正常对白无强角色线索时应走宿主通用池轮换，不再用 sSpeakerA/B 反推角色音色。
      */
     public static String suggestDialogueFallbackVoice(Context ctx, String text) {
         ensureVoicePairCache(ctx);

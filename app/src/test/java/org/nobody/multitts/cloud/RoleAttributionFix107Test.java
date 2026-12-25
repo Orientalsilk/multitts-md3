@@ -95,10 +95,14 @@ public class RoleAttributionFix107Test {
     }
 
     @Test
-    public void genericDialogueFallbackVoiceStaysOnOnePoolSlot() {
-        assertEquals(0, DirectTtsPipeline.resolveGenericDialoguePoolIndex(-1, 3));
-        assertEquals(2, DirectTtsPipeline.resolveGenericDialoguePoolIndex(2, 3));
-        assertEquals(0, DirectTtsPipeline.resolveGenericDialoguePoolIndex(5, 3));
-        assertEquals(-1, DirectTtsPipeline.resolveGenericDialoguePoolIndex(0, 0));
+    public void genericDialogueFallbackFollowsHostRotateSemantics() {
+        // fix155：恢复宿主 R6/p 语义——同段续句沿用当前槽位，flagA 新段才前进一格取模。
+        assertEquals(0, DirectTtsPipeline.resolveGenericDialoguePoolIndex(-1, true, 3));
+        assertEquals(1, DirectTtsPipeline.resolveGenericDialoguePoolIndex(0, true, 3));
+        assertEquals(2, DirectTtsPipeline.resolveGenericDialoguePoolIndex(2, false, 3));
+        assertEquals(0, DirectTtsPipeline.resolveGenericDialoguePoolIndex(2, true, 3));
+        assertEquals(0, DirectTtsPipeline.resolveGenericDialoguePoolIndex(5, false, 3));
+        assertEquals(0, DirectTtsPipeline.resolveGenericDialoguePoolIndex(5, true, 3));
+        assertEquals(-1, DirectTtsPipeline.resolveGenericDialoguePoolIndex(0, true, 0));
     }
 }

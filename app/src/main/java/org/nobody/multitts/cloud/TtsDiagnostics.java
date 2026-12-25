@@ -215,8 +215,9 @@ public final class TtsDiagnostics {
             // 旧口径把「对话(魏玉) → 男中年-莫远」这种已经点出角色的也计成回退，
             // 真机日志因此显示「通用对话回退 90% (18/20)」，实际裸「对话 → …」只有 10 条。
             String rs = e.roleAndSpeaker;
+            // fix155：无角色归属的通用对话兜底统一标为「通用对话/通用对话轮换」，不反查成角色名。
             boolean bareDialogue = "对话".equals(rs) || rs.startsWith("对话 →") || rs.startsWith("对话→")
-                    || rs.startsWith("对话 ");
+                    || rs.startsWith("对话 ") || rs.startsWith("通用对话");
             boolean namedDialogue = rs.startsWith("对话(") && rs.indexOf(')') > 2;
             if (bareDialogue) {
                 DIALOGUE_TOTAL.incrementAndGet();

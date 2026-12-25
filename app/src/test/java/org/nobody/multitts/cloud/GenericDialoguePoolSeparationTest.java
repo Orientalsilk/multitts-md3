@@ -1,0 +1,30 @@
+package org.nobody.multitts.cloud;
+
+import org.junit.Test;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * fix155：通用对话兜底池与角色绑定池分层——诊断只标通用对话，不反查成角色名。
+ */
+public class GenericDialoguePoolSeparationTest {
+
+    @Test
+    public void genericDialogueDiagLabelDistinguishesSingleAndRotatingPool() {
+        assertEquals("通用对话轮换", DirectTtsPipeline.genericDialogueDiagLabel(2));
+        assertEquals("通用对话轮换", DirectTtsPipeline.genericDialogueDiagLabel(3));
+        assertEquals("通用对话", DirectTtsPipeline.genericDialogueDiagLabel(1));
+        assertEquals("通用对话", DirectTtsPipeline.genericDialogueDiagLabel(0));
+    }
+
+    @Test
+    public void genericDialogueLabelStillCountsAsFallbackMetric() {
+        TtsDiagnostics.clear();
+        TtsDiagnostics.record("多角色分段(原生)", "“今天天气不错。”", "通用对话轮换 → 奎因", "小米语音", 0L, true, "");
+        TtsDiagnostics.record("多角色分段", "“今天天气不错。”", "对话(李世民) → 阿龙", "讯飞配音", 0L, true, "");
+        String report = TtsDiagnostics.buildReport();
+        assertTrue(report.contains("通用对话回退: 50% (1/2)"));
+        TtsDiagnostics.clear();
+    }
+}

@@ -236,10 +236,19 @@ public final class DirectTtsPipeline {
         return false;
     }
 
-    /** fix107：通用对话兜底音色固定取当前游标（越界回 0），不随每句 flagA 轮换。 */
-    static int resolveGenericDialoguePoolIndex(int curK, int poolLen) {
+    /**
+     * fix155：恢复宿主 R6/p 的通用对话发音人轮换语义。
+     * flagA=false 且游标有效时沿用当前槽位（同一段续句不换声）；flagA=true 或游标失效时前进一格取模。
+     */
+    static int resolveGenericDialoguePoolIndex(int curK, boolean advance, int poolLen) {
         if (poolLen <= 0) return -1;
-        return (curK < 0 || curK >= poolLen) ? 0 : curK;
+        if (!advance && curK >= 0 && curK < poolLen) return curK;
+        return (curK < 0 ? 0 : (curK + 1) % poolLen);
+    }
+
+    /** fix155：通用对话兜底诊断标签，避免把通用音色反查成角色名。 */
+    static String genericDialogueDiagLabel(int poolLen) {
+        return poolLen > 1 ? "通用对话轮换" : "通用对话";
     }
 
     /** fix107：小米语音（星河）离线直通音色的起播防咔哒判定（只对这家做首段淡入，其他引擎不动）。 */
@@ -663,6 +672,14 @@ public final class DirectTtsPipeline {
         }
     }
 
+    private static void writeHostCursors(Object riObj, int k, int l) {
+        try {
+            Class<?> cls = riObj.getClass();
+            cls.getField("k").setInt(riObj, k);
+            cls.getField("l").setInt(riObj, l);
+        } catch (Throwable ignored) {}
+    }
+
     private static float resolveVolumeScale(HostParams host, Speaker speaker) {
         float hv = (host != null && host.volume >= 0.0f) ? (host.volume / 50.0f) : 1.0f;
         float sv = (speaker != null && speaker.volume > 0.0f) ? speaker.volume : 1.0f;
@@ -1070,6 +1087,7 @@ public final class DirectTtsPipeline {
                 }
 
                 String spkName = null;
+                boolean genericDialogueFallback = false;
                 String roleLabel = !isDialogue
                         ? ((!flagC && !isEmptyStr(explicitSpk) && !isEmptyStr(roleNameField)) ? roleNameField : "旁白")
                         : (!isEmptyStr(roleNameField) ? roleNameField : "对话");
@@ -1093,17 +1111,27 @@ public final class DirectTtsPipeline {
                         }
                     }
                 } else {
-                    // fix116：先问本书自有角色/干净的 A/B 交替对，禁止已绑定角色的书掉回宿主全局对话池，
-                    // 否则两人对话会随机冒出第三、第四个音色（如“青年男应晖”）。
-                    String ownFallback = DialogueContextTracker.suggestDialogueFallbackVoice(host.ctx, segText);
-                    if (!isEmptyStr(ownFallback)) {
-                        spkName = ownFallback;
-                    } else if (host.dialogues != null && host.dialogues.length > 0) {
-                        // fix107：无从归属的通用对话不再按 flagA 逐句轮池（同一未知角色会在几个对话音之间跳）。
-                        // 固定用当前游标指向的一个兜底对话音；明确角色走上面的 hint/explicit 分支，不受影响。
-                        int stableIdx = resolveGenericDialoguePoolIndex(curK, host.dialogues.length);
-                        if (stableIdx >= 0) spkName = host.dialogues[stableIdx];
+                    // fix155：通用兜底池与角色绑定池分层。enhanceSegments 已把强角色线索写成 explicitSpk；
+                    // 走到这里说明没有可靠角色归属，优先按宿主 R6/p 语义轮换长按设置的通用对话发音人，
+                    // 不再先用 sSpeakerA/B 猜角色，避免通用兜底被标成伪角色。
+                    if (host.dialogues != null && host.dialogues.length > 0) {
+                        boolean advance = flagA || curK < 0 || curK >= host.dialogues.length;
+                        int idx = resolveGenericDialoguePoolIndex(curK, advance, host.dialogues.length);
+                        if (idx >= 0) {
+                            spkName = host.dialogues[idx];
+                            curK = idx;
+                            genericDialogueFallback = true;
+                        }
                     }
+                    if (!genericDialogueFallback) {
+                        // 宿主没有配置通用对话池时才退回上下文兜底，保证极端配置下仍有声音。
+                        String ownFallback = DialogueContextTracker.suggestDialogueFallbackVoice(host.ctx, segText);
+                        if (!isEmptyStr(ownFallback)) spkName = ownFallback;
+                    }
+                }
+                if (genericDialogueFallback) {
+                    roleLabel = "对话";
+                    diagRoleLabel = genericDialogueDiagLabel(host.dialogues != null ? host.dialogues.length : 0);
                 }
 
                 Speaker spk = resolveSpeakerByName(spkName);
@@ -1124,6 +1152,8 @@ public final class DirectTtsPipeline {
                 }
                 plans.add(new SegmentPlan(segText != null ? segText : "", spk, eng, roleLabel, diagRoleLabel, "多角色分段", !isDialogue));
             }
+            // fix155：拦截宿主 R6/p 后回写 k/l 游标，保证跨批次的通用对话/旁白轮换也按宿主语义延续。
+            writeHostCursors(riObj, curK, curL);
             List<SegmentPlan> rawPlans = plans;
             plans = mergeAdjacentSameVoicePlans(host, rawPlans);
             for (SegmentPlan p : plans) {
