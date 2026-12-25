@@ -657,7 +657,7 @@ public final class DirectTtsPipeline {
         return HostBridge.resolveHostSpeaker(name);
     }
 
-    private static final class HostParams {
+    static final class HostParams {
         Context ctx;
         String text = "";
         float speed = 50.0f;
@@ -729,8 +729,14 @@ public final class DirectTtsPipeline {
         final String diagRoleLabel;
         final String modeLabel;
         final boolean isNarration;
+        /** 非空表示本次请求来自阅读器从属协议，后续韵律/停顿必须信任调用方。 */
+        final CallerProtocol.Request caller;
 
         SegmentPlan(String text, Speaker speaker, Engine engine, String roleName, String diagRoleLabel, String modeLabel, boolean isNarration) {
+            this(text, speaker, engine, roleName, diagRoleLabel, modeLabel, isNarration, null);
+        }
+
+        SegmentPlan(String text, Speaker speaker, Engine engine, String roleName, String diagRoleLabel, String modeLabel, boolean isNarration, CallerProtocol.Request caller) {
             this.text = text;
             this.speaker = speaker;
             this.engine = engine;
@@ -738,6 +744,7 @@ public final class DirectTtsPipeline {
             this.diagRoleLabel = diagRoleLabel;
             this.modeLabel = modeLabel;
             this.isNarration = isNarration;
+            this.caller = caller;
         }
     }
 
@@ -1037,10 +1044,65 @@ public final class DirectTtsPipeline {
         }
         HostParams host = readHostParams(riObj);
         if (host == null) return UNHANDLED;
-        ReaderBookDetector.maybeSyncActiveBookFromReader(host.ctx);
+        CallerProtocol.Request caller = CallerProtocol.current();
+        boolean slave = caller != null && caller.slave;
+        if (!slave) ReaderBookDetector.maybeSyncActiveBookFromReader(host.ctx);
 
         List<SegmentPlan> single = new ArrayList<>(1);
-        single.add(new SegmentPlan(host.text, speaker, engine, speaker.name, speaker.name, "单音色", true));
+        single.add(buildSinglePlan(host, speaker, engine, caller));
+        return executePlans(riObj, host, single, callback);
+    }
+
+    static SegmentPlan buildSinglePlan(HostParams host, Speaker speaker, Engine engine,
+                                       CallerProtocol.Request caller) {
+        if (caller != null && caller.slave) {
+            String role = !strEmpty(caller.roleName) ? caller.roleName : speaker.name;
+            return new SegmentPlan(host.text, speaker, engine, role, role,
+                    "从属单音色", caller.isNarration(), caller);
+        }
+        return new SegmentPlan(host.text, speaker, engine, speaker.name, speaker.name, "单音色", true);
+    }
+
+    private static String tryHandleSlaveSegmentRequest(
+            Object riObj,
+            HostParams host,
+            List<?> segments,
+            final SynthesisCallback callback,
+            CallerProtocol.Request caller
+    ) {
+        String text = host.text != null ? host.text : "";
+        if (text.isEmpty()) return UNHANDLED;
+        Speaker speaker = resolveSpeakerByName(caller.voiceName);
+        if (speaker == null) {
+            // 有的引擎 voiceName 与音色池显示名不同，退回宿主分段里显式指定的发音人。
+            for (Object seg : segments) {
+                if (seg == null) continue;
+                try {
+                    HostSegmentFields fields = hostSegmentFieldsFor(seg.getClass());
+                    String f = fields.f != null && fields.f.get(seg) instanceof String
+                            ? (String) fields.f.get(seg) : "";
+                    String e = fields.e.get(seg) instanceof String ? (String) fields.e.get(seg) : "";
+                    speaker = resolveSpeakerByName(!isEmptyStr(f) ? f : e);
+                    if (speaker != null) break;
+                } catch (Throwable ignored) {}
+            }
+        }
+        if (speaker == null) {
+            TtsDiagnostics.record("从属模式", text, "", "", 0L, true,
+                    "无法从 voiceName 解析音色，回退宿主分段链");
+            return UNHANDLED;
+        }
+        Engine engine = resolveEngine(speaker);
+        if (!CloudAiTtsEngine.shouldUseCloudEngine(engine)
+                && !isDirectBuiltInEngine(engine, speaker)
+                && !isOnlineJsEngine(engine, speaker)
+                && !isHostBridgeOfflineEngine(engine, speaker)) {
+            TtsDiagnostics.record("原生/离线", "", speaker.name,
+                    engine != null ? engine.name : speaker.group, 0L, true, "交由宿主原生离线管线合成");
+            return UNHANDLED;
+        }
+        List<SegmentPlan> single = new ArrayList<>(1);
+        single.add(buildSinglePlan(host, speaker, engine, caller));
         return executePlans(riObj, host, single, callback);
     }
 
@@ -1084,6 +1146,11 @@ public final class DirectTtsPipeline {
         ensureHostRoleListNonNull();
         HostParams host = readHostParams(riObj);
         if (host == null) return UNHANDLED;
+        CallerProtocol.Request caller = CallerProtocol.current();
+        if (caller != null && caller.slave) {
+            // 从属模式：阅读器已经选定音色/角色，绝不再走宿主分段角色分析。
+            return tryHandleSlaveSegmentRequest(riObj, host, segments, callback, caller);
+        }
         ReaderBookDetector.maybeSyncActiveBookFromReader(host.ctx);
         final DialogueContextTracker.StateSnapshot dctBefore = DialogueContextTracker.captureStateSnapshot();
         DialogueContextTracker.enhanceSegments(host.ctx, segments);
@@ -1254,10 +1321,13 @@ public final class DirectTtsPipeline {
             // fix105：四家宿主内置离线引擎（MS/字节/小米/百度离线）由本管线经宿主引擎桥接管，不再整段交还宿主
             this.useOfflineBridge = !useCloud && !useDirectBuiltIn && !useOnlineJs
                     && isHostBridgeOfflineEngine(plan.engine, plan.speaker);
-            this.emo = (useCloud && CloudAiTtsEngine.supportsEmotionProsody(plan.engine)
+            boolean slave = plan.caller != null && plan.caller.slave;
+            this.emo = slave
+                    ? CallerProtocol.emotionProfile(plan.caller)
+                    : ((useCloud && CloudAiTtsEngine.supportsEmotionProsody(plan.engine)
                     && AudioPostProcessCallback.isContextEmotionEnabled(ctx))
                     ? ContextProsodyAnalyzer.analyze(plan.text, prevText, plan.isNarration)
-                    : ContextProsodyAnalyzer.NEUTRAL;
+                    : ContextProsodyAnalyzer.NEUTRAL);
             this.spkDisplayName = plan.speaker != null ? plan.speaker.name : "";
             // fix103：标点韵律（全局通用，不看引擎/角色）：感叹提速提调、问号微扬、省略号/破折号放慢留白
             this.punct = PunctuationProsody.enabled(ctx)
@@ -1271,22 +1341,31 @@ public final class DirectTtsPipeline {
             // 不会把语速/音调推进 Sonic 变调或云端合成的新失真区（电流声/破音）。
             float combSpeedDelta = PunctuationProsody.combineSpeedDelta(emo.speedDelta, punctSpeed);
             float combPitchDelta = PunctuationProsody.combinePitchDelta(emo.pitchDelta, punctPitch);
-            // 旁白/对白分参：只对旁白做轻微放慢，对白保持人物原有节奏
-            float narrSpeed = NarrationTuning.speedFactor(ctx, plan.isNarration);
-            this.effSpeed = Math.max(5.0f, Math.min(100.0f,
-                    (RoleProsodyManager.getEffectiveSpeed(ctx, plan.roleName, spkDisplayName, host.speed) + combSpeedDelta) * narrSpeed));
-            this.effPitch = Math.max(0.0f, Math.min(100.0f,
-                    RoleProsodyManager.getEffectivePitch(ctx, plan.roleName, spkDisplayName, host.pitch) + combPitchDelta));
-            float spkSpdMul = (plan.speaker != null && plan.speaker.speed > 0.0f) ? plan.speaker.speed : 1.0f;
-            float spkPitMul = (plan.speaker != null && plan.speaker.pitch > 0.0f) ? plan.speaker.pitch : 1.0f;
+            // 从属模式：语速/音高以阅读器传入值为准，不再叠 MultiTTS 自己的角色/旁白/音色倍率。
+            float narrSpeed = slave ? 1.0f : NarrationTuning.speedFactor(ctx, plan.isNarration);
+            float baseSpeed = slave
+                    ? host.speed
+                    : RoleProsodyManager.getEffectiveSpeed(ctx, plan.roleName, spkDisplayName, host.speed);
+            float basePitch = slave
+                    ? host.pitch
+                    : RoleProsodyManager.getEffectivePitch(ctx, plan.roleName, spkDisplayName, host.pitch);
+            this.effSpeed = Math.max(5.0f, Math.min(100.0f, (baseSpeed + combSpeedDelta) * narrSpeed));
+            this.effPitch = Math.max(0.0f, Math.min(100.0f, basePitch + combPitchDelta));
+            float spkSpdMul = (!slave && plan.speaker != null && plan.speaker.speed > 0.0f) ? plan.speaker.speed : 1.0f;
+            float spkPitMul = (!slave && plan.speaker != null && plan.speaker.pitch > 0.0f) ? plan.speaker.pitch : 1.0f;
             this.cloudSpeed = Math.max(5.0f, Math.min(150.0f, this.effSpeed * spkSpdMul));
             this.cloudPitch = Math.max(10.0f, Math.min(150.0f, this.effPitch * spkPitMul));
-            // fix130：客户端只收引擎增益/旁白系数；用户全局音量与角色音量由后处理统一乘一次
-            this.clientVolume = resolveClientVolume(ctx, plan.engine, plan.isNarration);
-            int rolePause = RoleProsodyManager.getExtraPauseMs(ctx, plan.roleName, spkDisplayName);
-            int breathPause = computeInterSegmentBreathPauseMs(ctx, plan, nextPlan);
+            // fix130：客户端只收引擎增益/旁白系数；用户全局音量与角色音量由后处理统一乘一次。
+            // 从属模式全部交回阅读器，MultiTTS 只给中性 50，避免引擎增益再叠一次。
+            this.clientVolume = slave ? 50.0f : resolveClientVolume(ctx, plan.engine, plan.isNarration);
+            int rolePause = slave ? 0 : RoleProsodyManager.getExtraPauseMs(ctx, plan.roleName, spkDisplayName);
+            int breathPause = slave ? 0 : computeInterSegmentBreathPauseMs(ctx, plan, nextPlan);
             int punctPause = emoCoversPunct ? 0 : punct.pauseMs;
-            this.extraPauseMs = Math.max(Math.max(rolePause, breathPause), punctPause);
+            if (slave && plan.caller.hasPause) {
+                this.extraPauseMs = Math.max(0, Math.min(5000, plan.caller.pauseAfterMs));
+            } else {
+                this.extraPauseMs = Math.max(Math.max(rolePause, breathPause), punctPause);
+            }
             this.isBlankSpeak = isBlankSpeakText(plan.text);
             boolean shortEnough = plan.text != null && plan.text.length() <= 600;
             this.allowPrefetch = enableCache && !isBlankSpeak && shortEnough;

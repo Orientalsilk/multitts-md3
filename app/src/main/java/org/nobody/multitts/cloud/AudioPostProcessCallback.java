@@ -1319,14 +1319,17 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     private AudioPostProcessCallback(Context ctx, SynthesisRequest req, SynthesisCallback delegate) {
         this.delegate = delegate;
+        CallerProtocol.Request caller = CallerProtocol.current();
+        boolean slave = caller != null && caller.slave;
         if (ctx != null) sGainPersistCtx = ctx.getApplicationContext();
-        this.fadeInEnabled = (ctx != null);
+        this.fadeInEnabled = (ctx != null) && !slave;
         SharedPreferences sp = ctx != null ? ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) : null;
         this.postProcessEnabled = sp != null && sp.getBoolean(KEY_POST_PROCESS_V2, false);
-        this.autoLoudness = sp != null && sp.getBoolean(KEY_AUTO_LOUDNESS, true);
+        // 从属模式：音频后处理、淡入、尾停顿全部由阅读器统一负责，避免和 Legado 叠两层。
+        this.autoLoudness = !slave && sp != null && sp.getBoolean(KEY_AUTO_LOUDNESS, true);
         this.autoLoudnessRuntime = this.autoLoudness;
         this.warmEq = false;
-        boolean breath = this.postProcessEnabled && sp.getBoolean(KEY_BREATH_PAUSE, false);
+        boolean breath = !slave && this.postProcessEnabled && sp.getBoolean(KEY_BREATH_PAUSE, false);
         int pause = 0;
         if (breath && req != null && req.getCharSequenceText() != null) {
             String t = req.getCharSequenceText().toString().trim();
@@ -1373,10 +1376,13 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     }
 
     public static SynthesisCallback wrap(Context ctx, SynthesisRequest req, SynthesisCallback delegate) {
+        // 必须在任何宿主合成分支之前捕获本次请求的从属参数；同一线程后续进入 DirectTtsPipeline。
+        CallerProtocol.capture(req);
         if (ctx != null) {
             HostBridge.ensureRoleCacheCapacity(ctx, 500);
         }
-        if (ctx != null && req != null && req.getCharSequenceText() != null) {
+        if (ctx != null && req != null && req.getCharSequenceText() != null
+                && !CallerProtocol.isSlaveMode()) {
             BackgroundRoleAnalyzer.onUtterance(ctx, req.getCharSequenceText().toString());
         }
         if (delegate == null) return null;
