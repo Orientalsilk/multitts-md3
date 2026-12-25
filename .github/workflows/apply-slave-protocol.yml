@@ -1,0 +1,41 @@
+name: Apply slave protocol patch
+
+on:
+  push:
+    paths:
+      - '.github/workflows/apply-slave-protocol.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  apply-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/legado-slave-protocol
+      - name: Apply patch and push source
+        run: |
+          base64 -d slave-protocol.patch.gz.b64 | gzip -d > /tmp/slave.patch
+          git apply /tmp/slave.patch
+          rm -f slave-protocol.patch.gz.b64 .github/workflows/apply-slave-protocol.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "feat: add readaloud slave protocol for Legado-controlled roles and prosody"
+          git push origin HEAD:feat/legado-slave-protocol
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - name: Test and build APK
+        run: gradle testReleaseUnitTest assembleRelease --no-daemon --no-configuration-cache
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloud-md3-release-slave-protocol
+          path: app/build/outputs/apk/release/*.apk
