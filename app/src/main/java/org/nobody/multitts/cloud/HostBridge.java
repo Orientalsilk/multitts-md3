@@ -124,6 +124,23 @@ public final class HostBridge {
         }
     }
 
+    /** fix164：宿主 App 启动时异步调用一次，从 VoiceItem 表恢复被冷启动漏加载的声音池。 */
+    public static void ensureVoicePoolRecoveredOnBoot(final Context ctx) {
+        if (ctx == null) return;
+        final Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        try {
+            SynthesisLimiter.runBackground(() -> {
+                try {
+                    int restored = HostPoolRecovery.recoverOnce(appCtx);
+                    if (restored > 0) {
+                        BackgroundRoleAnalyzer.invalidatePoolSnapshot();
+                        reloadHostCaches();
+                    }
+                } catch (Throwable ignored) {}
+            });
+        } catch (Throwable ignored) {}
+    }
+
     /** 强制入口：宿主页点“清空/重载/导入恢复”后由我们的桥接代码调用。 */
     public static void resyncCoreFromHost(Context ctx) {
         syncCoreFromHost(ctx, true);

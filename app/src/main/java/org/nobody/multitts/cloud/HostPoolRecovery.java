@@ -26,18 +26,22 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 final class HostPoolRecovery {
 
-    private static final AtomicBoolean sTried = new AtomicBoolean(false);
+    private static final AtomicBoolean sDone = new AtomicBoolean(false);
 
     private HostPoolRecovery() {}
 
-    /** 每个进程只尝试一次；由 HostBridge 启动同步路径调用。 */
+    /**
+     * 进程内串行尝试；宿主内存尚未加载（mem=0）时返回 -1 且不锁定，等下一次调用重试。
+     * fix164：以前在 mem=0 时也锁死 sTried，导致启动早期调用一次后永不恢复。
+     */
     static int recoverOnce(Context ctx) {
-        if (ctx == null) return 0;
-        if (!sTried.compareAndSet(false, true)) return 0;
-        try {
-            return recover(ctx);
-        } catch (Throwable ignored) {
-            return 0;
+        if (ctx == null || sDone.get()) return 0;
+        synchronized (HostPoolRecovery.class) {
+            if (sDone.get()) return 0;
+            int r = 0;
+            try { r = recover(ctx); } catch (Throwable ignored) { r = 0; }
+            if (r >= 0) sDone.set(true);
+            return r;
         }
     }
 
@@ -70,8 +74,9 @@ final class HostPoolRecovery {
                         existing.put(gs + "\u0000" + ((String) v).trim(), Boolean.TRUE);
                     }
                 }
-                // 用户主动清空（内存为 0）时不自动复活；内存正常则无需处理。
-                if (memCount == 0 || rows.size() <= memCount + 5) return 0;
+                // 宿主内存尚未加载/被用户清空：不锁定恢复状态，留给后续启动钩子重试；内存正常则无需处理。
+                if (memCount == 0) return -1;
+                if (rows.size() <= memCount + 5) return 0;
                 List<String[]> missing = planMissing(rows, existing);
                 if (missing.isEmpty()) return 0;
 

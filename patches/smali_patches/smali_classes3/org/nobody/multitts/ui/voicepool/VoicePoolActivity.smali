@@ -73,6 +73,8 @@
     .line 1
     invoke-super {p0, p1}, Lh/m;->onCreate(Landroid/os/Bundle;)V
 
+    invoke-static {p0}, Lorg/nobody/multitts/cloud/HostBridge;->ensureVoicePoolRecoveredOnBoot(Landroid/content/Context;)V
+
     .line 2
     .line 3
     .line 4

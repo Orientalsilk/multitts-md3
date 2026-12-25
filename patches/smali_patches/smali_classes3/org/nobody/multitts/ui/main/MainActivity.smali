@@ -237,6 +237,8 @@
     .line 9
     invoke-static {p0}, Lorg/nobody/multitts/cloud/ui/CloudThemeHelper;->applySavedNightMode(Landroid/content/Context;)V
 
+    invoke-static {p0}, Lorg/nobody/multitts/cloud/HostBridge;->ensureVoicePoolRecoveredOnBoot(Landroid/content/Context;)V
+
     invoke-super {p0, p1}, Lh/m;->onCreate(Landroid/os/Bundle;)V
 
     invoke-static {p0}, LO6/CloudReloadHelper;->attachAutoReload(Landroid/app/Activity;)V
