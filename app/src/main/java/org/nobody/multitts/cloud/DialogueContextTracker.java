@@ -4266,7 +4266,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                                 preAltVoice = sLastDialogueSpeaker;
                                 if (preAltVoice.equals(sSpeakerA) && !isEmptyStr(sSpeakerRoleA)) preAltRole = sSpeakerRoleA;
                                 else if (preAltVoice.equals(sSpeakerB) && !isEmptyStr(sSpeakerRoleB)) preAltRole = sSpeakerRoleB;
-                                else preAltRole = roleNameForVoice(preAltVoice);
+                                else preAltRole = confirmedRoleForVoiceSlot(preAltVoice);
                                 preAltSource = "连续感叹保持说话人";
                             }
                         }
@@ -4665,6 +4665,25 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
 
 
     /**
+     * fix157：只返回已经明确绑定在该音色槽位上的角色名，绝不拿书内角色/场景反查。
+     * 通用对话发音人可能恰好和书内某角色同 ID，反查会把通用兜底标成伪角色并写坏后续归属。
+     */
+    private static String confirmedRoleForVoiceSlot(String voice) {
+        if (isEmptyStr(voice)) return "";
+        if (!isEmptyStr(sSpeakerA) && sSpeakerA.equals(voice) && isConcreteCharacterRole(sSpeakerRoleA)) {
+            return stripBookPrefix(sSpeakerRoleA);
+        }
+        if (!isEmptyStr(sSpeakerB) && sSpeakerB.equals(voice) && isConcreteCharacterRole(sSpeakerRoleB)) {
+            return stripBookPrefix(sSpeakerRoleB);
+        }
+        if (!isEmptyStr(sQuoteCarrySpeaker) && sQuoteCarrySpeaker.equals(voice)
+                && isConcreteCharacterRole(sQuoteCarryRole)) {
+            return stripBookPrefix(sQuoteCarryRole);
+        }
+        return "";
+    }
+
+    /**
      * 这个音色是否只对应一个角色。书里两人共用一个兜底音色时，roleNameForVoice() 只会
      * 返回排在前面的那个 key，拿它当"已确认说话人"会让交替直接切错人，也会让日志串名。
      */
@@ -4772,7 +4791,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                     fields.explicitSpeaker.set(s, filled[k]);
                     fields.ignoreExplicit.setBoolean(s, false);
                     fields.dialogue.setBoolean(s, true);
-                    String role = roleNameForVoice(filled[k]);
+                    String role = confirmedRoleForVoiceSlot(filled[k]);
                     if (!isEmptyStr(role)) SEG_ROLE_HINTS.put(s, role);
                     // 上文必须传：RoleCorrectionStore 对 <8 字的短句靠 prevText 末 8 字做锚点，
                     // 传空串会让这些补位句在"最近 20 句"里纠正时失去上文。

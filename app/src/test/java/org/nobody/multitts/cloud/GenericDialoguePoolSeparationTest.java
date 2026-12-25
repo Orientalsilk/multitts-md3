@@ -55,4 +55,61 @@ public class GenericDialoguePoolSeparationTest {
         DialogueContextTracker.resetSceneWindowForTest();
         DialogueContextTracker.clearSceneRoleCacheForTest();
     }
+
+    @Test
+    public void dialogueRunFillDoesNotReverseMapGenericPoolRoles() {
+        DialogueContextTracker.reset();
+        DialogueContextTracker.resetSceneWindowForTest();
+        DialogueContextTracker.clearSceneRoleCacheForTest();
+        DialogueContextTracker.recordActiveSpeakerForTest("v_male", "对话");
+        DialogueContextTracker.recordActiveSpeakerForTest("v_female", "对话");
+        DialogueContextTracker.rememberSceneRoleForVoice("李世民", "v_male");
+        DialogueContextTracker.rememberSceneRoleForVoice("间人皇女", "v_female");
+
+        ArrayList<Object> segs = new ArrayList<>();
+        segs.add(new DialogueRunFillIntegrationTest.Seg(true, "“120丈高度！”", null));
+        segs.add(new DialogueRunFillIntegrationTest.Seg(true, "“200多丈爆炸范围！”", null));
+        int filled = DialogueContextTracker.fillDialogueRunsCore(
+                segs, DialogueRunFillIntegrationTest.Seg.class, null, "测试书", "v_male", "v_female", false);
+        assertEquals(2, filled);
+        assertNull("块级补位不得把通用池音色反查成李世民",
+                DialogueContextTracker.getSegmentRoleHint(segs.get(0)));
+        assertNull("块级补位不得把通用池音色反查成间人皇女",
+                DialogueContextTracker.getSegmentRoleHint(segs.get(1)));
+        DialogueContextTracker.reset();
+        DialogueContextTracker.resetSceneWindowForTest();
+        DialogueContextTracker.clearSceneRoleCacheForTest();
+    }
+
+    @Test
+    public void consecutiveExclamationRunDoesNotReverseMapGenericPoolRole() {
+        DialogueContextTracker.reset();
+        DialogueContextTracker.resetSceneWindowForTest();
+        DialogueContextTracker.clearSceneRoleCacheForTest();
+        DialogueContextTracker.recordActiveSpeakerForTest("v_male", "对话");
+        DialogueContextTracker.recordActiveSpeakerForTest("v_female", "对话");
+
+        // 第一批：先让一条感叹句成为 sLastDialogueText
+        ArrayList<QuotedDialogueSplitTest.QSeg> batch1 = new ArrayList<>();
+        batch1.add(new QuotedDialogueSplitTest.QSeg("“120丈高度！”", true, true));
+        DialogueContextTracker.enhanceSegments(null, batch1);
+
+        // 上句说话人变成不在交替对里的通用/临时音色，且缓存里能反查到李世民
+        DialogueContextTracker.recordActiveSpeakerForTest("v_listener", "对话");
+        DialogueContextTracker.rememberSceneRoleForVoice("李世民", "v_listener");
+
+        // 第二批：单独一句连续感叹，走“保持上句说话人”分支
+        ArrayList<QuotedDialogueSplitTest.QSeg> batch2 = new ArrayList<>();
+        QuotedDialogueSplitTest.QSeg second = new QuotedDialogueSplitTest.QSeg("“200多丈爆炸范围！”", true, true);
+        batch2.add(second);
+        DialogueContextTracker.enhanceSegments(null, batch2);
+
+        assertEquals("v_listener", second.e);
+        assertNull("连续感叹沿用通用/临时音色时不得反查成李世民",
+                DialogueContextTracker.getSegmentRoleHint(second));
+        DialogueContextTracker.reset();
+        DialogueContextTracker.resetSceneWindowForTest();
+        DialogueContextTracker.clearSceneRoleCacheForTest();
+    }
+
 }
