@@ -243,7 +243,9 @@ public final class CloudPcmCache {
     private static final byte[] NATIVE_MAGIC = new byte[] { 'M', 'P', 'C', '1' };
 
     public static NativeEntry getNative(Context ctx, String key, long expectedGeneration) {
-        byte[] raw = get(ctx, key, expectedGeneration);
+        // fix174：内存/磁盘原文只取一份内部只读引用，MPC1 头解析后只拷贝一次 PCM；
+        // 原来先 get() 整段复制、再在 getNative() 二次复制，长句命中缓存时会在主线程多搬一遍 MB 级数据。
+        byte[] raw = getRawShared(ctx, key, expectedGeneration);
         if (raw == null || raw.length <= 8) return null;
         if (raw[0] != NATIVE_MAGIC[0] || raw[1] != NATIVE_MAGIC[1]
                 || raw[2] != NATIVE_MAGIC[2] || raw[3] != NATIVE_MAGIC[3]) {
@@ -257,6 +259,28 @@ public final class CloudPcmCache {
         byte[] pcm = new byte[raw.length - 8];
         System.arraycopy(raw, 8, pcm, 0, pcm.length);
         return pcm.length > 0 ? new NativeEntry(sr, pcm) : null;
+    }
+
+    /**
+     * fix174：仅做“是否存在”判断，不把磁盘 PCM 读进内存。
+     * 预取调度只需要知道目标段是否已有可用缓存；原先用 get() 判断会在朗读主线程同步读整段缓存，
+     * 再真正播放时还要读第二遍，句子越长越容易制造几十毫秒级抖动。
+     */
+    public static boolean contains(Context ctx, String key, long expectedGeneration) {
+        if (key == null || key.isEmpty()) return false;
+        synchronized (MEM_LRU) {
+            if (expectedGeneration != sCacheGeneration) return false;
+            byte[] hit = MEM_LRU.get(key);
+            if (hit != null && hit.length > 0) return true;
+        }
+        if (ctx == null) return false;
+        try {
+            File f = new File(getCacheDir(ctx), key + ".pcm");
+            long len = f.length();
+            return f.isFile() && len > 0L && len <= MAX_ENTRY_BYTES;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     public static boolean putNative(Context ctx, String key, int sampleRate, byte[] pcm, long expectedGeneration) {
@@ -322,14 +346,23 @@ public final class CloudPcmCache {
     }
 
     static byte[] get(Context ctx, String key, long expectedGeneration) {
-        if (((key) == null || (key).isEmpty())) return null;
+        byte[] raw = getRawShared(ctx, key, expectedGeneration);
+        return raw == null ? null : java.util.Arrays.copyOf(raw, raw.length);
+    }
+
+    /**
+     * 内部只读视图：命中内存时直接返回缓存数组，磁盘命中时读一次并转入内存后返回。
+     * 调用方只能解析/读取，不能修改返回数组；对外 get() 仍返回副本。
+     */
+    private static byte[] getRawShared(Context ctx, String key, long expectedGeneration) {
+        if (key == null || key.isEmpty()) return null;
         final long generation = expectedGeneration;
         synchronized (MEM_LRU) {
             if (generation != sCacheGeneration) return null;
             byte[] hit = MEM_LRU.get(key);
             if (hit != null && hit.length > 0) {
                 sSessionHits.incrementAndGet();
-                return java.util.Arrays.copyOf(hit, hit.length);
+                return hit;
             }
         }
         if (ctx == null) return null;

@@ -94,6 +94,16 @@ public final class DirectTtsPipeline {
             return t;
         }
     });
+    // fix174：离线宿主对象本身必须串行，单独一条预取线程/短队列，避免在线 JS/云端预取占满
+    // 4 条 PREFETCH_POOL 线程或长超时任务排队时，下一句离线提前合成被拖到当前句播完才开始。
+    private static final ThreadPoolExecutor OFFLINE_PREFETCH_POOL =
+            createOfflinePrefetchExecutor(new ThreadFactory() {
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "multitts-offline-prefetch");
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
 
     static ThreadPoolExecutor createHostJsExecutor(ThreadFactory factory) {
         return new ThreadPoolExecutor(0, HOST_JS_MAX_THREADS, 30L, TimeUnit.SECONDS,
@@ -106,6 +116,15 @@ public final class DirectTtsPipeline {
                 new ThreadPoolExecutor.AbortPolicy());
     }
 
+    static ThreadPoolExecutor createOfflinePrefetchExecutor(ThreadFactory factory) {
+        return new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<Runnable>(4), factory, new ThreadPoolExecutor.AbortPolicy());
+    }
+
+    static ThreadPoolExecutor getOfflinePrefetchPoolForTest() {
+        return OFFLINE_PREFETCH_POOL;
+    }
+
     static void cancelPrefetchFuture(ThreadPoolExecutor executor, Future<?> task) {
         if (task == null) return;
         try { task.cancel(true); } catch (Throwable ignored) {}
@@ -115,8 +134,13 @@ public final class DirectTtsPipeline {
     }
 
     private static Future<PrefetchResult> submitPrefetchTask(Callable<PrefetchResult> task) {
+        return submitPrefetchTask(PREFETCH_POOL, task);
+    }
+
+    private static Future<PrefetchResult> submitPrefetchTask(ThreadPoolExecutor pool, Callable<PrefetchResult> task) {
+        final ThreadPoolExecutor target = pool != null ? pool : PREFETCH_POOL;
         try {
-            return PREFETCH_POOL.submit(task);
+            return target.submit(task);
         } catch (RejectedExecutionException rejected) {
             FutureTask<PrefetchResult> failed = new FutureTask<>(new Callable<PrefetchResult>() {
                 @Override public PrefetchResult call() {
@@ -1316,6 +1340,7 @@ public final class DirectTtsPipeline {
 
     static final class PrefetchHandle {
         volatile Future<PrefetchResult> future;
+        volatile ThreadPoolExecutor executor = PREFETCH_POOL;
         private final AtomicReference<Runnable> cancelHook = new AtomicReference<>();
         private final AtomicBoolean cancelled = new AtomicBoolean(false);
 
@@ -1338,7 +1363,7 @@ public final class DirectTtsPipeline {
             Runnable hook = cancelHook.getAndSet(null);
             if (hook != null) runCancelHook(hook);
             Future<PrefetchResult> task = future;
-            cancelPrefetchFuture(PREFETCH_POOL, task);
+            cancelPrefetchFuture(executor != null ? executor : PREFETCH_POOL, task);
         }
 
         private static void runCancelHook(Runnable hook) {
@@ -1618,7 +1643,7 @@ public final class DirectTtsPipeline {
     private static boolean canPrefetchOfflineNext(int nextIdx, int total, SegmentPrep fp, Context ctx,
                                                   long cacheGeneration, boolean alreadyPrefetched) {
         if (fp == null || fp.plan == null) return false;
-        boolean cached = fp.cacheKey != null && CloudPcmCache.get(ctx, fp.cacheKey, cacheGeneration) != null;
+        boolean cached = fp.cacheKey != null && CloudPcmCache.contains(ctx, fp.cacheKey, cacheGeneration);
         return OfflinePrefetchPolicy.shouldPrefetchNext(nextIdx - 1, total,
                 fp.useOfflineBridge, fp.allowPrefetch, isLateBindCandidate(ctx, fp.plan),
                 alreadyPrefetched, cached, true,
@@ -1647,11 +1672,12 @@ public final class DirectTtsPipeline {
                                                         final long myEpoch, final AtomicBoolean errored,
                                                         final AtomicBoolean clientStopped) {
         final PrefetchHandle handle = new PrefetchHandle();
+        handle.executor = OFFLINE_PREFETCH_POOL;
         final AtomicBoolean localAborted = new AtomicBoolean(false);
         handle.cancelHook.set(new Runnable() {
             @Override public void run() { localAborted.set(true); }
         });
-        handle.future = submitPrefetchTask(new Callable<PrefetchResult>() {
+        handle.future = submitPrefetchTask(OFFLINE_PREFETCH_POOL, new Callable<PrefetchResult>() {
             @Override
             public PrefetchResult call() {
                 PrefetchResult res = new PrefetchResult();
@@ -1858,14 +1884,14 @@ public final class DirectTtsPipeline {
                         // fix136：可能被 AI 延迟升级的泛化对话不提前发请求，避免音色变更后白耗一次在线配额
                         if (isLateBindCandidate(host.ctx, fp.plan)) continue;
                         if ((fp.useCloud || fp.useDirectBuiltIn) && fp.allowPrefetch) {
-                            if (fp.cacheKey == null || CloudPcmCache.get(host.ctx, fp.cacheKey, cacheGenerationAtStart) == null) {
+                            if (fp.cacheKey == null || !CloudPcmCache.contains(host.ctx, fp.cacheKey, cacheGenerationAtStart)) {
                                 prefetches[j] = submitPrefetch(host.ctx, fp, fallbackRate, myEpoch, errored, clientStopped);
                             }
                         } else if (!curUsesRiObj && fp.useOnlineJs && fp.allowPrefetch
                                 && fp.plan.text != null && fp.plan.text.length() <= 180) {
                             String jsHkPre = jsHealthKey(fp.plan.engine, fp.plan.speaker);
                             if (!EngineHealthMonitor.isCircuitOpen(jsHkPre)
-                                    && (fp.cacheKey == null || CloudPcmCache.get(host.ctx, fp.cacheKey, cacheGenerationAtStart) == null)) {
+                                    && (fp.cacheKey == null || !CloudPcmCache.contains(host.ctx, fp.cacheKey, cacheGenerationAtStart))) {
                                 prefetches[j] = submitOnlineJsPrefetch(riObj, host, fp, fallbackRate, myEpoch, errored, clientStopped);
                             }
                         } else if (!curUsesRiObj && j == idx + 1 && canPrefetchOfflineNext(j, total, fp, host.ctx,
