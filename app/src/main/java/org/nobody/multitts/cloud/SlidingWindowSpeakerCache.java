@@ -94,6 +94,7 @@ public final class SlidingWindowSpeakerCache {
     // fix169：累计“AI 回写确实落到当前批”的条数，避免诊断只看最后一条（常为请求中）误判为 0。
     private static final java.util.concurrent.atomic.AtomicLong sWrittenCurrentCount = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong sAppliedCount = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final java.util.concurrent.atomic.AtomicLong sPlayedRoleCount = new java.util.concurrent.atomic.AtomicLong(0L);
     // fix172：细化“写入多、命中/采纳少”的读路径损耗，便于真机直接定位是空键/无缓存/低置信/脱上下文。
     private static final java.util.concurrent.atomic.AtomicLong sMissEmptyKeyCount = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicLong sMissNotFoundCount = new java.util.concurrent.atomic.AtomicLong(0L);
@@ -131,6 +132,7 @@ public final class SlidingWindowSpeakerCache {
                 + " · 命中=" + sHitCount.get()
                 + " · 写入当前=" + sWrittenCurrentCount.get()
                 + " · 采纳=" + sAppliedCount.get()
+                + " · 播放归属=" + sPlayedRoleCount.get()
                 + missPart
                 + " · 错误=" + sErrCount.get()
                 + " · 状态=" + sLastStatus + tail;
@@ -139,6 +141,11 @@ public final class SlidingWindowSpeakerCache {
     /** 真正采纳为最终说话人时记一次，区分“查到缓存”和“缓存起了作用”。 */
     public static void noteApplied() {
         sAppliedCount.incrementAndGet();
+    }
+
+    /** fix173：区分“AI 写回/被采纳”和“最终确实按具体角色送进播放计划”的条目数。 */
+    public static void notePlayedRole() {
+        sPlayedRoleCount.incrementAndGet();
     }
 
     public static void noteLowConfidence() {
@@ -159,6 +166,7 @@ public final class SlidingWindowSpeakerCache {
         sMissNotFoundCount.set(0L);
         sMissLowConfCount.set(0L);
         sMissOutOfContextCount.set(0L);
+        sPlayedRoleCount.set(0L);
     }
 
     static String formatShortError(Throwable t) {

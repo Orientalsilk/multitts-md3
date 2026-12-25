@@ -1090,6 +1090,10 @@ public final class DialogueContextTracker {
         }
     }
 
+    /** fix173：通用换场提示词，不绑定具体书名/人物。 */
+    private static final Pattern NEW_SCENE_CUE = Pattern.compile(
+            "(次日|翌日|第二天|片刻后|与此同时|另一边|来到|走进|走出|回到|离开|抵达|前往|城外|府外|宫中|殿内|院中|门口|长街|大厅)");
+
     /** 是否真的"换场景"：只有超长旁白，或"次日/三天后"这类时间跳跃才清空 A/B 交替对。 */
     private static boolean isSceneBreakNarration(String s) {
         if (s == null) return false;
@@ -1119,14 +1123,14 @@ public final class DialogueContextTracker {
         java.util.Set<String> newcomers = new java.util.LinkedHashSet<>(mentioned);
         newcomers.remove(roleA);
         newcomers.remove(roleB);
-        // fix172：旧逻辑只要旁白提到旧配对成员就放弃清场；但“阎立德知道秦寿…”“韦贵妃…莫侍卫…”
-        // 常把旧成员当话题提及，新场景的说话人早已换人。两位新角色同场，或句首主语是明确的新角色，就直接清旧对。
-        boolean reset = newcomers.size() >= 2;
-        if (!reset && newcomers.size() == 1) {
-            String lead = stripBookPrefix(extractLeadingNarrationSubjectAny(t));
-            reset = !isEmptyStr(lead) && !lead.equals(roleA) && !lead.equals(roleB)
-                    && newcomers.contains(lead);
-        }
+        // fix173：换场按通用评分判定，单条旁白不直接定生死：
+        // 两位以上新角色(2) + 句首新主语(2) + 明确地点/时间切换词(1)，总分>=2 才清旧对。
+        int score = 0;
+        if (newcomers.size() >= 2) score += 2;
+        String lead = stripBookPrefix(extractLeadingNarrationSubjectAny(t));
+        if (!isEmptyStr(lead) && !lead.equals(roleA) && !lead.equals(roleB) && newcomers.contains(lead)) score += 2;
+        if (NEW_SCENE_CUE.matcher(t).find()) score += 1;
+        boolean reset = score >= 2;
         if (reset) {
             TtsDiagnostics.recordRoleHitSource("换场清旧配对=" + roleA + "/" + roleB);
             resetSceneAlternation();
@@ -3041,7 +3045,15 @@ public final class DialogueContextTracker {
      */
     static String resolveSelfNicknameRole(String raw) {
         if (isEmptyStr(raw) || sSortedRoleNames == null || sSortedRoleNames.isEmpty()) return "";
-        String t = raw.replaceAll("[“”\"「」『』\\s]", "").trim();
+        // fix173：只在引号内识别，旁白里的“泰儿/寿儿”不能当自称；
+        // 没有引号的整段旁白直接弃权。
+        boolean hasQuote = false;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '“' || c == '"' || c == '「' || c == '『') { hasQuote = true; break; }
+        }
+        if (!hasQuote) return "";
+        String t = extractInnerQuote(raw);
         if (t.length() < 2) return "";
         java.util.LinkedHashSet<String> found = new java.util.LinkedHashSet<>();
         for (String r : sSortedRoleNames) {
@@ -3067,17 +3079,51 @@ public final class DialogueContextTracker {
         return found.size() == 1 ? found.iterator().next() : "";
     }
 
-    /** fix172：亲属称谓 + 自称「孩儿/儿臣」时，从紧邻旁白最近点名者反推说话孩子。 */
+    /**
+     * fix173：亲属称谓 + 自称「孩儿/儿臣」时，只认带明确言语/动作主语的旁白候选；
+     * 不再用“最近提到的人名”硬绑。候选不唯一或只能从泛泛提及里猜时直接弃权。
+     */
     static String resolveChildKinshipSelfRole(String raw, String prevRaw, String nextRaw) {
         if (isEmptyStr(raw)) return "";
-        String t = raw.replaceAll("[“”\"「」『』\\s]", "").trim();
+        String t = extractInnerQuote(raw);
         if (!(t.contains("孩儿") || t.contains("儿臣") || t.contains("女儿") || t.contains("儿子"))) return "";
         boolean addressesParent = t.startsWith("爹爹") || t.startsWith("父亲") || t.startsWith("爹")
-                || t.startsWith("母后") || t.startsWith("母亲") || t.startsWith("娘");
+                || t.startsWith("父皇") || t.startsWith("父王")
+                || t.startsWith("母后") || t.startsWith("母亲") || t.startsWith("娘娘") || t.startsWith("娘");
         if (!addressesParent) return "";
-        String role = lastMentionedRoleInText(prevRaw, "");
-        if (isEmptyStr(role)) role = lastMentionedRoleInText(nextRaw, "");
-        return role;
+        String prev = explicitSpeechSubject(prevRaw);
+        String next = explicitSpeechSubject(nextRaw);
+        if (!isEmptyStr(prev) && !isEmptyStr(next) && !prev.equals(next)) return "";
+        return !isEmptyStr(prev) ? prev : next;
+    }
+
+    private static String explicitSpeechSubject(String narration) {
+        if (isEmptyStr(narration) || sSortedRoleNames == null || sSortedRoleNames.isEmpty()) return "";
+        String lead = leadingSubjectWithSpeechVerb(narration, sSortedRoleNames);
+        if (!isEmptyStr(lead)) return stripBookPrefix(lead);
+        String leadAny = stripBookPrefix(extractLeadingNarrationSubjectAny(narration));
+        if (!isEmptyStr(leadAny) && (narration.contains("道") || narration.contains("说")
+                || narration.contains("问") || narration.contains("喊") || narration.contains("叫")
+                || narration.contains("答") || narration.contains("喝"))) {
+            return leadAny;
+        }
+        return "";
+    }
+
+    private static String extractInnerQuote(String raw) {
+        if (isEmptyStr(raw)) return "";
+        int s = -1;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '“' || c == '"' || c == '「' || c == '『') { s = i + 1; break; }
+        }
+        int e = -1;
+        for (int i = raw.length() - 1; i >= 0; i--) {
+            char c = raw.charAt(i);
+            if (c == '”' || c == '"' || c == '」' || c == '』') { e = i; break; }
+        }
+        String inner = (s >= 0 && e > s) ? raw.substring(s, e) : raw;
+        return inner.replaceAll("[“”\"「」『』\\s]", "").trim();
     }
 
     private static String lastMentionedRoleInText(String text, String excludeRole) {

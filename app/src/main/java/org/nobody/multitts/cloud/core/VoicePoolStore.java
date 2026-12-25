@@ -57,24 +57,48 @@ public final class VoicePoolStore {
     }
 
     public synchronized void reload() {
-        entries.clear();
-        JSONObject root = store == null ? new JSONObject() : store.load(FILE);
-        JSONArray arr = root.optJSONArray("voices");
-        if (arr != null) {
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                Entry e = new Entry(
-                        o.optString("id", ""),
-                        o.optString("name", ""),
-                        o.optString("group", ""),
-                        o.optBoolean("enabled", true));
-                e.engineCode = o.optString("engineCode", "");
-                e.order = o.optInt("order", i);
-                if (!e.id.isEmpty()) entries.put(e.id, e);
+        reloadStrict();
+    }
+
+    public synchronized boolean reloadStrict() {
+        try {
+            JSONObject root = store == null ? new JSONObject() : store.loadStrict(FILE);
+            LinkedHashMap<String, Entry> tmp = new LinkedHashMap<>();
+            JSONArray arr = root.optJSONArray("voices");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    Entry e = new Entry(
+                            o.optString("id", ""),
+                            o.optString("name", ""),
+                            o.optString("group", ""),
+                            o.optBoolean("enabled", true));
+                    e.engineCode = o.optString("engineCode", "");
+                    e.order = o.optInt("order", i);
+                    if (!e.id.isEmpty()) tmp.put(e.id, e);
+                }
             }
+            entries.clear();
+            entries.putAll(tmp);
+            loaded = true;
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
-        loaded = true;
+    }
+
+    synchronized Object snapshotState() {
+        return new Object[]{ new LinkedHashMap<>(entries), loaded };
+    }
+
+    @SuppressWarnings("unchecked")
+    synchronized void restoreState(Object snap) {
+        if (!(snap instanceof Object[]) || ((Object[]) snap).length < 2) return;
+        Object[] arr = (Object[]) snap;
+        entries.clear();
+        if (arr[0] instanceof Map) entries.putAll((Map<String, Entry>) arr[0]);
+        loaded = (Boolean) arr[1];
     }
 
     public synchronized boolean isLoaded() {

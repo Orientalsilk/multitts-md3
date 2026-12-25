@@ -24,17 +24,42 @@ public final class CorePreferences {
     }
 
     public synchronized void reload() {
-        values.clear();
-        JSONObject root = store == null ? new JSONObject() : store.load(FILE);
-        JSONObject data = root.optJSONObject("data");
-        if (data != null) {
-            java.util.Iterator<String> it = data.keys();
-            while (it.hasNext()) {
-                String k = it.next();
-                values.put(k, data.opt(k));
+        reloadStrict();
+    }
+
+    /** fix173：严格刷新，失败保留旧值；供 CoreKernel 整体事务刷新使用。 */
+    public synchronized boolean reloadStrict() {
+        try {
+            JSONObject root = store == null ? new JSONObject() : store.loadStrict(FILE);
+            LinkedHashMap<String, Object> tmp = new LinkedHashMap<>();
+            JSONObject data = root.optJSONObject("data");
+            if (data != null) {
+                java.util.Iterator<String> it = data.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    tmp.put(k, data.opt(k));
+                }
             }
+            values.clear();
+            values.putAll(tmp);
+            loaded = true;
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
-        loaded = true;
+    }
+
+    synchronized Object snapshotState() {
+        return new Object[]{ new LinkedHashMap<>(values), loaded };
+    }
+
+    @SuppressWarnings("unchecked")
+    synchronized void restoreState(Object snap) {
+        if (!(snap instanceof Object[]) || ((Object[]) snap).length < 2) return;
+        Object[] arr = (Object[]) snap;
+        values.clear();
+        if (arr[0] instanceof Map) values.putAll((Map<String, Object>) arr[0]);
+        loaded = (Boolean) arr[1];
     }
 
     public synchronized boolean isLoaded() {

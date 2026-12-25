@@ -30,20 +30,39 @@ public final class RoleBindingStore {
     }
 
     public synchronized void reload() {
-        bindings.clear();
-        JSONObject root = store == null ? new JSONObject() : store.load(FILE);
-        JSONArray arr = root.optJSONArray("bindings");
-        if (arr != null) {
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                String p = o.optString("person", "");
-                String v = o.optString("voice", "");
-                if (!p.trim().isEmpty() && !v.trim().isEmpty()) {
-                    bindings.put(p.trim(), v.trim());
+        reloadStrict();
+    }
+
+    public synchronized boolean reloadStrict() {
+        try {
+            JSONObject root = store == null ? new JSONObject() : store.loadStrict(FILE);
+            LinkedHashMap<String, String> tmp = new LinkedHashMap<>();
+            JSONArray arr = root.optJSONArray("bindings");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String p = o.optString("person", "");
+                    String v = o.optString("voice", "");
+                    if (!p.trim().isEmpty() && !v.trim().isEmpty()) {
+                        tmp.put(p.trim(), v.trim());
+                    }
                 }
             }
+            bindings.clear();
+            bindings.putAll(tmp);
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
+    }
+
+    synchronized Object snapshotState() { return new LinkedHashMap<>(bindings); }
+
+    @SuppressWarnings("unchecked")
+    synchronized void restoreState(Object snap) {
+        bindings.clear();
+        if (snap instanceof Map) bindings.putAll((Map<String, String>) snap);
     }
 
     public synchronized void flush() {

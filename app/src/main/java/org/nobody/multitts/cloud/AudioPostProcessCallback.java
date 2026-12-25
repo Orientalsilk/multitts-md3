@@ -1190,7 +1190,10 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     private static final SpeakerGainCache SPEAKER_GAINS = new SpeakerGainCache(64);
     private static volatile Context sGainPersistCtx = null;
-    private static final String KEY_SPEAKER_GAIN_PREFIX = "speaker_gain_v1_";
+    private static final String KEY_SPEAKER_GAIN_PREFIX = "speaker_gain_v2_";
+    private static final long GAIN_PERSIST_MIN_INTERVAL_MS = 20_000L;
+    private static final float GAIN_PERSIST_MIN_DELTA = 0.02f;
+    private static volatile long sLastGainPersistMs = 0L;
     private volatile String activeSpeakerKey = "default";
     private volatile float volumeScale = 1.0f;
 
@@ -1199,9 +1202,22 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         this.volumeScale = Math.max(0.0f, Math.min(3.0f, scale));
     }
 
-    private static String speakerGainPrefKey(String key) {
+    /** fix173：用完整键的 SHA-256 做稳定摘要，避免 hashCode 碰撞串用别的角色增益。 */
+    static String speakerGainPrefKey(String key) {
         String k = key == null ? "default" : key;
-        return KEY_SPEAKER_GAIN_PREFIX + Integer.toHexString(k.hashCode()) + "_" + k.length();
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] d = md.digest(k.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(KEY_SPEAKER_GAIN_PREFIX);
+            for (int i = 0; i < 16 && i < d.length; i++) {
+                int v = d[i] & 0xFF;
+                if (v < 16) sb.append('0');
+                sb.append(Integer.toHexString(v));
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return KEY_SPEAKER_GAIN_PREFIX + Integer.toHexString(k.hashCode()) + "_" + k.length();
+        }
     }
 
     private static Float loadPersistedSpeakerGain(String key) {
@@ -1219,9 +1235,15 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         Context ctx = sGainPersistCtx;
         if (ctx == null || key == null || Float.isNaN(gain) || Float.isInfinite(gain)) return;
         float clamped = Math.max(0.65f, Math.min(1.30f, gain));
+        long now = System.currentTimeMillis();
+        if (now - sLastGainPersistMs < GAIN_PERSIST_MIN_INTERVAL_MS) return;
         try {
-            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit().putFloat(speakerGainPrefKey(key), clamped).apply();
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String pk = speakerGainPrefKey(key);
+            float old = sp.getFloat(pk, -1.0f);
+            if (old >= 0.65f && Math.abs(old - clamped) < GAIN_PERSIST_MIN_DELTA) return;
+            sp.edit().putFloat(pk, clamped).apply();
+            sLastGainPersistMs = now;
         } catch (Throwable ignored) {}
     }
 

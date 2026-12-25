@@ -40,19 +40,38 @@ public final class RoleRuleStore {
     }
 
     public synchronized void reload() {
-        rules.clear();
-        JSONObject root = store == null ? new JSONObject() : store.load(FILE);
-        JSONArray arr = root.optJSONArray("rules");
-        if (arr != null) {
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                Rule r = new Rule(o.optString("name", ""), o.optString("speakerId", ""),
-                        o.optString("regex", ""), o.optBoolean("isAbstract", false));
-                r.enabled = o.optBoolean("enabled", true);
-                if (!r.name.isEmpty() || !r.regex.isEmpty()) rules.add(r);
+        reloadStrict();
+    }
+
+    public synchronized boolean reloadStrict() {
+        try {
+            JSONObject root = store == null ? new JSONObject() : store.loadStrict(FILE);
+            List<Rule> tmp = new ArrayList<>();
+            JSONArray arr = root.optJSONArray("rules");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    Rule r = new Rule(o.optString("name", ""), o.optString("speakerId", ""),
+                            o.optString("regex", ""), o.optBoolean("isAbstract", false));
+                    r.enabled = o.optBoolean("enabled", true);
+                    if (!r.name.isEmpty() || !r.regex.isEmpty()) tmp.add(r);
+                }
             }
+            rules.clear();
+            rules.addAll(tmp);
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
+    }
+
+    synchronized Object snapshotState() { return new ArrayList<>(rules); }
+
+    @SuppressWarnings("unchecked")
+    synchronized void restoreState(Object snap) {
+        rules.clear();
+        if (snap instanceof List) rules.addAll((List<Rule>) snap);
     }
 
     public synchronized void flush() {

@@ -56,6 +56,15 @@ public final class CoreKernel {
         return new CoreKernel(dir);
     }
 
+    /** 单测使用：临时替换静态内核实例并返回旧实例，便于验证 reloadAll 的事务语义。 */
+    public static CoreKernel swapInstanceForTest(CoreKernel replacement) {
+        synchronized (CoreKernel.class) {
+            CoreKernel prev = instance;
+            instance = replacement;
+            return prev;
+        }
+    }
+
     public CoreStore store() {
         return store;
     }
@@ -96,14 +105,34 @@ public final class CoreKernel {
      * 统一全局刷新：从磁盘重载内核各表、递增 generation 并通知订阅者。
      * 返回新的 generation。绝不抛异常。
      */
+    /**
+     * fix173：全量刷新要么全部成功并发布新 generation，要么全部回滚保留旧状态和旧 generation。
+     * 未初始化时保持原语义（仍递增 generation 并通知监听者），兼容既有调用方。
+     */
     public static long reloadAll() {
         CoreKernel k = instance;
         if (k != null) {
-            try { k.voicePool.reload(); } catch (Throwable ignored) {}
-            try { k.catalog.reload(); } catch (Throwable ignored) {}
-            try { k.roles.reload(); } catch (Throwable ignored) {}
-            try { k.roleRules.reload(); } catch (Throwable ignored) {}
-            try { k.prefs.reload(); } catch (Throwable ignored) {}
+            synchronized (k) {
+                Object sPool = k.voicePool.snapshotState();
+                Object sCatalog = k.catalog.snapshotState();
+                Object sRoles = k.roles.snapshotState();
+                Object sRules = k.roleRules.snapshotState();
+                Object sPrefs = k.prefs.snapshotState();
+                boolean ok = true;
+                try { ok = k.voicePool.reloadStrict() && ok; } catch (Throwable ignored) { ok = false; }
+                try { ok = k.catalog.reloadStrict() && ok; } catch (Throwable ignored) { ok = false; }
+                try { ok = k.roles.reloadStrict() && ok; } catch (Throwable ignored) { ok = false; }
+                try { ok = k.roleRules.reloadStrict() && ok; } catch (Throwable ignored) { ok = false; }
+                try { ok = k.prefs.reloadStrict() && ok; } catch (Throwable ignored) { ok = false; }
+                if (!ok) {
+                    k.voicePool.restoreState(sPool);
+                    k.catalog.restoreState(sCatalog);
+                    k.roles.restoreState(sRoles);
+                    k.roleRules.restoreState(sRules);
+                    k.prefs.restoreState(sPrefs);
+                    return GENERATION.get();
+                }
+            }
         }
         long gen = GENERATION.incrementAndGet();
         for (Runnable r : LISTENERS) {

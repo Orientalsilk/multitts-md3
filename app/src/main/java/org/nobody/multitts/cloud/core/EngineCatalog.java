@@ -68,39 +68,67 @@ public final class EngineCatalog {
     }
 
     public synchronized void reload() {
-        JSONObject root = store == null ? new JSONObject() : store.load(FILE);
-        // fix120：文件暂时不可读/被写坏时保留内存里的目录，不能把 engines/speakers 直接清成 0。
-        if (root.length() == 0 && (!engines.isEmpty() || !speakers.isEmpty())) return;
+        reloadStrict();
+    }
+
+    /** fix173：严格刷新，先解析到临时表，成功才整体替换；文件损坏保留旧目录。 */
+    public synchronized boolean reloadStrict() {
+        try {
+            JSONObject root = store == null ? new JSONObject() : store.loadStrict(FILE);
+            // fix120：文件暂时不可读/被写坏时保留内存里的目录，不能把 engines/speakers 直接清成 0。
+            if (root.length() == 0 && (!engines.isEmpty() || !speakers.isEmpty())) return true;
+            LinkedHashMap<String, EngineRec> newEngines = new LinkedHashMap<>();
+            LinkedHashMap<String, SpeakerRec> newSpeakers = new LinkedHashMap<>();
+            JSONArray ea = root.optJSONArray("engines");
+            if (ea != null) {
+                for (int i = 0; i < ea.length(); i++) {
+                    JSONObject o = ea.optJSONObject(i);
+                    if (o == null) continue;
+                    EngineRec e = new EngineRec(o.optString("code", ""), o.optString("name", ""));
+                    e.type = o.optString("type", "");
+                    e.param = o.optInt("param", 0);
+                    if (!e.code.isEmpty()) newEngines.put(e.code, e);
+                }
+            }
+            JSONArray sa = root.optJSONArray("speakers");
+            if (sa != null) {
+                for (int i = 0; i < sa.length(); i++) {
+                    JSONObject o = sa.optJSONObject(i);
+                    if (o == null) continue;
+                    SpeakerRec s = new SpeakerRec(
+                            o.optString("id", ""), o.optString("name", ""),
+                            o.optString("engineCode", ""), o.optString("group", ""));
+                    s.gender = o.optString("gender", "");
+                    s.ageGroup = o.optString("ageGroup", "");
+                    s.online = o.optBoolean("online", false);
+                    s.enabled = o.optBoolean("enabled", true);
+                    s.sampleRate = o.optInt("sampleRate", 24000);
+                    s.type = o.optInt("type", 1);
+                    if (!s.id.isEmpty()) newSpeakers.put(s.id, s);
+                }
+            }
+            engines.clear();
+            engines.putAll(newEngines);
+            speakers.clear();
+            speakers.putAll(newSpeakers);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    synchronized Object snapshotState() {
+        return new Object[]{ new LinkedHashMap<>(engines), new LinkedHashMap<>(speakers) };
+    }
+
+    @SuppressWarnings("unchecked")
+    synchronized void restoreState(Object snap) {
+        if (!(snap instanceof Object[]) || ((Object[]) snap).length < 2) return;
+        Object[] arr = (Object[]) snap;
         engines.clear();
         speakers.clear();
-        JSONArray ea = root.optJSONArray("engines");
-        if (ea != null) {
-            for (int i = 0; i < ea.length(); i++) {
-                JSONObject o = ea.optJSONObject(i);
-                if (o == null) continue;
-                EngineRec e = new EngineRec(o.optString("code", ""), o.optString("name", ""));
-                e.type = o.optString("type", "");
-                e.param = o.optInt("param", 0);
-                if (!e.code.isEmpty()) engines.put(e.code, e);
-            }
-        }
-        JSONArray sa = root.optJSONArray("speakers");
-        if (sa != null) {
-            for (int i = 0; i < sa.length(); i++) {
-                JSONObject o = sa.optJSONObject(i);
-                if (o == null) continue;
-                SpeakerRec s = new SpeakerRec(
-                        o.optString("id", ""), o.optString("name", ""),
-                        o.optString("engineCode", ""), o.optString("group", ""));
-                s.gender = o.optString("gender", "");
-                s.ageGroup = o.optString("ageGroup", "");
-                s.online = o.optBoolean("online", false);
-                s.enabled = o.optBoolean("enabled", true);
-                s.sampleRate = o.optInt("sampleRate", 24000);
-                s.type = o.optInt("type", 1);
-                if (!s.id.isEmpty()) speakers.put(s.id, s);
-            }
-        }
+        if (arr[0] instanceof Map) engines.putAll((Map<String, EngineRec>) arr[0]);
+        if (arr[1] instanceof Map) speakers.putAll((Map<String, SpeakerRec>) arr[1]);
     }
 
     public synchronized void flush() {

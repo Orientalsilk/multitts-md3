@@ -1830,6 +1830,12 @@ public final class DirectTtsPipeline {
                     }
                 }
 
+                SegmentPlan rolePlan = preps.get(idx).plan;
+                if (rolePlan != null && !rolePlan.isNarration && !strEmpty(rolePlan.roleName)
+                        && !isGenericRoleLabel(rolePlan.roleName)) {
+                    SlidingWindowSpeakerCache.notePlayedRole();
+                }
+
                 if (enablePrefetchCache) {
                     SegmentPrep curPrepCheck = preps.get(idx);
                     boolean curUsesRiObj = !curPrepCheck.useCloud && !curPrepCheck.useDirectBuiltIn;

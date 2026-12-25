@@ -78,14 +78,22 @@ public class Fix172GoldenRegressionTest {
     }
 
     @Test
-    public void childKinshipSelfUsesNearestNarrationRole() throws Exception {
+    public void childKinshipSelfOnlyUsesExplicitSpeechSubject() throws Exception {
         try {
             setRoles("李泰", "李世民", "李承乾", "秦寿", "秦叔宝", "贾蓉");
-            String prev = "秦叔宝不敢置信地用手轻轻抚摸弩弓，连同贾蓉等女一头雾水看向秦寿，…";
-            assertEquals("秦寿", DialogueContextTracker.resolveChildKinshipSelfRole(
-                    "“爹爹，千真万确，还请爹爹替孩儿保守秘密！”", prev, ""));
+            String vague = "秦叔宝不敢置信地用手轻轻抚摸弩弓，连同贾蓉等女一头雾水看向秦寿，…";
+            // fix173：仅被提及/被看向的角色不能直接当成说话人；没有明确言语主语时弃权。
             assertEquals("", DialogueContextTracker.resolveChildKinshipSelfRole(
-                    "“长，魏王在外求见！”", prev, ""));
+                    "“爹爹，千真万确，还请爹爹替孩儿保守秘密！”", vague, ""));
+            String explicit = "秦寿连忙躬身道：“爹爹，千真万确！”";
+            assertEquals("秦寿", DialogueContextTracker.resolveChildKinshipSelfRole(
+                    "“爹爹，千真万确，还请爹爹替孩儿保守秘密！”", explicit, ""));
+            // 前后旁白给出互相冲突的明确主语时弃权。
+            String other = "李泰笑道：“孩儿告退。”";
+            assertEquals("", DialogueContextTracker.resolveChildKinshipSelfRole(
+                    "“爹爹，千真万确，还请爹爹替孩儿保守秘密！”", explicit, other));
+            assertEquals("", DialogueContextTracker.resolveChildKinshipSelfRole(
+                    "“长，魏王在外求见！”", explicit, ""));
         } finally {
             setRoles();
         }
