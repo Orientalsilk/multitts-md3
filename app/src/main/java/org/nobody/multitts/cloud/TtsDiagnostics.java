@@ -154,11 +154,21 @@ public final class TtsDiagnostics {
         public final long prefetchWaitMs;
         public final String failPhase;
         public final String endReason;
+        /** fix161：链路类型（离线直通 / 在线JS / 云端 / 内置直连），用于分开统计首块与总耗时。 */
+        public final String transport;
 
         Entry(long timeMs, String mode, String textPreview, String roleAndSpeaker,
               String enginePath, long latencyMs, boolean ok, String note,
               long firstPcmMs, long pcmBytes, boolean keySwitched, long prefetchWaitMs,
               String failPhase, String endReason) {
+            this(timeMs, mode, textPreview, roleAndSpeaker, enginePath, latencyMs, ok, note,
+                    firstPcmMs, pcmBytes, keySwitched, prefetchWaitMs, failPhase, endReason, "");
+        }
+
+        Entry(long timeMs, String mode, String textPreview, String roleAndSpeaker,
+              String enginePath, long latencyMs, boolean ok, String note,
+              long firstPcmMs, long pcmBytes, boolean keySwitched, long prefetchWaitMs,
+              String failPhase, String endReason, String transport) {
             this.timeMs = timeMs;
             this.mode = mode;
             this.textPreview = textPreview;
@@ -173,6 +183,7 @@ public final class TtsDiagnostics {
             this.prefetchWaitMs = prefetchWaitMs;
             this.failPhase = failPhase;
             this.endReason = endReason;
+            this.transport = transport == null ? "" : transport;
         }
     }
 
@@ -188,6 +199,15 @@ public final class TtsDiagnostics {
                                       String enginePath, long latencyMs, boolean ok, String note,
                                       long firstPcmMs, long pcmBytes, boolean keySwitched,
                                       long prefetchWaitMs, String failPhase, String endReason) {
+        recordDetailed(mode, text, roleAndSpeaker, enginePath, latencyMs, ok, note,
+                firstPcmMs, pcmBytes, keySwitched, prefetchWaitMs, failPhase, endReason, "");
+    }
+
+    public static void recordDetailed(String mode, String text, String roleAndSpeaker,
+                                      String enginePath, long latencyMs, boolean ok, String note,
+                                      long firstPcmMs, long pcmBytes, boolean keySwitched,
+                                      long prefetchWaitMs, String failPhase, String endReason,
+                                      String transport) {
         // fix120：顶栏引擎过滤/引擎名校验不是 TTS 合成，不能混进“各引擎耗时分布/最近合成记录”。
         if (mode != null && mode.contains("顶栏引擎")) return;
         String preview = text == null ? "" : text.replace('\n', ' ').replace('\r', ' ').trim();
@@ -208,7 +228,8 @@ public final class TtsDiagnostics {
                 keySwitched,
                 prefetchWaitMs,
                 (failPhase == null || failPhase.isEmpty()) ? (ok ? "NONE" : "BEFORE_FIRST_PCM") : failPhase,
-                (endReason == null || endReason.isEmpty()) ? (ok ? "OK" : "ERROR") : endReason
+                (endReason == null || endReason.isEmpty()) ? (ok ? "OK" : "ERROR") : endReason,
+                transport
         );
         if (e.mode.contains("多角色") && e.roleAndSpeaker != null && !"-".equals(e.roleAndSpeaker)) {
             // fix101：只有"没解析出角色名"的对话才算通用回退。
@@ -370,33 +391,13 @@ public final class TtsDiagnostics {
 
     static String buildEnginePerfSummary(List<Entry> entries) {
         if (entries == null || entries.isEmpty()) return "";
-        java.util.LinkedHashMap<String, List<Long>> latByEng = new java.util.LinkedHashMap<>();
-        java.util.LinkedHashMap<String, int[]> countsByEng = new java.util.LinkedHashMap<>();
+        List<EnginePerfReport.Sample> samples = new ArrayList<>(entries.size());
         for (Entry e : entries) {
             if (e == null) continue;
-            String eng = (e.enginePath == null || e.enginePath.isEmpty()) ? "-" : e.enginePath;
-            latByEng.computeIfAbsent(eng, k -> new ArrayList<>()).add(e.latencyMs);
-            int[] c = countsByEng.computeIfAbsent(eng, k -> new int[2]);
-            c[0]++;
-            if (e.ok) c[1]++;
+            samples.add(new EnginePerfReport.Sample(e.enginePath, e.transport, e.latencyMs,
+                    e.firstPcmMs, e.ok, e.failPhase));
         }
-        StringBuilder out = new StringBuilder();
-        for (java.util.Map.Entry<String, List<Long>> me : latByEng.entrySet()) {
-            List<Long> lats = me.getValue();
-            java.util.Collections.sort(lats);
-            long sum = 0L;
-            for (long v : lats) sum += v;
-            long avg = sum / Math.max(1, lats.size());
-            int p95Idx = Math.min(lats.size() - 1, Math.max(0, (int) Math.ceil(lats.size() * 0.95) - 1));
-            long p95 = lats.get(p95Idx);
-            int[] c = countsByEng.get(me.getKey());
-            if (out.length() > 0) out.append("\n");
-            out.append("• ").append(me.getKey())
-                    .append("：").append(c[1]).append("/").append(c[0]).append(" 成功")
-                    .append(" · 均值 ").append(avg).append("ms")
-                    .append(" · P95 ").append(p95).append("ms");
-        }
-        return out.toString();
+        return EnginePerfReport.format(samples);
     }
 
     private static String formatMetrics(Entry e) {

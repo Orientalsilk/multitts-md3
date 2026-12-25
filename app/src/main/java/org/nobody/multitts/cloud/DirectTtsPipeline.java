@@ -1800,7 +1800,7 @@ public final class DirectTtsPipeline {
                                     (offFromPrefetch ? "并发预取命中(在线JS) · 播 "
                                             : (prep.useOfflineBridge ? "命中本地缓存(离线直通) · 播 " : "命中本地缓存(在线JS) · 播 "))
                                             + String.format(java.util.Locale.US, "%.1fs", playMs / 1000.0),
-                                    0L, offCached.length, false, 0L, "NONE", "OK");
+                                    0L, offCached.length, false, 0L, "NONE", "OK", "缓存命中");
                             continue;
                         }
                         String jsHk = prep.useOnlineJs ? jsHealthKey(plan.engine, plan.speaker) : null;
@@ -1828,8 +1828,10 @@ public final class DirectTtsPipeline {
                                         ? (prep.cacheKey != null ? "离线直通(已写入缓存)" : "离线直通")
                                         : "离线混排直通");
                             long offFirstMs = offTiming != null ? offTiming[0] : -1L;
+                            String offTransport = prep.useOnlineJs ? "在线JS"
+                                    : (prep.useOfflineBridge ? "离线直通" : "离线混排");
                             TtsDiagnostics.recordDetailed(plan.modeLabel, plan.text, offLabel, offEng, offMs, true,
-                                    offTag, offFirstMs, -1L, false, -1L, "NONE", "OK");
+                                    offTag, offFirstMs, -1L, false, -1L, "NONE", "OK", offTransport);
                             continue;
                         }
                         if (PIPELINE_EPOCH.get() != myEpoch || clientStopped.get()) {
@@ -1872,9 +1874,11 @@ public final class DirectTtsPipeline {
                             }
                         }
                         long offFirstMs = offTiming != null ? offTiming[0] : -1L;
+                        String failTransport = prep.useOnlineJs ? "在线JS"
+                                : (prep.useOfflineBridge ? "离线直通" : "离线混排");
                         TtsDiagnostics.recordDetailed(plan.modeLabel, plan.text, offLabel, offEng, offMs, false,
                                 offErr, offFirstMs, -1L, false, -1L,
-                                offFirstMs >= 0L ? "AFTER_FIRST_PCM" : "BEFORE_FIRST_PCM", "ERROR");
+                                offFirstMs >= 0L ? "AFTER_FIRST_PCM" : "BEFORE_FIRST_PCM", "ERROR", failTransport);
                         if (errored.compareAndSet(false, true)) {
                             errorMsg.set(offErr);
                             callback.error(TextToSpeech.ERROR_SYNTHESIS);
@@ -1971,8 +1975,10 @@ public final class DirectTtsPipeline {
                     String note = hitTag + " · 播 " + String.format(java.util.Locale.US, "%.1fs", totalMs / 1000.0)
                             + ("平稳".equals(emo.label) ? "" : (" · 情绪:" + emo.label))
                             + (extraPauseMs > 0 ? (" · 停顿 +" + extraPauseMs + "ms") : "");
+                    String hitTransport = "命中本地缓存".equals(hitTag) ? "缓存命中"
+                            : (useDirectBuiltIn ? "内置直连" : "云端");
                     TtsDiagnostics.recordDetailed(plan.modeLabel, plan.text, roleSpkLabel, engineLabel, waitMs, true, note,
-                            waitMs, readyPcm.length, false, "命中本地缓存".equals(hitTag) ? 0L : waitMs, "NONE", "OK");
+                            waitMs, readyPcm.length, false, "命中本地缓存".equals(hitTag) ? 0L : waitMs, "NONE", "OK", hitTransport);
                     continue;
                 }
 
@@ -2133,7 +2139,8 @@ public final class DirectTtsPipeline {
                             + (extraPauseMs > 0 ? ("停顿 +" + extraPauseMs + "ms · ") : "")
                             + prosodyTag;
                     TtsDiagnostics.recordDetailed(plan.modeLabel, plan.text, roleSpkLabel, engineLabel, elapsed, true,
-                            okNote, mFirst, mBytes, mKeySwitched, prefetchWaitMs, "NONE", "OK");
+                            okNote, mFirst, mBytes, mKeySwitched, prefetchWaitMs, "NONE", "OK",
+                            useDirectBuiltIn ? "内置直连" : "云端");
                     continue;
                 }
 
@@ -2179,7 +2186,8 @@ public final class DirectTtsPipeline {
                     String eReason = (m != null && !"OK".equals(m.endReason)) ? m.endReason : "ERROR";
                     TtsDiagnostics.recordDetailed(plan.modeLabel, plan.text, roleSpkLabel, engineLabel, elapsed, false,
                             !isEmptyStr(fallbackNote) ? fallbackNote : finalErr,
-                            mFirst, mBytes, mKeySwitched, prefetchWaitMs, fPhase, eReason);
+                            mFirst, mBytes, mKeySwitched, prefetchWaitMs, fPhase, eReason,
+                            useDirectBuiltIn ? "内置直连" : "云端");
                     if (errored.compareAndSet(false, true)) {
                         errorMsg.set(finalErr);
                         callback.error(TextToSpeech.ERROR_NETWORK);
