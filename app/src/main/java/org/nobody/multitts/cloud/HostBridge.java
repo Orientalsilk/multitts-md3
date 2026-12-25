@@ -61,6 +61,8 @@ public final class HostBridge {
      */
     public static void reloadHostCaches() {
         Context appCtx = resolveHostAppContext();
+        // fix163：覆盖安装/冷启动后宿主内存池可能只加载到默认几条，先从 VoiceItem 表补回缺失项。
+        try { HostPoolRecovery.recoverOnce(appCtx); } catch (Throwable ignored) {}
         try {
             Method m = cachedZ6oReload;
             if (m == null) {
