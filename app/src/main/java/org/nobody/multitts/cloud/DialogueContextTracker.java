@@ -2667,6 +2667,53 @@ public final class DialogueContextTracker {
         return normalized;
     }
 
+    static boolean isCompleteAlternationPair(String a, String b) {
+        if (isEmptyStr(a) || isEmptyStr(b)) return false;
+        String x = a.trim(), y = b.trim();
+        if (x.equals(y)) return false;
+        if (isPlaceholderPairSlot(x) || isPlaceholderPairSlot(y)) return false;
+        return true;
+    }
+
+    private static boolean isPlaceholderPairSlot(String s) {
+        return "-".equals(s) || "--".equals(s) || "—".equals(s) || "无".equals(s)
+                || "未知".equals(s) || "候选".equals(s);
+    }
+
+    /**
+     * fix165：从旁白最后一个句子中找“句首主语 + 言语/动作动词”的明确角色。
+     * 只认第一个分句开头（<=4 字）出现的已知角色，避免句尾另一个角色抢走主语。
+     */
+    static String leadingSubjectWithSpeechVerb(String narration, java.util.Collection<String> roles) {
+        if (isEmptyStr(narration) || roles == null || roles.isEmpty()) return "";
+        String t = narration.trim();
+        int cut = Math.max(Math.max(t.lastIndexOf('。'), t.lastIndexOf('！')), Math.max(t.lastIndexOf('？'), t.lastIndexOf('\n')));
+        if (cut >= 0 && cut + 1 < t.length()) t = t.substring(cut + 1).trim();
+        if (t.length() > 80) t = t.substring(0, 80);
+        String firstClause = t.length() > 28 ? t.substring(0, 28) : t;
+        int comma = -1;
+        for (int i = 0; i < firstClause.length(); i++) {
+            char c = firstClause.charAt(i);
+            if (c == '，' || c == ',' || c == '；' || c == ';') { comma = i; break; }
+        }
+        if (comma > 0) firstClause = firstClause.substring(0, comma);
+        if (!SPEECH_VERBS_PATTERN.matcher(t.length() > 48 ? t.substring(0, 48) : t).find()
+                && !SPEECH_VERBS_PATTERN.matcher(firstClause).find()) return "";
+        String best = "";
+        int bestPos = Integer.MAX_VALUE;
+        for (String raw : roles) {
+            String r = stripBookPrefix(raw);
+            if (r.length() < 2 || isCollectiveRoleName(r) || isBarePronoun(r)) continue;
+            int idx = firstClause.indexOf(r);
+            if (idx < 0 || idx > 4) continue;
+            if (idx < bestPos || (idx == bestPos && r.length() > best.length())) {
+                bestPos = idx;
+                best = r;
+            }
+        }
+        return best;
+    }
+
     private static String guessTransientSpeakerName(String beforeRaw, String afterRaw) {
         if (!isEmptyStr(afterRaw)) {
             String after = afterRaw.trim();
@@ -2944,10 +2991,20 @@ public final class DialogueContextTracker {
         if (isEmptyStr(cue)) return null;
         ensureVoicePairCache(ctx);
         ensureNativeGenderRegexes(ctx);
+        String fullPrev = prevRaw == null ? "" : prevRaw.trim();
         String next = nextRaw == null ? "" : nextRaw.trim();
-        String prev = prevRaw == null ? "" : prevRaw.trim();
+        String prev = fullPrev;
         if (next.length() > 96) next = next.substring(0, 96);
         if (prev.length() > 96) prev = prev.substring(prev.length() - 96);
+        // 0) fix165：长旁白以“角色+动作/言语动词”开头时，句首主语比句尾另一个角色更可信。
+        //    例：“秦寿摸着下巴询问仇万福他们几个，…潘安现在正缺人手”应以秦寿为准，不能被句尾潘安抢走。
+        String leadingRole = leadingSubjectWithSpeechVerb(fullPrev, sSortedRoleNames);
+        if (!isEmptyStr(leadingRole)
+                && !isSelfAddressedVocative(segText, leadingRole) && !isGivenNameVocative(segText, leadingRole)) {
+            String lv = resolveMappedVoiceForRole(ctx, leadingRole);
+            if (isEmptyStr(lv)) lv = resolveRoleVoiceFromCache(ctx, null, leadingRole);
+            if (!isEmptyStr(lv) && voiceMatchesSelfGenderCue(ctx, leadingRole, lv, cue)) return leadingRole;
+        }
         // 1) 紧邻旁白直接点名的角色（“柳氏笑道：…”）
         String guess = guessTransientSpeakerName(prev, next);
         String trusted = resolveTrustedRoleForVoice(ctx, guess);
@@ -2959,17 +3016,20 @@ public final class DialogueContextTracker {
                 return trusted;
             }
         }
-        // 2) 当前双人交替对（已去自配对）：选同性且非上一句的那一位。
+        // 2) 当前双人交替对（已去自配对）：只有完整 A/B 对才优先交替。
+        //    fix165：残缺对（A↔-）往往是一次误归属留下的残影，不能压过句首主语/近期场景证据。
         //    fix142：候选若是本句称呼对象（“嗯哼~秦爱卿…朕…”里的秦爱卿=秦寿）则排除，否则会把臣子当皇帝。
-        String[] pair = { sSpeakerA, sSpeakerB };
-        for (int pass = 0; pass < 2; pass++) {
-            for (String spk : pair) {
-                if (isEmptyStr(spk) || isNarrationVoiceIdOrName(spk)) continue;
-                if (pass == 0 && spk.equals(sLastPairSpeaker)) continue;
-                String role = roleNameForVoiceFromMap(sVoicePairByPureName, spk, null);
-                if (isEmptyStr(role) || isCollectiveRoleName(role)) continue;
-                if (isSelfAddressedVocative(segText, role) || isGivenNameVocative(segText, role)) continue;
-                if (voiceMatchesSelfGenderCue(ctx, role, spk, cue)) return role;
+        if (isCompleteAlternationPair(sSpeakerA, sSpeakerB)) {
+            String[] pair = { sSpeakerA, sSpeakerB };
+            for (int pass = 0; pass < 2; pass++) {
+                for (String spk : pair) {
+                    if (isEmptyStr(spk) || isNarrationVoiceIdOrName(spk)) continue;
+                    if (pass == 0 && spk.equals(sLastPairSpeaker)) continue;
+                    String role = roleNameForVoiceFromMap(sVoicePairByPureName, spk, null);
+                    if (isEmptyStr(role) || isCollectiveRoleName(role)) continue;
+                    if (isSelfAddressedVocative(segText, role) || isGivenNameVocative(segText, role)) continue;
+                    if (voiceMatchesSelfGenderCue(ctx, role, spk, cue)) return role;
+                }
             }
         }
         // 3) 最近在场角色
@@ -3030,15 +3090,17 @@ public final class DialogueContextTracker {
         // 1) 自称性别线索：从本书角色里取同性声线
         String cue = inferSelfGenderCue(text);
         if (!isEmptyStr(cue)) {
-            String[] pair = { sSpeakerA, sSpeakerB };
-            for (int pass = 0; pass < 2; pass++) {
-                for (String spk : pair) {
-                    if (isEmptyStr(spk) || isNarrationVoiceIdOrName(spk)) continue;
-                    if (pass == 0 && spk.equals(sLastPairSpeaker)) continue;
-                    String role = roleNameForVoiceFromMap(sVoicePairByPureName, spk, null);
-                    if (isEmptyStr(role) || isCollectiveRoleName(role)) continue;
-                    if (isSelfAddressedVocative(text, role) || isGivenNameVocative(text, role)) continue;
-                    if (voiceMatchesSelfGenderCue(ctx, role, spk, cue)) return spk;
+            if (isCompleteAlternationPair(sSpeakerA, sSpeakerB)) {
+                String[] pair = { sSpeakerA, sSpeakerB };
+                for (int pass = 0; pass < 2; pass++) {
+                    for (String spk : pair) {
+                        if (isEmptyStr(spk) || isNarrationVoiceIdOrName(spk)) continue;
+                        if (pass == 0 && spk.equals(sLastPairSpeaker)) continue;
+                        String role = roleNameForVoiceFromMap(sVoicePairByPureName, spk, null);
+                        if (isEmptyStr(role) || isCollectiveRoleName(role)) continue;
+                        if (isSelfAddressedVocative(text, role) || isGivenNameVocative(text, role)) continue;
+                        if (voiceMatchesSelfGenderCue(ctx, role, spk, cue)) return spk;
+                    }
                 }
             }
             java.util.List<String> recent = new ArrayList<>(snapshotRecentSceneRoles());
