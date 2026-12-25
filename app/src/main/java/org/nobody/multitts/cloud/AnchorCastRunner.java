@@ -1,6 +1,9 @@
 package org.nobody.multitts.cloud;
 
+import android.app.Activity;
+import android.app.Application;
 import android.content.Context;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -41,6 +44,9 @@ public final class AnchorCastRunner {
      * 页面侧仍然在 onDestroy 解绑，不会把 Activity 拖到任务结束之后。
      */
     private static volatile AnchorCastEngine.Listener activeListener;
+    /** fix160：监听器所属页面；Activity 销毁时自动解绑，不依赖调用方记得 detachListener。 */
+    private static volatile Object activeListenerOwner;
+    private static boolean lifecycleHookRegistered = false;
 
     public static final class ApplyResult {
         public int added = 0;
@@ -94,6 +100,7 @@ public final class AnchorCastRunner {
                                 AnchorCastEngine.Listener listener) {
         if (context == null) return false;
         final Context appCtx = context.getApplicationContext();
+        ensureActivityLifecycleHook(appCtx);
         final String cleanBook = AnchorCastStore.cleanBook(book);
         if (cleanBook.isEmpty()) {
             notifyError(listener, "先选择一本书");
@@ -163,6 +170,7 @@ public final class AnchorCastRunner {
         final AnchorCastEngine.Job jobRef = job;
         final int runMode = mode;
         final AnchorCastEngine.Listener targetListener = listener;
+        activeListenerOwner = (context instanceof Activity) ? context : null;
         activeListener = targetListener;
         worker = new Thread(() -> {
             final boolean[] finished = new boolean[]{false};
@@ -228,7 +236,10 @@ public final class AnchorCastRunner {
                     try {
                         if (targetListener != null) targetListener.onFinished(doneJob);
                     } finally {
-                        if (activeListener == targetListener) activeListener = null;
+                        if (activeListener == targetListener) {
+                            activeListener = null;
+                            activeListenerOwner = null;
+                        }
                     }
                 });
             } else if (doneErr != null) {
@@ -237,11 +248,15 @@ public final class AnchorCastRunner {
                     try {
                         if (targetListener != null) targetListener.onError(doneErr);
                     } finally {
-                        if (activeListener == targetListener) activeListener = null;
+                        if (activeListener == targetListener) {
+                            activeListener = null;
+                            activeListenerOwner = null;
+                        }
                     }
                 });
             } else if (activeListener == targetListener) {
                 activeListener = null;
+                activeListenerOwner = null;
             }
         }, "mt-anchor-cast");
         worker.setDaemon(true);
@@ -249,7 +264,10 @@ public final class AnchorCastRunner {
             worker.start();
         } catch (Throwable t) {
             worker = null;
-            if (activeListener == targetListener) activeListener = null;
+            if (activeListener == targetListener) {
+                activeListener = null;
+                activeListenerOwner = null;
+            }
             RUNNING.set(false);
             notifyError(listener, "无法启动后台任务：" + t.getClass().getSimpleName());
             return false;
@@ -260,7 +278,32 @@ public final class AnchorCastRunner {
     /** fix110：页面销毁时主动解绑监听器（只清掉自己注册的那一个，避免误清新页面的监听）。 */
     public static void detachListener(AnchorCastEngine.Listener listener) {
         if (listener == null) return;
-        if (activeListener == listener) activeListener = null;
+        if (activeListener == listener) {
+            activeListener = null;
+            activeListenerOwner = null;
+        }
+    }
+
+    private static void ensureActivityLifecycleHook(Context appCtx) {
+        if (lifecycleHookRegistered || !(appCtx instanceof Application)) return;
+        synchronized (AnchorCastRunner.class) {
+            if (lifecycleHookRegistered) return;
+            ((Application) appCtx).registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+                @Override public void onActivityCreated(Activity a, Bundle b) {}
+                @Override public void onActivityStarted(Activity a) {}
+                @Override public void onActivityResumed(Activity a) {}
+                @Override public void onActivityPaused(Activity a) {}
+                @Override public void onActivityStopped(Activity a) {}
+                @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
+                @Override public void onActivityDestroyed(Activity a) {
+                    if (AnchorCastListenerLifecycle.shouldDetachForDestroyedActivity(activeListener, activeListenerOwner, a)) {
+                        activeListener = null;
+                        activeListenerOwner = null;
+                    }
+                }
+            });
+            lifecycleHookRegistered = true;
+        }
     }
 
     private static void notifyError(AnchorCastEngine.Listener listener, String msg) {

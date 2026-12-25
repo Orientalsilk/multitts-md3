@@ -112,6 +112,8 @@ public final class DialogueContextTracker {
         return sceneSpeakerCount >= 3 && !bothCandidatesConfirmed;
     }
     private static String sLastDialogueSpeaker = null;
+    /** fix160：上一句对白说话人的角色来源，和 sLastDialogueSpeaker 同步写入；无角色证据时为空，绝不按音色 ID 反查。 */
+    private static String sLastDialogueRole = null;
     /**
      * fix101：交替对的"上一句是谁说的"只认 A/B 成员。
      * 旧实现用 sLastDialogueSpeaker，只要夹进一个只说一句的路人（国公爷、跑龙套），
@@ -164,6 +166,7 @@ public final class DialogueContextTracker {
         final List<String> recentDecisions;
         final List<RecentSegment> recentSegments;
         final boolean pairInterruptedByThird;
+        final String lastDialogueRole;
 
         StateSnapshot(long version, String speakerA, String speakerB,
                       String lastDialogueSpeaker, String quoteCarrySpeaker, String quoteCarryRole,
@@ -210,6 +213,25 @@ public final class DialogueContextTracker {
                       Map<String, Integer> transientRoleCounts, Map<String, Integer> transientRoleConfidence,
                       Map<String, Integer> transientGenderScore, List<String> recentDecisions,
                       List<RecentSegment> recentSegments, boolean pairInterruptedByThird) {
+            this(version, speakerA, speakerB, speakerRoleA, speakerRoleB, lastDialogueSpeaker,
+                    quoteCarrySpeaker, quoteCarryRole, lastNarrationText, lastTimeMs, recentSpeakers,
+                    lastPairSpeaker, unclosedGenericDialogue, lastDialogueText, quoteCarryStopMs,
+                    sceneSpeakerWindow, lastRoleByVoice, voiceTurns, transientRoleVoices,
+                    transientRoleGenders, transientRoleCounts, transientRoleConfidence,
+                    transientGenderScore, recentDecisions, recentSegments, pairInterruptedByThird, null);
+        }
+
+        StateSnapshot(long version, String speakerA, String speakerB, String speakerRoleA, String speakerRoleB,
+                      String lastDialogueSpeaker, String quoteCarrySpeaker, String quoteCarryRole,
+                      String lastNarrationText, long lastTimeMs, List<String> recentSpeakers,
+                      String lastPairSpeaker, boolean unclosedGenericDialogue, String lastDialogueText,
+                      long quoteCarryStopMs, List<String> sceneSpeakerWindow,
+                      Map<String, String> lastRoleByVoice, Map<String, Integer> voiceTurns,
+                      Map<String, String> transientRoleVoices, Map<String, String> transientRoleGenders,
+                      Map<String, Integer> transientRoleCounts, Map<String, Integer> transientRoleConfidence,
+                      Map<String, Integer> transientGenderScore, List<String> recentDecisions,
+                      List<RecentSegment> recentSegments, boolean pairInterruptedByThird,
+                      String lastDialogueRole) {
             this.version = version;
             this.speakerA = speakerA;
             this.speakerB = speakerB;
@@ -236,6 +258,7 @@ public final class DialogueContextTracker {
             this.recentDecisions = recentDecisions;
             this.recentSegments = recentSegments;
             this.pairInterruptedByThird = pairInterruptedByThird;
+            this.lastDialogueRole = lastDialogueRole;
         }
     }
 
@@ -289,7 +312,8 @@ public final class DialogueContextTracker {
                 copyIntMap(TRANSIENT_GENDER_SCORE),
                 recentDecisions,
                 recentSegments,
-                sPairInterruptedByThird
+                sPairInterruptedByThird,
+                sLastDialogueRole
         );
     }
 
@@ -306,6 +330,7 @@ public final class DialogueContextTracker {
         sSpeakerRoleA = before.speakerRoleA;
         sSpeakerRoleB = before.speakerRoleB;
         sLastDialogueSpeaker = before.lastDialogueSpeaker;
+        sLastDialogueRole = before.lastDialogueRole;
         sQuoteCarrySpeaker = before.quoteCarrySpeaker;
         sQuoteCarryRole = before.quoteCarryRole;
         sLastNarrationText = before.lastNarrationText;
@@ -929,6 +954,7 @@ public final class DialogueContextTracker {
         sLastPairSpeaker = null;
         sPairInterruptedByThird = false;
         sLastDialogueSpeaker = null;
+        sLastDialogueRole = null;
         sQuoteCarrySpeaker = null;
         sQuoteCarryRole = null;
         sUnclosedGenericDialogue = false;
@@ -1487,6 +1513,7 @@ public final class DialogueContextTracker {
         sPairInterruptedByThird = false;
         sVoiceTurns.clear();
         sLastDialogueSpeaker = null;
+        sLastDialogueRole = null;
         sLastDialogueText = null;
         sQuoteCarrySpeaker = null;
         sQuoteCarryRole = null;
@@ -1556,6 +1583,13 @@ public final class DialogueContextTracker {
 
     public static synchronized String getSegmentRoleHint(Object seg) {
         return seg != null ? SEG_ROLE_HINTS.get(seg) : null;
+    }
+
+    /** 测试用：直接给某段落写入角色提示，模拟主循环已确认的块内证据。 */
+    static synchronized void setSegmentRoleHintForTest(Object seg, String role) {
+        if (seg == null) return;
+        if (role == null || role.isEmpty()) SEG_ROLE_HINTS.remove(seg);
+        else SEG_ROLE_HINTS.put(seg, role);
     }
 
     private static String formatSpeakerDisplay(String spkIdOrName) {
@@ -2394,10 +2428,12 @@ public final class DialogueContextTracker {
         if (pure.equals(roleA) || (!isEmptyStr(voice) && voice.equals(sSpeakerA))) {
             sLastPairSpeaker = sSpeakerA;
             sLastDialogueSpeaker = sSpeakerA;
+            sLastDialogueRole = isConcreteCharacterRole(sSpeakerRoleA) ? stripBookPrefix(sSpeakerRoleA) : null;
             sPairInterruptedByThird = false;
         } else if (pure.equals(roleB) || (!isEmptyStr(voice) && voice.equals(sSpeakerB))) {
             sLastPairSpeaker = sSpeakerB;
             sLastDialogueSpeaker = sSpeakerB;
+            sLastDialogueRole = isConcreteCharacterRole(sSpeakerRoleB) ? stripBookPrefix(sSpeakerRoleB) : null;
             sPairInterruptedByThird = false;
         }
     }
@@ -3781,6 +3817,7 @@ noteSegment(segText, prevText, specificRole, chosenVoice, swBook);
                         SEG_ROLE_HINTS.put(seg, sQuoteCarryRole);
                     }
                     sLastDialogueSpeaker = sQuoteCarrySpeaker;
+                    sLastDialogueRole = sQuoteCarryRole;
                     int _oq = countOpenQuotes(segText);
                     int _cq = countCloseQuotes(segText);
                     if (_cq > _oq || (segText.trim().endsWith("”") || segText.trim().endsWith("」") || segText.trim().endsWith("』")) && _cq >= _oq) {
@@ -4270,7 +4307,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                                 preAltVoice = sLastDialogueSpeaker;
                                 if (preAltVoice.equals(sSpeakerA) && !isEmptyStr(sSpeakerRoleA)) preAltRole = sSpeakerRoleA;
                                 else if (preAltVoice.equals(sSpeakerB) && !isEmptyStr(sSpeakerRoleB)) preAltRole = sSpeakerRoleB;
-                                else preAltRole = confirmedRoleForVoiceSlot(preAltVoice);
+                                else preAltRole = isConcreteCharacterRole(sLastDialogueRole) ? stripBookPrefix(sLastDialogueRole) : "";
                                 preAltSource = "连续感叹保持说话人";
                             }
                         }
@@ -4303,6 +4340,8 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                             SEG_ROLE_HINTS.put(seg, sQuoteCarryRole);
                         }
                         sLastDialogueSpeaker = sQuoteCarrySpeaker;
+                        sLastDialogueRole = sQuoteCarryRole;
+                    sLastDialogueRole = sQuoteCarryRole;
                         if (countCloseQuotes(segText) >= countOpenQuotes(segText)) {
                             sQuoteCarrySpeaker = null;
                             sQuoteCarryRole = null;
@@ -4669,25 +4708,6 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
 
 
     /**
-     * fix157：只返回已经明确绑定在该音色槽位上的角色名，绝不拿书内角色/场景反查。
-     * 通用对话发音人可能恰好和书内某角色同 ID，反查会把通用兜底标成伪角色并写坏后续归属。
-     */
-    private static String confirmedRoleForVoiceSlot(String voice) {
-        if (isEmptyStr(voice)) return "";
-        if (!isEmptyStr(sSpeakerA) && sSpeakerA.equals(voice) && isConcreteCharacterRole(sSpeakerRoleA)) {
-            return stripBookPrefix(sSpeakerRoleA);
-        }
-        if (!isEmptyStr(sSpeakerB) && sSpeakerB.equals(voice) && isConcreteCharacterRole(sSpeakerRoleB)) {
-            return stripBookPrefix(sSpeakerRoleB);
-        }
-        if (!isEmptyStr(sQuoteCarrySpeaker) && sQuoteCarrySpeaker.equals(voice)
-                && isConcreteCharacterRole(sQuoteCarryRole)) {
-            return stripBookPrefix(sQuoteCarryRole);
-        }
-        return "";
-    }
-
-    /**
      * 这个音色是否只对应一个角色。书里两人共用一个兜底音色时，roleNameForVoice() 只会
      * 返回排在前面的那个 key，拿它当"已确认说话人"会让交替直接切错人，也会让日志串名。
      */
@@ -4721,10 +4741,38 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         if (segments == null || segments.size() < 2) return;
         Object probe = segments.get(0);
         if (probe == null) return;
-        String anchor = !isEmptyStr(sQuoteCarrySpeaker) ? sQuoteCarrySpeaker : sLastDialogueSpeaker;
+        String anchor;
+        String anchorRole;
+        if (!isEmptyStr(sQuoteCarrySpeaker)) {
+            anchor = sQuoteCarrySpeaker;
+            anchorRole = isConcreteCharacterRole(sQuoteCarryRole) ? stripBookPrefix(sQuoteCarryRole) : "";
+        } else {
+            anchor = sLastDialogueSpeaker;
+            anchorRole = isConcreteCharacterRole(sLastDialogueRole) ? stripBookPrefix(sLastDialogueRole) : "";
+        }
         String alt = otherConfirmedSpeaker(anchor);
+        String altRole = confirmedRoleForSpeakerSource(alt);
         boolean tailAnchor = !isEmptyStr(sQuoteCarrySpeaker) && sQuoteCarrySpeaker.equals(anchor);
-        fillDialogueRunsCore(segments, probe.getClass(), ctx, book, anchor, alt, tailAnchor);
+        fillDialogueRunsCore(segments, probe.getClass(), ctx, book,
+                anchor, anchorRole, alt, altRole, tailAnchor);
+    }
+
+    /** fix160：按 otherConfirmedSpeaker 的优先级，只取该来源上记录的角色，不做音色 ID 反查。 */
+    private static String confirmedRoleForSpeakerSource(String spk) {
+        if (isEmptyStr(spk)) return "";
+        if (!isEmptyStr(sSpeakerA) && sSpeakerA.equals(spk)) {
+            return isConcreteCharacterRole(sSpeakerRoleA) ? stripBookPrefix(sSpeakerRoleA) : "";
+        }
+        if (!isEmptyStr(sSpeakerB) && sSpeakerB.equals(spk)) {
+            return isConcreteCharacterRole(sSpeakerRoleB) ? stripBookPrefix(sSpeakerRoleB) : "";
+        }
+        if (!isEmptyStr(sQuoteCarrySpeaker) && sQuoteCarrySpeaker.equals(spk)) {
+            return isConcreteCharacterRole(sQuoteCarryRole) ? stripBookPrefix(sQuoteCarryRole) : "";
+        }
+        if (!isEmptyStr(sLastDialogueSpeaker) && sLastDialogueSpeaker.equals(spk)) {
+            return isConcreteCharacterRole(sLastDialogueRole) ? stripBookPrefix(sLastDialogueRole) : "";
+        }
+        return "";
     }
 
     /**
@@ -4737,6 +4785,12 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
      */
     static int fillDialogueRunsCore(List<?> segments, Class<?> segClass, Context ctx, String book,
                                     String anchor, String alt, boolean tailAnchor) {
+        return fillDialogueRunsCore(segments, segClass, ctx, book, anchor, "", alt, "", tailAnchor);
+    }
+
+    static int fillDialogueRunsCore(List<?> segments, Class<?> segClass, Context ctx, String book,
+                                    String anchor, String anchorRole, String alt, String altRole,
+                                    boolean tailAnchor) {
         if (segments == null || segments.size() < 2 || segClass == null) return 0;
         SegmentFields fields = getSegmentFields(segClass);
         if (fields == null) return 0;
@@ -4786,7 +4840,20 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                     voices[k] = (!ign && v instanceof String) ? (String) v : null;
                 } catch (Throwable ignored) {}
             }
-            String[] filled = planDialogueRunFill(voices, anchor, alt, tailAnchor);
+            // fix160：块内已有段落的角色提示按音色收集成证据；同音色不同角色记冲突，绝不猜。
+            Map<String, String> blockRoleEvidence = new HashMap<>();
+            for (int k = 0; k < len; k++) {
+                if (isEmptyStr(voices[k])) continue;
+                Object s = segments.get(idx.get(k));
+                String role = concreteRoleHintForSegment(fields, s);
+                if (isEmptyStr(role)) continue;
+                String old = blockRoleEvidence.get(voices[k]);
+                if (old == null) blockRoleEvidence.put(voices[k], role);
+                else if (!old.equals(role)) blockRoleEvidence.put(voices[k], DialogueFillPlanner.CONFLICT);
+            }
+            DialogueFillPlanner.Plan plan = DialogueFillPlanner.plan(voices, blockRoleEvidence,
+                    anchor, anchorRole, alt, altRole, tailAnchor);
+            String[] filled = plan.voices;
             tailAnchor = false;   // 块尾锚点只认第一块，不能跨块泄漏
             for (int k = 0; k < len; k++) {
                 if (!isEmptyStr(voices[k]) || isEmptyStr(filled[k])) continue;
@@ -4795,7 +4862,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                     fields.explicitSpeaker.set(s, filled[k]);
                     fields.ignoreExplicit.setBoolean(s, false);
                     fields.dialogue.setBoolean(s, true);
-                    String role = confirmedRoleForVoiceSlot(filled[k]);
+                    String role = plan.roles != null && k < plan.roles.length ? plan.roles[k] : "";
                     if (!isEmptyStr(role)) SEG_ROLE_HINTS.put(s, role);
                     // 上文必须传：RoleCorrectionStore 对 <8 字的短句靠 prevText 末 8 字做锚点，
                     // 传空串会让这些补位句在"最近 20 句"里纠正时失去上文。
@@ -4814,6 +4881,18 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
             alt = otherConfirmedSpeaker(anchor);
         }
         return filledCount;
+    }
+
+    private static String concreteRoleHintForSegment(SegmentFields fields, Object seg) {
+        if (seg == null) return "";
+        String role = SEG_ROLE_HINTS.get(seg);
+        if (!isConcreteCharacterRole(role) && fields.hostRoleTag != null) {
+            try {
+                Object tag = fields.hostRoleTag.get(seg);
+                if (tag instanceof String) role = (String) tag;
+            } catch (Throwable ignored) {}
+        }
+        return isConcreteCharacterRole(role) ? stripBookPrefix(role) : "";
     }
 
     private static boolean isDialogueSeg(SegmentFields fields, Object seg) {
@@ -5570,6 +5649,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
             RECENT_SPEAKERS.remove(RECENT_SPEAKERS.size() - 1);
         }
         sLastDialogueSpeaker = spk;
+        sLastDialogueRole = isConcreteCharacterRole(role) ? stripBookPrefix(role) : null;
         int turns = 1;
         Integer prevTurns = sVoiceTurns.get(spk);
         if (prevTurns != null) turns = prevTurns + 1;
