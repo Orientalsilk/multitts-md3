@@ -829,6 +829,10 @@ public final class DialogueContextTracker {
         }
         Collections.sort(sorted, (a, b) -> Integer.compare(b.length(), a.length()));
         sSortedRoleNames = sorted;
+        // fix158：测试注入角色库后冻结当前 2s 语音对缓存窗口，避免首次 enhanceSegments
+        // 触发 ensureVoicePairCache 用真实宿主空表覆盖测试角色库；2s 后仍恢复正常刷新。
+        sCachedActiveBook = "";
+        sVoicePairLoadMs = System.currentTimeMillis();
     }
 
     private static final Pattern ELDER_TITLE = Pattern.compile("(?:老[者头翁妇妪人太婆汉爷道]|爷爷|奶奶|婆婆|祖|翁|叟|太后|老太|公公|老爷子)");
