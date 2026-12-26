@@ -120,6 +120,62 @@ public class LegadoSlaveProtocolTest {
     }
 
     @Test
+    public void slaveModeDisablesMultiTtsPunctuationProsody() {
+        PunctuationProsody.Profile slave = DirectTtsPipeline.resolvePunctuationProfile(
+                true, null, "太好了！！！", false);
+        assertTrue(slave.isNeutral());
+        assertEquals(0f, slave.speedDelta, 0.001f);
+        assertEquals(0f, slave.pitchDelta, 0.001f);
+        assertEquals(0, slave.pauseMs);
+
+        PunctuationProsody.Profile legacy = DirectTtsPipeline.resolvePunctuationProfile(
+                false, null, "太好了！！！", false);
+        assertFalse(legacy.isNeutral());
+        assertTrue(legacy.speedDelta > 0f);
+        assertTrue(legacy.pitchDelta > 0f);
+    }
+
+    @Test
+    public void slaveShortUtteranceCacheKeepsEmotionAndPerformance() {
+        assertFalse(DirectTtsPipeline.shouldBlankShortCacheHints(true, "好。"));
+        assertTrue(DirectTtsPipeline.shouldBlankShortCacheHints(false, "好。"));
+
+        CallerProtocol.Request angry = CallerProtocol.fromFields(
+                "voice-1", "角色", "character", "angry",
+                true, 0, "", "");
+        CallerProtocol.Request whisper = CallerProtocol.fromFields(
+                "voice-1", "角色", "character", "whisper",
+                true, 0, "", "");
+        assertFalse(DirectTtsPipeline.callerCacheKeySuffix(angry)
+                .equals(DirectTtsPipeline.callerCacheKeySuffix(whisper)));
+    }
+
+    @Test
+    public void slaveModeForcesNeutralPostProcessVolumeScale() {
+        assertEquals(1.0f, AudioPostProcessCallback.effectiveVolumeScale(true, 2.5f), 0.001f);
+        assertEquals(2.5f, AudioPostProcessCallback.effectiveVolumeScale(false, 2.5f), 0.001f);
+        assertEquals(3.0f, AudioPostProcessCallback.effectiveVolumeScale(false, 9.0f), 0.001f);
+    }
+
+    @Test
+    public void clearRemovesCurrentRequestContext() throws Exception {
+        java.lang.reflect.Field field = CallerProtocol.class.getDeclaredField("CURRENT");
+        field.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        ThreadLocal<CallerProtocol.Request> current =
+                (ThreadLocal<CallerProtocol.Request>) field.get(null);
+        current.set(CallerProtocol.fromFields(
+                "voice-1", "角色", "character", "sad",
+                true, 0, "", ""));
+        assertNotNull(CallerProtocol.current());
+        assertTrue(CallerProtocol.isSlaveMode());
+
+        CallerProtocol.clear();
+        assertNull(CallerProtocol.current());
+        assertFalse(CallerProtocol.isSlaveMode());
+    }
+
+    @Test
     public void legacySinglePlanStaysNarrationAndHasNoCaller() {
         DirectTtsPipeline.HostParams host = new DirectTtsPipeline.HostParams();
         host.text = "旧路径";

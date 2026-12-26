@@ -1372,7 +1372,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                 }
             }
         } catch (Throwable ignored) {}
-        this.volumeScale = Math.max(0.0f, Math.min(3.0f, initScale));
+        // 从属模式：阅读器统一控制响度，忽略 MultiTTS 全局音量/宿主音量回退，避免隐形倍率叠乘。
+        this.volumeScale = effectiveVolumeScale(slave, initScale);
+    }
+
+    static float effectiveVolumeScale(boolean slave, float fallbackScale) {
+        return slave ? 1.0f : Math.max(0.0f, Math.min(3.0f, fallbackScale));
     }
 
     public static SynthesisCallback wrap(Context ctx, SynthesisRequest req, SynthesisCallback delegate) {

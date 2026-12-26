@@ -1027,6 +1027,12 @@ public final class DirectTtsPipeline {
     }
 
     public static String tryHandle(Object riObj, Speaker speaker, final SynthesisCallback callback) {
+        String result = tryHandleInternal(riObj, speaker, callback);
+        if (!UNHANDLED.equals(result)) CallerProtocol.clear();
+        return result;
+    }
+
+    private static String tryHandleInternal(Object riObj, Speaker speaker, final SynthesisCallback callback) {
         if (riObj == null || speaker == null || callback == null) {
             return UNHANDLED;
         }
@@ -1140,6 +1146,12 @@ public final class DirectTtsPipeline {
     }
 
     public static String tryHandleSegments(Object riObj, List<?> segments, final SynthesisCallback callback) {
+        String result = tryHandleSegmentsInternal(riObj, segments, callback);
+        if (!UNHANDLED.equals(result)) CallerProtocol.clear();
+        return result;
+    }
+
+    private static String tryHandleSegmentsInternal(Object riObj, List<?> segments, final SynthesisCallback callback) {
         if (riObj == null || segments == null || segments.isEmpty() || callback == null) {
             return UNHANDLED;
         }
@@ -1330,9 +1342,8 @@ public final class DirectTtsPipeline {
                     : ContextProsodyAnalyzer.NEUTRAL);
             this.spkDisplayName = plan.speaker != null ? plan.speaker.name : "";
             // fix103：标点韵律（全局通用，不看引擎/角色）：感叹提速提调、问号微扬、省略号/破折号放慢留白
-            this.punct = PunctuationProsody.enabled(ctx)
-                    ? PunctuationProsody.analyze(plan.text, plan.isNarration)
-                    : PunctuationProsody.NEUTRAL;
+            // 从属模式下节奏完全由阅读器主导，句末感叹/问号/省略号不再叠 MultiTTS 标点韵律。
+            this.punct = resolvePunctuationProfile(slave, ctx, plan.text, plan.isNarration);
             // 云端情绪引擎已把「短感叹句/疑问句」算进 emo（激昂/疑问），这两档不再叠加标点增量，避免双计
             boolean emoCoversPunct = "激昂".equals(emo.label) || "疑问".equals(emo.label);
             float punctSpeed = emoCoversPunct ? 0.0f : punct.speedDelta;
@@ -1380,17 +1391,45 @@ public final class DirectTtsPipeline {
                 float keySpeed = (cfg != null) ? CloudAiTtsEngine.cacheKeySpeed(plan.engine, cfg, baseKeySpeed) : baseKeySpeed;
                 float keyPitch = (cfg != null) ? CloudAiTtsEngine.cacheKeyPitch(plan.engine, cfg, baseKeyPitch) : baseKeyPitch;
                 String edgeStyleKey = emo.styleHint;
+                String instructionKey = emo.instructionHint;
+                if (slave && plan.caller != null) {
+                    // 从属模式：把阅读器传来的情绪/风格/表演指令纳入缓存键，短句也不能丢语义。
+                    String callerKey = callerCacheKeySuffix(plan.caller);
+                    edgeStyleKey = edgeStyleKey + "\u001f" + callerKey;
+                    instructionKey = instructionKey + "\u001f" + callerKey;
+                }
                 int keySr = (plan.speaker != null && plan.speaker.sampleRate > 0) ? plan.speaker.sampleRate : 24000;
-                boolean isShortFiller = plan.text.trim().length() <= 6;
+                boolean isShortFiller = shouldBlankShortCacheHints(slave, plan.text);
                 this.cacheKey = CloudPcmCache.buildKey(spkKey, keySpeed, keyPitch, keySr,
                         isShortFiller ? "" : edgeStyleKey,
-                        isShortFiller ? "" : emo.instructionHint,
+                        isShortFiller ? "" : instructionKey,
                         plan.text,
                         Math.round(this.clientVolume * 10f));
             } else {
                 this.cacheKey = null;
             }
         }
+    }
+
+    /** 从属模式完全信任阅读器的节奏：禁用 MultiTTS 的句末标点语速/音高/停顿微调。 */
+    static PunctuationProsody.Profile resolvePunctuationProfile(boolean slave, Context ctx, String text, boolean isNarration) {
+        if (slave) return PunctuationProsody.NEUTRAL;
+        return PunctuationProsody.enabled(ctx)
+                ? PunctuationProsody.analyze(text, isNarration)
+                : PunctuationProsody.NEUTRAL;
+    }
+
+    static String callerCacheKeySuffix(CallerProtocol.Request caller) {
+        if (caller == null) return "";
+        return "slave|e=" + caller.emotion
+                + "|s=" + caller.style
+                + "|t=" + caller.roleType
+                + "|i=" + caller.instruction;
+    }
+
+    /** 旧版短句 filler 缓存优化只适用于非从属模式；从属模式必须保留情绪/表演差异。 */
+    static boolean shouldBlankShortCacheHints(boolean slave, String text) {
+        return !slave && text != null && text.trim().length() <= 6;
     }
 
     static String normalizeEndpointForCache(String url) {

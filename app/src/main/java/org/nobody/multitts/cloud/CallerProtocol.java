@@ -116,6 +116,11 @@ public final class CallerProtocol {
                 hasPause, pauseAfterMs, style, instruction);
     }
 
+    /** 防御性清理：处理完成后释放当前线程上的从属请求上下文。 */
+    public static void clear() {
+        CURRENT.remove();
+    }
+
     public static Request current() {
         return CURRENT.get();
     }
