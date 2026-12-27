@@ -131,6 +131,14 @@ public final class ReaderBookDetector {
                 || low.contains("shuqi") || low.contains("duokan") || low.contains("fanqie");
     }
 
+    static boolean isMoonReaderPackage(String pkg) {
+        if (pkg == null) return false;
+        String low = pkg.trim().toLowerCase();
+        return "com.flyersoft.moonreader".equals(low)
+                || "com.flyersoft.moonreaderp".equals(low)
+                || low.contains("moonreader");
+    }
+
     public static boolean isNotificationListenerEnabled(Context ctx) {
         if (ctx == null) return false;
         try {
@@ -174,6 +182,7 @@ public final class ReaderBookDetector {
 
         String foundBook = "";
         String foundPkg = "";
+        String foundRawDetail = "";
 
         // 1. 优先主动查询 MediaSessionManager（MIUI 媒体卡片原地刷新书名时最准确，优先选正在播放的会话）
         if (Build.VERSION.SDK_INT >= 21) {
@@ -209,14 +218,17 @@ public final class ReaderBookDetector {
                             PlaybackState ps = mc.getPlaybackState();
                             boolean isPlaying = ps != null && (ps.getState() == PlaybackState.STATE_PLAYING
                                     || ps.getState() == PlaybackState.STATE_BUFFERING);
+                            String rawMeta = "t=" + title + "|a=" + artist + "|al=" + album + "|d=" + dispTitle;
                             if (isPlaying) {
                                 foundBook = book;
                                 foundPkg = pkg;
+                                foundRawDetail = rawMeta;
                                 break;
                             }
                             if (fallbackBook.isEmpty() || knownReader) {
                                 fallbackBook = book;
                                 fallbackPkg = pkg;
+                                foundRawDetail = rawMeta;
                             }
                         }
                         if (foundBook.isEmpty() && !fallbackBook.isEmpty()) {
@@ -274,7 +286,8 @@ public final class ReaderBookDetector {
         }
 
         if (!foundBook.isEmpty()) {
-            sLastSyncDetail = "已识别 " + foundPkg + " → 《" + foundBook + "》";
+            sLastSyncDetail = "已识别 " + foundPkg + " → 《" + foundBook + "》"
+                    + (foundRawDetail.isEmpty() ? "" : (" [" + foundRawDetail + "]"));
             applyDetectedBook(ctx, foundBook, foundPkg);
         } else {
             ReaderBookNotificationService svcCheck = ReaderBookNotificationService.getInstance();
@@ -341,16 +354,31 @@ public final class ReaderBookDetector {
                 if (!c.isEmpty()) return c;
             }
         }
-        String cleanAlbum = sanitizeCandidate(safeStr(album));
-        if (!cleanAlbum.isEmpty()) return cleanAlbum;
+        // 优先提取带「正在朗读: 书名」等显式朗读前缀的字段（如 Moon+ Reader 真机把书名写在 artist 里）
+        for (String f : fields) {
+            if (f.isEmpty()) continue;
+            if (LEADING_STATUS.matcher(f).find()) {
+                String c = sanitizeCandidate(f);
+                if (!c.isEmpty()) return c;
+            }
+        }
 
+        String cleanAlbum = sanitizeCandidate(safeStr(album));
         String cleanSub = sanitizeCandidate(safeStr(subText));
         String cleanTitle = sanitizeCandidate(safeStr(title));
-        if (!cleanTitle.isEmpty()) return cleanTitle;
-
         String cleanText = sanitizeCandidate(safeStr(text));
-        if (!cleanText.isEmpty()) return cleanText;
 
+        if (isMoonReaderPackage(pkg)) {
+            // Moon+ Reader 真机：title=章节名、artist(text)=「正在朗读: 书名」、album=作者。
+            if (!cleanText.isEmpty()) return cleanText;
+            if (!cleanTitle.isEmpty()) return cleanTitle;
+            if (!cleanSub.isEmpty()) return cleanSub;
+            return cleanAlbum;
+        }
+
+        if (!cleanAlbum.isEmpty()) return cleanAlbum;
+        if (!cleanTitle.isEmpty()) return cleanTitle;
+        if (!cleanText.isEmpty()) return cleanText;
         return cleanSub;
     }
 
