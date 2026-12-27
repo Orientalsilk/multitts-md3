@@ -664,17 +664,22 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
         final TextView tvPermBtn = new TextView(activity);
         boolean listenerGranted = ReaderBookDetector.isNotificationListenerEnabled(activity);
-        tvPermBtn.setText(listenerGranted ? "已授权" : "去授权");
+        boolean listenerConnected = listenerGranted && ReaderBookDetector.isNotificationListenerConnected();
+        tvPermBtn.setText(!listenerGranted ? "去授权" : (listenerConnected ? "已授权" : "重连中"));
         tvPermBtn.setTextSize(11.5f);
         tvPermBtn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        tvPermBtn.setTextColor(listenerGranted
-                ? android.graphics.Color.parseColor("#146C2E")
-                : CloudThemeHelper.onPrimaryContainer(activity));
+        tvPermBtn.setTextColor(!listenerGranted
+                ? CloudThemeHelper.onPrimaryContainer(activity)
+                : (listenerConnected
+                    ? android.graphics.Color.parseColor("#146C2E")
+                    : android.graphics.Color.parseColor("#B26A00")));
         android.graphics.drawable.GradientDrawable permBg = new android.graphics.drawable.GradientDrawable();
         permBg.setCornerRadius(CloudThemeHelper.dp(activity, 10));
-        permBg.setColor(listenerGranted
-                ? android.graphics.Color.parseColor("#1F146C2E")
-                : CloudThemeHelper.primaryContainer(activity));
+        permBg.setColor(!listenerGranted
+                ? CloudThemeHelper.primaryContainer(activity)
+                : (listenerConnected
+                    ? android.graphics.Color.parseColor("#1F146C2E")
+                    : android.graphics.Color.parseColor("#1FB26A00")));
         tvPermBtn.setBackground(permBg);
         tvPermBtn.setPadding(CloudThemeHelper.dp(activity, 10), CloudThemeHelper.dp(activity, 4),
                 CloudThemeHelper.dp(activity, 10), CloudThemeHelper.dp(activity, 4));
@@ -689,7 +694,9 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
         TextView tvAutoStatus = new TextView(activity);
         String lastDetected = ReaderBookDetector.getLastDetectedBook();
-        if (listenerGranted) {
+        if (listenerGranted && !listenerConnected) {
+            tvAutoStatus.setText("通知权限已开，但系统监听服务暂未连接（正在自动重连）；如持续显示「重连中」，请点右侧重新开关一次");
+        } else if (listenerGranted) {
             String detail = ReaderBookDetector.getLastSyncDetail();
             if (lastDetected != null && !lastDetected.isEmpty()) {
                 tvAutoStatus.setText("已开启通知监听 · 最近识别: 《" + lastDetected + "》");

@@ -11,6 +11,7 @@ import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 
 import java.util.Arrays;
@@ -29,7 +30,11 @@ import java.util.regex.Pattern;
 public final class ReaderBookDetector {
 
     private static final long SYNC_THROTTLE_MS = 1500L;
+    private static final long REBIND_THROTTLE_MS = 15_000L;
     private static volatile long sLastSyncMs = 0L;
+    private static volatile long sLastRebindMs = 0L;
+    private static volatile String sLastMediaPlayingPkg = "";
+    private static volatile long sLastMediaPlayingMs = 0L;
     private static volatile String sLastDetectedBook = "";
     private static volatile String sLastDetectedPackage = "";
     private static volatile String sLastSyncDetail = "";
@@ -152,6 +157,23 @@ public final class ReaderBookDetector {
         }
     }
 
+    public static boolean isNotificationListenerConnected() {
+        return ReaderBookNotificationService.getInstance() != null;
+    }
+
+    public static void maybeRequestRebind(Context ctx, boolean force) {
+        if (ctx == null || Build.VERSION.SDK_INT < 24) return;
+        if (isNotificationListenerConnected()) return;
+        if (!isNotificationListenerEnabled(ctx)) return;
+        long now = System.currentTimeMillis();
+        if (!force && now - sLastRebindMs < REBIND_THROTTLE_MS) return;
+        sLastRebindMs = now;
+        try {
+            NotificationListenerService.requestRebind(
+                    new ComponentName(ctx, ReaderBookNotificationService.class));
+        } catch (Throwable ignored) {}
+    }
+
     public static boolean openNotificationListenerSettings(Context ctx) {
         if (ctx == null) return false;
         try {
@@ -166,6 +188,7 @@ public final class ReaderBookDetector {
 
     public static void forceSyncActiveBookFromReader(Context ctx) {
         sLastSyncMs = 0L;
+        maybeRequestRebind(ctx, true);
         maybeSyncActiveBookFromReader(ctx);
     }
 
@@ -179,6 +202,7 @@ public final class ReaderBookDetector {
         if (now - sLastSyncMs < SYNC_THROTTLE_MS) return;
         sLastSyncMs = now;
         if (!isNotificationListenerEnabled(ctx)) return;
+        maybeRequestRebind(ctx, false);
 
         String foundBook = "";
         String foundPkg = "";
@@ -223,6 +247,8 @@ public final class ReaderBookDetector {
                                 foundBook = book;
                                 foundPkg = pkg;
                                 foundRawDetail = rawMeta;
+                                sLastMediaPlayingPkg = pkg;
+                                sLastMediaPlayingMs = now;
                                 break;
                             }
                             if (fallbackBook.isEmpty() || knownReader) {
@@ -327,6 +353,14 @@ public final class ReaderBookDetector {
         }
         String book = extractCleanBookTitle(pkg, title, text, sub, "");
         if (!book.isEmpty()) {
+            long now = System.currentTimeMillis();
+            // 若另一阅读器正在通过 MediaSession 播放，忽略后台其它阅读器的通知刷新，避免串书。
+            if (!sLastMediaPlayingPkg.isEmpty()
+                    && !sLastMediaPlayingPkg.equals(pkg)
+                    && now - sLastMediaPlayingMs < 30_000L) {
+                return;
+            }
+            sLastSyncDetail = "已识别(通知) " + pkg + " → 《" + book + "》";
             applyDetectedBook(ctx, book, pkg);
         }
     }
