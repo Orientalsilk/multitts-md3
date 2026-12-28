@@ -896,7 +896,7 @@ public class AddCloudEngineBottomSheet {
             boolean isEdit = existing != null && !TextUtils.isEmpty(existing.code);
             Engine target = isEdit ? existing : new Engine();
             if (TextUtils.isEmpty(target.code)) {
-                target.code = "cloud_" + UUID.randomUUID().toString().substring(0, 8);
+                target.code = generateCloudEngineCode(config.providerType);
             }
             target.name = TextUtils.isEmpty(config.name) ? config.providerType.displayName : config.name;
             target.type = config.providerType.engineType;
@@ -985,6 +985,25 @@ public class AddCloudEngineBottomSheet {
             }
         }
         return prefix + "_" + UUID.randomUUID().toString().substring(0, 6);
+    }
+
+    static String generateCloudEngineCode(CloudTtsProviderType providerType) {
+        String base = baseCloudEngineCode(providerType);
+        if (!engineExistsInDb(base)) return base;
+        for (int i = 2; i <= 99; i++) {
+            String candidate = base + i;
+            if (!engineExistsInDb(candidate)) return candidate;
+        }
+        return base + UUID.randomUUID().toString().replace("-", "").substring(0, 4);
+    }
+
+    static String baseCloudEngineCode(CloudTtsProviderType providerType) {
+        String raw = (providerType != null && !TextUtils.isEmpty(providerType.engineType))
+                ? providerType.engineType.trim().toLowerCase(java.util.Locale.ROOT)
+                : "cloud_custom";
+        String suffix = raw.startsWith("cloud_") ? raw.substring("cloud_".length()) : raw;
+        suffix = suffix.replace("_", "").replaceAll("[^a-z0-9]", "");
+        return "cloud_" + (suffix.isEmpty() ? "custom" : suffix);
     }
 
     private static boolean saveEngineViaReflection(Activity activity, Engine target) {

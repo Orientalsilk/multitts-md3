@@ -231,7 +231,8 @@ public final class HostBridge {
         if (low.startsWith("cloud_polly")) return "Amazon Polly";
         if (low.startsWith("cloud_volcengine")) return "火山引擎";
         if (low.startsWith("cloud_gemini")) return "Google Gemini";
-        if (low.startsWith("cloud_openai_compat")) return "OpenAI 兼容";
+        if (low.startsWith("cloud_zhipu")) return "智谱 GLM";
+        if (low.startsWith("cloud_openaicompat") || low.startsWith("cloud_openai_compat")) return "OpenAI 兼容";
         if (low.startsWith("cloud_openai")) return "OpenAI";
         if (low.startsWith("cloud_")) return "云端引擎";
         return c;
