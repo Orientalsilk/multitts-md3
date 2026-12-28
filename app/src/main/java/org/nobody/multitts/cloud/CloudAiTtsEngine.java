@@ -1854,7 +1854,9 @@ public class CloudAiTtsEngine implements h {
         bodyObj.put("format", "pcm");
         bodyObj.put("sample_rate", fishSampleRate);
         bodyObj.put("latency", "balanced");
-        bodyObj.put("prosody", new JSONObject().put("speed", (double) clampedSpeed).put("volume", 0));
+        if (fishAudioSupportsProsodySpeed(fishModel)) {
+            bodyObj.put("prosody", new JSONObject().put("speed", (double) clampedSpeed).put("volume", 0));
+        }
         if (!TextUtils.isEmpty(voice)) {
             bodyObj.put("reference_id", voice);
         }
@@ -2863,6 +2865,12 @@ public class CloudAiTtsEngine implements h {
     }
 
     // 4. Fish Audio (https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech)
+    static boolean fishAudioSupportsProsodySpeed(String model) {
+        if (model == null) return false;
+        String m = model.trim().toLowerCase(java.util.Locale.ROOT);
+        return !m.isEmpty() && !"s3-pro-free".equals(m) && !m.endsWith("-free");
+    }
+
     private byte[] callFishAudio(float speed, String text) throws Exception {
         String base = cleanBaseUrl(config.effectiveBaseUrl());
         String url = base.endsWith("/tts") ? base : base + "/tts";
@@ -2872,7 +2880,10 @@ public class CloudAiTtsEngine implements h {
         JSONObject body = new JSONObject();
         body.put("text", text);
         body.put("format", "wav");
-        body.put("prosody", new JSONObject().put("speed", (double) clampedSpeed).put("volume", 0));
+        String fishModel = !TextUtils.isEmpty(config.model) ? config.model.trim() : CloudTtsProviderType.FISHAUDIO.defaultModel;
+        if (fishAudioSupportsProsodySpeed(fishModel)) {
+            body.put("prosody", new JSONObject().put("speed", (double) clampedSpeed).put("volume", 0));
+        }
         if (!TextUtils.isEmpty(voice)) {
             body.put("reference_id", voice);
         }
@@ -2880,7 +2891,6 @@ public class CloudAiTtsEngine implements h {
         Map<String, String> headers = new HashMap<>();
         headers.put("Authorization", "Bearer " + activeApiKey());
         headers.put("Content-Type", "application/json; charset=utf-8");
-        String fishModel = !TextUtils.isEmpty(config.model) ? config.model.trim() : CloudTtsProviderType.FISHAUDIO.defaultModel;
         headers.put("model", fishModel);
         return executeBytes("POST", url, headers, body.toString().getBytes(StandardCharsets.UTF_8));
     }
