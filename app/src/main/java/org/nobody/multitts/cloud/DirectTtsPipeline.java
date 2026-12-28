@@ -63,7 +63,7 @@ public final class DirectTtsPipeline {
             });
     private static final int PREFETCH_AHEAD = 2;
     private static final int MAX_CACHEABLE_PCM_BYTES = 8 * 1024 * 1024;
-    private static final long FIRST_PCM_FALLBACK_TIMEOUT_MS = 12_000L;
+    private static final long FIRST_PCM_FALLBACK_TIMEOUT_MS = 45_000L;
     private static final java.util.concurrent.ScheduledExecutorService FIRST_PCM_WATCHDOG =
             java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "multitts-first-pcm-wd");
@@ -2460,7 +2460,7 @@ public final class DirectTtsPipeline {
                                             && !segAudioWritten.get()
                                             && segTerminal.compareAndSet(false, true)) {
                                         segFailed.set(true);
-                                        segErrMsg.set("首包超时(>12s)");
+                                        segErrMsg.set("首包超时(>45s)");
                                         try {
                                             if (wdEngine != null) wdEngine.cancelWithoutReset();
                                             if (wdClient != null) wdClient.cancel();
