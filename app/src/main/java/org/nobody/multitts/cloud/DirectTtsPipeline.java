@@ -1027,9 +1027,11 @@ public final class DirectTtsPipeline {
     }
 
     public static String tryHandle(Object riObj, Speaker speaker, final SynthesisCallback callback) {
-        String result = tryHandleInternal(riObj, speaker, callback);
-        if (!UNHANDLED.equals(result)) CallerProtocol.clear();
-        return result;
+        try {
+            return tryHandleInternal(riObj, speaker, callback);
+        } finally {
+            CallerProtocol.clear();
+        }
     }
 
     private static String tryHandleInternal(Object riObj, Speaker speaker, final SynthesisCallback callback) {
@@ -1146,9 +1148,11 @@ public final class DirectTtsPipeline {
     }
 
     public static String tryHandleSegments(Object riObj, List<?> segments, final SynthesisCallback callback) {
-        String result = tryHandleSegmentsInternal(riObj, segments, callback);
-        if (!UNHANDLED.equals(result)) CallerProtocol.clear();
-        return result;
+        try {
+            return tryHandleSegmentsInternal(riObj, segments, callback);
+        } finally {
+            CallerProtocol.clear();
+        }
     }
 
     private static String tryHandleSegmentsInternal(Object riObj, List<?> segments, final SynthesisCallback callback) {
@@ -2621,7 +2625,11 @@ public final class DirectTtsPipeline {
      * 离线兜底/降级链路的内部失败已经写入诊断日志，不再把技术细节反复弹给用户。
      */
     static String hostFacingError(String err) {
-        if (isEmptyStr(err)) return null;
+        return hostFacingError(err, CallerProtocol.isSlaveMode());
+    }
+
+    static String hostFacingError(String err, boolean slave) {
+        if (slave || isEmptyStr(err)) return null;
         String lower = err.toLowerCase(java.util.Locale.ROOT);
         if (lower.contains("offline fallback") || lower.contains("offline bridge")
                 || err.contains("离线兜底") || err.contains("离线直通")
