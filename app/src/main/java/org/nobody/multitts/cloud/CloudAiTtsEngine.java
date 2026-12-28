@@ -1865,7 +1865,8 @@ public class CloudAiTtsEngine implements h {
         String slotKey = (engine != null && !TextUtils.isEmpty(engine.code)) ? engine.code : config.providerType.engineType;
         Integer stored = ACTIVE_KEY_INDEX.get(slotKey);
         int startIdx = stored != null ? Math.floorMod(stored, keys.size()) : 0;
-        long deadlineMs = System.currentTimeMillis() + 12_000L;
+        int fishTimeoutMs = Math.max(30_000, Math.min(180_000, config.timeoutSeconds * 1000));
+        long deadlineMs = System.currentTimeMillis() + fishTimeoutMs;
         int ioFailures = 0;
         final long reqStartMs = System.currentTimeMillis();
 
@@ -1879,8 +1880,8 @@ public class CloudAiTtsEngine implements h {
             String apiKey = keys.get(keyIdx);
             HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(5_000);
-            conn.setReadTimeout(8_000);
+            conn.setConnectTimeout(10_000);
+            conn.setReadTimeout(fishTimeoutMs);
             conn.setDoOutput(true);
             conn.setFixedLengthStreamingMode(payload.length);
             conn.setRequestProperty("Authorization", "Bearer " + apiKey);
