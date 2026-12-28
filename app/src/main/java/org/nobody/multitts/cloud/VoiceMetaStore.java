@@ -646,6 +646,67 @@ public final class VoiceMetaStore {
      * fix64：从当前声音池/宿主库把缺失的音色补录进 MEM，并立即合并内置 1310 条新词典。
      * 解决升级自动清缓存或「全部重置」后，MEM 为空导致「自动打标」误报“无需重复打标”的问题。
      */
+    /**
+     * 从顶栏所有宿主引擎（K6.d.c / Q6.c.z）补录未入池音色进 MEM，供「自动打标 → 一键入声音池」批量处理。
+     * 跳过已删除墓碑与 *_default 空壳占位。
+     */
+    public static int seedMissingFromHostEngines(Context ctx) {
+        if (ctx == null) return 0;
+        CustomVoiceDictStore.ensureLoaded(ctx);
+        int added = 0;
+        try {
+            Class<?> k6d = Class.forName("K6.d");
+            Class<?> q6c = Class.forName("Q6.c");
+            Object enginesObj = k6d.getMethod("c").invoke(null);
+            if (!(enginesObj instanceof List<?>)) return 0;
+            java.lang.reflect.Method listByGroup = q6c.getMethod("z", String.class);
+            synchronized (VoiceMetaStore.class) {
+                ensureLoaded(ctx);
+                for (Object eng : (List<?>) enginesObj) {
+                    if (eng == null) continue;
+                    String engCode = "";
+                    try {
+                        Object c = eng.getClass().getField("code").get(eng);
+                        if (c instanceof String) engCode = ((String) c).trim();
+                    } catch (Throwable ignored) {}
+                    if (engCode.isEmpty()) continue;
+                    Object spListObj;
+                    try {
+                        spListObj = listByGroup.invoke(null, engCode);
+                    } catch (Throwable ignored) {
+                        continue;
+                    }
+                    if (!(spListObj instanceof List<?>)) continue;
+                    for (Object sp : (List<?>) spListObj) {
+                        if (sp == null) continue;
+                        try {
+                            Object idObj = sp.getClass().getField("id").get(sp);
+                            String vid = idObj instanceof String ? ((String) idObj).trim() : "";
+                            if (vid.isEmpty() || MEM.containsKey(vid) || DELETED.contains(vid)) continue;
+                            Object codeObj = sp.getClass().getField("code").get(sp);
+                            String spCode = codeObj instanceof String ? ((String) codeObj).trim() : "";
+                            if (spCode.endsWith("_default")) continue;
+                            Object nameObj = sp.getClass().getField("name").get(sp);
+                            String nm = nameObj instanceof String ? ((String) nameObj).trim() : vid;
+                            String nativeGender = "";
+                            try {
+                                int g = sp.getClass().getField("gender").getInt(sp);
+                                if (g == 1) nativeGender = "male";
+                                else if (g == 2) nativeGender = "female";
+                            } catch (Throwable ignored) {}
+                            getOrRecord(ctx, vid, nm, nativeGender, "", "");
+                            if (MEM.containsKey(vid)) added++;
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                if (sDirty) {
+                    flushIfDirty(ctx);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return added;
+    }
+
     public static int seedMissingFromPool(Context ctx) {
         if (ctx == null) return 0;
         CustomVoiceDictStore.ensureLoaded(ctx);
@@ -2042,7 +2103,7 @@ public final class VoiceMetaStore {
             try {
             // fix64：先从声音池/宿主库补录缺失音色并合并词典，确保 MEM 为空时也能直接打标
             try {
-                int seeded = seedMissingFromPool(context);
+                int seeded = seedMissingFromPool(context) + seedMissingFromHostEngines(context);
                 if (seeded > 0) {
                     CloudThemeHelper.safeRunOnUi(tagAct, () -> {
                         if (renderRef[0] != null) renderRef[0].run();
