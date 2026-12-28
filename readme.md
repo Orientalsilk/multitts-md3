@@ -40,7 +40,16 @@
 - **火山翻译（`VolcTranslateTtsClient`）**
 - **百度在线 TTS（`BdoTtsClient` / `bdotts`）**
 
-### 6. 流式重采样、音频后处理、缓存与安全工具
+### 6. 内置离线引擎直连接管（fix105）
+以下四家宿主内置离线引擎（`type == 0`）已并入 `DirectTtsPipeline` 直连链路，不再整段交还宿主原生管线；段落通过宿主引擎桥直接接收 PCM，统一接入标点韵律、角色语速/音调、分句停顿、原生 PCM 缓存、响度后处理、离线严格预取与诊断：
+- **微软离线嵌入式（`ms` / `microsoft`）**
+- **字节跳动离线（`bytedance`）**
+- **小米语音（`xiaomi` / `星河`）**，含小米星河起播防咔哒处理
+- **百度离线（`bdetts`）**
+
+其它本地引擎（`local` / `sherpa` / `vits` / `espeak` / `ekho` 等）与微信读书（`weread`）仍走宿主原生路径。
+
+### 7. 流式重采样、音频后处理、缓存与安全工具
 - **全链路防卡死与超时兜底**：`SynthesisLimiter` 有界线程池与信号量池、首包/停滞/总超时保护、切章切书立即取消预取。
 - **流式分帧与音频后处理**：`Pcm16Framer` 奇数字节拼接、连续相位线性重采样、`SonicPcmProcessor` 变速不变调、`AudioPostProcessCallback` 响度平衡与阈值 `28500` 软限幅。
 - **统一 PCM 缓存（`CloudPcmCache`）**：`16MB` 内存 LRU + `80MB` 磁盘缓存（`v76` 缓存键版本隔离）。
