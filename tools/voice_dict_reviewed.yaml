@@ -1,0 +1,9 @@
+# 人工复核覆盖表：优先级高于自动规则，生成 seed 时原样覆盖对应条目。
+# 只放明确人工确认过的条目；没有确认的条目不要放进来。
+voices:
+- id: bdetts_guoxuedashi
+  gender: female
+  age: elder
+  tags: [沉稳, 磁性, 沙哑]
+  scenes: [国学讲解, 历史人文, 有声书, 旁白]
+  hint: 人工复核：老成女声（国学讲述），原声学误判为少女/儿童内容
