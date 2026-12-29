@@ -1158,12 +1158,12 @@ public class CloudEngineActivity extends Activity {
         if (raw.contains("api.fish.audio")) {
             int fishIdx = raw.indexOf("api.fish.audio");
             String base = raw.substring(0, fishIdx + "api.fish.audio".length());
-            return base + "/model?self=true&page_size=50";
+            return base + "/model?page_size=50&sort_by=score";
         }
         if (guessCfg.providerType == CloudTtsProviderType.FISHAUDIO && !TextUtils.isEmpty(raw)) {
             String base = raw.replaceAll("/+$", "");
             if (base.endsWith("/v1")) base = base.substring(0, base.length() - 3);
-            return base + "/model?self=true&page_size=50";
+            return base + "/model?page_size=50&sort_by=score";
         }
         int lastProto = raw.lastIndexOf("http://");
         int lastHttps = raw.lastIndexOf("https://");
@@ -1301,7 +1301,7 @@ public class CloudEngineActivity extends Activity {
                     }
                 }
                 if (codes.isEmpty()) {
-                    throw new IllegalStateException("未从接口解析到任何音色");
+                    throw new IllegalStateException("接口返回了空音色列表（若地址带 self=true，请去掉后再拉取公共音色）");
                 }
                 CloudThemeHelper.safeRunOnUi(this, () -> {
                     if (isFinishing() || isDestroyed()) return;
@@ -2140,6 +2140,17 @@ public class CloudEngineActivity extends Activity {
                     }
                 }
                 HostBridge.invalidateRoleMemoryCache();
+            } catch (Throwable ignored) {}
+            try {
+                java.io.File[] roots = new java.io.File[]{ getExternalFilesDir(null), getFilesDir() };
+                for (java.io.File root : roots) {
+                    if (root == null) continue;
+                    new java.io.File(root, "config.yaml.mtbak").delete();
+                    new java.io.File(root, "config.yml.mtbak").delete();
+                    java.io.File vbak = new java.io.File(root, "voice/.mtbak_yamls");
+                    new java.io.File(vbak, "config.yaml").delete();
+                    new java.io.File(vbak, "config.yml").delete();
+                }
             } catch (Throwable ignored) {}
             CloudTtsConfig.invalidateRuntimeEngineCache();
             Toast.makeText(this, "已删除：" + e.name, Toast.LENGTH_SHORT).show();

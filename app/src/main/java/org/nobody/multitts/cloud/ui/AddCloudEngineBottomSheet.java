@@ -227,7 +227,7 @@ public class AddCloudEngineBottomSheet {
             case MIMO:
                 return "填小米 MiMo API Key；可在下方切换标准合成、音色设计或声音克隆（支持单音色独立音频）。";
             case FISHAUDIO:
-                return "填 Fish Audio Bearer Token；默认 s3-pro-free（最新免费S3旗舰，替代s2.1-pro-free），音色填 32 位 reference_id。";
+                return "填 Fish Audio Bearer Token；默认 s2.1-pro-free（当前实测稳定可用，s3-pro-free 可在下方切换），音色填 32 位 reference_id。";
             case AZURE:
                 return "填 Azure 语音订阅密钥与区域 Region（如 eastasia），Base URL 留空自动拼接。";
             case ALIBABA:
@@ -339,7 +339,7 @@ public class AddCloudEngineBottomSheet {
             case MIMO:
                 return MIMO_MODELS;
             case FISHAUDIO:
-                return new String[] { "s3-pro-free", "s3-pro", "drama-3", "s2.1-pro", "s2-pro" };
+                return new String[] { "s2.1-pro-free", "s3-pro-free", "s3-pro", "drama-3", "s2.1-pro", "s2-pro" };
             case AZURE:
                 return new String[] { "neural", "hd", "multilingual" };
             case ALIBABA:
@@ -908,7 +908,7 @@ public class AddCloudEngineBottomSheet {
             if (!saveEngineViaReflection(activity, target)) {
                 return;
             }
-            int speakerCount = ensureDefaultSpeakerViaReflection(activity, target, config);
+            int speakerCount = isEdit ? 0 : ensureDefaultSpeakerViaReflection(activity, target, config);
             HostBridge.reloadSpeakerMap();
             HostBridge.reloadHostCaches();
             if (speakerCount > 0) {
@@ -1084,7 +1084,8 @@ public class AddCloudEngineBottomSheet {
             } else if (!TextUtils.isEmpty(config.voice)) {
                 sp.code = sanitizeSpeakerCode(config.voice, target.code + "_sp");
             } else {
-                sp.code = sanitizeSpeakerCode(target.code + "_default", target.code);
+                // 无默认音色（如 Fish Audio）时不再生成 param 为空的 *_default 占位音色
+                return 0;
             }
             sp.group = target.code;
             sp.name = target.name;
