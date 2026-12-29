@@ -27,6 +27,12 @@ public class Fix175OrphanPurgeTest {
         assertFalse("人工校对过标签的音色必须保留",
                 VoiceMetaStore.isOrphanVoiceCandidate("manual_1", manualTagged, live));
 
+        VoiceMetaStore.Meta manualSource = new VoiceMetaStore.Meta(
+                "female", "young", VoiceMetaStore.SRC_MANUAL, 1L,
+                "人工改过性别年龄", "", "");
+        assertFalse("只人工改过性别/年龄（source=manual）的音色也必须保留",
+                VoiceMetaStore.isOrphanVoiceCandidate("manual_2", manualSource, live));
+
         VoiceMetaStore.Meta autoMeta = new VoiceMetaStore.Meta(
                 "male", "middle", VoiceMetaStore.SRC_GUESS, 1L, "幽灵", "", "");
         assertTrue("不在宿主存活集合且非人工的自动条目才是幽灵",

@@ -589,10 +589,12 @@ public final class VoiceMetaStore {
         }
     }
 
-    /** fix175：清幽灵候选判定（纯函数，便于单测）：不在存活集合里，且不是人工校对条目。 */
+    /** fix175：清幽灵候选判定（纯函数，便于单测）：不在存活集合里，且没有人工校对痕迹。 */
     static boolean isOrphanVoiceCandidate(String vid, Meta m, Set<String> liveIds) {
         if (TextUtils.isEmpty(vid) || liveIds == null || liveIds.contains(vid)) return false;
-        return !(m != null && VoiceTimbreAnalyzer.SRC_MANUAL.equals(m.tagSource));
+        if (m != null && (SRC_MANUAL.equals(m.source)
+                || VoiceTimbreAnalyzer.SRC_MANUAL.equals(m.tagSource))) return false;
+        return true;
     }
 
     /**
@@ -1874,8 +1876,9 @@ public final class VoiceMetaStore {
             fixAllBtn.setEnabled(mismatchCount > 0);
             fixAllBtn.setAlpha(mismatchCount > 0 ? 1f : 0.45f);
 
+            // fix176：顶栏「词典确认」只统计 source=dict；卡片这行是词典候选条目（可能只提供分组/置信度，未必已写回 Meta）
             summary.setText("错桶 " + mismatchCount + " · 待确认 " + cGuess + " · 已打标 " + cTagged
-                    + " · 词典 " + cDict + " · 已校 " + cManual + " · 原生 " + cNative
+                    + " · 词典确认 " + cDict + " · 已校 " + cManual + " · 原生 " + cNative
                     + "\n点条目修正属性，点右侧按钮一键切换分组");
             body.removeAllViews();
             if (entries.isEmpty()) {
@@ -1964,7 +1967,8 @@ public final class VoiceMetaStore {
 
                 CustomVoiceDictStore.Entry ce = CustomVoiceDictStore.lookupCached(voiceId, m.displayName);
                 if (ce != null) {
-                    StringBuilder ds = new StringBuilder("词典");
+                    // fix176：明确这是词典候选条目，不是 Meta.source=dict 的「词典确认」；避免顶栏「词典 0」与卡片「词典 置信 0.5」看起来矛盾
+                    StringBuilder ds = new StringBuilder("词典条目");
                     if (ce.reviewed) ds.append(" · 已复核");
                     else if (ce.confidence >= 0f) ds.append(" · 置信 ").append(ce.confidence);
                     if (!TextUtils.isEmpty(ce.groups)) ds.append(" · 分组 ").append(ce.groups);
