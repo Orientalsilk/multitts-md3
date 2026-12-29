@@ -145,7 +145,7 @@ public class SeedPresetLabelFusionTest {
     @Test
     public void seedStillComplete() throws Exception {
         Map<String, CustomVoiceDictStore.Entry> m = index();
-        assertEquals(1310, m.size());
+        assertEquals(1255, m.size());
         assertEquals("female", m.get("bdetts_YCF01").gender);
         assertEquals("teen", m.get("bdetts_YCF01").ageGroup);
     }

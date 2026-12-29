@@ -1,4 +1,4 @@
-# MultiTTS 内置音色词典（config 权威性别 + 名称优先/声学高置信兜底 · seed v25）
+# MultiTTS 内置音色词典（config 权威性别 + 名称优先/声学高置信兜底 · seed v26）
 # 共 1255 条（原 1310 条，删除无法可靠判定 55 条）
 # 引擎分布: bdetts=743, xfpeiyin=173, huoshan=145, bdotts=63, http_aispeech=55, msctts=16, edgetts=14, bytedance=13, sougou=11, vivo=10, microsoft=4, xiaomi=4, ggtrans=4
 # 校正规则: gender 取 config.yaml Speaker.gender(0=female,1=male)，冲突时按名称显式性别，缺失时用名称显式性别/高置信 seed；仍无法判定才删除。
@@ -4166,7 +4166,7 @@ voices:
   name: 藕霸小童
   alias: 藕霸小童
   gender: male
-  age: teen
+  age: child
   tags: [活泼, 清亮]
   confidence: 0.90
   reviewed: false
@@ -4185,7 +4185,7 @@ voices:
   expressiveness: 39.3
   sample_rate: 24000
   locale: zh-CN
-  source: config+name
+  source: vcge
 - id: bdetts_hu-zi
   engine: bdetts
   code: hu-zi
@@ -19766,7 +19766,7 @@ voices:
   expressiveness: 49.5
   sample_rate: 24000
   locale: zh-CN
-  source: config+acoustic
+  source: config+name
 - id: bdetts_SgG95
   engine: bdetts
   code: SgG95

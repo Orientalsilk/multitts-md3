@@ -6,7 +6,7 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 /**
- * fix50：内置音色词典已从 dex 内嵌 base64 改为 assets/custom_voice_dict_seed.yaml（seed v25，1255 条）。
+ * fix50：内置音色词典已从 dex 内嵌 base64 改为 assets/custom_voice_dict_seed.yaml（seed v26，1255 条）。
  * 这份表是打标「关键词」一路的唯一兜底数据源，读不出来 = 关键词永远 0 条。
  * JVM 单测没有 AssetManager，这里直接读同一份 assets 文件，保证和打包进去的内容一致。
  */
@@ -139,9 +139,9 @@ public class BuiltinDictTest {
         assertTrue(CustomVoiceDictStore.codeFuzzyMatch("guanshan") == null);
     }
 
-    /** seed v25：抽查保留的人工复核条目 + 在线引擎新条目（旧声学字段与在线新引擎保留）。 */
+    /** seed v26：抽查保留的人工复核条目 + 在线引擎新条目（旧声学字段与在线新引擎保留）。 */
     @Test
-    public void testSeedV25MergedAcousticEntry() throws Exception {
+    public void testSeedV26MergedAcousticEntry() throws Exception {
         java.util.List<CustomVoiceDictStore.Entry> entries = CustomVoiceDictStore.parseYamlForTest(seedText());
         CustomVoiceDictStore.Entry guoxue = null, bd = null;
         for (CustomVoiceDictStore.Entry e : entries) {
@@ -167,9 +167,9 @@ public class BuiltinDictTest {
         assertTrue("旧词典历史兜底条目必须清理", !eHasLegacy(entries));
     }
 
-    /** seed v25：人工复核/自动校正后的字段完整性与典型纠错抽查。 */
+    /** seed v26：人工复核/自动校正后的字段完整性与典型纠错抽查。 */
     @Test
-    public void testSeedV25Corrections() throws Exception {
+    public void testSeedV26Corrections() throws Exception {
         java.util.List<CustomVoiceDictStore.Entry> entries = CustomVoiceDictStore.parseYamlForTest(seedText());
         java.util.Set<String> ages = new java.util.HashSet<>(java.util.Arrays.asList(
                 "child", "teen", "young", "middle", "elder"));
