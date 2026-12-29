@@ -1357,7 +1357,7 @@ public class CloudAiTtsEngine implements h {
 
     public static float normalizeHttpSpeed(float speed) {
         if (speed <= 0f) return 1.0f;
-        float ratio = speed > 5.0f ? (speed / 50.0f) : speed;
+        float ratio = speed >= 5.0f ? (speed / 50.0f) : speed;
         return Math.max(0.25f, Math.min(4.0f, ratio));
     }
 
