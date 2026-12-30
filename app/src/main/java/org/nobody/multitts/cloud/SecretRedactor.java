@@ -131,12 +131,16 @@ public final class SecretRedactor {
         if (url == null || url.isEmpty()) return "";
         try {
             Uri u = Uri.parse(url);
-            Uri.Builder b = u.buildUpon();
-            if (u.getUserInfo() != null) {
-                b.userInfo(null);
+            Uri.Builder b = new Uri.Builder();
+            if (u.getScheme() != null) b.scheme(u.getScheme());
+            String authority = u.getEncodedAuthority();
+            if (authority != null) {
+                int at = authority.lastIndexOf('@');
+                b.encodedAuthority(at >= 0 ? authority.substring(at + 1) : authority);
             }
-            if (u.getQuery() != null) {
-                b.clearQuery();
+            String path = u.getEncodedPath();
+            if (path != null && !path.isEmpty()) b.encodedPath(path);
+            if (u.getEncodedQuery() != null) {
                 for (String name : u.getQueryParameterNames()) {
                     if (name == null || isSensitiveKey(name)) continue;
                     List<String> values = u.getQueryParameters(name);
@@ -147,7 +151,6 @@ public final class SecretRedactor {
                     }
                 }
             }
-            b.fragment(null);
             return b.build().toString();
         } catch (Throwable ignored) {
             return redactFreeText(url);
