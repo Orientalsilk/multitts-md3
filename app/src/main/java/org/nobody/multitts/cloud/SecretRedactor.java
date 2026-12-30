@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
 public final class SecretRedactor {
 
     private static final Pattern FREE_TEXT_KV = Pattern.compile(
-            "(?i)((?:apikey|api[_-]?key|secretkey|secret[_-]?key|accesskey|access[_-]?key|secret|token|password|passwd|authorization|bearer)\\s*[:=]\\s*)([^\\s&\"]+)");
+            "(?i)((?<![A-Za-z0-9_])(?:apikey|api[_-]?key|secretkey|secret[_-]?key|accesskey|access[_-]?key|key|secret|token|password|passwd|authorization|bearer|signature)\\s*[:=]\\s*)([^\\s&\"]+)");
     private static final Pattern TOKEN_LIKE = Pattern.compile("(?i)(sk-[a-z0-9_\\-]{8,}|bearer\\s+[a-z0-9._\\-]{8,})");
 
     private SecretRedactor() {
