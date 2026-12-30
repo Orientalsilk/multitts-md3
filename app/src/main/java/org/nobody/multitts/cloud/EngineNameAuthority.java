@@ -610,6 +610,11 @@ public final class EngineNameAuthority {
                     String report = diffReport(db, yaml);
                     sLastReport = report;
                     int fixed = repairNames(ctx, yaml);
+                    try {
+                        int migratedSecrets = EngineSecretStore.migrateLegacyFromDatabases(ctx);
+                        if (migratedSecrets > 0) safeLog("EngineSecretStore migrated " + migratedSecrets + " legacy engine secrets");
+                    } catch (Throwable ignored) {
+                    }
                     String finalReport = fixed > 0 ? report + " · 已按 yaml 改回 " + fixed + " 行" : report;
                     sLastReport = finalReport;
                     safeLog(finalReport);

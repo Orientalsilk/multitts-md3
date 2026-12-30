@@ -136,6 +136,7 @@ public class CloudAiTtsEngine implements h {
             if (cfg != null) rawUrl = cfg.effectiveBaseUrl();
         }
         if (TextUtils.isEmpty(rawUrl)) return;
+        if (!CleartextPolicy.isUrlAllowed(rawUrl)) return;
         final String targetUrl = rawUrl;
         final String origin;
         try {
@@ -1409,6 +1410,7 @@ public class CloudAiTtsEngine implements h {
         if (!tplHasVoice && !finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
             finalUrl += (finalUrl.contains("?") ? "&" : "?") + "voice=" + encodedVoice;
         }
+        CleartextPolicy.requireAllowed(finalUrl);
         boolean isLocal = isLocalLoopbackUrl(finalUrl);
         CloudHttpHelper.ensureHttpPoolTuned();
         HttpURLConnection conn = (HttpURLConnection) new URL(finalUrl).openConnection();
@@ -1507,6 +1509,7 @@ public class CloudAiTtsEngine implements h {
         PlainHttpSpec spec = buildPlainHttpSpec(speed, pitch, text);
         long t0 = System.currentTimeMillis();
         STAT_REQUESTS.incrementAndGet();
+        CleartextPolicy.requireAllowed(spec.url);
         CloudHttpHelper.ensureHttpPoolTuned();
         HttpURLConnection conn = (HttpURLConnection) new URL(spec.url).openConnection();
         if (!registerConnection(conn, epoch)) return true;
@@ -1878,6 +1881,7 @@ public class CloudAiTtsEngine implements h {
             if (offset > 0) lastMetrics.keySwitched = true;
             int keyIdx = (startIdx + offset) % keys.size();
             String apiKey = keys.get(keyIdx);
+            CleartextPolicy.requireAllowed(url);
             HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(10_000);
@@ -2466,6 +2470,7 @@ public class CloudAiTtsEngine implements h {
             if (offset > 0) lastMetrics.keySwitched = true;
             int keyIdx = (startIdx + offset) % keys.size();
             String apiKey = keys.get(keyIdx);
+            CleartextPolicy.requireAllowed(url);
             HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(5_000);
@@ -3178,6 +3183,7 @@ public class CloudAiTtsEngine implements h {
     }
 
     private HttpURLConnection openConnection(String method, String urlStr) throws IOException {
+        CleartextPolicy.requireAllowed(urlStr);
         CloudHttpHelper.ensureHttpPoolTuned();
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod(method);

@@ -43,6 +43,7 @@ import org.nobody.multitts.cloud.CloudAiTtsEngine;
 import org.nobody.multitts.cloud.CloudTtsConfig;
 import org.nobody.multitts.cloud.DialogueContextTracker;
 import org.nobody.multitts.cloud.CloudTtsProviderType;
+import org.nobody.multitts.cloud.SecretRedactor;
 import org.nobody.multitts.tts.engine.Engine;
 import org.nobody.multitts.tts.speaker.Speaker;
 
@@ -310,7 +311,7 @@ public class CloudEngineActivity extends Activity {
                             fos.write(cfg.referenceAudioBase64.getBytes("UTF-8"));
                         }
                         cfg.referenceAudioBase64 = "cloud_file:" + fname;
-                        e.param = cfg.toParamJson();
+                        CloudTtsConfig.prepareStoredEngine(getApplicationContext(), e, cfg);
                         try {
                             Class.forName("K6.d").getMethod("l", Engine.class).invoke(null, e);
                             changedAny = true;
@@ -441,14 +442,23 @@ public class CloudEngineActivity extends Activity {
                         obj.put("code", e.code != null ? e.code : "");
                         obj.put("name", e.name != null ? e.name : "");
                         obj.put("type", e.type != null ? e.type : "");
-                        obj.put("param", e.param != null ? e.param : "");
-                        obj.put("url", e.url != null ? e.url : "");
+                        String fullParam;
+                        try {
+                            fullParam = CloudTtsConfig.fromEngine(e).toParamJson();
+                        } catch (Throwable ignored) {
+                            fullParam = e.param != null ? e.param : "";
+                        }
+                        String param = redactSecrets ? SecretRedactor.redactJsonSecrets(fullParam) : fullParam;
+                        String url = e.url != null ? e.url : "";
                         String hdr = e.header != null ? e.header : "";
                         String note = e.note != null ? e.note : "";
                         if (redactSecrets) {
+                            url = SecretRedactor.redactUrl(url);
                             hdr = redactHeaderJson(hdr);
                             note = redactNoteJson(note);
                         }
+                        obj.put("param", param);
+                        obj.put("url", url);
                         obj.put("header", hdr);
                         obj.put("note", note);
                         org.json.JSONArray spArr = new org.json.JSONArray();
@@ -499,6 +509,11 @@ public class CloudEngineActivity extends Activity {
     }
 
     private static String redactNoteJson(String note) {
+        if (note == null || note.trim().isEmpty()) return "";
+        return SecretRedactor.redactJsonSecrets(note);
+    }
+
+    private static String redactNoteJsonLegacy(String note) {
         if (TextUtils.isEmpty(note)) return "";
         try {
             org.json.JSONObject obj = new org.json.JSONObject(note);
@@ -514,6 +529,11 @@ public class CloudEngineActivity extends Activity {
     }
 
     private static String redactHeaderJson(String header) {
+        if (TextUtils.isEmpty(header)) return "";
+        return SecretRedactor.redactJsonSecrets(header);
+    }
+
+    private static String redactHeaderJsonLegacy(String header) {
         if (TextUtils.isEmpty(header)) return "";
         try {
             org.json.JSONObject obj = new org.json.JSONObject(header);
@@ -1065,6 +1085,7 @@ public class CloudEngineActivity extends Activity {
         if (!hasVoicePlaceholder && !finalUrl.contains("voice=") && !TextUtils.isEmpty(voiceCode)) {
             finalUrl += (finalUrl.contains("?") ? "&" : "?") + "voice=" + encodedVoice;
         }
+        org.nobody.multitts.cloud.CleartextPolicy.requireAllowed(finalUrl);
         java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(finalUrl).openConnection();
         conn.setRequestMethod(method);
         conn.setConnectTimeout(10000);
@@ -1194,6 +1215,7 @@ public class CloudEngineActivity extends Activity {
     private void fetchVoicesAsync(final Engine engine, final String endpointUrl) {
         SynthesisLimiter.runBackground(() -> {
             try {
+                org.nobody.multitts.cloud.CleartextPolicy.requireAllowed(endpointUrl);
                 java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(endpointUrl).openConnection();
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(15000);

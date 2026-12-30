@@ -39,6 +39,8 @@ public final class CloudPrefs {
     private static final byte[] OBF_MASK = "MultiTTS-Cloud-Mask-v1".getBytes(StandardCharsets.UTF_8);
     private static final java.util.Set<String> FAILED_DECRYPT_KEYS =
             java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<String>());
+    private static volatile boolean obfFallbackWarned = false;
+    private static volatile boolean decryptWarned = false;
 
     public static void recordFailedDecryptKey(String key) {
         if (key != null && !key.isEmpty()) FAILED_DECRYPT_KEYS.add(key);
@@ -114,8 +116,26 @@ public final class CloudPrefs {
                     System.arraycopy(ct, 0, combined, iv.length, ct.length);
                     return PREFIX_ENC_V1 + toHex(combined);
                 }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                try {
+                    android.util.Log.e("CloudPrefs", "Keystore encrypt failed, falling back to obfuscation: " + e.getMessage());
+                } catch (Throwable ignored) {}
+                if (!obfFallbackWarned) {
+                    obfFallbackWarned = true;
+                    try {
+                        TtsDiagnostics.recordRuntimeWarning("CloudPrefs.encryptSecret",
+                                "Keystore 加密不可用，已降级为混淆存储，请重新保存 API Key/密码");
+                    } catch (Throwable ignored) {}
+                }
             }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !obfFallbackWarned) {
+            obfFallbackWarned = true;
+            try {
+                android.util.Log.e("CloudPrefs", "Keystore key unavailable, falling back to obfuscation");
+                TtsDiagnostics.recordRuntimeWarning("CloudPrefs.encryptSecret",
+                        "Keystore 密钥不可用，已降级为混淆存储，请重新保存 API Key/密码");
+            } catch (Throwable ignored) {}
         }
         return PREFIX_OBF_V1 + toHex(xorBytes(plainValue.getBytes(StandardCharsets.UTF_8)));
     }
@@ -140,6 +160,13 @@ public final class CloudPrefs {
                     try {
                         android.util.Log.w("CloudPrefs", "enc:v1 decrypt failed (device/key changed? please re-enter key): " + e.getMessage());
                     } catch (Throwable ignored) {}
+                    if (!decryptWarned) {
+                        decryptWarned = true;
+                        try {
+                            TtsDiagnostics.recordRuntimeWarning("CloudPrefs.decryptSecret",
+                                    "加密凭据无法解密（可能换机或 Keystore 变更），请重新填写并保存");
+                        } catch (Throwable ignored) {}
+                    }
                     return "";
                 }
             }

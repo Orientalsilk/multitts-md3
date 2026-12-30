@@ -129,11 +129,21 @@ public final class ReaderBookDetector {
         if (pkg == null) return false;
         String p = pkg.trim();
         if (KNOWN_READER_PACKAGES.contains(p)) return true;
-        String low = p.toLowerCase();
-        return low.contains("legado") || low.contains("weread") || low.contains("moonreader")
+        String low = p.toLowerCase(java.util.Locale.US);
+        if (low.contains("legado") || low.contains("weread") || low.contains("moonreader")
                 || low.contains("qidian") || low.contains("ireader")
-                || low.contains("reader") || low.contains("novel") || low.contains("book")
-                || low.contains("shuqi") || low.contains("duokan") || low.contains("fanqie");
+                || low.contains("shuqi") || low.contains("duokan") || low.contains("fanqie")
+                || low.contains("readera") || low.contains("alreader")) {
+            return true;
+        }
+        for (String seg : low.split("\\.")) {
+            if ("reader".equals(seg) || "readers".equals(seg) || "novel".equals(seg)
+                    || "novels".equals(seg) || "book".equals(seg) || "books".equals(seg)
+                    || "ebook".equals(seg) || "ebooks".equals(seg)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean isMoonReaderPackage(String pkg) {

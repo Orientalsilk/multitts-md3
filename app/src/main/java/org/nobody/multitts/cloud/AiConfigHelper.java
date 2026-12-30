@@ -729,6 +729,7 @@ public final class AiConfigHelper {
             HttpURLConnection conn = null;
             boolean transportOk = false;
             try {
+                CleartextPolicy.requireAllowed(endpoint);
                 conn = (HttpURLConnection) new URL(endpoint).openConnection();
                 conn.setRequestMethod("POST");
                 conn.setConnectTimeout(15000);

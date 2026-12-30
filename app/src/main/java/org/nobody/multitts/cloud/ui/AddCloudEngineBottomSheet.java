@@ -33,6 +33,7 @@ import java.util.UUID;
 import org.nobody.multitts.cloud.CloudAiTtsEngine;
 import org.nobody.multitts.cloud.CloudTtsConfig;
 import org.nobody.multitts.cloud.CloudTtsProviderType;
+import org.nobody.multitts.cloud.EngineSecretStore;
 import org.nobody.multitts.cloud.HostBridge;
 import org.nobody.multitts.cloud.SynthesisLimiter;
 import org.nobody.multitts.tts.engine.Engine;
@@ -901,7 +902,10 @@ public class AddCloudEngineBottomSheet {
             target.name = TextUtils.isEmpty(config.name) ? config.providerType.displayName : config.name;
             target.type = config.providerType.engineType;
             target.url = config.effectiveBaseUrl();
-            target.param = config.toParamJson();
+            if (!TextUtils.isEmpty(target.code)) {
+                EngineSecretStore.save(activity, target.code, config.apiKey, config.secretKey);
+            }
+            CloudTtsConfig.prepareStoredEngine(activity, target, config);
             target.header = "";
             if (target.note == null) target.note = "";
 

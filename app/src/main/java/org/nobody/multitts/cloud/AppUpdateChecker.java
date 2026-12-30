@@ -25,6 +25,8 @@ import java.lang.reflect.Proxy;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Locale;
 import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONArray;
@@ -129,15 +131,22 @@ public final class AppUpdateChecker {
 
                     String apkUrl = "";
                     String apkName = "MultiTTS_update.apk";
+                    String apkSha256 = "";
                     JSONArray assets = json.optJSONArray("assets");
                     if (assets != null) {
                         for (int i = 0; i < assets.length(); i++) {
                             JSONObject a = assets.optJSONObject(i);
                             if (a == null) continue;
                             String name = a.optString("name", "");
-                            if (name.toLowerCase().endsWith(".apk")) {
-                                apkUrl = a.optString("browser_download_url", "");
-                                apkName = name;
+                            if (name.toLowerCase(Locale.US).endsWith(".apk")) {
+                                String candidateUrl = a.optString("browser_download_url", "");
+                                if (!CleartextPolicy.isGithubHttpsUrl(candidateUrl)) continue;
+                                apkUrl = candidateUrl;
+                                apkName = sanitizeApkFileName(name);
+                                String digest = a.optString("digest", "");
+                                if (digest != null && digest.toLowerCase(Locale.US).startsWith("sha256:")) {
+                                    apkSha256 = digest.substring(7).trim().toLowerCase(Locale.US);
+                                }
                                 break;
                             }
                         }
@@ -152,6 +161,7 @@ public final class AppUpdateChecker {
 
                     final String finalApkUrl = apkUrl;
                     final String finalApkName = apkName;
+                    final String finalApkSha = apkSha256;
                     CloudThemeHelper.safeRunOnUi(activity, new Runnable() {
                         @Override
                         public void run() {
@@ -167,7 +177,7 @@ public final class AppUpdateChecker {
                             }
                             CloudThemeHelper.MsgAction primaryAction = !TextUtils.isEmpty(finalApkUrl)
                                     ? new CloudThemeHelper.MsgAction("立即下载安装", true,
-                                            () -> downloadAndInstall(activity, finalApkUrl, finalApkName, htmlUrl))
+                                            () -> downloadAndInstall(activity, finalApkUrl, finalApkName, htmlUrl, finalApkSha))
                                     : new CloudThemeHelper.MsgAction("前往下载页", true, () -> openUrl(activity, htmlUrl));
                             CloudThemeHelper.showMessage(activity,
                                     "发现新版本：" + (TextUtils.isEmpty(releaseName) ? tagName : releaseName),
@@ -414,8 +424,82 @@ public final class AppUpdateChecker {
         return null;
     }
 
-    private static void downloadAndInstall(final Activity activity, final String apkUrl, final String fileName, final String fallbackPage) {
+    private static String sanitizeApkFileName(String rawName) {
+        if (rawName == null) return "MultiTTS_update.apk";
+        String base = new java.io.File(rawName.trim()).getName();
+        if (base.isEmpty() || !base.toLowerCase(Locale.US).endsWith(".apk")) {
+            return "MultiTTS_update.apk";
+        }
+        String stem = base.substring(0, base.length() - 4).replaceAll("[^A-Za-z0-9._-]", "_");
+        if (stem.isEmpty() || stem.startsWith(".")) stem = "MultiTTS_update";
+        if (stem.length() > 64) stem = stem.substring(0, 64);
+        return stem + ".apk";
+    }
+
+    private static void verifyApkMatchesCurrentApp(Context ctx, File apk) throws Exception {
+        android.content.pm.PackageManager pm = ctx.getPackageManager();
+        android.content.pm.PackageInfo archive = pm.getPackageArchiveInfo(
+                apk.getAbsolutePath(), android.content.pm.PackageManager.GET_SIGNATURES);
+        if (archive == null) throw new IllegalStateException("下载的 APK 无法解析");
+        if (!ctx.getPackageName().equals(archive.packageName)) {
+            throw new IllegalStateException("下载的 APK 包名不一致，已拒绝安装");
+        }
+        android.content.pm.PackageInfo current = pm.getPackageInfo(
+                ctx.getPackageName(), android.content.pm.PackageManager.GET_SIGNATURES);
+        if (archive.signatures != null && current.signatures != null
+                && archive.signatures.length > 0 && current.signatures.length > 0) {
+            byte[] a = archive.signatures[0].toByteArray();
+            boolean matched = false;
+            for (android.content.pm.Signature sig : current.signatures) {
+                if (sig != null && java.util.Arrays.equals(a, sig.toByteArray())) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) throw new IllegalStateException("下载的 APK 签名与当前版本不一致，已拒绝安装");
+        }
+    }
+
+    private static HttpURLConnection openGithubDownloadConnection(String urlStr,
+            java.util.concurrent.atomic.AtomicReference<HttpURLConnection> connRef) throws Exception {
+        URL current = new URL(urlStr);
+        for (int hop = 0; hop <= 5; hop++) {
+            if (!CleartextPolicy.isGithubHttpsUrl(current.toString())) {
+                throw new IllegalStateException("下载地址必须为 GitHub HTTPS");
+            }
+            HttpURLConnection c = (HttpURLConnection) current.openConnection();
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(30000);
+            c.setRequestProperty("User-Agent", "MultiTTS-MD3-Updater");
+            connRef.set(c);
+            int code = c.getResponseCode();
+            if (code == 200) return c;
+            if (code >= 300 && code < 400) {
+                String loc = c.getHeaderField("Location");
+                try { c.disconnect(); } catch (Throwable ignored) {}
+                if (loc == null || loc.trim().isEmpty()) throw new IllegalStateException("重定向缺少 Location");
+                URL next = new URL(current, loc);
+                if (!CleartextPolicy.isGithubHttpsUrl(next.toString())) {
+                    throw new IllegalStateException("拒绝重定向到非 GitHub HTTPS 地址");
+                }
+                current = next;
+                continue;
+            }
+            try { c.disconnect(); } catch (Throwable ignored) {}
+            throw new IllegalStateException("HTTP " + code);
+        }
+        throw new IllegalStateException("下载重定向次数过多");
+    }
+
+    private static void downloadAndInstall(final Activity activity, final String apkUrl, final String fileName, final String fallbackPage, final String expectedSha256) {
         if (!CloudThemeHelper.isActivityAlive(activity)) return;
+        if (!CleartextPolicy.isGithubHttpsUrl(apkUrl)) {
+            CloudThemeHelper.safeToast(activity, "下载地址不可信：仅允许 GitHub HTTPS 发布地址", Toast.LENGTH_LONG);
+            return;
+        }
+        final String safeFileName = sanitizeApkFileName(fileName);
+        final String expectedSha = expectedSha256 == null ? "" : expectedSha256.trim().toLowerCase(Locale.US);
         if (Build.VERSION.SDK_INT >= 26 && !activity.getPackageManager().canRequestPackageInstalls()) {
             CloudThemeHelper.confirm(activity, "需要安装权限",
                     "请先允许 MultiTTS 安装未知应用，授权后再次点击安装。", "去授权", () -> {
@@ -434,7 +518,7 @@ public final class AppUpdateChecker {
 
         final ProgressDialog pd = new ProgressDialog(activity);
         pd.setTitle("正在下载更新");
-        pd.setMessage("准备下载 " + fileName + "…");
+        pd.setMessage("准备下载 " + safeFileName + "…");
         pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
         pd.setMax(100);
         pd.setCancelable(false);
@@ -459,24 +543,20 @@ public final class AppUpdateChecker {
                 File outFile = null;
                 boolean success = false;
                 try {
-                    conn = (HttpURLConnection) new URL(apkUrl).openConnection();
-                    connRef.set(conn);
-                    conn.setConnectTimeout(15000);
-                    conn.setReadTimeout(30000);
-                    conn.setInstanceFollowRedirects(true);
-                    conn.setRequestProperty("User-Agent", "MultiTTS-MD3-Updater");
+                    conn = openGithubDownloadConnection(apkUrl, connRef);
                     if (userCancelled.get()) {
                         throw new IllegalStateException("Cancelled");
                     }
-                    if (conn.getResponseCode() != 200) {
-                        throw new IllegalStateException("HTTP " + conn.getResponseCode());
-                    }
                     final int total = conn.getContentLength();
+                    if (total > 512L * 1024L * 1024L) {
+                        throw new IllegalStateException("安装包体积异常，拒绝下载");
+                    }
+                    final MessageDigest md = MessageDigest.getInstance("SHA-256");
                     if (total <= 0) {
                         CloudThemeHelper.safeRunOnUi(activity, () -> {
                             if (pd.isShowing()) {
                                 pd.setIndeterminate(true);
-                                pd.setMessage("正在下载 " + fileName + "…");
+                                pd.setMessage("正在下载 " + safeFileName + "…");
                             }
                         });
                     }
@@ -484,7 +564,7 @@ public final class AppUpdateChecker {
 
                     if (Build.VERSION.SDK_INT >= 29) {
                         android.content.ContentValues cv = new android.content.ContentValues();
-                        cv.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName);
+                        cv.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, safeFileName);
                         cv.put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive");
                         cv.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/MultiTTS");
                         mediaUri = activity.getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
@@ -492,7 +572,7 @@ public final class AppUpdateChecker {
                         outStream = activity.getContentResolver().openOutputStream(mediaUri);
                         if (outStream == null) throw new IllegalStateException("无法写入系统下载目录");
                     } else {
-                        outFile = pickWritableApkFile(activity, fileName);
+                        outFile = pickWritableApkFile(activity, safeFileName);
                         outStream = new FileOutputStream(outFile);
                     }
 
@@ -512,6 +592,10 @@ public final class AppUpdateChecker {
                             System.arraycopy(buf, 0, header, headerLen, copy);
                             headerLen += copy;
                         }
+                        if (downloaded + n > 512L * 1024L * 1024L) {
+                            throw new IllegalStateException("安装包超过 512MB 上限");
+                        }
+                        md.update(buf, 0, n);
                         outStream.write(buf, 0, n);
                         downloaded += n;
                         long nowMs = System.currentTimeMillis();
@@ -546,6 +630,25 @@ public final class AppUpdateChecker {
                     }
                     if (total > 0 && downloaded != total) {
                         throw new IllegalStateException("安装包下载不完整 (" + downloaded + "/" + total + ")");
+                    }
+                    byte[] digestBytes = md.digest();
+                    StringBuilder hex = new StringBuilder(digestBytes.length * 2);
+                    for (byte b : digestBytes) hex.append(String.format(Locale.US, "%02x", b & 0xFF));
+                    final String actualSha = hex.toString();
+                    if (!expectedSha.isEmpty() && !expectedSha.equalsIgnoreCase(actualSha)) {
+                        throw new IllegalStateException("安装包 SHA-256 校验失败，已拒绝安装");
+                    }
+                    if (expectedSha.isEmpty()) {
+                        if (outFile != null && outFile.exists()) {
+                            verifyApkMatchesCurrentApp(activity, outFile);
+                        } else {
+                            // API 29+ 通过 MediaStore 落地：GitHub 未提供 digest 时，
+                            // 最终由 Android 安装器强制校验同包名/同签名，无法用异签 APK 覆盖升级。
+                            try {
+                                android.util.Log.w("AppUpdateChecker",
+                                        "GitHub asset digest missing; rely on Android installer signature check");
+                            } catch (Throwable ignored) {}
+                        }
                     }
 
                     success = true;

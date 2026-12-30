@@ -1364,6 +1364,8 @@ public final class VoiceMetaStore {
     public static int moveVoicesInPool(Context ctx, Map<String, String> moves) {
         if (ctx == null || moves == null || moves.isEmpty()) return 0;
         int movedCount = 0;
+        boolean anyDbWriteSuccess = false;
+        boolean anyDbWriteFailure = false;
         try {
             Class<?> o6j = Class.forName("O6.j");
             Class<?> viCls = Class.forName("org.nobody.multitts.tts.role.VoiceItem");
@@ -1476,11 +1478,24 @@ public final class VoiceMetaStore {
                             } finally {
                                 db.endTransaction();
                             }
+                            anyDbWriteSuccess = true;
                             try (Cursor wc = db.rawQuery("PRAGMA wal_checkpoint(PASSIVE)", null)) {
                                 if (wc != null) wc.close();
                             } catch (Throwable ignored) {}
-                        } catch (Throwable ignored) {}
+                        } catch (Throwable t) {
+                            anyDbWriteFailure = true;
+                            try {
+                                TtsDiagnostics.recordRuntimeWarning("VoiceMetaStore.moveVoicesInPool",
+                                        "写入 " + dbName + " 失败: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+                            } catch (Throwable ignored) {}
+                        }
                     }
+                }
+                if (!anyDbWriteSuccess || anyDbWriteFailure) {
+                    try {
+                        TtsDiagnostics.recordRuntimeWarning("VoiceMetaStore.moveVoicesInPool",
+                                "数据库写入未全部成功(success=" + anyDbWriteSuccess + ", failure=" + anyDbWriteFailure + ")，跳过 voice_pool.yaml 同步");
+                    } catch (Throwable ignored) {}
                 }
                 HostBridge.reloadHostCaches();
                 BackgroundRoleAnalyzer.invalidatePoolSnapshot();
@@ -1497,7 +1512,9 @@ public final class VoiceMetaStore {
                 own.voicePool().moveGroups(norm);
             }
         } catch (Throwable ignored) {}
-        if (movedCount > 0) syncVoicePoolYamlFromDb(ctx);
+        if (movedCount > 0 && anyDbWriteSuccess && !anyDbWriteFailure) {
+            syncVoicePoolYamlFromDb(ctx);
+        }
         return movedCount;
     }
 
@@ -1532,6 +1549,8 @@ public final class VoiceMetaStore {
         if (toAdd.isEmpty()) return 0;
 
         int addedCount = 0;
+        boolean anyDbWriteSuccess = false;
+        boolean anyDbWriteFailure = false;
         Map<String, String[]> dbRows = new LinkedHashMap<>();
         try {
             Class<?> o6j = Class.forName("O6.j");
@@ -1604,9 +1623,21 @@ public final class VoiceMetaStore {
                             } finally {
                                 db.endTransaction();
                             }
-                            break;
-                        } catch (Throwable ignored) {}
+                            anyDbWriteSuccess = true;
+                        } catch (Throwable t) {
+                            anyDbWriteFailure = true;
+                            try {
+                                TtsDiagnostics.recordRuntimeWarning("VoiceMetaStore.addTaggedUnpooledToPool",
+                                        "写入 " + dbName + " 失败: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+                            } catch (Throwable ignored) {}
+                        }
                     }
+                }
+                if (!anyDbWriteSuccess || anyDbWriteFailure) {
+                    try {
+                        TtsDiagnostics.recordRuntimeWarning("VoiceMetaStore.addTaggedUnpooledToPool",
+                                "数据库写入未全部成功(success=" + anyDbWriteSuccess + ", failure=" + anyDbWriteFailure + ")，跳过 voice_pool.yaml 同步");
+                    } catch (Throwable ignored) {}
                 }
                 BackgroundRoleAnalyzer.invalidatePoolSnapshot();
             }
@@ -1626,13 +1657,16 @@ public final class VoiceMetaStore {
                 own.catalog().flush();
             }
         } catch (Throwable ignored) {}
-        if (addedCount > 0) syncVoicePoolYamlFromDb(ctx);
+        if (addedCount > 0 && anyDbWriteSuccess && !anyDbWriteFailure) {
+            syncVoicePoolYamlFromDb(ctx);
+        }
         return addedCount;
     }
 
     /** 把宿主 SQLite 最新声音池同步原子写回 files/voice/voice_pool.yaml，保证原生导出 voicePool.zip 不为空。 */
     private static void syncVoicePoolYamlFromDb(Context ctx) {
         if (ctx == null) return;
+        File tmp = null;
         try {
             int[] cnt = new int[1];
             String yaml = CloudBackupManager.exportVoicePoolFromHostDb(ctx, cnt, null);
@@ -1641,21 +1675,68 @@ public final class VoiceMetaStore {
             if (f == null) return;
             File parent = f.getParentFile();
             if (parent != null && !parent.exists()) parent.mkdirs();
-            File tmp = new File(parent, f.getName() + ".tmp");
+            tmp = new File(parent, f.getName() + ".tmp");
             byte[] bytes = yaml.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
                 fos.write(bytes);
                 fos.flush();
+                try {
+                    fos.getFD().sync();
+                } catch (Throwable t) {
+                    try {
+                        TtsDiagnostics.recordRuntimeWarning("VoiceMetaStore.syncVoicePoolYamlFromDb",
+                                "tmp fsync 失败: " + t.getMessage());
+                    } catch (Throwable ignored) {}
+                }
             }
-            if (!tmp.renameTo(f)) {
+            boolean moved = false;
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                try {
+                    java.nio.file.Files.move(tmp.toPath(), f.toPath(),
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    moved = true;
+                } catch (Throwable ignored) {
+                }
+            }
+            if (!moved) {
+                try {
+                    moved = tmp.renameTo(f);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (!moved) {
+                // 回退路径同样 fsync，确保断电时不丢内容
                 try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f)) {
                     fos.write(bytes);
                     fos.flush();
+                    try {
+                        fos.getFD().sync();
+                    } catch (Throwable t) {
+                        try {
+                            TtsDiagnostics.recordRuntimeWarning("VoiceMetaStore.syncVoicePoolYamlFromDb",
+                                    "回退写 fsync 失败: " + t.getMessage());
+                        } catch (Throwable ignored) {}
+                    }
                 }
+            }
+            if (tmp != null && tmp.exists()) {
                 //noinspection ResultOfMethodCallIgnored
                 tmp.delete();
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (tmp != null) {
+                try { tmp.delete(); } catch (Throwable ignored) {}
+            }
+            try {
+                TtsDiagnostics.recordRuntimeWarning("VoiceMetaStore.syncVoicePoolYamlFromDb",
+                        t.getClass().getSimpleName() + ": " + t.getMessage());
+            } catch (Throwable ignored) {
+            }
+            try {
+                android.util.Log.w("VoiceMetaStore", "syncVoicePoolYamlFromDb failed: " + t.getMessage());
+            } catch (Throwable ignored) {}
+        }
     }
 
     private static String findVoiceItemTableByCols(SQLiteDatabase db) {

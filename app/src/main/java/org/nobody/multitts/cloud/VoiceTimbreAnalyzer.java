@@ -378,7 +378,7 @@ public final class VoiceTimbreAnalyzer {
         HttpURLConnection conn = null;
         try {
             String endpoint = "https://generativelanguage.googleapis.com/v1beta/models/"
-                    + modelName + ":generateContent?key=" + apiKey;
+                    + modelName + ":generateContent";
             URL url = new URL(endpoint);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
@@ -386,6 +386,7 @@ public final class VoiceTimbreAnalyzer {
             conn.setReadTimeout(READ_TIMEOUT_MS);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setRequestProperty("x-goog-api-key", apiKey);
 
             String b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP);
             String prompt = "请仔细听这段TTS试听音频（音色名：" + (displayName == null ? "" : displayName)

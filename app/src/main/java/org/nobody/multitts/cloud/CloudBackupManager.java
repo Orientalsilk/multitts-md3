@@ -99,7 +99,7 @@ public final class CloudBackupManager {
         LinearLayout cloudCard = CloudThemeHelper.createCard(activity);
         cloudCard.addView(CloudThemeHelper.createSectionTitle(activity, "2. 备份到云端（WebDAV · 坚果云 / Alist 等）"));
         TextView webdavTip = new TextView(activity);
-        webdavTip.setText("说明：坚果云须使用「应用专用密码」，先在网盘建好子文件夹（如 MultiTTS），地址须以 /backup.json 结尾。点此可一键填入坚果云示例地址。");
+        webdavTip.setText("说明：坚果云须使用「应用专用密码」，先在网盘建好子文件夹（如 MultiTTS），地址须以 /backup.json 结尾，且必须为 HTTPS（明文 HTTP 仅允许本机/局域网）。点此可一键填入坚果云示例地址。");
         webdavTip.setTextSize(12f);
         webdavTip.setTextColor(CloudThemeHelper.textSecondary(activity));
         webdavTip.setPadding(0, 0, 0, CloudThemeHelper.dp(activity, 6));
@@ -113,9 +113,12 @@ public final class CloudBackupManager {
         final EditText etUser = CloudThemeHelper.createInput(activity, "WebDAV 账号", sp.getString(KEY_USER, ""), 1);
         final EditText etPass = CloudThemeHelper.createInput(activity, "WebDAV 应用密码", CloudPrefs.getSecret(sp, KEY_PASS, ""), 1);
         etPass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        final EditText etCloudPass = CloudThemeHelper.createInput(activity, "云端备份口令（可选；留空则上传脱敏备份，不含密钥）", "", 1);
+        etCloudPass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         cloudCard.addView(etUrl);
         cloudCard.addView(etUser);
         cloudCard.addView(etPass);
+        cloudCard.addView(etCloudPass);
 
         LinearLayout cloudRow = new LinearLayout(activity);
         cloudRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -144,13 +147,15 @@ public final class CloudBackupManager {
             saveWebDavPrefs(activity, etUrl, etUser, etPass);
             CloudThemeHelper.safeDismissDialog(dlg);
             restoreWebDav(activity, etUrl.getText().toString().trim(),
-                    etUser.getText().toString().trim(), etPass.getText().toString().trim(), onRestored);
+                    etUser.getText().toString().trim(), etPass.getText().toString().trim(),
+                    etCloudPass.getText().toString().trim(), onRestored);
         });
         btnUpload.setOnClickListener(v -> {
             saveWebDavPrefs(activity, etUrl, etUser, etPass);
             CloudThemeHelper.safeDismissDialog(dlg);
             uploadWebDav(activity, etUrl.getText().toString().trim(),
-                    etUser.getText().toString().trim(), etPass.getText().toString().trim());
+                    etUser.getText().toString().trim(), etPass.getText().toString().trim(),
+                    etCloudPass.getText().toString().trim());
         });
         CloudThemeHelper.safeShowDialog(activity, dlg);
     }
@@ -416,7 +421,7 @@ public final class CloudBackupManager {
     }
 
     public static String exportFullBackupJson(Context ctx) {
-        return exportFullBackupJson(ctx, true);
+        return exportFullBackupJson(ctx, false);
     }
 
     public static String exportFullBackupJson(Context ctx, boolean includeSecrets) {
@@ -441,14 +446,22 @@ public final class CloudBackupManager {
                         item.put("code", e.code != null ? e.code : "");
                         item.put("name", e.name != null ? e.name : "");
                         item.put("type", e.type != null ? e.type : "");
-                        item.put("param", (includeSecrets && e.param != null) ? e.param : "");
+                        String paramOut = "";
+                        if (includeSecrets) {
+                            try {
+                                paramOut = CloudTtsConfig.fromEngine(e).toParamJson();
+                            } catch (Throwable ignored) {
+                                paramOut = e.param != null ? e.param : "";
+                            }
+                        }
+                        item.put("param", paramOut);
                         String rawUrl = e.url != null ? e.url : "";
                         if (!includeSecrets && !rawUrl.isEmpty()) {
-                            rawUrl = rawUrl.replaceAll("([?&](?:api_?key|key|token|secret|auth|password)=)[^&]*", "$1***");
+                            rawUrl = SecretRedactor.redactUrl(rawUrl);
                         }
                         item.put("url", rawUrl);
                         item.put("header", (includeSecrets && e.header != null) ? e.header : "");
-                        item.put("note", e.note != null ? e.note : "");
+                        item.put("note", (!includeSecrets && e.note != null) ? SecretRedactor.redactJsonSecrets(e.note) : (e.note != null ? e.note : ""));
                         enginesArr.put(item);
 
                         if (qc != null && !TextUtils.isEmpty(e.code)) {
@@ -485,9 +498,24 @@ public final class CloudBackupManager {
             SharedPreferences cloudSp = ctx.getSharedPreferences("cloud_tts_prefs", Context.MODE_PRIVATE);
             for (java.util.Map.Entry<String, ?> entry : cloudSp.getAll().entrySet()) {
                 String k = entry.getKey();
-                if ("ai_auto_book_prefix".equals(k)) continue;
-                if (!includeSecrets && k != null && (k.contains("key") || k.contains("Key") || k.contains("pass") || k.contains("token") || k.contains("secret"))) continue;
-                if (entry.getValue() != null) aiPrefsObj.put(k, entry.getValue());
+                if (k == null || "ai_auto_book_prefix".equals(k)) continue;
+                if ("engine_secret_vault_v1".equals(k)) continue;
+                Object v = entry.getValue();
+                if (v == null) continue;
+                if (includeSecrets) {
+                    if (SecretRedactor.shouldEncryptPrefKey(k)) {
+                        aiPrefsObj.put(k, CloudPrefs.getSecret(cloudSp, k, ""));
+                    } else {
+                        aiPrefsObj.put(k, v);
+                    }
+                } else {
+                    if (SecretRedactor.isSensitiveKey(k) || SecretRedactor.shouldEncryptPrefKey(k)) continue;
+                    if (v instanceof String) {
+                        String sv = (String) v;
+                        if (sv.startsWith("enc:v1:") || sv.startsWith("obf:v1:")) continue;
+                    }
+                    aiPrefsObj.put(k, v);
+                }
             }
             root.put("cloudPrefs", aiPrefsObj);
 
@@ -563,6 +591,35 @@ public final class CloudBackupManager {
                     && !root.has("voicePairs")) {
                 return false;
             }
+            JSONObject aiPrefsObj = root.optJSONObject("cloudPrefs");
+            if (aiPrefsObj != null) {
+                SharedPreferences.Editor ced = ctx.getSharedPreferences("cloud_tts_prefs", Context.MODE_PRIVATE).edit();
+                java.util.Iterator<String> keys = aiPrefsObj.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    if ("ai_auto_book_prefix".equals(k)) continue;
+                    if ("engine_secret_vault_v1".equals(k)) continue;
+                    Object v = aiPrefsObj.opt(k);
+                    if (v instanceof Boolean) ced.putBoolean(k, (Boolean) v);
+                    else if (v instanceof Integer) ced.putInt(k, (Integer) v);
+                    else if (v instanceof Long) ced.putLong(k, (Long) v);
+                    else if (v instanceof Double) ced.putFloat(k, ((Double) v).floatValue());
+                    else if (v instanceof String) {
+                        String sv = (String) v;
+                        if (SecretRedactor.shouldEncryptPrefKey(k) && !sv.isEmpty()) {
+                            if (sv.startsWith("enc:v1:") || sv.startsWith("obf:v1:")) {
+                                ced.putString(k, sv);
+                            } else {
+                                ced.putString(k, CloudPrefs.encryptSecret(sv));
+                            }
+                        } else {
+                            ced.putString(k, sv);
+                        }
+                    }
+                }
+                ced.apply();
+            }
+
             JSONArray arr = root.optJSONArray("cloudEngines");
             if (arr != null && arr.length() > 0) {
                 Class<?> kd = Class.forName("K6.d");
@@ -578,7 +635,11 @@ public final class CloudBackupManager {
                     e.header = o.optString("header", "");
                     e.note = o.optString("note", "");
                     if (!TextUtils.isEmpty(e.code)) {
-                        try { kd.getMethod("l", Engine.class).invoke(null, e); } catch (Throwable ignored) {}
+                        try {
+                            CloudTtsConfig cfg = CloudTtsConfig.fromEngine(e);
+                            CloudTtsConfig.prepareStoredEngine(ctx, e, cfg);
+                            kd.getMethod("l", Engine.class).invoke(null, e);
+                        } catch (Throwable ignored) {}
                     }
                 }
             }
@@ -612,23 +673,6 @@ public final class CloudBackupManager {
                     }
                     qc.getMethod("Z").invoke(null);
                 } catch (Throwable ignored) {}
-            }
-
-            JSONObject aiPrefsObj = root.optJSONObject("cloudPrefs");
-            if (aiPrefsObj != null) {
-                SharedPreferences.Editor ced = ctx.getSharedPreferences("cloud_tts_prefs", Context.MODE_PRIVATE).edit();
-                java.util.Iterator<String> keys = aiPrefsObj.keys();
-                while (keys.hasNext()) {
-                    String k = keys.next();
-                    if ("ai_auto_book_prefix".equals(k)) continue;
-                    Object v = aiPrefsObj.opt(k);
-                    if (v instanceof Boolean) ced.putBoolean(k, (Boolean) v);
-                    else if (v instanceof Integer) ced.putInt(k, (Integer) v);
-                    else if (v instanceof Long) ced.putLong(k, (Long) v);
-                    else if (v instanceof Double) ced.putFloat(k, ((Double) v).floatValue());
-                    else if (v instanceof String) ced.putString(k, (String) v);
-                }
-                ced.apply();
             }
 
             SharedPreferences.Editor ed = ctx.getSharedPreferences("cloud_tts_ui", Context.MODE_PRIVATE).edit();
@@ -1322,12 +1366,15 @@ public final class CloudBackupManager {
 
     private static boolean tryMkcolParent(String fileUrlStr, String user, String pass) {
         try {
+            if (!CleartextPolicy.isUrlAllowed(fileUrlStr)) return false;
             int lastSlash = fileUrlStr.lastIndexOf('/');
             if (lastSlash <= 8) return false;
             String parentUrl = fileUrlStr.substring(0, lastSlash + 1);
+            if (!CleartextPolicy.isUrlAllowed(parentUrl)) return false;
             HttpURLConnection mk = (HttpURLConnection) new URL(parentUrl).openConnection();
             try {
                 mk.setRequestMethod("MKCOL");
+                mk.setInstanceFollowRedirects(false);
                 mk.setConnectTimeout(8000);
                 mk.setReadTimeout(8000);
                 if (!TextUtils.isEmpty(user)) {
@@ -1344,24 +1391,38 @@ public final class CloudBackupManager {
         }
     }
 
-    private static void uploadWebDav(final Activity act, final String urlStr, final String user, final String pass) {
-        if (TextUtils.isEmpty(urlStr)) {
+    private static void uploadWebDav(final Activity act, final String urlStr, final String user, final String pass, final String backupPass) {
+        final String targetUrl = urlStr == null ? "" : urlStr.trim();
+        if (TextUtils.isEmpty(targetUrl)) {
             Toast.makeText(act, "请填写 WebDAV 地址", Toast.LENGTH_SHORT).show();
             return;
         }
+        if (!CleartextPolicy.isUrlAllowed(targetUrl)) {
+            Toast.makeText(act, "WebDAV 地址必须为 HTTPS；明文 HTTP 仅允许本机/局域网地址", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final String finalUser = user == null ? "" : user.trim();
+        final String finalPass = pass == null ? "" : pass;
+        final String finalBackupPass = backupPass == null ? "" : backupPass.trim();
         if (!SynthesisLimiter.runCriticalBackground(() -> {
             HttpURLConnection conn = null;
             try {
-                final String payload = exportFullBackupJson(act);
+                final String payload;
+                if (!finalBackupPass.isEmpty()) {
+                    payload = encryptBackupWithPassphrase(exportFullBackupJson(act, true), finalBackupPass);
+                } else {
+                    payload = exportFullBackupJson(act, false);
+                }
                 byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
-                conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                conn = (HttpURLConnection) new URL(targetUrl).openConnection();
                 conn.setRequestMethod("PUT");
                 conn.setDoOutput(true);
+                conn.setInstanceFollowRedirects(false);
                 conn.setFixedLengthStreamingMode(bytes.length);
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(15000);
-                if (!TextUtils.isEmpty(user)) {
-                    String auth = Base64.encodeToString((user + ":" + pass).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+                if (!TextUtils.isEmpty(finalUser)) {
+                    String auth = Base64.encodeToString((finalUser + ":" + finalPass).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
                     conn.setRequestProperty("Authorization", "Basic " + auth);
                 }
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
@@ -1378,15 +1439,16 @@ public final class CloudBackupManager {
                 if (code == 409) {
                     try { conn.disconnect(); } catch (Throwable ignored) {}
                     conn = null;
-                    if (tryMkcolParent(urlStr, user, pass)) {
-                        conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                    if (tryMkcolParent(targetUrl, finalUser, finalPass)) {
+                        conn = (HttpURLConnection) new URL(targetUrl).openConnection();
                         conn.setRequestMethod("PUT");
                         conn.setDoOutput(true);
+                        conn.setInstanceFollowRedirects(false);
                         conn.setFixedLengthStreamingMode(bytes.length);
                         conn.setConnectTimeout(10000);
                         conn.setReadTimeout(15000);
-                        if (!TextUtils.isEmpty(user)) {
-                            String auth = Base64.encodeToString((user + ":" + pass).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+                        if (!TextUtils.isEmpty(finalUser)) {
+                            String auth = Base64.encodeToString((finalUser + ":" + finalPass).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
                             conn.setRequestProperty("Authorization", "Basic " + auth);
                         }
                         conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
@@ -1405,13 +1467,17 @@ public final class CloudBackupManager {
                 final boolean ok = (code >= 200 && code < 300);
                 final String msg;
                 if (ok) {
-                    msg = "WebDAV 备份上传成功";
+                    msg = finalBackupPass.isEmpty()
+                            ? "WebDAV 备份上传成功（脱敏版，不含 API Key）"
+                            : "WebDAV 备份上传成功（已用备份口令加密）";
                 } else if (code == 401) {
                     msg = "WebDAV 鉴权失败 (401)：请检查邮箱账号与应用专用密码";
                 } else if (code == 403) {
                     msg = "WebDAV 无权写入 (403)：不能放根目录，须先建子目录且以 /backup.json 结尾";
                 } else if (code == 409) {
                     msg = "WebDAV 目录不存在 (409)：请先在网盘新建对应子文件夹";
+                } else if (code >= 300 && code < 400) {
+                    msg = "WebDAV 拒绝重定向 (HTTP " + code + ")，请检查地址是否正确";
                 } else {
                     msg = "WebDAV 上传失败 (HTTP " + code + ")";
                 }
@@ -1430,23 +1496,36 @@ public final class CloudBackupManager {
         }
     }
 
-    private static void restoreWebDav(final Activity act, final String urlStr, final String user, final String pass, final Runnable onRestored) {
-        if (TextUtils.isEmpty(urlStr)) {
+    private static void restoreWebDav(final Activity act, final String urlStr, final String user, final String pass, final String backupPass, final Runnable onRestored) {
+        final String targetUrl = urlStr == null ? "" : urlStr.trim();
+        if (TextUtils.isEmpty(targetUrl)) {
             Toast.makeText(act, "请填写 WebDAV 地址", Toast.LENGTH_SHORT).show();
             return;
         }
+        if (!CleartextPolicy.isUrlAllowed(targetUrl)) {
+            Toast.makeText(act, "WebDAV 地址必须为 HTTPS；明文 HTTP 仅允许本机/局域网地址", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final String finalUser = user == null ? "" : user.trim();
+        final String finalPass = pass == null ? "" : pass;
+        final String finalBackupPass = backupPass == null ? "" : backupPass.trim();
         if (!SynthesisLimiter.runCriticalBackground(() -> {
             HttpURLConnection conn = null;
             try {
-                conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                conn = (HttpURLConnection) new URL(targetUrl).openConnection();
                 conn.setRequestMethod("GET");
+                conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(15000);
-                if (!TextUtils.isEmpty(user)) {
-                    String auth = Base64.encodeToString((user + ":" + pass).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+                if (!TextUtils.isEmpty(finalUser)) {
+                    String auth = Base64.encodeToString((finalUser + ":" + finalPass).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
                     conn.setRequestProperty("Authorization", "Basic " + auth);
                 }
                 int code = conn.getResponseCode();
+                if (code >= 300 && code < 400) {
+                    CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "拉取失败：WebDAV 拒绝重定向 (HTTP " + code + ")", Toast.LENGTH_SHORT));
+                    return;
+                }
                 if (code < 200 || code >= 300) {
                     CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "拉取失败 (HTTP " + code + ")", Toast.LENGTH_SHORT));
                     return;
@@ -1463,7 +1542,14 @@ public final class CloudBackupManager {
                         bos.write(buf, 0, n);
                     }
                 }
-                final boolean ok = importFullBackupJson(act, new String(bos.toByteArray(), StandardCharsets.UTF_8));
+                String raw = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+                if (raw.contains("multitts-encrypted-backup-v1")) {
+                    if (finalBackupPass.isEmpty()) {
+                        throw new java.io.IOException("该云端备份已加密，请填写备份口令");
+                    }
+                    raw = decryptBackupWithPassphrase(raw, finalBackupPass);
+                }
+                final boolean ok = importFullBackupJson(act, raw);
                 CloudThemeHelper.safeRunOnUi(act, () -> {
                     CloudThemeHelper.safeToast(act, ok ? "WebDAV 备份已恢复" : "备份格式无效", Toast.LENGTH_SHORT);
                     if (ok) showUndecryptableKeysDialogIfNeeded(act);

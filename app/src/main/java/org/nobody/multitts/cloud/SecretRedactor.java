@@ -1,0 +1,156 @@
+package org.nobody.multitts.cloud;
+
+import android.net.Uri;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
+
+/** 统一的敏感字段脱敏工具：配置分享、备份导出、URL 清洗共用同一套判定。 */
+public final class SecretRedactor {
+
+    private static final Pattern FREE_TEXT_KV = Pattern.compile(
+            "(?i)((?:apikey|api[_-]?key|secretkey|secret[_-]?key|accesskey|access[_-]?key|secret|token|password|passwd|authorization|bearer)\\s*[:=]\\s*)([^\\s&\"]+)");
+    private static final Pattern TOKEN_LIKE = Pattern.compile("(?i)(sk-[a-z0-9_\\-]{8,}|bearer\\s+[a-z0-9._\\-]{8,})");
+
+    private SecretRedactor() {
+    }
+
+    public static boolean isSensitiveKey(String key) {
+        if (key == null) return false;
+        String low = key.toLowerCase(Locale.US);
+        return low.contains("key") || low.contains("token") || low.contains("secret")
+                || low.contains("pass") || low.contains("auth") || low.contains("credential")
+                || low.contains("cookie") || low.contains("signature");
+    }
+
+    public static boolean shouldEncryptPrefKey(String key) {
+        if (key == null) return false;
+        String low = key.toLowerCase(Locale.US);
+        return isSensitiveKey(key)
+                || low.startsWith("ai_pool_custom_json")
+                || low.startsWith("polyphonic_ai_key");
+    }
+
+    public static String redactFreeText(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String out = raw;
+        try {
+            out = FREE_TEXT_KV.matcher(out).replaceAll("$1***");
+            out = TOKEN_LIKE.matcher(out).replaceAll("***");
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    public static String redactJsonSecrets(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String trimmed = raw.trim();
+        try {
+            if (trimmed.startsWith("{")) {
+                Object out = redactValue(new JSONObject(trimmed));
+                return out instanceof JSONObject ? ((JSONObject) out).toString() : "";
+            }
+            if (trimmed.startsWith("[")) {
+                Object out = redactValue(new JSONArray(trimmed));
+                return out instanceof JSONArray ? ((JSONArray) out).toString() : "";
+            }
+        } catch (Throwable ignored) {
+        }
+        return redactFreeText(raw);
+    }
+
+    private static Object redactValue(Object value) {
+        if (value instanceof JSONObject) {
+            JSONObject obj = (JSONObject) value;
+            Iterator<String> keys = obj.keys();
+            java.util.ArrayList<String> keyList = new java.util.ArrayList<>();
+            while (keys.hasNext()) keyList.add(keys.next());
+            for (String k : keyList) {
+                if (isSensitiveKey(k)) {
+                    try {
+                        obj.put(k, "");
+                    } catch (Throwable ignored) {
+                    }
+                    continue;
+                }
+                try {
+                    Object v = obj.opt(k);
+                    if (v instanceof JSONObject || v instanceof JSONArray) {
+                        obj.put(k, redactValue(v));
+                    } else if (v instanceof String) {
+                        String s = ((String) v).trim();
+                        if (s.startsWith("{") || s.startsWith("[")) {
+                            try {
+                                Object nested = redactValue(s.startsWith("{") ? new JSONObject(s) : new JSONArray(s));
+                                obj.put(k, nested);
+                            } catch (Throwable ignored) {
+                                obj.put(k, redactFreeText((String) v));
+                            }
+                        } else if (!s.isEmpty()) {
+                            obj.put(k, redactFreeText((String) v));
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            return obj;
+        }
+        if (value instanceof JSONArray) {
+            JSONArray arr = (JSONArray) value;
+            for (int i = 0; i < arr.length(); i++) {
+                try {
+                    Object v = arr.opt(i);
+                    if (v instanceof JSONObject || v instanceof JSONArray) {
+                        arr.put(i, redactValue(v));
+                    } else if (v instanceof String) {
+                        String s = ((String) v).trim();
+                        if (s.startsWith("{") || s.startsWith("[")) {
+                            try {
+                                arr.put(i, redactValue(s.startsWith("{") ? new JSONObject(s) : new JSONArray(s)));
+                            } catch (Throwable ignored) {
+                                arr.put(i, redactFreeText((String) v));
+                            }
+                        } else if (!s.isEmpty()) {
+                            arr.put(i, redactFreeText((String) v));
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            return arr;
+        }
+        return value;
+    }
+
+    public static String redactUrl(String url) {
+        if (url == null || url.isEmpty()) return "";
+        try {
+            Uri u = Uri.parse(url);
+            Uri.Builder b = u.buildUpon();
+            if (u.getUserInfo() != null) {
+                b.userInfo(null);
+            }
+            if (u.getQuery() != null) {
+                b.clearQuery();
+                for (String name : u.getQueryParameterNames()) {
+                    if (name == null || isSensitiveKey(name)) continue;
+                    List<String> values = u.getQueryParameters(name);
+                    if (values == null || values.isEmpty()) {
+                        b.appendQueryParameter(name, "");
+                    } else {
+                        for (String v : values) b.appendQueryParameter(name, v);
+                    }
+                }
+            }
+            b.fragment(null);
+            return b.build().toString();
+        } catch (Throwable ignored) {
+            return redactFreeText(url);
+        }
+    }
+}

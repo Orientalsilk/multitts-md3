@@ -189,6 +189,18 @@ public class CloudTtsConfig {
                         t.getClass().getSimpleName() + ": " + t.getMessage());
             }
         }
+        if (cfg.apiKey == null) cfg.apiKey = "";
+        if (cfg.secretKey == null) cfg.secretKey = "";
+        if (cfg.apiKey.isEmpty() && cfg.secretKey.isEmpty()
+                && engine.code != null && !engine.code.trim().isEmpty()) {
+            EngineSecretStore.Secret sec = EngineSecretStore.load(ReloadSafety.appContext(), engine.code);
+            cfg.apiKey = sec.apiKey;
+            cfg.secretKey = sec.secretKey;
+        }
+        if ((!cfg.apiKey.isEmpty() || !cfg.secretKey.isEmpty())
+                && engine.code != null && !engine.code.trim().isEmpty()) {
+            EngineSecretStore.save(ReloadSafety.appContext(), engine.code, cfg.apiKey, cfg.secretKey);
+        }
         if (cfg.providerType == CloudTtsProviderType.GEMINI) {
             cfg.model = migrateRetiredGeminiModel(cfg.model);
         }
@@ -212,13 +224,32 @@ public class CloudTtsConfig {
         return model.trim();
     }
 
+    public static void prepareStoredEngine(android.content.Context ctx, Engine engine, CloudTtsConfig cfg) {
+        if (engine == null || cfg == null) return;
+        if (engine.code != null && !engine.code.trim().isEmpty()
+                && ((cfg.apiKey != null && !cfg.apiKey.isEmpty())
+                || (cfg.secretKey != null && !cfg.secretKey.isEmpty()))) {
+            EngineSecretStore.save(ctx, engine.code, cfg.apiKey, cfg.secretKey);
+        }
+        engine.param = cfg.toParamJsonForStorage();
+    }
+
     public String toParamJson() {
+        return toParamJsonInternal(true);
+    }
+
+    /** 落库/备份用：密钥不写进 Engine.param，由 EngineSecretStore 加密保管。 */
+    public String toParamJsonForStorage() {
+        return toParamJsonInternal(false);
+    }
+
+    private String toParamJsonInternal(boolean includeSecrets) {
         try {
             JSONObject json = new JSONObject();
             json.put("providerType", providerType.engineType);
             json.put("baseUrl", baseUrl != null ? baseUrl : "");
-            json.put("apiKey", apiKey != null ? apiKey : "");
-            json.put("secretKey", secretKey != null ? secretKey : "");
+            json.put("apiKey", includeSecrets && apiKey != null ? apiKey : "");
+            json.put("secretKey", includeSecrets && secretKey != null ? secretKey : "");
             json.put("region", region != null ? region : "");
             json.put("appId", appId != null ? appId : "");
             json.put("model", model != null ? model : "");
@@ -255,6 +286,10 @@ public class CloudTtsConfig {
 
             for (Engine e : saved) {
                 if (e == null || TextUtils.isEmpty(e.code)) continue;
+                try {
+                    CloudTtsConfig preparedCfg = fromEngine(e);
+                    prepareStoredEngine(ReloadSafety.appContext(), e, preparedCfg);
+                } catch (Throwable ignored) {}
                 boolean exists = false;
                 try {
                     Object db = helper.getMethod("a").invoke(null);
