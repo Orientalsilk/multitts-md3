@@ -1497,6 +1497,7 @@ public final class VoiceMetaStore {
                 own.voicePool().moveGroups(norm);
             }
         } catch (Throwable ignored) {}
+        if (movedCount > 0) syncVoicePoolYamlFromDb(ctx);
         return movedCount;
     }
 
@@ -1625,7 +1626,36 @@ public final class VoiceMetaStore {
                 own.catalog().flush();
             }
         } catch (Throwable ignored) {}
+        if (addedCount > 0) syncVoicePoolYamlFromDb(ctx);
         return addedCount;
+    }
+
+    /** 把宿主 SQLite 最新声音池同步原子写回 files/voice/voice_pool.yaml，保证原生导出 voicePool.zip 不为空。 */
+    private static void syncVoicePoolYamlFromDb(Context ctx) {
+        if (ctx == null) return;
+        try {
+            int[] cnt = new int[1];
+            String yaml = CloudBackupManager.exportVoicePoolFromHostDb(ctx, cnt, null);
+            if (cnt[0] <= 0 || TextUtils.isEmpty(yaml)) return;
+            File f = VoiceYaml.path(ctx, "voice_pool.yaml");
+            if (f == null) return;
+            File parent = f.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            File tmp = new File(parent, f.getName() + ".tmp");
+            byte[] bytes = yaml.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+            if (!tmp.renameTo(f)) {
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f)) {
+                    fos.write(bytes);
+                    fos.flush();
+                }
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
+        } catch (Throwable ignored) {}
     }
 
     private static String findVoiceItemTableByCols(SQLiteDatabase db) {
