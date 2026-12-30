@@ -446,18 +446,21 @@ public final class AppUpdateChecker {
         }
         android.content.pm.PackageInfo current = pm.getPackageInfo(
                 ctx.getPackageName(), android.content.pm.PackageManager.GET_SIGNATURES);
-        if (archive.signatures != null && current.signatures != null
-                && archive.signatures.length > 0 && current.signatures.length > 0) {
-            byte[] a = archive.signatures[0].toByteArray();
-            boolean matched = false;
-            for (android.content.pm.Signature sig : current.signatures) {
-                if (sig != null && java.util.Arrays.equals(a, sig.toByteArray())) {
-                    matched = true;
-                    break;
-                }
-            }
-            if (!matched) throw new IllegalStateException("下载的 APK 签名与当前版本不一致，已拒绝安装");
+        if (archive.signatures == null || archive.signatures.length == 0) {
+            throw new IllegalStateException("下载的 APK 缺少签名，已拒绝安装");
         }
+        if (current.signatures == null || current.signatures.length == 0) {
+            throw new IllegalStateException("无法读取当前应用的签名，已拒绝安装");
+        }
+        byte[] a = archive.signatures[0].toByteArray();
+        boolean matched = false;
+        for (android.content.pm.Signature sig : current.signatures) {
+            if (sig != null && java.util.Arrays.equals(a, sig.toByteArray())) {
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) throw new IllegalStateException("下载的 APK 签名与当前版本不一致，已拒绝安装");
     }
 
     private static HttpURLConnection openGithubDownloadConnection(String urlStr,

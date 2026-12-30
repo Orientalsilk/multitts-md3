@@ -1087,6 +1087,7 @@ public class CloudEngineActivity extends Activity {
         }
         org.nobody.multitts.cloud.CleartextPolicy.requireAllowed(finalUrl);
         java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(finalUrl).openConnection();
+        org.nobody.multitts.cloud.CleartextPolicy.disableAutoRedirects(conn);
         conn.setRequestMethod(method);
         conn.setConnectTimeout(10000);
         conn.setReadTimeout(readTimeoutMs);
@@ -1217,6 +1218,7 @@ public class CloudEngineActivity extends Activity {
             try {
                 org.nobody.multitts.cloud.CleartextPolicy.requireAllowed(endpointUrl);
                 java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(endpointUrl).openConnection();
+                org.nobody.multitts.cloud.CleartextPolicy.disableAutoRedirects(conn);
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(15000);
                 if (CloudTtsProviderType.isCloudType(engine.type)) {

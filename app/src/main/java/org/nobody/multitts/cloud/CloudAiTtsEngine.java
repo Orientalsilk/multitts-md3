@@ -175,6 +175,7 @@ public class CloudAiTtsEngine implements h {
                 HttpURLConnection conn = null;
                 try {
                     conn = (HttpURLConnection) new URL(origin).openConnection();
+                    CleartextPolicy.disableAutoRedirects(conn);
                     conn.setRequestMethod("HEAD");
                     conn.setConnectTimeout(5000);
                     conn.setReadTimeout(5000);
@@ -1414,6 +1415,7 @@ public class CloudAiTtsEngine implements h {
         boolean isLocal = isLocalLoopbackUrl(finalUrl);
         CloudHttpHelper.ensureHttpPoolTuned();
         HttpURLConnection conn = (HttpURLConnection) new URL(finalUrl).openConnection();
+        CleartextPolicy.disableAutoRedirects(conn);
         if (!registerConnection(conn, requestEpoch)) throw new IOException("Cancelled");
         boolean completedCleanly = false;
         try {
@@ -1512,6 +1514,7 @@ public class CloudAiTtsEngine implements h {
         CleartextPolicy.requireAllowed(spec.url);
         CloudHttpHelper.ensureHttpPoolTuned();
         HttpURLConnection conn = (HttpURLConnection) new URL(spec.url).openConnection();
+        CleartextPolicy.disableAutoRedirects(conn);
         if (!registerConnection(conn, epoch)) return true;
         boolean completedCleanly = false;
         try {
@@ -1883,6 +1886,7 @@ public class CloudAiTtsEngine implements h {
             String apiKey = keys.get(keyIdx);
             CleartextPolicy.requireAllowed(url);
             HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+            CleartextPolicy.disableAutoRedirects(conn);
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(10_000);
             conn.setReadTimeout(fishTimeoutMs);
@@ -2472,6 +2476,7 @@ public class CloudAiTtsEngine implements h {
             String apiKey = keys.get(keyIdx);
             CleartextPolicy.requireAllowed(url);
             HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+            CleartextPolicy.disableAutoRedirects(conn);
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(5_000);
             conn.setReadTimeout(10_000);
@@ -3186,6 +3191,7 @@ public class CloudAiTtsEngine implements h {
         CleartextPolicy.requireAllowed(urlStr);
         CloudHttpHelper.ensureHttpPoolTuned();
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        CleartextPolicy.disableAutoRedirects(conn);
         conn.setRequestMethod(method);
         int readMs = Math.max(10, Math.min(180, config != null ? config.timeoutSeconds : 25)) * 1000;
         conn.setConnectTimeout(isLocalLoopbackUrl(urlStr) ? 2000 : 5000);

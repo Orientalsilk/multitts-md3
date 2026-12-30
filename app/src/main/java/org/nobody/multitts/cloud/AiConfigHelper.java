@@ -731,6 +731,7 @@ public final class AiConfigHelper {
             try {
                 CleartextPolicy.requireAllowed(endpoint);
                 conn = (HttpURLConnection) new URL(endpoint).openConnection();
+                CleartextPolicy.disableAutoRedirects(conn);
                 conn.setRequestMethod("POST");
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(60000);

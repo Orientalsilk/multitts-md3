@@ -63,12 +63,16 @@ public final class EngineSecretStore {
         }
     }
 
-    public static void save(Context ctx, String code, String apiKey, String secretKey) {
-        if (ctx == null || code == null || code.trim().isEmpty()) return;
+    /**
+     * 写入加密仓并同步落盘。返回 true 表示密钥已确认持久化（或已存在等价值），
+     * 调用方只有在返回 true 时才允许删除对应的明文副本，避免永久丢密钥。
+     */
+    public static boolean save(Context ctx, String code, String apiKey, String secretKey) {
+        if (ctx == null || code == null || code.trim().isEmpty()) return false;
         synchronized (LOCK) {
             try {
                 SharedPreferences sp = prefs(ctx);
-                if (sp == null) return;
+                if (sp == null) return false;
                 JSONObject vault = readVault(sp);
                 String ak = apiKey == null ? "" : apiKey;
                 String sk = secretKey == null ? "" : secretKey;
@@ -76,19 +80,20 @@ public final class EngineSecretStore {
                 if (old != null
                         && ak.equals(old.optString("apiKey", ""))
                         && sk.equals(old.optString("secretKey", ""))) {
-                    return;
+                    return true;
                 }
                 JSONObject entry = new JSONObject();
                 entry.put("apiKey", ak);
                 entry.put("secretKey", sk);
                 vault.put(code, entry);
-                CloudPrefs.putSecret(sp, VAULT_KEY, vault.toString());
+                return CloudPrefs.putSecretSync(sp, VAULT_KEY, vault.toString());
             } catch (Throwable t) {
                 try {
                     TtsDiagnostics.recordRuntimeWarning("EngineSecretStore.save",
                             t.getClass().getSimpleName() + ": " + t.getMessage());
                 } catch (Throwable ignored) {
                 }
+                return false;
             }
         }
     }
@@ -140,7 +145,10 @@ public final class EngineSecretStore {
                 db.beginTransaction();
                 try {
                     for (String[] row : pending) {
-                        EngineSecretStore.save(ctx, row[0], row[2], row[3]);
+                        // 只有加密仓确认落盘成功，才允许清除该行的明文，避免永久丢密钥。
+                        if (!EngineSecretStore.save(ctx, row[0], row[2], row[3])) {
+                            continue;
+                        }
                         ContentValues cv = new ContentValues();
                         cv.put("param", row[1]);
                         int n = db.update(qt, cv, "`code`=?", new String[]{row[0]});

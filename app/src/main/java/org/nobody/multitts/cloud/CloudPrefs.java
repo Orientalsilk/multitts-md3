@@ -89,6 +89,17 @@ public final class CloudPrefs {
         sp.edit().putString(key, encrypted).apply();
     }
 
+    /**
+     * 同步落盘版：迁移等“必须先确认密钥已持久化、才能删除明文副本”的场景使用。
+     * 返回 true 表示已 commit 成功；加密失败或磁盘不可写时返回 false。
+     */
+    public static boolean putSecretSync(SharedPreferences sp, String key, String plainValue) {
+        if (sp == null || key == null) return false;
+        String encrypted = encryptSecret(plainValue);
+        if (encrypted.isEmpty()) return false;
+        return sp.edit().putString(key, encrypted).commit();
+    }
+
     public static String getSecret(SharedPreferences sp, String key, String defaultValue) {
         if (sp == null || key == null) return defaultValue;
         String stored = sp.getString(key, null);

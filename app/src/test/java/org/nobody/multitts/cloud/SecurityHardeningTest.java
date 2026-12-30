@@ -42,4 +42,33 @@ public class SecurityHardeningTest {
         Assert.assertFalse(out.contains("sk-abcdef1234567890"));
         Assert.assertFalse(out.contains("topsecret"));
     }
+
+    @Test
+    public void sensitiveKeyUsesTokenMatchingWithoutFalsePositives() {
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("apiKey"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("secretKey"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("access_token"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("accessToken"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("appSecret"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("Authorization"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("clientSecret"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("cookie"));
+        Assert.assertFalse(SecretRedactor.isSensitiveKey("keyword"));
+        Assert.assertFalse(SecretRedactor.isSensitiveKey("hotkey"));
+        Assert.assertFalse(SecretRedactor.isSensitiveKey("author"));
+        Assert.assertFalse(SecretRedactor.isSensitiveKey("bypass"));
+        Assert.assertFalse(SecretRedactor.isSensitiveKey("monkey"));
+        Assert.assertFalse(SecretRedactor.isSensitiveKey("tokenizer"));
+        Assert.assertFalse(SecretRedactor.isSensitiveKey("keyboard"));
+        Assert.assertFalse(SecretRedactor.isSensitiveKey("providerType"));
+        Assert.assertFalse(SecretRedactor.isSensitiveKey("appId"));
+        Assert.assertFalse(SecretRedactor.isSensitiveKey("baseUrl"));
+    }
+
+    @Test
+    public void ipv4MappedIpv6IsTreatedAsLocalOrPrivate() {
+        Assert.assertTrue(CleartextPolicy.isLocalOrPrivateHost("::ffff:127.0.0.1"));
+        Assert.assertTrue(CleartextPolicy.isLocalOrPrivateHost("::ffff:192.168.1.10"));
+        Assert.assertFalse(CleartextPolicy.isLocalOrPrivateHost("::ffff:8.8.8.8"));
+    }
 }

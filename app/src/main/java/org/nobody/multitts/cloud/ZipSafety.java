@@ -4,11 +4,9 @@ import android.content.Context;
 import android.net.Uri;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -89,7 +87,6 @@ public final class ZipSafety {
                     }
                 }
                 File tmp = File.createTempFile("mt_unzip_", ".tmp", parent != null ? parent : root);
-                boolean published = false;
                 try {
                     try (FileOutputStream fos = new FileOutputStream(tmp)) {
                         int n;
@@ -111,30 +108,13 @@ public final class ZipSafety {
                     if (dest.isDirectory()) {
                         throw new IOException("目标路径是目录: " + name);
                     }
-                    if (dest.exists() && !dest.delete()) {
-                        throw new IOException("无法覆盖目标文件: " + name);
-                    }
-                    if (tmp.renameTo(dest)) {
-                        published = true;
-                    } else {
-                        try (FileInputStream in = new FileInputStream(tmp);
-                             FileOutputStream out = new FileOutputStream(dest)) {
-                            int n;
-                            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-                            out.flush();
-                            try {
-                                out.getFD().sync();
-                            } catch (Throwable ignored) {
-                            }
-                        }
-                        published = true;
+                    // tmp 与 dest 同目录（同文件系统），renameTo 原子替换目标；
+                    // 不要先 dest.delete()，否则 rename 失败/复制中断时会丢原文件。
+                    if (!tmp.renameTo(dest)) {
+                        throw new IOException("无法原子落盘目标文件: " + name);
                     }
                 } finally {
-                    if (!published) {
-                        try { tmp.delete(); } catch (Throwable ignored) {}
-                    } else {
-                        try { tmp.delete(); } catch (Throwable ignored) {}
-                    }
+                    try { tmp.delete(); } catch (Throwable ignored) {}
                 }
                 notifyProgress(callback, totalBytes);
                 zis.closeEntry();

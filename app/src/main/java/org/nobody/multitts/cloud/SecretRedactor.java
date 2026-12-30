@@ -16,16 +16,24 @@ public final class SecretRedactor {
     private static final Pattern FREE_TEXT_KV = Pattern.compile(
             "(?i)((?<![A-Za-z0-9_])(?:apikey|api[_-]?key|secretkey|secret[_-]?key|accesskey|access[_-]?key|key|secret|token|password|passwd|authorization|bearer|signature)\\s*[:=]\\s*)([^\\s&\"]+)");
     private static final Pattern TOKEN_LIKE = Pattern.compile("(?i)(sk-[a-z0-9_\\-]{8,}|bearer\\s+[a-z0-9._\\-]{8,})");
+    // 按分隔符与驼峰边界切词，避免 substring 命中 keyword/author/hotkey/bypass 等正常键名。
+    private static final Pattern KEY_TOKEN_SPLIT = Pattern.compile("[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])");
+    private static final java.util.Set<String> SENSITIVE_KEY_TOKENS = java.util.Collections.unmodifiableSet(
+            new java.util.HashSet<>(java.util.Arrays.asList(
+                    "key", "token", "secret", "password", "passwd", "pass", "auth",
+                    "authorization", "bearer", "credential", "cookie", "signature",
+                    "apikey", "accesskey", "secretkey", "clientsecret")));
 
     private SecretRedactor() {
     }
 
     public static boolean isSensitiveKey(String key) {
         if (key == null) return false;
-        String low = key.toLowerCase(Locale.US);
-        return low.contains("key") || low.contains("token") || low.contains("secret")
-                || low.contains("pass") || low.contains("auth") || low.contains("credential")
-                || low.contains("cookie") || low.contains("signature");
+        for (String tok : KEY_TOKEN_SPLIT.split(key)) {
+            if (tok.isEmpty()) continue;
+            if (SENSITIVE_KEY_TOKENS.contains(tok.toLowerCase(Locale.US))) return true;
+        }
+        return false;
     }
 
     public static boolean shouldEncryptPrefKey(String key) {
@@ -139,7 +147,7 @@ public final class SecretRedactor {
                 b.encodedAuthority(at >= 0 ? authority.substring(at + 1) : authority);
             }
             String path = u.getEncodedPath();
-            if (path != null && !path.isEmpty()) b.encodedPath(path);
+            if (path != null && !path.isEmpty()) b.encodedPath(redactFreeText(path));
             if (u.getEncodedQuery() != null) {
                 for (String name : u.getQueryParameterNames()) {
                     if (name == null || isSensitiveKey(name)) continue;

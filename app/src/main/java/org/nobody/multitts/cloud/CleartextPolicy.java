@@ -29,11 +29,19 @@ public final class CleartextPolicy {
             return true;
         }
         if (host.indexOf(':') >= 0) {
+            // IPv4-mapped IPv6（如 ::ffff:127.0.0.1）：剥掉前缀按 IPv4 判定
+            if (host.startsWith("::ffff:")) {
+                return isIpv4LocalOrPrivate(host.substring("::ffff:".length()));
+            }
             // IPv6 loopback / unique-local / link-local
             return "::1".equals(host) || host.startsWith("fc") || host.startsWith("fd")
                     || host.startsWith("fe8") || host.startsWith("fe9")
                     || host.startsWith("fea") || host.startsWith("feb");
         }
+        return isIpv4LocalOrPrivate(host);
+    }
+
+    private static boolean isIpv4LocalOrPrivate(String host) {
         String[] parts = host.split("\\.");
         if (parts.length != 4) return false;
         int[] nums = new int[4];
@@ -80,6 +88,18 @@ public final class CleartextPolicy {
     public static void requireAllowed(String url) throws IOException {
         if (!isUrlAllowed(url)) {
             throw new IOException("安全限制：远程地址必须使用 HTTPS；明文 HTTP 仅允许 localhost / 127.0.0.1 / 10.x / 192.168.x / 172.16-31.x 等本机或局域网地址");
+        }
+    }
+
+    /**
+     * 关闭自动重定向。云端 API 端点不应被 302 悄悄带走到明文地址；
+     * 调用方随后读取响应码时，3xx 会按既有逻辑 fail-closed（拒绝跟随）。
+     */
+    public static void disableAutoRedirects(java.net.HttpURLConnection c) {
+        if (c == null) return;
+        try {
+            c.setInstanceFollowRedirects(false);
+        } catch (Throwable ignored) {
         }
     }
 
