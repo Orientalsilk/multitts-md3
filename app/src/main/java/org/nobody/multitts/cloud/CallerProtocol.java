@@ -26,6 +26,8 @@ public final class CallerProtocol {
     public static final String KEY_STYLE = "legado.style";
     /** 可选的角色表演补充说明（与情绪指令合并）。 */
     public static final String KEY_INSTRUCTION = "legado.instruction";
+    /** 主控端（Legado）当前正在朗读的书籍名，用于覆盖通知监听，避免跨书残留。 */
+    public static final String KEY_BOOK_NAME = "legado.book.name";
 
     public static final class Request {
         public final boolean slave;
@@ -37,6 +39,7 @@ public final class CallerProtocol {
         public final int pauseAfterMs;
         public final String style;
         public final String instruction;
+        public final String bookName;
 
         Request(
                 boolean slave,
@@ -47,7 +50,8 @@ public final class CallerProtocol {
                 boolean hasPause,
                 int pauseAfterMs,
                 String style,
-                String instruction
+                String instruction,
+                String bookName
         ) {
             this.slave = slave;
             this.voiceName = safe(voiceName);
@@ -58,6 +62,7 @@ public final class CallerProtocol {
             this.pauseAfterMs = clampPause(pauseAfterMs);
             this.style = safe(style);
             this.instruction = safe(instruction);
+            this.bookName = safe(bookName);
         }
 
         public boolean isNarration() {
@@ -88,6 +93,7 @@ public final class CallerProtocol {
             String emotion = readString(b, KEY_EMOTION);
             String style = readString(b, KEY_STYLE);
             String instruction = readString(b, KEY_INSTRUCTION);
+            String bookName = readString(b, KEY_BOOK_NAME);
             boolean hasPause = b.containsKey(KEY_PAUSE_AFTER_MS);
             int pause = hasPause ? b.getInt(KEY_PAUSE_AFTER_MS, 0) : -1;
             String voiceName = "";
@@ -95,7 +101,7 @@ public final class CallerProtocol {
                 voiceName = req.getVoiceName();
             } catch (Throwable ignored) {}
             CURRENT.set(new Request(true, voiceName, roleName, roleType, emotion,
-                    hasPause, pause, style, instruction));
+                    hasPause, pause, style, instruction, bookName));
         } catch (Throwable ignored) {
             CURRENT.remove();
         }
@@ -112,8 +118,23 @@ public final class CallerProtocol {
             String style,
             String instruction
     ) {
+        return fromFields(voiceName, roleName, roleType, emotion,
+                hasPause, pauseAfterMs, style, instruction, "");
+    }
+
+    static Request fromFields(
+            String voiceName,
+            String roleName,
+            String roleType,
+            String emotion,
+            boolean hasPause,
+            int pauseAfterMs,
+            String style,
+            String instruction,
+            String bookName
+    ) {
         return new Request(true, voiceName, roleName, roleType, emotion,
-                hasPause, pauseAfterMs, style, instruction);
+                hasPause, pauseAfterMs, style, instruction, bookName);
     }
 
     /** 防御性清理：处理完成后释放当前线程上的从属请求上下文。 */

@@ -33,6 +33,8 @@ public final class ReaderBookDetector {
     private static final long REBIND_THROTTLE_MS = 15_000L;
     private static volatile long sLastSyncMs = 0L;
     private static volatile long sLastRebindMs = 0L;
+    private static volatile long sLastProtocolBookAt = 0L;
+    private static final long PROTOCOL_AUTHORITY_MS = 30_000L;
     private static volatile String sLastMediaPlayingPkg = "";
     private static volatile long sLastMediaPlayingMs = 0L;
     private static volatile String sLastDetectedBook = "";
@@ -115,6 +117,31 @@ public final class ReaderBookDetector {
 
     public static String getLastSyncDetail() {
         return sLastSyncDetail;
+    }
+
+    /** 从属协议是否在近期上报过书名；此期间协议书名优先于通知监听，避免被旧通知覆盖。 */
+    public static boolean hasRecentProtocolSync(long windowMs) {
+        long window = windowMs > 0 ? windowMs : PROTOCOL_AUTHORITY_MS;
+        return sLastProtocolBookAt > 0L && System.currentTimeMillis() - sLastProtocolBookAt < window;
+    }
+
+    /**
+     * Legado 通过从属合成协议上报当前书名。
+     * 协议书名是主控端真实播报上下文，优先级高于通知/MediaSession 监听；不依赖通知使用权。
+     */
+    public static void applyProtocolBook(Context ctx, String rawBook) {
+        if (ctx == null) return;
+        String book = AudioPostProcessCallback.cleanBookName(rawBook);
+        if (book.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        sLastProtocolBookAt = now;
+        sLastDetectedBook = book;
+        sLastDetectedPackage = "legado-slave-protocol";
+        sLastSyncDetail = "已识别(从属协议) → 《" + book + "》";
+        String current = AudioPostProcessCallback.getActiveBookName(ctx);
+        if (!book.equals(current)) {
+            AudioPostProcessCallback.setActiveBookName(ctx, book);
+        }
     }
 
     public static boolean isExcludedPackage(String pkg) {
@@ -208,6 +235,7 @@ public final class ReaderBookDetector {
                 || !AudioPostProcessCallback.isAutoFollowReaderBookEnabled(ctx)) {
             return;
         }
+        if (hasRecentProtocolSync(PROTOCOL_AUTHORITY_MS)) return;
         long now = System.currentTimeMillis();
         if (now - sLastSyncMs < SYNC_THROTTLE_MS) return;
         sLastSyncMs = now;
@@ -376,6 +404,11 @@ public final class ReaderBookDetector {
     }
 
     private static void applyDetectedBook(Context ctx, String cleanBook, String pkg) {
+        // 从属协议刚刚上报的书名是主控端真实播报上下文，通知慢一拍或来自旧书时不能覆盖它。
+        if (hasRecentProtocolSync(PROTOCOL_AUTHORITY_MS)
+                && !cleanBook.equals(sLastDetectedBook)) {
+            return;
+        }
         sLastDetectedBook = cleanBook;
         sLastDetectedPackage = pkg != null ? pkg : "";
         String current = AudioPostProcessCallback.getActiveBookName(ctx);

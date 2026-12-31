@@ -694,7 +694,13 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
         TextView tvAutoStatus = new TextView(activity);
         String lastDetected = ReaderBookDetector.getLastDetectedBook();
-        if (listenerGranted && !listenerConnected) {
+        boolean protocolActive = ReaderBookDetector.hasRecentProtocolSync(30_000L);
+        if (protocolActive) {
+            tvAutoStatus.setText("已通过 Legado 从属协议同步"
+                    + (lastDetected != null && !lastDetected.isEmpty()
+                        ? ": 《" + lastDetected + "》" : "当前书名")
+                    + "，不依赖通知使用权");
+        } else if (listenerGranted && !listenerConnected) {
             tvAutoStatus.setText("通知权限已开，但系统监听服务暂未连接（正在自动重连）；如持续显示「重连中」，请点右侧重新开关一次");
         } else if (listenerGranted) {
             String detail = ReaderBookDetector.getLastSyncDetail();
@@ -1410,6 +1416,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     public static SynthesisCallback wrap(Context ctx, SynthesisRequest req, SynthesisCallback delegate) {
         // 必须在任何宿主合成分支之前捕获本次请求的从属参数；同一线程后续进入 DirectTtsPipeline。
         CallerProtocol.capture(req);
+        CallerProtocol.Request callerRequest = CallerProtocol.current();
+        if (ctx != null && callerRequest != null && callerRequest.slave
+                && !callerRequest.bookName.isEmpty()) {
+            // Legado 主动上报当前朗读书名：即使通知监听没连上或还在用旧书，也立刻切到真实在读的书。
+            ReaderBookDetector.applyProtocolBook(ctx, callerRequest.bookName);
+        }
         if (ctx != null) {
             HostBridge.ensureRoleCacheCapacity(ctx, 500);
         }
@@ -1867,9 +1879,13 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         final Runnable refreshBookCard = () -> {
             String nb = getActiveBookName(activity);
             tvBookTitle.setText(nb.isEmpty() ? "当前模式：通用" : ("当前在听：《" + nb + "》"));
-            boolean autoOn = isAutoFollowReaderBookEnabled(activity) && ReaderBookDetector.isNotificationListenerEnabled(activity);
+            boolean protocolActive = ReaderBookDetector.hasRecentProtocolSync(30_000L);
+            boolean autoOn = protocolActive
+                    || (isAutoFollowReaderBookEnabled(activity) && ReaderBookDetector.isNotificationListenerEnabled(activity));
             StringBuilder sub = new StringBuilder();
-            sub.append(autoOn ? "自动跟随 · 已开启" : "点击可切书或开启自动跟随");
+            sub.append(protocolActive
+                    ? "从属协议 · 已同步"
+                    : (autoOn ? "自动跟随 · 已开启" : "点击可切书或开启自动跟随"));
             if (!nb.isEmpty()) {
                 java.util.Map<String, Integer> counts = listKnownBookCounts(activity);
                 int roleCnt = counts.containsKey(nb) ? counts.get(nb) : 0;

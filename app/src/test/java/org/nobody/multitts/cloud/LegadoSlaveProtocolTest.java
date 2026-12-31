@@ -39,6 +39,20 @@ public class LegadoSlaveProtocolTest {
     }
 
     @Test
+    public void callerBookNameIsCarriedBySlaveRequest() {
+        CallerProtocol.Request withBook = CallerProtocol.fromFields(
+                "voice-1", "角色", "character", "",
+                true, 0, "", "", "贞观大闲人");
+        assertTrue(withBook.slave);
+        assertEquals("贞观大闲人", withBook.bookName);
+
+        CallerProtocol.Request legacy = CallerProtocol.fromFields(
+                "voice-1", "角色", "character", "",
+                true, 0, "", "");
+        assertEquals("", legacy.bookName);
+    }
+
+    @Test
     public void callerEmotionMapsToProsodyAndProviderHints() {
         ContextProsodyAnalyzer.EmotionProfile happy = CallerProtocol.emotionProfile("cheerful");
         assertEquals("cheerful", happy.styleHint);
