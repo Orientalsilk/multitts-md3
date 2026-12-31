@@ -29,7 +29,15 @@ public final class MainThreadWatchdog {
 
     private static volatile boolean sStarted;
     private static volatile long sBeat;
+    private static volatile long sBeatPostedAt;
     private static volatile long sLastReport;
+    /** perf178：复用同一个心跳 Runnable，避免长期驻留时每 300ms 分配一个匿名对象。 */
+    private static final Runnable HEARTBEAT = new Runnable() {
+        @Override
+        public void run() {
+            sBeat = sBeatPostedAt;
+        }
+    };
 
     private MainThreadWatchdog() {
     }
@@ -48,13 +56,8 @@ public final class MainThreadWatchdog {
                     while (true) {
                         try {
                             Thread.sleep(TICK_MS);
-                            final long now = SystemClock.uptimeMillis();
-                            main.post(new Runnable() {
-                                @Override
-                                public void run() {
-                                    sBeat = now;
-                                }
-                            });
+                            sBeatPostedAt = SystemClock.uptimeMillis();
+                            main.post(HEARTBEAT);
                             long lag = SystemClock.uptimeMillis() - sBeat;
                             if (lag >= STALL_MS
                                     && SystemClock.uptimeMillis() - sLastReport >= COOLDOWN_MS) {

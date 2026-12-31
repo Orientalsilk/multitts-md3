@@ -1149,7 +1149,17 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private java.util.concurrent.ScheduledFuture<?> idleWatchdogFuture;
     /** perf177：记录最近一次收到 PCM 的单调时间，避免每个音频块都 cancel/schedule 一次看门狗。 */
     private long lastPcmAtMs;
+    /** perf178：看门狗代际，防止旧回调在 start 重入后误触发新一轮请求的超时。 */
+    private long idleWatchdogGeneration;
     private static final float GAIN_SMOOTH_REFERENCE_MS = 20.0f;
+    private static final ThreadLocal<java.security.MessageDigest> SHA256 = ThreadLocal.withInitial(() -> {
+        try {
+            return java.security.MessageDigest.getInstance("SHA-256");
+        } catch (Exception e) {
+            return null;
+        }
+    });
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
 
     private static long monoTimeMs() {
         return System.nanoTime() / 1_000_000L;
@@ -1219,13 +1229,15 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     static String speakerGainPrefKey(String key) {
         String k = key == null ? "default" : key;
         try {
-            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            java.security.MessageDigest md = SHA256.get();
+            if (md == null) md = java.security.MessageDigest.getInstance("SHA-256");
+            md.reset();
             byte[] d = md.digest(k.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder(KEY_SPEAKER_GAIN_PREFIX);
+            StringBuilder sb = new StringBuilder(KEY_SPEAKER_GAIN_PREFIX.length() + 32);
+            sb.append(KEY_SPEAKER_GAIN_PREFIX);
             for (int i = 0; i < 16 && i < d.length; i++) {
                 int v = d[i] & 0xFF;
-                if (v < 16) sb.append('0');
-                sb.append(Integer.toHexString(v));
+                sb.append(HEX_DIGITS[v >>> 4]).append(HEX_DIGITS[v & 0x0F]);
             }
             return sb.toString();
         } catch (Throwable t) {
@@ -1702,6 +1714,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     }
 
     private void cancelIdleWatchdog() {
+        idleWatchdogGeneration++;
         java.util.concurrent.ScheduledFuture<?> f = idleWatchdogFuture;
         idleWatchdogFuture = null;
         if (f != null) {
@@ -1711,22 +1724,23 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     private void armIdleWatchdog(long delayMs) {
         cancelIdleWatchdog();
-        scheduleIdleWatchdog(Math.max(1L, delayMs));
+        scheduleIdleWatchdog(Math.max(1L, delayMs), idleWatchdogGeneration);
     }
 
-    private void scheduleIdleWatchdog(long delayMs) {
+    private void scheduleIdleWatchdog(long delayMs, long generation) {
         idleWatchdogFuture = WATCHDOG_EXEC.schedule(
-                this::onIdleWatchdogTimeout, delayMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+                () -> onIdleWatchdogTimeout(generation), delayMs, java.util.concurrent.TimeUnit.MILLISECONDS);
     }
 
-    private void onIdleWatchdogTimeout() {
+    private void onIdleWatchdogTimeout(long generation) {
         SynthesisCallback target;
         synchronized (AudioPostProcessCallback.this) {
+            if (generation != idleWatchdogGeneration) return;
             if (!started || finished) return;
             long idleMs = monoTimeMs() - lastPcmAtMs;
             if (idleMs < IDLE_WITHOUT_PCM_MS) {
                 // 期间仍有 PCM 到达：不触发断流错误，按剩余空闲时间续约，避免每个音频块都重建任务。
-                scheduleIdleWatchdog(Math.max(1L, IDLE_WITHOUT_PCM_MS - idleMs));
+                scheduleIdleWatchdog(Math.max(1L, IDLE_WITHOUT_PCM_MS - idleMs), generation);
                 return;
             }
             finished = true;

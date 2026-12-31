@@ -61,6 +61,13 @@ public final class SlidingWindowSpeakerCache {
     private static final Pattern PUNCTUATION =
             Pattern.compile("[\\p{Punct}“”‘’「」『』，。！？、；：…—\\-·\\s]");
     private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
+    private static final ThreadLocal<MessageDigest> SHA1 = ThreadLocal.withInitial(() -> {
+        try {
+            return MessageDigest.getInstance("SHA-1");
+        } catch (Exception e) {
+            return null;
+        }
+    });
 
     /** 单句归因结果：说话人 + 受话人 + 置信度。 */
     public static final class Attribution {
@@ -216,7 +223,9 @@ public final class SlidingWindowSpeakerCache {
         String norm = WHITESPACE.matcher(text).replaceAll("").trim();
         if (norm.isEmpty()) return "";
         try {
-            MessageDigest md = MessageDigest.getInstance("SHA-1");
+            MessageDigest md = SHA1.get();
+            if (md == null) md = MessageDigest.getInstance("SHA-1");
+            md.reset();
             byte[] dig = md.digest(norm.getBytes(StandardCharsets.UTF_8));
             char[] out = new char[Math.min(10, dig.length) * 2];
             for (int i = 0; i < out.length / 2; i++) {

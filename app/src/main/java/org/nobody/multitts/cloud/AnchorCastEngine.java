@@ -242,17 +242,32 @@ public final class AnchorCastEngine {
     private static final Pattern BOOK_PREFIX_STRIP = Pattern.compile("^[《【\\[][^》】\\]]{0,60}[》】\\]]\\s*[+＋]\\s*");
     private static final Pattern EDGE_QUOTES = Pattern.compile("^[\"'“”‘’「」]+|[\"'“”‘’「」]+$");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
+    private static final ThreadLocal<MessageDigest> SHA256 = ThreadLocal.withInitial(() -> {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (Exception e) {
+            return null;
+        }
+    });
 
     private AnchorCastEngine() {}
 
     public static String fingerprint(String text) {
         String s = text == null ? "" : text;
         try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            MessageDigest md = SHA256.get();
+            if (md == null) md = MessageDigest.getInstance("SHA-256");
+            md.reset();
             byte[] d = md.digest(s.getBytes(StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < 12 && i < d.length; i++) sb.append(String.format(Locale.US, "%02x", d[i] & 0xff));
-            return s.length() + "-" + sb;
+            int n = Math.min(12, d.length);
+            char[] out = new char[n * 2];
+            for (int i = 0; i < n; i++) {
+                int v = d[i] & 0xFF;
+                out[i * 2] = HEX_DIGITS[v >>> 4];
+                out[i * 2 + 1] = HEX_DIGITS[v & 0x0F];
+            }
+            return s.length() + "-" + new String(out);
         } catch (Throwable t) {
             return s.length() + "-" + Integer.toHexString(s.hashCode());
         }
