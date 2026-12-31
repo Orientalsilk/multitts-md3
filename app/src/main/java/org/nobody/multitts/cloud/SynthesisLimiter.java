@@ -134,13 +134,17 @@ public final class SynthesisLimiter {
         }
 
         synchronized void acquire(long timeoutMs) throws InterruptedException {
-            long deadlineMs = System.currentTimeMillis() + Math.max(1L, timeoutMs);
+            long timeoutNs = TimeUnit.MILLISECONDS.toNanos(Math.max(1L, timeoutMs));
+            long deadlineNs = System.nanoTime() + timeoutNs;
             while (inUse >= maxPermits) {
-                long remaining = deadlineMs - System.currentTimeMillis();
-                if (remaining <= 0L) {
+                long remainingNs = deadlineNs - System.nanoTime();
+                if (remainingNs <= 0L) {
                     throw new IllegalStateException("PermitPool acquire timeout after " + timeoutMs + "ms");
                 }
-                wait(remaining);
+                long waitMs = remainingNs / 1_000_000L;
+                int waitNs = (int) (remainingNs % 1_000_000L);
+                if (waitMs == 0L && waitNs == 0) waitNs = 1;
+                wait(waitMs, waitNs);
             }
             inUse++;
         }

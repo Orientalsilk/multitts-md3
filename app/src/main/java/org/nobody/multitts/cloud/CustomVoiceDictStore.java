@@ -664,7 +664,7 @@ public final class CustomVoiceDictStore {
         }
     }
 
-    public static Entry lookupCached(String voiceId, String displayName) {
+    public static synchronized Entry lookupCached(String voiceId, String displayName) {
         if (totalCount == 0) return null;
         if (!TextUtils.isEmpty(voiceId)) {
             String key = voiceId.trim().toLowerCase(Locale.ROOT);
@@ -729,7 +729,7 @@ public final class CustomVoiceDictStore {
      * fix49：code 尾部/包含匹配 —— 词典 `lingguanshan` 与池子 `guanshan` 视为同一条。
      * 只在唯一命中时返回，避免 `alice` 这种短代号把整批女性音色全配错。
      */
-    static Entry codeFuzzyMatch(String code) {
+    static synchronized Entry codeFuzzyMatch(String code) {
         if (TextUtils.isEmpty(code) || code.length() < 3) return null;
         String c = code.toLowerCase(Locale.ROOT);
         Entry only = null;

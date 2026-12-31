@@ -1435,7 +1435,9 @@ public class CloudAiTtsEngine implements h {
             int code = conn.getResponseCode();
             byte[] resp;
             try (InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream()) {
-                resp = is != null ? readAllBytes(is) : new byte[0];
+                int cap = (code >= 200 && code < 300)
+                        ? MAX_BUFFERED_STREAM_AUDIO_BYTES : MAX_ERROR_BODY_BYTES;
+                resp = is != null ? readAllBytesLimited(is, cap) : new byte[0];
             }
             completedCleanly = true;
             if (code < 200 || code >= 300) {
@@ -1535,7 +1537,7 @@ public class CloudAiTtsEngine implements h {
             if (code < 200 || code >= 300) {
                 byte[] resp;
                 try (InputStream err = conn.getErrorStream()) {
-                    resp = err != null ? readAllBytes(err) : new byte[0];
+                    resp = err != null ? readAllBytesLimited(err, MAX_ERROR_BODY_BYTES) : new byte[0];
                 }
                 completedCleanly = true;
                 String msg = resp.length > 0 ? new String(resp, StandardCharsets.UTF_8) : ("HTTP " + code);
@@ -1561,6 +1563,8 @@ public class CloudAiTtsEngine implements h {
     }
 
     static final int MAX_BUFFERED_STREAM_AUDIO_BYTES = 32 * 1024 * 1024;
+    static final int MAX_ERROR_BODY_BYTES = 64 * 1024;
+    static final int MAX_HTTP_RESPONSE_BYTES = 16 * 1024 * 1024;
 
     static void writeBoundedStreamAudio(ByteArrayOutputStream out, byte[] data,
                                         int offset, int length) throws IOException {
@@ -3237,7 +3241,7 @@ public class CloudAiTtsEngine implements h {
                 int code = conn.getResponseCode();
                 if (code >= 200 && code < 300) {
                     try (InputStream is = conn.getInputStream()) {
-                        byte[] okBytes = readAllBytes(is);
+                        byte[] okBytes = readAllBytesLimited(is, MAX_HTTP_RESPONSE_BYTES);
                         transportOk = true;
                         return okBytes;
                     }
@@ -3277,7 +3281,7 @@ public class CloudAiTtsEngine implements h {
     }
 
     private static byte[] readAllBytes(InputStream is) throws IOException {
-        return CloudHttpHelper.readAllBytes(is);
+        return readAllBytesLimited(is, MAX_HTTP_RESPONSE_BYTES);
     }
 
     static byte[] readAllBytesLimited(InputStream is, int maxBytes) throws IOException {

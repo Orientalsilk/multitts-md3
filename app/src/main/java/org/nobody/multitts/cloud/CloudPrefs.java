@@ -133,8 +133,9 @@ public final class CloudPrefs {
     static String encryptSecret(String plainValue) {
         if (plainValue == null || plainValue.isEmpty()) return "";
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            SecretKey key = null;
             try {
-                SecretKey key = getOrCreateAesKey();
+                key = getOrCreateAesKey();
                 if (key != null) {
                     Cipher cipher = Cipher.getInstance(TRANSFORMATION);
                     byte[] iv = new byte[GCM_IV_BYTES];
@@ -147,7 +148,7 @@ public final class CloudPrefs {
                     return PREFIX_ENC_V1 + toHex(combined);
                 }
             } catch (Exception e) {
-                if (isKeyInvalidation(e)) cachedAesKey = null;
+                if (isKeyInvalidation(e)) handleKeyFailure(e, key);
                 try {
                     android.util.Log.e("CloudPrefs", "Keystore encrypt failed, falling back to obfuscation: " + e.getMessage());
                 } catch (Throwable ignored) {}
@@ -175,10 +176,11 @@ public final class CloudPrefs {
         if (stored == null || stored.isEmpty()) return "";
         if (stored.startsWith(PREFIX_ENC_V1)) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                SecretKey key = null;
                 try {
                     byte[] combined = fromHex(stored.substring(PREFIX_ENC_V1.length()));
                     if (combined != null && combined.length > GCM_IV_BYTES) {
-                        SecretKey key = getOrCreateAesKey();
+                        key = getOrCreateAesKey();
                         if (key != null) {
                             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
                             cipher.init(Cipher.DECRYPT_MODE, key,
@@ -188,7 +190,7 @@ public final class CloudPrefs {
                         }
                     }
                 } catch (Exception e) {
-                    if (isKeyInvalidation(e)) cachedAesKey = null;
+                    if (isKeyInvalidation(e)) handleKeyFailure(e, key);
                     try {
                         android.util.Log.w("CloudPrefs", "enc:v1 decrypt failed (device/key changed? please re-enter key): " + e.getMessage());
                     } catch (Throwable ignored) {}
@@ -210,6 +212,29 @@ public final class CloudPrefs {
         }
         // 兼容历史明文存储
         return stored;
+    }
+
+    private static boolean isPermanentKeyLoss(Throwable t) {
+        for (int depth = 0; t != null && depth < 8; depth++, t = t.getCause()) {
+            if (t instanceof UnrecoverableKeyException) return true;
+            if (t.getClass().getName().endsWith("KeyPermanentlyInvalidatedException")) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 仅清缓存会导致已永久失效的 KeyStore 别名一直被复用、后续保存永远只能降级混淆；
+     * 因此永久失效时删掉坏别名，让下一次 getOrCreateAesKey() 重新生成可用密钥。
+     */
+    private static synchronized void handleKeyFailure(Throwable e, SecretKey failedKey) {
+        if (cachedAesKey != null && cachedAesKey != failedKey) return;
+        cachedAesKey = null;
+        if (!isPermanentKeyLoss(e) || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        try {
+            KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
+            ks.load(null);
+            if (ks.containsAlias(KEY_ALIAS)) ks.deleteEntry(KEY_ALIAS);
+        } catch (Throwable ignored) {}
     }
 
     private static synchronized SecretKey getOrCreateAesKey() throws Exception {

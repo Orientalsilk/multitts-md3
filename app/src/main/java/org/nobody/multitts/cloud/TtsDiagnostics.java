@@ -2,6 +2,8 @@ package org.nobody.multitts.cloud;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.view.MotionEvent;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import org.nobody.multitts.cloud.ui.CloudThemeHelper;
@@ -497,6 +499,34 @@ public final class TtsDiagnostics {
         tvLog.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         scroll.addView(tvLog);
+        // 内层 ScrollView 套在 outerScroll 中会被父容器拦截纵向手势，导致只能看到顶部几条；
+        // 触摸日志区域时先禁用父级拦截，滑到边界后再交还外层，保证日志和整页都能滚动。
+        scroll.setOnTouchListener(new View.OnTouchListener() {
+            private float downY;
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                if (v.getParent() != null) {
+                    switch (event.getActionMasked()) {
+                        case MotionEvent.ACTION_DOWN:
+                            downY = event.getY();
+                            v.getParent().requestDisallowInterceptTouchEvent(true);
+                            break;
+                        case MotionEvent.ACTION_MOVE:
+                            float dy = event.getY() - downY;
+                            if ((dy > 0 && !v.canScrollVertically(-1))
+                                    || (dy < 0 && !v.canScrollVertically(1))) {
+                                v.getParent().requestDisallowInterceptTouchEvent(false);
+                            }
+                            break;
+                        case MotionEvent.ACTION_UP:
+                        case MotionEvent.ACTION_CANCEL:
+                            v.getParent().requestDisallowInterceptTouchEvent(false);
+                            break;
+                    }
+                }
+                return false;
+            }
+        });
         int maxH = Math.round(activity.getResources().getDisplayMetrics().heightPixels * 0.38f);
         logCard.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
         body.addView(logCard);

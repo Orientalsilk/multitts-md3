@@ -736,8 +736,12 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         card.addView(etNew);
 
         ScrollView listScroll = new ScrollView(activity);
+        // 书目多时给列表一个明确高度上限，否则弹窗会按内容撑高并把下方按钮裁出屏幕。
+        int listH = Math.max(CloudThemeHelper.dp(activity, 120),
+                Math.min(CloudThemeHelper.dp(activity, 260),
+                        (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.30f)));
         LinearLayout.LayoutParams lsLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.MATCH_PARENT, listH);
         lsLp.topMargin = CloudThemeHelper.dp(activity, 4);
         listScroll.setLayoutParams(lsLp);
 
@@ -1221,6 +1225,10 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             gains.clear();
         }
 
+        synchronized java.util.Map<String, Float> snapshot() {
+            return new java.util.HashMap<>(gains);
+        }
+
         synchronized int size() {
             return gains.size();
         }
@@ -1231,7 +1239,9 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private static final String KEY_SPEAKER_GAIN_PREFIX = "speaker_gain_v2_";
     private static final long GAIN_PERSIST_MIN_INTERVAL_MS = 20_000L;
     private static final float GAIN_PERSIST_MIN_DELTA = 0.02f;
-    private static volatile long sLastGainPersistMs = 0L;
+    /** 按音色分别节流：全局节流会让 20 秒内先后出现的其他角色永远轮不到落盘。 */
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> sGainPersistAtByKey =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private volatile String activeSpeakerKey = "default";
     private volatile float volumeScale = 1.0f;
 
@@ -1276,14 +1286,44 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         if (ctx == null || key == null || Float.isNaN(gain) || Float.isInfinite(gain)) return;
         float clamped = Math.max(0.65f, Math.min(1.30f, gain));
         long now = System.currentTimeMillis();
-        if (now - sLastGainPersistMs < GAIN_PERSIST_MIN_INTERVAL_MS) return;
+        Long last = sGainPersistAtByKey.get(key);
+        if (last != null && now - last < GAIN_PERSIST_MIN_INTERVAL_MS) return;
         try {
             SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             String pk = speakerGainPrefKey(key);
             float old = sp.getFloat(pk, -1.0f);
-            if (old >= 0.65f && Math.abs(old - clamped) < GAIN_PERSIST_MIN_DELTA) return;
+            if (old >= 0.65f && Math.abs(old - clamped) < GAIN_PERSIST_MIN_DELTA) {
+                sGainPersistAtByKey.put(key, now);
+                return;
+            }
             sp.edit().putFloat(pk, clamped).apply();
-            sLastGainPersistMs = now;
+            sGainPersistAtByKey.put(key, now);
+        } catch (Throwable ignored) {}
+    }
+
+    /** 清空内存缓存前，把还在 20 秒节流窗口里的增益补写一次，避免丢最后值。 */
+    private static void flushSpeakerGains() {
+        Context ctx = sGainPersistCtx;
+        if (ctx == null) return;
+        java.util.Map<String, Float> snap = SPEAKER_GAINS.snapshot();
+        if (snap.isEmpty()) return;
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            SharedPreferences.Editor ed = sp.edit();
+            boolean changed = false;
+            for (java.util.Map.Entry<String, Float> en : snap.entrySet()) {
+                String key = en.getKey();
+                Float gain = en.getValue();
+                if (key == null || gain == null || Float.isNaN(gain) || Float.isInfinite(gain)) continue;
+                float clamped = Math.max(0.65f, Math.min(1.30f, gain));
+                String pk = speakerGainPrefKey(key);
+                float old = sp.getFloat(pk, -1.0f);
+                if (old >= 0.65f && Math.abs(old - clamped) < GAIN_PERSIST_MIN_DELTA) continue;
+                ed.putFloat(pk, clamped);
+                changed = true;
+            }
+            if (changed) ed.apply();
+            sGainPersistAtByKey.clear();
         } catch (Throwable ignored) {}
     }
 
@@ -2272,6 +2312,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                     .putBoolean(KEY_CLOUD_PREFETCH_CACHE, cbPrefetch.isChecked())
                     .putBoolean(SlidingWindowSpeakerCache.PREF_ENABLED, cbSlidingLlm.isChecked())
                     .apply();
+            flushSpeakerGains();
             SPEAKER_GAINS.clear();
             CloudThemeHelper.safeDismissDialog(dialog);
             Toast.makeText(activity, "听书增强设置已保存并立即生效", Toast.LENGTH_SHORT).show();

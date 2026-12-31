@@ -385,8 +385,12 @@ public final class CloudBackupManager {
         LinearLayout pList = new LinearLayout(activity);
         pList.setOrientation(LinearLayout.VERTICAL);
         pSv.addView(pList);
+        // 备份文件多时限制列表高度，确保取消按钮始终留在屏幕内。
+        int pSvH = Math.max(CloudThemeHelper.dp(activity, 120),
+                Math.min(CloudThemeHelper.dp(activity, 280),
+                        (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.32f)));
         pOuter.addView(pSv, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams.MATCH_PARENT, pSvH));
         Button pCancel = CloudThemeHelper.createPillButton(activity, "取消", false);
         LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
