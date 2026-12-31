@@ -14,10 +14,11 @@ import java.util.regex.Pattern;
 public final class SecretRedactor {
 
     private static final Pattern FREE_TEXT_KV = Pattern.compile(
-            "(?i)((?<![A-Za-z0-9_])(?:apikey|api[_-]?key|secretkey|secret[_-]?key|accesskey|access[_-]?key|key|secret|token|password|passwd|authorization|bearer|signature)\\s*[:=]\\s*)([^\\s&\"]+)");
+            "(?i)((?<![A-Za-z0-9_])(?:apikeys?|api[_-]?keys?|secretkeys?|secret[_-]?keys?|accesskeys?|access[_-]?keys?|keys?|secrets?|tokens?|passwords?|passwds?|authorizations?|bearers?|signatures?)\\s*[:=]\\s*)([^\\s&\"]+)");
     private static final Pattern TOKEN_LIKE = Pattern.compile("(?i)(sk-[a-z0-9_\\-]{8,}|bearer\\s+[a-z0-9._\\-]{8,})");
-    // 按分隔符与驼峰边界切词，避免 substring 命中 keyword/author/hotkey/bypass 等正常键名。
-    private static final Pattern KEY_TOKEN_SPLIT = Pattern.compile("[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])");
+    // 按分隔符、小写/数字→大写、连续大写→词首大写三类边界切词，避免 substring 命中 keyword/author/hotkey/bypass 等正常键名。
+    private static final Pattern KEY_TOKEN_SPLIT = Pattern.compile(
+            "[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])");
     private static final java.util.Set<String> SENSITIVE_KEY_TOKENS = java.util.Collections.unmodifiableSet(
             new java.util.HashSet<>(java.util.Arrays.asList(
                     "key", "token", "secret", "password", "passwd", "pass", "auth",
@@ -31,7 +32,14 @@ public final class SecretRedactor {
         if (key == null) return false;
         for (String tok : KEY_TOKEN_SPLIT.split(key)) {
             if (tok.isEmpty()) continue;
-            if (SENSITIVE_KEY_TOKENS.contains(tok.toLowerCase(Locale.US))) return true;
+            String lower = tok.toLowerCase(Locale.US);
+            if (SENSITIVE_KEY_TOKENS.contains(lower)) return true;
+            // 复数形式（keys/tokens/passwords/secrets/cookies/credentials/apiKeys/accessTokens）
+            // 在词尾剥离一个 s 后归一到同一词表，避免漏脱敏。
+            if (lower.length() > 3 && lower.endsWith("s")
+                    && SENSITIVE_KEY_TOKENS.contains(lower.substring(0, lower.length() - 1))) {
+                return true;
+            }
         }
         return false;
     }

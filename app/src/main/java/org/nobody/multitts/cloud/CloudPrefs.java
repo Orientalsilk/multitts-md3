@@ -7,8 +7,10 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 
 import java.nio.charset.StandardCharsets;
+import java.security.InvalidKeyException;
 import java.security.KeyStore;
 import java.security.SecureRandom;
+import java.security.UnrecoverableKeyException;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -100,8 +102,21 @@ public final class CloudPrefs {
     public static boolean putSecretSync(SharedPreferences sp, String key, String plainValue) {
         if (sp == null || key == null) return false;
         String encrypted = encryptSecret(plainValue);
-        if (encrypted.isEmpty()) return false;
+        // 只有真正的 AndroidKeyStore 密文才算“安全落盘”；obf:v1 只是 XOR 混淆，
+        // 必须返回 false，避免迁移逻辑据此删除 SQLite 里的明文副本。
+        if (!isEncryptedV1(encrypted)) return false;
         return sp.edit().putString(key, encrypted).commit();
+    }
+
+    /** 仅当异常链指向密钥本身失效时才清空缓存；单条密文损坏（AEADBadTag 等）不能连累其他凭据。 */
+    static boolean isKeyInvalidation(Throwable t) {
+        for (int depth = 0; t != null && depth < 8; depth++, t = t.getCause()) {
+            // KeyPermanentlyInvalidatedException 是 InvalidKeyException 的子类，一并覆盖。
+            if (t instanceof InvalidKeyException || t instanceof UnrecoverableKeyException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static String getSecret(SharedPreferences sp, String key, String defaultValue) {
@@ -132,7 +147,7 @@ public final class CloudPrefs {
                     return PREFIX_ENC_V1 + toHex(combined);
                 }
             } catch (Exception e) {
-                cachedAesKey = null;
+                if (isKeyInvalidation(e)) cachedAesKey = null;
                 try {
                     android.util.Log.e("CloudPrefs", "Keystore encrypt failed, falling back to obfuscation: " + e.getMessage());
                 } catch (Throwable ignored) {}
@@ -173,7 +188,7 @@ public final class CloudPrefs {
                         }
                     }
                 } catch (Exception e) {
-                    cachedAesKey = null;
+                    if (isKeyInvalidation(e)) cachedAesKey = null;
                     try {
                         android.util.Log.w("CloudPrefs", "enc:v1 decrypt failed (device/key changed? please re-enter key): " + e.getMessage());
                     } catch (Throwable ignored) {}

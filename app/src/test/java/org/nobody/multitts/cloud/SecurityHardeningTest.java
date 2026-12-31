@@ -41,6 +41,10 @@ public class SecurityHardeningTest {
         String out = SecretRedactor.redactFreeText("Authorization: Bearer sk-abcdef1234567890 secretKey=topsecret");
         Assert.assertFalse(out.contains("sk-abcdef1234567890"));
         Assert.assertFalse(out.contains("topsecret"));
+        String plural = SecretRedactor.redactFreeText("tokens=abc123 secrets=def456 apiKeys=ghi789");
+        Assert.assertFalse(plural.contains("abc123"));
+        Assert.assertFalse(plural.contains("def456"));
+        Assert.assertFalse(plural.contains("ghi789"));
     }
 
     @Test
@@ -63,6 +67,23 @@ public class SecurityHardeningTest {
         Assert.assertFalse(SecretRedactor.isSensitiveKey("providerType"));
         Assert.assertFalse(SecretRedactor.isSensitiveKey("appId"));
         Assert.assertFalse(SecretRedactor.isSensitiveKey("baseUrl"));
+        // 复数键名与连续大写缩写不能漏脱敏
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("keys"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("tokens"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("passwords"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("secrets"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("cookies"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("credentials"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("apiKeys"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("accessTokens"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("APIToken"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("OAuthToken"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("JWTKey"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("APIKeys"));
+        Assert.assertTrue(SecretRedactor.isSensitiveKey("refreshTokens"));
+        Assert.assertFalse(SecretRedactor.isSensitiveKey("monkeys"));
+        Assert.assertFalse(SecretRedactor.isSensitiveKey("authors"));
+        Assert.assertFalse(SecretRedactor.isSensitiveKey("status"));
     }
 
     @Test
@@ -70,5 +91,27 @@ public class SecurityHardeningTest {
         Assert.assertTrue(CleartextPolicy.isLocalOrPrivateHost("::ffff:127.0.0.1"));
         Assert.assertTrue(CleartextPolicy.isLocalOrPrivateHost("::ffff:192.168.1.10"));
         Assert.assertFalse(CleartextPolicy.isLocalOrPrivateHost("::ffff:8.8.8.8"));
+        // 十六进制与未压缩形式的 IPv4-mapped IPv6
+        Assert.assertTrue(CleartextPolicy.isLocalOrPrivateHost("::ffff:7f00:1"));
+        Assert.assertTrue(CleartextPolicy.isLocalOrPrivateHost("0:0:0:0:0:ffff:127.0.0.1"));
+        Assert.assertTrue(CleartextPolicy.isLocalOrPrivateHost("::ffff:c0a8:10a"));
+        Assert.assertTrue(CleartextPolicy.isLocalOrPrivateHost("::ffff:a9fe:102"));
+        Assert.assertFalse(CleartextPolicy.isLocalOrPrivateHost("::ffff:808:808"));
+        Assert.assertFalse(CleartextPolicy.isLocalOrPrivateHost("0:0:0:0:0:ffff:8.8.8.8"));
+        // IPv6 loopback / ULA / link-local / 公网地址
+        Assert.assertTrue(CleartextPolicy.isLocalOrPrivateHost("[::1]"));
+        Assert.assertTrue(CleartextPolicy.isLocalOrPrivateHost("fd00::1"));
+        Assert.assertTrue(CleartextPolicy.isLocalOrPrivateHost("fe80::1"));
+        Assert.assertFalse(CleartextPolicy.isLocalOrPrivateHost("2001:4860:4860::8888"));
+        Assert.assertFalse(CleartextPolicy.isLocalOrPrivateHost("not:a:valid:host"));
+    }
+
+    @Test
+    public void cloudPrefsOnlyInvalidatesKeyCacheForKeyFailures() {
+        Assert.assertTrue(CloudPrefs.isKeyInvalidation(new java.security.InvalidKeyException("invalidated")));
+        Assert.assertTrue(CloudPrefs.isKeyInvalidation(
+                new RuntimeException(new java.security.UnrecoverableKeyException("lost"))));
+        Assert.assertFalse(CloudPrefs.isKeyInvalidation(new javax.crypto.AEADBadTagException("corrupt ciphertext")));
+        Assert.assertFalse(CloudPrefs.isKeyInvalidation(new IllegalArgumentException("bad iv")));
     }
 }

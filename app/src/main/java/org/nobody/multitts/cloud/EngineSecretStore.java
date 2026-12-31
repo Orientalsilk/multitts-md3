@@ -80,7 +80,8 @@ public final class EngineSecretStore {
                 if (old != null
                         && ak.equals(old.optString("apiKey", ""))
                         && sk.equals(old.optString("secretKey", ""))) {
-                    return true;
+                    // 等价值也必须确认仓本身是真加密落盘；若是历史明文/obf:v1 混淆，继续走下面的重写流程。
+                    return CloudPrefs.isEncryptedV1(sp.getString(VAULT_KEY, ""));
                 }
                 JSONObject entry = new JSONObject();
                 entry.put("apiKey", ak);

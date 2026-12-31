@@ -31,11 +31,15 @@ public final class MainThreadWatchdog {
     private static volatile long sBeat;
     private static volatile long sBeatPostedAt;
     private static volatile long sLastReport;
+    /** perf179：同一时刻只允许一条心跳在途，避免阻塞期间重复投递把队列延迟清零。 */
+    private static final java.util.concurrent.atomic.AtomicBoolean sPending =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
     /** perf178：复用同一个心跳 Runnable，避免长期驻留时每 300ms 分配一个匿名对象。 */
     private static final Runnable HEARTBEAT = new Runnable() {
         @Override
         public void run() {
             sBeat = sBeatPostedAt;
+            sPending.set(false);
         }
     };
 
@@ -56,8 +60,12 @@ public final class MainThreadWatchdog {
                     while (true) {
                         try {
                             Thread.sleep(TICK_MS);
-                            sBeatPostedAt = SystemClock.uptimeMillis();
-                            main.post(HEARTBEAT);
+                            if (sPending.compareAndSet(false, true)) {
+                                sBeatPostedAt = SystemClock.uptimeMillis();
+                                if (!main.post(HEARTBEAT)) {
+                                    sPending.set(false);
+                                }
+                            }
                             long lag = SystemClock.uptimeMillis() - sBeat;
                             if (lag >= STALL_MS
                                     && SystemClock.uptimeMillis() - sLastReport >= COOLDOWN_MS) {
