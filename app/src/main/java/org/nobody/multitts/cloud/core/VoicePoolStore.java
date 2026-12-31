@@ -2,6 +2,7 @@ package org.nobody.multitts.cloud.core;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.nobody.multitts.cloud.VoicePlatformNaming;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -274,6 +275,9 @@ public final class VoicePoolStore {
         int changed = 0;
         for (Entry e : entries.values()) {
             String target = liveMap.get(e.id);
+            if (target != null && !target.isEmpty()) {
+                target = VoicePlatformNaming.normalizeVoicePoolName(e.id, target);
+            }
             if (target != null && !target.isEmpty() && !target.equals(e.name)) {
                 e.name = target;
                 changed++;

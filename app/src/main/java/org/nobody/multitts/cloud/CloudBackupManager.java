@@ -1104,6 +1104,8 @@ public final class CloudBackupManager {
                     String nm = no == null ? "" : String.valueOf(no);
                     String val = vo == null ? "" : String.valueOf(vo);
                     if (val.isEmpty()) continue;
+                    // 导出前统一补平台前缀：Legado 按「平台 · 音色名」展示/检索，同时不新增 YAML 字段，宿主仍按 4 字段解析。
+                    nm = VoicePlatformNaming.normalizeVoicePoolName(val, nm);
                     sb.append("  - activate: ").append(act ? "true" : "false").append("\n")
                             .append("    group: ").append(quoteYamlKeyOrVal(ig)).append("\n")
                             .append("    name: ").append(quoteYamlKeyOrVal(nm)).append("\n")
@@ -1145,6 +1147,7 @@ public final class CloudBackupManager {
                     if (val == null || val.isEmpty()) continue;
                     if (grp == null) grp = "通用";
                     if (nm == null) nm = "";
+                    nm = VoicePlatformNaming.normalizeVoicePoolName(val, nm);
                     java.util.List<String[]> list = grouped.get(grp);
                     if (list == null) {
                         list = new java.util.ArrayList<>();

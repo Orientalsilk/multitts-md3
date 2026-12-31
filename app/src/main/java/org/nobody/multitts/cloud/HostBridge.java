@@ -1269,6 +1269,10 @@ public final class HostBridge {
                                     String liveName = liveMap.get(valObj);
                                     String alias = VoiceMetaStore.getAliasIfPresent((String) valObj);
                                     String targetName = (alias != null && !alias.isEmpty()) ? alias : liveName;
+                                    if (targetName != null && !targetName.isEmpty()) {
+                                        targetName = VoicePlatformNaming.normalizeVoicePoolName(
+                                                (String) valObj, targetName);
+                                    }
                                     if (targetName != null && !targetName.isEmpty() && !targetName.equals(nameObj)) {
                                         nameF.set(vi, targetName);
                                     }

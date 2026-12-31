@@ -650,7 +650,9 @@ public final class RoleTemplateHelper {
                         if (seenPairs.add(pairKey)) {
                             List<String[]> list = merged.get(ng);
                             if (list == null) { list = new ArrayList<>(); merged.put(ng, list); }
-                            list.add(new String[]{ng, curName, curValue, curActive ? "1" : "0"});
+                            list.add(new String[]{ng,
+                                    VoicePlatformNaming.normalizeVoicePoolName(curValue, curName),
+                                    curValue, curActive ? "1" : "0"});
                             existingIds.add(curValue);
                             if (curActive) activeCounts.put(ng, activeCounts.getOrDefault(ng, 0) + 1);
                         }
@@ -666,7 +668,9 @@ public final class RoleTemplateHelper {
                         if (seenPairs.add(pairKey)) {
                             List<String[]> list = merged.get(ng);
                             if (list == null) { list = new ArrayList<>(); merged.put(ng, list); }
-                            list.add(new String[]{ng, curName, curValue, curActive ? "1" : "0"});
+                            list.add(new String[]{ng,
+                                    VoicePlatformNaming.normalizeVoicePoolName(curValue, curName),
+                                    curValue, curActive ? "1" : "0"});
                             existingIds.add(curValue);
                             if (curActive) activeCounts.put(ng, activeCounts.getOrDefault(ng, 0) + 1);
                         }
@@ -691,7 +695,9 @@ public final class RoleTemplateHelper {
                 if (seenPairs.add(pairKey)) {
                     List<String[]> list = merged.get(ng);
                     if (list == null) { list = new ArrayList<>(); merged.put(ng, list); }
-                    list.add(new String[]{ng, curName, curValue, curActive ? "1" : "0"});
+                    list.add(new String[]{ng,
+                                    VoicePlatformNaming.normalizeVoicePoolName(curValue, curName),
+                                    curValue, curActive ? "1" : "0"});
                     existingIds.add(curValue);
                     if (curActive) activeCounts.put(ng, activeCounts.getOrDefault(ng, 0) + 1);
                 }
@@ -724,6 +730,7 @@ public final class RoleTemplateHelper {
             int alreadyActive = activeCounts.getOrDefault(targetGroup, 0);
             if (alreadyActive < cap) {
                 String disp = !sp.name.isEmpty() ? sp.name : sp.id;
+                disp = VoicePlatformNaming.normalizeVoicePoolName(sp.id, disp);
                 bucket.add(new String[]{targetGroup, disp, sp.id, "1"});
                 existingIds.add(sp.id);
                 seenPairs.add(targetGroup + "\u0000" + sp.id);
@@ -744,6 +751,7 @@ public final class RoleTemplateHelper {
             if (!allowCrossBucketFallback && existingIds.contains(fallback.id)) continue;
             if (!seenPairs.add(def.coreKey + "\u0000" + fallback.id)) continue;
             String disp = !fallback.name.isEmpty() ? fallback.name : fallback.id;
+            disp = VoicePlatformNaming.normalizeVoicePoolName(fallback.id, disp);
             bucket.add(new String[]{def.coreKey, disp, fallback.id, "1"});
             existingIds.add(fallback.id);
             activeCounts.put(def.coreKey, activeCounts.getOrDefault(def.coreKey, 0) + 1);
