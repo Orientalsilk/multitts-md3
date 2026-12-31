@@ -10,6 +10,8 @@ final class DialogueTurnRules {
 
     private static final Pattern SHORT_REPLY_OPENING =
             Pattern.compile("^(?:是|好|嗯|啊|行|遵命|明白|知道了|对)[，,！!。？！? ]");
+    private static final Pattern QUOTES_WHITESPACE =
+            Pattern.compile("[“”\"「」『』\\s]");
 
     private static final String[] HYPOTHETICAL_HEADS =
             {"要是", "如果", "若是", "假如", "假设", "万一", "一旦"};
@@ -79,7 +81,7 @@ final class DialogueTurnRules {
 
     private static String stripQuotesAndSpace(String s) {
         if (s == null) return "";
-        return s.replaceAll("[“”\"「」『』\\s]", "").trim();
+        return QUOTES_WHITESPACE.matcher(s).replaceAll("").trim();
     }
 
     private static boolean endsWithExclamation(String s) {

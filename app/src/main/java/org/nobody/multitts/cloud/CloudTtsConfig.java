@@ -374,13 +374,13 @@ public class CloudTtsConfig {
         if (app == null) return;
         android.content.SharedPreferences.Editor ed = app.getSharedPreferences("cloud_tts_ui", android.content.Context.MODE_PRIVATE).edit();
         if (codes == null || codes.isEmpty()) {
-            ed.remove("top_bar_engine_order").commit();
+            ed.remove("top_bar_engine_order").apply();
         } else {
             org.json.JSONArray arr = new org.json.JSONArray();
             for (String c : codes) {
                 if (!TextUtils.isEmpty(c)) arr.put(c);
             }
-            ed.putString("top_bar_engine_order", arr.toString()).commit();
+            ed.putString("top_bar_engine_order", arr.toString()).apply();
         }
     }
 

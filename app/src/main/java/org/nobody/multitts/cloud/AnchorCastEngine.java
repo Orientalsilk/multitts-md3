@@ -238,6 +238,10 @@ public final class AnchorCastEngine {
                     + "低声道|低声|沉声道|沉声|轻声道|轻声|冷冷道|冷冷|冷声道|冷声|开口道|开口|"
                     + "喃喃道|喃喃|嘟囔|嘀咕|自言自语|惊呼|大吼|咆哮|反问|追问|接口|接过话|附和|补充";
     private static final Pattern EMPHASIS_AFTER = Pattern.compile("^[，,。；;\\s]*(?:二字|两个字|四个字|几个字|这个词|这句话|这几个字|这番话|这个词儿)");
+    /** perf177：角色名规范化常被每句调用，预编译书名前缀、引号与空白正则。 */
+    private static final Pattern BOOK_PREFIX_STRIP = Pattern.compile("^[《【\\[][^》】\\]]{0,60}[》】\\]]\\s*[+＋]\\s*");
+    private static final Pattern EDGE_QUOTES = Pattern.compile("^[\"'“”‘’「」]+|[\"'“”‘’「」]+$");
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
 
     private AnchorCastEngine() {}
 
@@ -449,14 +453,14 @@ public final class AnchorCastEngine {
     public static String normalizeRoleName(String raw) {
         if (raw == null) return "";
         String s = raw.trim();
-        s = s.replaceAll("^[《【\\[][^》】\\]]{0,60}[》】\\]]\\s*[+＋]\\s*", "");
+        s = BOOK_PREFIX_STRIP.matcher(s).replaceFirst("");
         int p = Math.max(s.lastIndexOf('+'), s.lastIndexOf('＋'));
         if (p > 0 && p < s.length() - 1) {
             String tail = s.substring(p + 1).trim();
             if (!tail.isEmpty()) s = tail;
         }
-        s = s.replaceAll("^[\"'“”‘’「」]+|[\"'“”‘’「」]+$", "").trim();
-        s = s.replaceAll("\\s+", "");
+        s = EDGE_QUOTES.matcher(s).replaceAll("").trim();
+        s = WHITESPACE.matcher(s).replaceAll("");
         if (s.length() > 16) s = s.substring(0, 16);
         return s;
     }

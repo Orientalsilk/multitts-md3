@@ -8,6 +8,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * fix134：有界“场景对话记忆”。
@@ -27,6 +28,7 @@ public final class DialogueSceneMemory {
     private static final int MAX_PROMPT_TURNS = 12;
     private static final int MAX_PROMPT_CHARS = 1000;
     private static final long DEDUP_MS = 2500L;
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
 
     public static final class Turn {
         public final String book;
@@ -69,7 +71,7 @@ public final class DialogueSceneMemory {
     }
 
     private static String normText(String text) {
-        return text == null ? "" : text.replaceAll("\\s+", "").trim();
+        return text == null ? "" : WHITESPACE.matcher(text).replaceAll("").trim();
     }
 
     private static String clipText(String text) {
@@ -275,7 +277,7 @@ public final class DialogueSceneMemory {
 
     private static boolean endsWithAddressLead(String pre) {
         if (pre == null || pre.isEmpty()) return false;
-        String s = pre.replaceAll("\\s+", "");
+        String s = WHITESPACE.matcher(pre).replaceAll("");
         String[] leads = {
                 "对着", "向着", "朝着", "冲着", "看着", "望着", "盯着", "冲着",
                 "告诉", "通知", "提醒", "询问", "问", "叫", "喊", "吩咐", "嘱咐", "叮嘱",

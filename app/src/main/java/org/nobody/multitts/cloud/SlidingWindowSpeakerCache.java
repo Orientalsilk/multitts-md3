@@ -56,6 +56,11 @@ public final class SlidingWindowSpeakerCache {
             Pattern.compile("\"(\\d+)\"\\s*:\\s*\"([^\"]*)\"");
     private static final Pattern LOOSE_FIELD =
             Pattern.compile("\"(speaker|addressee|confidence)\"\\s*:\\s*\"([^\"]*)\"");
+    /** perf177：归因文本规范化是逐句热路径，预编译空白与标点剥离正则。 */
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+    private static final Pattern PUNCTUATION =
+            Pattern.compile("[\\p{Punct}“”‘’「」『』，。！？、；：…—\\-·\\s]");
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
 
     /** 单句归因结果：说话人 + 受话人 + 置信度。 */
     public static final class Attribution {
@@ -208,16 +213,18 @@ public final class SlidingWindowSpeakerCache {
      */
     public static String paragraphHash(String text) {
         if (text == null) return "";
-        String norm = text.replaceAll("\\s+", "").trim();
+        String norm = WHITESPACE.matcher(text).replaceAll("").trim();
         if (norm.isEmpty()) return "";
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-1");
             byte[] dig = md.digest(norm.getBytes(StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder(20);
-            for (int i = 0; i < 10 && i < dig.length; i++) {
-                sb.append(String.format(Locale.US, "%02x", dig[i] & 0xFF));
+            char[] out = new char[Math.min(10, dig.length) * 2];
+            for (int i = 0; i < out.length / 2; i++) {
+                int v = dig[i] & 0xFF;
+                out[i * 2] = HEX_DIGITS[v >>> 4];
+                out[i * 2 + 1] = HEX_DIGITS[v & 0x0F];
             }
-            return sb.toString();
+            return new String(out);
         } catch (Throwable ignored) {
             return Integer.toHexString(norm.hashCode());
         }
@@ -228,12 +235,12 @@ public final class SlidingWindowSpeakerCache {
      * fix134：从上一句末 32 字扩到 96 字，长句里的主谓宾也能区分上下文。
      */
     public static String contextParagraphHash(String prevText, String curText) {
-        String curNorm = curText == null ? "" : curText.replaceAll("\\s+", "").trim();
+        String curNorm = curText == null ? "" : WHITESPACE.matcher(curText).replaceAll("").trim();
         if (curNorm.isEmpty()) return "";
-        String prevNorm = prevText == null ? "" : prevText.replaceAll("\\s+", "").trim();
+        String prevNorm = prevText == null ? "" : WHITESPACE.matcher(prevText).replaceAll("").trim();
         // fix170：没有前文的极短句（“将军！”“打开！”“嗯。”）不能跨场景复用缓存。
         // 真机日志里天牢的“将军！”命中了旧场景残留的“潘安”，说明空前文+短句键会撞车。
-        String bare = curNorm.replaceAll("[\\p{Punct}“”‘’「」『』，。！？、；：…—\\-·\\s]", "");
+        String bare = PUNCTUATION.matcher(curNorm).replaceAll("");
         if (prevNorm.isEmpty() && bare.length() <= 4) return "";
         if (prevNorm.length() > PREV_HASH_CHARS) {
             prevNorm = prevNorm.substring(prevNorm.length() - PREV_HASH_CHARS);
@@ -369,7 +376,7 @@ public final class SlidingWindowSpeakerCache {
     /** 仅对足够长、辨识度较高的台词启用纯文本兜底键，避免「嗯。」等短句跨场景误命中。 */
     static String plainFallbackHash(String paraText) {
         if (paraText == null) return "";
-        String norm = paraText.replaceAll("\\s+", "").trim();
+        String norm = WHITESPACE.matcher(paraText).replaceAll("").trim();
         if (norm.length() < PLAIN_FALLBACK_MIN_CHARS) return "";
         return "plain:" + paragraphHash(norm);
     }

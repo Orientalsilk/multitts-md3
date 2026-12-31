@@ -1147,7 +1147,13 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                 return th;
             });
     private java.util.concurrent.ScheduledFuture<?> idleWatchdogFuture;
+    /** perf177：记录最近一次收到 PCM 的单调时间，避免每个音频块都 cancel/schedule 一次看门狗。 */
+    private long lastPcmAtMs;
     private static final float GAIN_SMOOTH_REFERENCE_MS = 20.0f;
+
+    private static long monoTimeMs() {
+        return System.nanoTime() / 1_000_000L;
+    }
 
     static float smoothRmsGain(float previousGain, float desiredGain, int sampleValues,
                                int sampleRate, int channelCount, boolean hasPrevious) {
@@ -1323,6 +1329,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private float prB0, prB1, prB2, prA1, prA2;
     private float hsB0, hsB1, hsB2, hsA1, hsA2;
     private boolean coeffsInit = false;
+    /** 上一次计算 EQ 系数时使用的采样率；不能拿已覆盖的 this.sampleRate 比较，否则换采样率不会重算。 */
+    private int eqSampleRate = 0;
 
     private AudioPostProcessCallback(Context ctx, SynthesisRequest req, SynthesisCallback delegate) {
         this.delegate = delegate;
@@ -1456,7 +1464,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     }
 
     private void initEqCoeffs(int sr) {
-        if (coeffsInit && sr == this.sampleRate) return;
+        if (coeffsInit && sr == eqSampleRate) return;
         float fs = Math.max(8000, sr);
         // Band 2: Presence +1.0 dB @ 3000 Hz (Q = 0.9) 温和提亮人声且不发尖破音
         double fcPr = Math.min(3000.0, fs * 0.36);
@@ -1483,6 +1491,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         hsB2 = (float) ((1.0 - alphaHs * aHs) / a0Hs);
         hsA1 = (float) ((-2.0 * cosHs) / a0Hs);
         hsA2 = (float) ((1.0 - alphaHs / aHs) / a0Hs);
+        eqSampleRate = sr;
         coeffsInit = true;
     }
 
@@ -1500,7 +1509,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         this.finished = false;
         resetStreamState();
         initEqCoeffs(this.sampleRate);
-        armIdleWatchdog();
+        lastPcmAtMs = monoTimeMs();
+        armIdleWatchdog(IDLE_WITHOUT_PCM_MS);
         return delegate.start(sampleRateInHz, audioFormat, channelCount);
     }
 
@@ -1531,7 +1541,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             return delegate.audioAvailable(buffer, offset, length);
         }
         hasAudioSinceReset = true;
-        armIdleWatchdog();
+        // perf177：只更新时间戳，不在这里取消并重建看门狗任务；看门狗触发时会按空闲时长自行续约。
+        lastPcmAtMs = monoTimeMs();
         boolean pcm16 = (audioFormat == AudioFormat.ENCODING_PCM_16BIT || audioFormat == AudioFormat.ENCODING_DEFAULT);
         final float userVolScale = this.volumeScale;
         final boolean needVolScale = Math.abs(userVolScale - 1.0f) > 0.001f;
@@ -1698,22 +1709,35 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         }
     }
 
-    private void armIdleWatchdog() {
+    private void armIdleWatchdog(long delayMs) {
         cancelIdleWatchdog();
-        idleWatchdogFuture = WATCHDOG_EXEC.schedule(() -> {
-            SynthesisCallback target;
-            synchronized (AudioPostProcessCallback.this) {
-                if (!started || finished) return;
-                finished = true;
-                idleWatchdogFuture = null;
-                resetStreamState();
-                target = delegate;
+        scheduleIdleWatchdog(Math.max(1L, delayMs));
+    }
+
+    private void scheduleIdleWatchdog(long delayMs) {
+        idleWatchdogFuture = WATCHDOG_EXEC.schedule(
+                this::onIdleWatchdogTimeout, delayMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
+
+    private void onIdleWatchdogTimeout() {
+        SynthesisCallback target;
+        synchronized (AudioPostProcessCallback.this) {
+            if (!started || finished) return;
+            long idleMs = monoTimeMs() - lastPcmAtMs;
+            if (idleMs < IDLE_WITHOUT_PCM_MS) {
+                // 期间仍有 PCM 到达：不触发断流错误，按剩余空闲时间续约，避免每个音频块都重建任务。
+                scheduleIdleWatchdog(Math.max(1L, IDLE_WITHOUT_PCM_MS - idleMs));
+                return;
             }
-            TtsDiagnostics.incWatchdogTriggered();
-            try {
-                target.error(TextToSpeech.ERROR_SYNTHESIS);
-            } catch (Throwable ignored) {}
-        }, IDLE_WITHOUT_PCM_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+            finished = true;
+            idleWatchdogFuture = null;
+            resetStreamState();
+            target = delegate;
+        }
+        TtsDiagnostics.incWatchdogTriggered();
+        try {
+            target.error(TextToSpeech.ERROR_SYNTHESIS);
+        } catch (Throwable ignored) {}
     }
 
     @Override

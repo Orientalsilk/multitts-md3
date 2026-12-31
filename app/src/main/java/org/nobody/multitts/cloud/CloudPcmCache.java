@@ -26,6 +26,15 @@ public final class CloudPcmCache {
     private static final long MAX_DISK_BYTES = 80L * 1024L * 1024L;
     static final int MAX_ENTRY_BYTES = 8 * 1024 * 1024;
     private static final String CACHE_DIR_NAME = "tts_pcm_cache";
+    /** perf177：复用一个线程私有的 SHA-256 实例，避免每次 buildKey 重复 getInstance 与构造开销。 */
+    private static final ThreadLocal<MessageDigest> SHA256 = ThreadLocal.withInitial(() -> {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (Exception e) {
+            return null;
+        }
+    });
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
 
     private static final LinkedHashMap<String, byte[]> MEM_LRU = new LinkedHashMap<>(64, 0.75f, true);
     // Keep slow filesystem work off the memory-cache monitor. Lock order is
@@ -205,7 +214,9 @@ public final class CloudPcmCache {
         String normText = normalizeTextForKey(text);
         if (normText.isEmpty() || normText.length() > 2500) return null;
         try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            MessageDigest md = SHA256.get();
+            if (md == null) md = MessageDigest.getInstance("SHA-256");
+            md.reset();
             StringBuilder raw = new StringBuilder(128);
             raw.append("v76|");
             appendLenField(raw, speakerId);
@@ -219,12 +230,13 @@ public final class CloudPcmCache {
             appendLenField(raw, instructionHint);
             appendLenField(raw, normText);
             byte[] digest = md.digest(raw.toString().getBytes(StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder(digest.length * 2);
-            for (byte b : digest) {
-                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
-                sb.append(Character.forDigit(b & 0xF, 16));
+            char[] out = new char[digest.length * 2];
+            for (int i = 0; i < digest.length; i++) {
+                int v = digest[i] & 0xFF;
+                out[i * 2] = HEX_DIGITS[v >>> 4];
+                out[i * 2 + 1] = HEX_DIGITS[v & 0x0F];
             }
-            return sb.toString();
+            return new String(out);
         } catch (Exception t) {
             return null;
         }

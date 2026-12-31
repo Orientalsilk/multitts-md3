@@ -1227,6 +1227,13 @@ public final class DialogueContextTracker {
      */
     private static final Pattern BOOK_PREFIX_PATTERN =
             Pattern.compile("^[《【\\[][^》】\\]]{0,60}[》】\\]]\\s*[+＋]\\s*");
+    /** perf177：高频路径预编译引号/空白剥离正则，避免每次朗读分句都重新编译 Pattern。 */
+    private static final Pattern QUOTES_WHITESPACE = Pattern.compile("[“”\"「」『』\\s]");
+    private static final Pattern SURNAME_MOU = Pattern.compile("([\\u4e00-\\u9fa5])某");
+
+    static String stripQuotesAndWhitespace(String s) {
+        return s == null ? "" : QUOTES_WHITESPACE.matcher(s).replaceAll("");
+    }
 
     public static String stripBookPrefix(String s) {
         if (s == null) return "";
@@ -2947,7 +2954,7 @@ public final class DialogueContextTracker {
     /** fix169：带身份头衔的强自称，比普通“我/本夫人”更依赖当前说话人身份。 */
     static boolean isStrongSelfTitleCue(String raw) {
         if (isEmptyStr(raw)) return false;
-        String t = raw.replaceAll("[“”\"「」『』\\s]", "");
+        String t = stripQuotesAndWhitespace(raw);
         // fix171：补“寡人/本太子/本殿下”，太子/帝王自称常出现在多男性同场，缺它会把台词错给旁白主语。
         String[] cues = {"本将军", "本官", "本座", "本侯", "本王", "本少爷", "本公子", "朕", "孤王",
                 "寡人", "本太子", "本殿下", "老夫"};
@@ -2967,7 +2974,7 @@ public final class DialogueContextTracker {
      */
     static String inferGroupSelfRole(String raw) {
         if (isEmptyStr(raw)) return "";
-        String t = raw.replaceAll("[“”\"「」『』\\s]", "");
+        String t = stripQuotesAndWhitespace(raw);
         Matcher m = GROUP_SELF_ROLE.matcher(t);
         while (m.find()) {
             String g = m.group(1);
@@ -2992,7 +2999,7 @@ public final class DialogueContextTracker {
      */
     static String inferSelfSurnameRole(String raw) {
         if (isEmptyStr(raw) || sSortedRoleNames == null || sSortedRoleNames.isEmpty()) return "";
-        Matcher m = Pattern.compile("([\\u4e00-\\u9fa5])某").matcher(raw);
+        Matcher m = SURNAME_MOU.matcher(raw);
         while (m.find()) {
             String sur = m.group(1);
             if ("某".equals(sur) || "这".equals(sur) || "那".equals(sur)) continue;
@@ -3013,7 +3020,7 @@ public final class DialogueContextTracker {
 
     static String inferSelfGivenNameRole(String raw) {
         if (isEmptyStr(raw) || sSortedRoleNames == null || sSortedRoleNames.isEmpty()) return "";
-        String t = raw.replaceAll("[“”\"「」『』\\s]", "");
+        String t = stripQuotesAndWhitespace(raw);
         if (t.length() < 3) return "";
         String[] selfVerbs = {"见过", "拜见", "参见", "叩见", "谢过", "告退", "告罪", "请安",
                 "知错", "不敢", "明白", "遵命", "领命", "遵旨", "接旨", "失礼", "来迟"};
@@ -3123,7 +3130,7 @@ public final class DialogueContextTracker {
             if (c == '”' || c == '"' || c == '」' || c == '』') { e = i; break; }
         }
         String inner = (s >= 0 && e > s) ? raw.substring(s, e) : raw;
-        return inner.replaceAll("[“”\"「」『』\\s]", "").trim();
+        return stripQuotesAndWhitespace(inner).trim();
     }
 
     private static String lastMentionedRoleInText(String text, String excludeRole) {
@@ -5471,7 +5478,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         if (pnt.contains("询问") || pnt.contains("追问") || pnt.contains("反问") || pnt.contains("问起")
                 || pnt.contains("提问")) return null;
         // 短应答句（“是，村掌！”“好！”“明白。”）通常是听者回应，不是旁白主语的自言自语
-        String stripped = segText.replaceAll("[“”\"「」『』\\s]", "");
+        String stripped = stripQuotesAndWhitespace(segText);
         if (stripped.length() <= 12 && SHORT_REPLY_OPENING.matcher(stripped).find()) return null;
         String lead = extractLeadingNarrationSubjectAny(prevNarration);
         if (isEmptyStr(lead)) return null;

@@ -9,7 +9,6 @@ import android.security.keystore.KeyProperties;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.SecureRandom;
-import java.util.Locale;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -41,6 +40,11 @@ public final class CloudPrefs {
             java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<String>());
     private static volatile boolean obfFallbackWarned = false;
     private static volatile boolean decryptWarned = false;
+    /** perf177：SecureRandom 只保留一个进程级实例，避免每次加密都重新播种。 */
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    /** perf177：缓存 AndroidKeyStore 取出的 SecretKey，避免每次读写凭据都重新 load KeyStore。 */
+    private static volatile SecretKey cachedAesKey = null;
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
 
     public static void recordFailedDecryptKey(String key) {
         if (key != null && !key.isEmpty()) FAILED_DECRYPT_KEYS.add(key);
@@ -119,7 +123,7 @@ public final class CloudPrefs {
                 if (key != null) {
                     Cipher cipher = Cipher.getInstance(TRANSFORMATION);
                     byte[] iv = new byte[GCM_IV_BYTES];
-                    new SecureRandom().nextBytes(iv);
+                    SECURE_RANDOM.nextBytes(iv);
                     cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
                     byte[] ct = cipher.doFinal(plainValue.getBytes(StandardCharsets.UTF_8));
                     byte[] combined = new byte[iv.length + ct.length];
@@ -128,6 +132,7 @@ public final class CloudPrefs {
                     return PREFIX_ENC_V1 + toHex(combined);
                 }
             } catch (Exception e) {
+                cachedAesKey = null;
                 try {
                     android.util.Log.e("CloudPrefs", "Keystore encrypt failed, falling back to obfuscation: " + e.getMessage());
                 } catch (Throwable ignored) {}
@@ -168,6 +173,7 @@ public final class CloudPrefs {
                         }
                     }
                 } catch (Exception e) {
+                    cachedAesKey = null;
                     try {
                         android.util.Log.w("CloudPrefs", "enc:v1 decrypt failed (device/key changed? please re-enter key): " + e.getMessage());
                     } catch (Throwable ignored) {}
@@ -193,12 +199,16 @@ public final class CloudPrefs {
 
     private static synchronized SecretKey getOrCreateAesKey() throws Exception {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null;
+        SecretKey cached = cachedAesKey;
+        if (cached != null) return cached;
         KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
         ks.load(null);
         if (ks.containsAlias(KEY_ALIAS)) {
             KeyStore.Entry entry = ks.getEntry(KEY_ALIAS, null);
             if (entry instanceof KeyStore.SecretKeyEntry) {
-                return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+                SecretKey existing = ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+                cachedAesKey = existing;
+                return existing;
             }
         }
         KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER);
@@ -209,7 +219,9 @@ public final class CloudPrefs {
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setRandomizedEncryptionRequired(false)
                 .build());
-        return kg.generateKey();
+        SecretKey generated = kg.generateKey();
+        cachedAesKey = generated;
+        return generated;
     }
 
     private static byte[] xorBytes(byte[] input) {
@@ -221,11 +233,13 @@ public final class CloudPrefs {
     }
 
     private static String toHex(byte[] data) {
-        StringBuilder sb = new StringBuilder(data.length * 2);
-        for (byte b : data) {
-            sb.append(String.format(Locale.US, "%02x", b & 0xFF));
+        char[] out = new char[data.length * 2];
+        for (int i = 0; i < data.length; i++) {
+            int v = data[i] & 0xFF;
+            out[i * 2] = HEX_DIGITS[v >>> 4];
+            out[i * 2 + 1] = HEX_DIGITS[v & 0x0F];
         }
-        return sb.toString();
+        return new String(out);
     }
 
     private static byte[] fromHex(String hex) {

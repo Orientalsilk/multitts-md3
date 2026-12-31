@@ -158,6 +158,25 @@ public final class BackgroundRoleAnalyzer {
             + "[总董哥姐弟妹叔伯姨姑嫂爷奶爹娘爸妈父母妻子夫婆公王皇后妃帝侯侠客仙神魔妖鬼僧尼道师祖尊])$");
     private static final Pattern MODAL_PARTICLE_TAIL = Pattern.compile(
             "[呵哈嘿哼啊呀哦嘛呢吧啦哇唉咦唔嗯呦哎诶]+$");
+    /** perf177：角色名清洗与校验是逐句热路径，避免每次调用 String.replaceAll/matches 重新编译正则。 */
+    private static final Pattern BOOK_PREFIX_STRIP = Pattern.compile("^[《【\\[][^》】\\]]{0,60}[》】\\]]\\s*[+＋]\\s*");
+    private static final Pattern ROLE_NAME_NOISE = Pattern.compile("[\\s，。！？；：、“”\"‘’「」『』()（）]");
+    private static final Pattern LATIN_S_SUFFIX = Pattern.compile("([\\u4e00-\\u9fa5])[sS]+$");
+    private static final Pattern HAN_START_LATIN_END = Pattern.compile("^[\\u4e00-\\u9fa5].*[a-zA-Z]$");
+    private static final Pattern AGE_NAME_CHILD = Pattern.compile(".*(?:幼童|孩童|小童|童子|男童|女童|娃娃|小宝|萌宝|奶娃|小孩|小儿).*");
+    private static final Pattern AGE_NAME_YOUNG = Pattern.compile(".*(?:王爷|少爷|世子|太子|皇子|公主|郡主).*");
+    private static final Pattern AGE_NAME_ELDER = Pattern.compile(".*(?:老者|老头|老翁|老妇|老太|婆婆|爷爷|奶奶|太公|太婆|太君|长老|太师|老爷子|老臣|老夫|老道).*");
+    private static final Pattern AGE_NAME_MIDDLE = Pattern.compile(".*(?:大叔|大婶|大妈|阿姨|掌柜|员外|老板|夫人|太太|叔|伯|婶|姨|师父|师傅|父亲|母亲).*");
+    private static final Pattern AGE_NAME_TEEN = Pattern.compile(".*(?:少年|少女|小师妹|小师弟|学妹|学弟).*");
+    private static final Pattern AGE_TEXT_CHILD = Pattern.compile(".*(?:几岁|幼童|孩童|稚嫩|奶声|童声|小娃娃|玩耍|童稚|抱在怀里).*");
+    private static final Pattern AGE_TEXT_TEEN = Pattern.compile(".*(?:少年|少女|小师妹|小师弟).*");
+    private static final Pattern AGE_TEXT_ELDER = Pattern.compile(".*(?:白发|苍颜|花甲|古稀|老迈|拄拐|老态|老夫|老朽|老身|年迈).*");
+    private static final Pattern AGE_TEXT_MIDDLE = Pattern.compile(".*(?:中年|蓄须|半百|四十多|五十来岁|父亲|母亲|胡须).*");
+    private static final Pattern AGE_TEXT_YOUNG = Pattern.compile(".*(?:青年|年轻|毛头小子|年纪轻轻|书生|妙龄|英俊).*");
+    private static final Pattern VOICE_GROUP_FEMALE = Pattern.compile(".*(女|姐|妹|娘|婆|姑|姨|奶|妇|婶|萝莉|御姐|少女|女神).*");
+    private static final Pattern VOICE_GROUP_MALE = Pattern.compile(".*(男|叔|爷|哥|少爷|少年|少主|公子|正太|大叔|青年男|男青年|老年男|老者|老头|老汉|伯|弟|公).*");
+    private static final Pattern VOICE_NAME_FEMALE = Pattern.compile(".*(xiaoxiao|xiaoyi|xiaochen|xiaohan|xiaomo|xiaorui|xiaoshuang|xiaoxuan|xiaoyan|xiaoyou|xiaozhen|woman|female|girl|lady|晓|丽|欣|灵|琴|璃|雯|婷|娜|静|敏|雪|梦|瑶|蕾|婉|娇|甜|女|姐|妹|姑|娘|婆|奶|妇|婶).*");
+    private static final Pattern VOICE_NAME_MALE = Pattern.compile(".*(yunxi|yunyang|yunyi|yunjian|yunze|yunfeng|yunhao|\\bman\\b|[-_]man\\b|\\bmale\\b|boy|guy|gentleman|云希|云扬|云健|阿龙|忠祥|逍遥|男|叔|爷|哥|少爷|少年|少主|公子|正太|老年|老者|老头|老汉|大爷|道|博|宇|杰|强|磊|刚|伟).*");
 
     static boolean hasStructuralPersonPrior(String n) {
         if (n == null || n.length() < 2) return false;
@@ -1008,7 +1027,7 @@ public final class BackgroundRoleAnalyzer {
         if (!reduplicated && BAD_SUFFIXES.matcher(n).matches()) return false;
         if (OBJECT_TAIL_BLOCK.matcher(n).matches()) return false;
         if (BAD_PREFIXES.matcher(n).matches() && !keepsPrepCharSurname(n)) return false;
-        if (n.matches("^[\u4e00-\u9fa5].*[a-zA-Z]$")) return false;
+        if (HAN_START_LATIN_END.matcher(n).matches()) return false;
         return true;
     }
 
@@ -1016,14 +1035,14 @@ public final class BackgroundRoleAnalyzer {
         if (raw == null) return null;
         String s = raw.trim();
         // 宿主 VoicePair 的原始键是「《书名》+角色」，先剥成纯人名，否则角色表和声音池永远匹配不上
-        s = s.replaceAll("^[《【\\[][^》】\\]]{0,60}[》】\\]]\\s*[+＋]\\s*", "");
+        s = BOOK_PREFIX_STRIP.matcher(s).replaceFirst("");
         int plusIdx = Math.max(s.lastIndexOf('+'), s.lastIndexOf('＋'));
         if (plusIdx > 0 && plusIdx < s.length() - 1) {
             String plusTail = s.substring(plusIdx + 1).trim();
             if (!plusTail.isEmpty()) s = plusTail;
         }
-        s = s.replaceAll("[\\s，。！？；：、“”\"‘’「」『』()（）]", "");
-        s = s.replaceAll("([\u4e00-\u9fa5])[sS]+$", "$1");
+        s = ROLE_NAME_NOISE.matcher(s).replaceAll("");
+        s = LATIN_S_SUFFIX.matcher(s).replaceAll("$1");
         if (s.isEmpty()) return null;
         s = LEADING_MODIFIER_PREFIX.matcher(s).replaceFirst("");
         s = stripModalParticleTail(s);
@@ -1340,13 +1359,13 @@ public final class BackgroundRoleAnalyzer {
 
     public static String inferRoleAgeFromContext(String sample, String name) {
         if (name == null || name.isEmpty()) return "young";
-        if (name.matches(".*(?:幼童|孩童|小童|童子|男童|女童|娃娃|小宝|萌宝|奶娃|小孩|小儿).*")) return "child";
-        if (name.matches(".*(?:王爷|少爷|世子|太子|皇子|公主|郡主).*")) return "young";
-        if (name.matches(".*(?:老者|老头|老翁|老妇|老太|婆婆|爷爷|奶奶|太公|太婆|太君|长老|太师|老爷子|老臣|老夫|老道).*")
+        if (AGE_NAME_CHILD.matcher(name).matches()) return "child";
+        if (AGE_NAME_YOUNG.matcher(name).matches()) return "young";
+        if (AGE_NAME_ELDER.matcher(name).matches()
                 || (name.length() == 2 && name.endsWith("老"))
                 || name.endsWith("婆婆")) return "elder";
-        if (name.matches(".*(?:大叔|大婶|大妈|阿姨|掌柜|员外|老板|夫人|太太|叔|伯|婶|姨|师父|师傅|父亲|母亲).*")) return "middle";
-        if (name.matches(".*(?:少年|少女|小师妹|小师弟|学妹|学弟).*")) return "teen";
+        if (AGE_NAME_MIDDLE.matcher(name).matches()) return "middle";
+        if (AGE_NAME_TEEN.matcher(name).matches()) return "teen";
 
         if (sample == null || sample.isEmpty()) return "young";
         int childScore = 0, teenScore = 0, youngScore = 0, middleScore = 0, elderScore = 0;
@@ -1357,13 +1376,13 @@ public final class BackgroundRoleAnalyzer {
                     .replace("老谋深算", "")
                     .replace("老成持重", "")
                     .replace("老练", "");
-            if (win.matches(".*(?:几岁|幼童|孩童|稚嫩|奶声|童声|小娃娃|玩耍|童稚|抱在怀里).*")) childScore += 2;
-            if (win.matches(".*(?:少年|少女|小师妹|小师弟).*")) teenScore += 2;
+            if (AGE_TEXT_CHILD.matcher(win).matches()) childScore += 2;
+            if (AGE_TEXT_TEEN.matcher(win).matches()) teenScore += 2;
             // 仅当衰老特征直接紧邻该人名且同一短句内无“参见/拜见/扶着/搀着”等他指动词时计分
             boolean otherSubjectVerb = win.contains("参见") || win.contains("拜见") || win.contains("扶着") || win.contains("搀着");
-            if (!otherSubjectVerb && win.matches(".*(?:白发|苍颜|花甲|古稀|老迈|拄拐|老态|老夫|老朽|老身|年迈).*")) elderScore += 2;
-            if (win.matches(".*(?:中年|蓄须|半百|四十多|五十来岁|父亲|母亲|胡须).*")) middleScore += 2;
-            if (win.matches(".*(?:青年|年轻|毛头小子|年纪轻轻|书生|妙龄|英俊).*")) youngScore += 2;
+            if (!otherSubjectVerb && AGE_TEXT_ELDER.matcher(win).matches()) elderScore += 2;
+            if (AGE_TEXT_MIDDLE.matcher(win).matches()) middleScore += 2;
+            if (AGE_TEXT_YOUNG.matcher(win).matches()) youngScore += 2;
             idx += name.length();
         }
         // 宁可偏年轻勿错配成老人：仅靠语境判 elder 需至少命中 2 处证据（elderScore >= 4）或明显占优
@@ -2677,12 +2696,12 @@ public final class BackgroundRoleAnalyzer {
         if (dbGender == 2) return "female";
         if (dbGender == 1) return "male";
         if (group != null) {
-            if (group.matches(".*(女|姐|妹|娘|婆|姑|姨|奶|妇|婶|萝莉|御姐|少女|女神).*")) return "female";
-            if (group.matches(".*(男|叔|爷|哥|少爷|少年|少主|公子|正太|大叔|青年男|男青年|老年男|老者|老头|老汉|伯|弟|公).*") && !group.contains("女")) return "male";
+            if (VOICE_GROUP_FEMALE.matcher(group).matches()) return "female";
+            if (VOICE_GROUP_MALE.matcher(group).matches() && !group.contains("女")) return "male";
         }
         String low = ((name != null ? name : "") + " " + (group != null ? group : "")).toLowerCase();
-        if (low.matches(".*(xiaoxiao|xiaoyi|xiaochen|xiaohan|xiaomo|xiaorui|xiaoshuang|xiaoxuan|xiaoyan|xiaoyou|xiaozhen|woman|female|girl|lady|晓|丽|欣|灵|琴|璃|雯|婷|娜|静|敏|雪|梦|瑶|蕾|婉|娇|甜|女|姐|妹|姑|娘|婆|奶|妇|婶).*")) return "female";
-        if (low.matches(".*(yunxi|yunyang|yunyi|yunjian|yunze|yunfeng|yunhao|\\bman\\b|[-_]man\\b|\\bmale\\b|boy|guy|gentleman|云希|云扬|云健|阿龙|忠祥|逍遥|男|叔|爷|哥|少爷|少年|少主|公子|正太|老年|老者|老头|老汉|大爷|道|博|宇|杰|强|磊|刚|伟).*")) return "male";
+        if (VOICE_NAME_FEMALE.matcher(low).matches()) return "female";
+        if (VOICE_NAME_MALE.matcher(low).matches()) return "male";
         return "unknown";
     }
 
