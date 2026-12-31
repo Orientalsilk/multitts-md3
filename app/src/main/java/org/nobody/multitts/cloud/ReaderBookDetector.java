@@ -31,6 +31,8 @@ public final class ReaderBookDetector {
 
     private static final long SYNC_THROTTLE_MS = 1500L;
     private static final long REBIND_THROTTLE_MS = 15_000L;
+    /** 协议书名与通知书名可能来自合成线程/通知线程，字段快照必须互斥发布。 */
+    private static final Object BOOK_STATE_LOCK = new Object();
     private static volatile long sLastSyncMs = 0L;
     private static volatile long sLastRebindMs = 0L;
     private static volatile long sLastProtocolBookAt = 0L;
@@ -133,14 +135,16 @@ public final class ReaderBookDetector {
         if (ctx == null) return;
         String book = AudioPostProcessCallback.cleanBookName(rawBook);
         if (book.isEmpty()) return;
-        long now = System.currentTimeMillis();
-        sLastProtocolBookAt = now;
-        sLastDetectedBook = book;
-        sLastDetectedPackage = "legado-slave-protocol";
-        sLastSyncDetail = "已识别(从属协议) → 《" + book + "》";
-        String current = AudioPostProcessCallback.getActiveBookName(ctx);
-        if (!book.equals(current)) {
-            AudioPostProcessCallback.setActiveBookName(ctx, book);
+        synchronized (BOOK_STATE_LOCK) {
+            sLastDetectedBook = book;
+            sLastDetectedPackage = "legado-slave-protocol";
+            sLastSyncDetail = "已识别(从属协议) → 《" + book + "》";
+            // 发布屏障：所有快照字段写完后最后写时间戳，通知线程一旦看到协议生效就必然看到新书名。
+            sLastProtocolBookAt = System.currentTimeMillis();
+            String current = AudioPostProcessCallback.getActiveBookName(ctx);
+            if (!book.equals(current)) {
+                AudioPostProcessCallback.setActiveBookName(ctx, book);
+            }
         }
     }
 
@@ -404,16 +408,18 @@ public final class ReaderBookDetector {
     }
 
     private static void applyDetectedBook(Context ctx, String cleanBook, String pkg) {
-        // 从属协议刚刚上报的书名是主控端真实播报上下文，通知慢一拍或来自旧书时不能覆盖它。
-        if (hasRecentProtocolSync(PROTOCOL_AUTHORITY_MS)
-                && !cleanBook.equals(sLastDetectedBook)) {
-            return;
-        }
-        sLastDetectedBook = cleanBook;
-        sLastDetectedPackage = pkg != null ? pkg : "";
-        String current = AudioPostProcessCallback.getActiveBookName(ctx);
-        if (!cleanBook.equals(current)) {
-            AudioPostProcessCallback.setActiveBookName(ctx, cleanBook);
+        synchronized (BOOK_STATE_LOCK) {
+            // 从属协议刚刚上报的书名是主控端真实播报上下文，通知慢一拍或来自旧书时不能覆盖它。
+            if (hasRecentProtocolSync(PROTOCOL_AUTHORITY_MS)
+                    && !cleanBook.equals(sLastDetectedBook)) {
+                return;
+            }
+            sLastDetectedBook = cleanBook;
+            sLastDetectedPackage = pkg != null ? pkg : "";
+            String current = AudioPostProcessCallback.getActiveBookName(ctx);
+            if (!cleanBook.equals(current)) {
+                AudioPostProcessCallback.setActiveBookName(ctx, cleanBook);
+            }
         }
     }
 

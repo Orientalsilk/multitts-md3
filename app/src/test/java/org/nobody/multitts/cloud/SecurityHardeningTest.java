@@ -114,4 +114,14 @@ public class SecurityHardeningTest {
         Assert.assertFalse(CloudPrefs.isKeyInvalidation(new javax.crypto.AEADBadTagException("corrupt ciphertext")));
         Assert.assertFalse(CloudPrefs.isKeyInvalidation(new IllegalArgumentException("bad iv")));
     }
+
+    @Test
+    public void cleanBookNameFlattensWhitespaceAndTruncates() {
+        Assert.assertEquals("贞观 大闲人",
+                AudioPostProcessCallback.cleanBookName("正在朗读\n《贞观\r\n大闲人》\t"));
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 200; i++) sb.append('书');
+        Assert.assertEquals(120, AudioPostProcessCallback.cleanBookName(sb.toString()).length());
+        Assert.assertEquals("", AudioPostProcessCallback.cleanBookName("未分组"));
+    }
 }

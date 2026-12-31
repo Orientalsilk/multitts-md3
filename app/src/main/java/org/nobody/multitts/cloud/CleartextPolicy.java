@@ -1,9 +1,11 @@
 package org.nobody.multitts.cloud;
 
 import android.net.Uri;
+import android.os.Build;
 
 import java.io.IOException;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * 应用层明文 HTTP 策略。
@@ -13,6 +15,9 @@ import java.util.Locale;
  * 统一调用这里校验：只允许 HTTPS，或 HTTP 指向本机/局域网私有地址。
  */
 public final class CleartextPolicy {
+
+    /** 严格 IPv6 字面量字符集：只含十六进制、冒号和点，绝不可能是可解析域名，杜绝误触发 DNS。 */
+    private static final Pattern IPV6_LITERAL_CHARS = Pattern.compile("^[0-9A-Fa-f:.]+$");
 
     private CleartextPolicy() {
     }
@@ -37,45 +42,59 @@ public final class CleartextPolicy {
     /**
      * IPv6 字面量统一按 16 字节地址判定：loopback / ULA(fc00::/7) / link-local(fe80::/10) /
      * site-local(fec0::/10)，以及所有形式的 IPv4-mapped IPv6（::ffff:127.0.0.1、
-     * ::ffff:7f00:1、0:0:0:0:0:ffff:127.0.0.1）。host 含冒号时只可能是 IP 字面量，不会触发 DNS。
+     * ::ffff:7f00:1、0:0:0:0:0:ffff:127.0.0.1）。
      */
     private static boolean isIpv6LocalOrPrivate(String host) {
+        // 先做严格字面量字符集预检：not:a:valid:host 之类非法串直接拒绝，不进入任何解析器。
+        if (!IPV6_LITERAL_CHARS.matcher(host).matches()) return false;
         try {
-            java.net.InetAddress addr = java.net.InetAddress.getByName(host);
-            byte[] b = addr.getAddress();
-            if (b == null) return false;
-            if (b.length == 4) return isIpv4LocalOrPrivate(addr.getHostAddress());
-            if (b.length != 16) return false;
-            // ::1
-            boolean loopback = b[15] == 1;
-            for (int i = 0; loopback && i < 15; i++) {
-                if (b[i] != 0) loopback = false;
+            java.net.InetAddress addr;
+            if (Build.VERSION.SDK_INT >= 29) {
+                // API 29+ 明确承诺只解析数字地址、不触发 DNS。
+                addr = android.net.InetAddresses.parseNumericAddress(host);
+                if (addr == null) return false;
+            } else {
+                addr = java.net.InetAddress.getByName(host);
             }
-            if (loopback) return true;
-            int first = b[0] & 0xff;
-            // fc00::/7 unique-local
-            if ((first & 0xfe) == 0xfc) return true;
-            // fe80::/10 link-local
-            if (first == 0xfe && (b[1] & 0xc0) == 0x80) return true;
-            // fec0::/10 deprecated site-local
-            if (first == 0xfe && (b[1] & 0xc0) == 0xc0) return true;
-            // IPv4-mapped ::ffff:a.b.c.d / IPv4-compatible ::a.b.c.d
-            boolean zeroPrefix = true;
-            for (int i = 0; zeroPrefix && i < 10; i++) {
-                if (b[i] != 0) zeroPrefix = false;
-            }
-            if (zeroPrefix) {
-                boolean mapped = (b[10] & 0xff) == 0xff && (b[11] & 0xff) == 0xff;
-                boolean compatible = b[10] == 0 && b[11] == 0;
-                if (mapped || compatible) {
-                    return isIpv4LocalOrPrivate((b[12] & 0xff) + "." + (b[13] & 0xff)
-                            + "." + (b[14] & 0xff) + "." + (b[15] & 0xff));
-                }
-            }
-            return false;
+            return isLocalOrPrivateAddress(addr);
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    private static boolean isLocalOrPrivateAddress(java.net.InetAddress addr) {
+        if (addr == null) return false;
+        byte[] b = addr.getAddress();
+        if (b == null) return false;
+        if (b.length == 4) return isIpv4LocalOrPrivate(addr.getHostAddress());
+        if (b.length != 16) return false;
+        // ::1
+        boolean loopback = b[15] == 1;
+        for (int i = 0; loopback && i < 15; i++) {
+            if (b[i] != 0) loopback = false;
+        }
+        if (loopback) return true;
+        int first = b[0] & 0xff;
+        // fc00::/7 unique-local
+        if ((first & 0xfe) == 0xfc) return true;
+        // fe80::/10 link-local
+        if (first == 0xfe && (b[1] & 0xc0) == 0x80) return true;
+        // fec0::/10 deprecated site-local
+        if (first == 0xfe && (b[1] & 0xc0) == 0xc0) return true;
+        // IPv4-mapped ::ffff:a.b.c.d / IPv4-compatible ::a.b.c.d
+        boolean zeroPrefix = true;
+        for (int i = 0; zeroPrefix && i < 10; i++) {
+            if (b[i] != 0) zeroPrefix = false;
+        }
+        if (zeroPrefix) {
+            boolean mapped = (b[10] & 0xff) == 0xff && (b[11] & 0xff) == 0xff;
+            boolean compatible = b[10] == 0 && b[11] == 0;
+            if (mapped || compatible) {
+                return isIpv4LocalOrPrivate((b[12] & 0xff) + "." + (b[13] & 0xff)
+                        + "." + (b[14] & 0xff) + "." + (b[15] & 0xff));
+            }
+        }
+        return false;
     }
 
     private static boolean isIpv4LocalOrPrivate(String host) {
