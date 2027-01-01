@@ -206,35 +206,16 @@ public final class HostBridge {
                 ? (org.nobody.multitts.tts.speaker.Speaker) res : null;
     }
 
-    /** fix120：常见引擎 code → 兜底显示名，宿主/K6.d 读取失败时也不再让引擎目录空着。 */
+    /** fix120：常见引擎 code → 兜底显示名，统一走平台命名表（bdotts=bdotts、bdetts=bdetts、mstrans=微软翻译）。 */
     private static String friendlyEngineName(String code) {
         if (code == null) return "";
         String c = code.trim();
-        String low = c.toLowerCase(java.util.Locale.ROOT);
-        if (low.startsWith("xfpeiyin")) return "讯飞配音";
-        if (low.startsWith("volc") || low.contains("huoshan")) return "火山翻译";
-        if (low.startsWith("bdotts")) return "字节跳动";
-        if (low.startsWith("bdetts")) return "字节离线";
-        if (low.startsWith("microsoft") || low.startsWith("msctts")) return "微软离线";
-        if (low.startsWith("xiaomi") || low.startsWith("xinghe")) return "小米语音";
-        if (low.startsWith("edgetts")) return "Edge";
-        if (low.startsWith("bytedance")) return "字节在线";
-        if (low.startsWith("baidu")) return "百度";
-        if (low.startsWith("sogou")) return "搜狗TTS";
-        if (low.startsWith("vivo")) return "vivo";
-        if (low.startsWith("ggtrans")) return "Google";
-        if (low.startsWith("http_aispeech")) return "爱吆语音";
-        if (low.startsWith("cloud_dashscope") || low.startsWith("cloud_alibaba")) return "阿里云百炼";
-        if (low.startsWith("cloud_mimo")) return "小米 MiMo";
-        if (low.startsWith("cloud_fishaudio") || low.startsWith("cloud_fish")) return "Fish Audio";
-        if (low.startsWith("cloud_azure")) return "微软 Azure";
-        if (low.startsWith("cloud_polly")) return "Amazon Polly";
-        if (low.startsWith("cloud_volcengine")) return "火山引擎";
-        if (low.startsWith("cloud_gemini")) return "Google Gemini";
-        if (low.startsWith("cloud_zhipu")) return "智谱 GLM";
-        if (low.startsWith("cloud_openaicompat") || low.startsWith("cloud_openai_compat")) return "OpenAI 兼容";
-        if (low.startsWith("cloud_openai")) return "OpenAI";
-        if (low.startsWith("cloud_")) return "云端引擎";
+        if (c.isEmpty()) return "";
+        String platform = VoicePlatformNaming.resolveEngineCode(c);
+        if (!platform.isEmpty()) {
+            String label = VoicePlatformNaming.platformDisplayName(platform);
+            if (!label.isEmpty()) return label;
+        }
         return c;
     }
 

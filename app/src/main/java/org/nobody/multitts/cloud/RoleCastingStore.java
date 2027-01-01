@@ -102,45 +102,19 @@ public final class RoleCastingStore {
      * 离线音色又没有；这里统一剥掉前缀，引擎名改由 engineLabel 单独展示。
      */
     public static String cleanVoiceDisplayName(String rawName) {
-        if (rawName == null) return "";
-        String raw = rawName.trim();
-        int sep = raw.indexOf('•');
-        if (sep > 0 && sep < raw.length() - 1) {
-            String prefix = raw.substring(0, sep).trim();
-            if (!prefix.isEmpty() && prefix.length() <= 32) {
-                raw = raw.substring(sep + 1).trim();
-            }
-        }
-        return raw;
+        return VoicePlatformNaming.stripPlatformPrefix(rawName);
     }
 
     /** 从原始显示名（含「引擎•」）或音色 id 推断引擎名，取不到返回空串。 */
     public static String engineLabelFor(String voiceId, String rawName) {
-        if (rawName != null) {
-            String raw = rawName.trim();
-            int sep = raw.indexOf('•');
-            if (sep > 0 && sep < raw.length() - 1) {
-                String prefix = raw.substring(0, sep).trim();
-                if (!prefix.isEmpty() && prefix.length() <= 32) return prefix;
-            }
-        }
+        // 与声音池管理页/导出命名同一口径：voiceId 权威，其次 name 前缀，避免 bdotts 被写成
+        // “BDoTTS”、bdetts 被写成“字节离线”、mstrans 识别成空等历史错标。
+        String label = VoicePlatformNaming.platformLabel(voiceId, rawName);
+        if (!label.isEmpty()) return label;
         String id = voiceId == null ? "" : voiceId.trim().toLowerCase(Locale.ROOT);
         if (id.isEmpty()) return "";
-        if (id.startsWith("xfpeiyin")) return "讯飞配音";
-        if (id.startsWith("huoshan") || id.contains("volc")) return "火山翻译";
-        if (id.startsWith("edgetts")) return "Edge";
-        if (id.startsWith("bdotts")) return "BDoTTS";
-        if (id.startsWith("bdetts")) return "字节离线";
-        if (id.startsWith("microsoft") || id.startsWith("msctts")) return "微软离线";
-        if (id.startsWith("xiaomi") || id.startsWith("xinghe")) return "小米";
-        if (id.startsWith("bytedance")) return "字节在线";
-        if (id.startsWith("http_aispeech")) return "爱吆语音";
-        if (id.startsWith("sougou")) return "搜狗";
-        if (id.startsWith("vivo")) return "vivo";
-        if (id.startsWith("ggtrans")) return "Google";
-        if (id.startsWith("baidu")) return "百度";
-        // fix119：cloud_/自定义云端音色反查宿主真实引擎名（如“智谱 GLM-TTS”“Fish Audio”），
-        // 查不到才退回宽泛的“云端”；其它未知 id 也先反查一次，避免显示“未知引擎”。
+        // fix119：未知/自定义云端音色反查宿主真实引擎名（如“智谱 GLM-TTS”“Fish Audio”），
+        // 查不到再按 cloud_ 前缀兜底，其它未知 id 返回空串，避免显示“未知引擎”。
         String realEngine = "";
         try {
             realEngine = VoiceProbeSampler.engineNameOfVoice(voiceId);

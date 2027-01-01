@@ -36,9 +36,14 @@ public final class VoicePlatformNaming {
             "cloud_mimo",
             "cloud_zhipu",
             "cloud_openai",
+            "microsoft_translate",
+            "ms_translate",
+            "mstranslate",
+            "mstrans",
             "volc_translate",
             "http_aispeech",
             "xfpeiyin",
+            "bingtts",
             "microsoft",
             "msctts",
             "bytedance",
@@ -51,6 +56,7 @@ public final class VoicePlatformNaming {
             "sogou",
             "vivo",
             "ggtrans",
+            "ms",
     };
 
     /** 把不同拼写归到同一个平台键，保证 Legado 分组不会出现「小米 / xinghe」两段。 */
@@ -60,6 +66,10 @@ public final class VoicePlatformNaming {
         if (c.isEmpty()) return "";
         if ("xinghe".equals(c)) return "xiaomi";
         if ("msctts".equals(c)) return "microsoft";
+        if ("ms_translate".equals(c) || "mstranslate".equals(c) || "mstrans".equals(c)
+                || "bingtts".equals(c)) {
+            return "microsoft_translate";
+        }
         if ("cloud_alibaba".equals(c)) return "cloud_dashscope";
         if ("cloud_fish".equals(c)) return "cloud_fishaudio";
         if ("cloud_openai_compat".equals(c)) return "cloud_openaicompat";
@@ -74,8 +84,9 @@ public final class VoicePlatformNaming {
         if ("volc_translate".equals(c) || "volc".equals(c)) return "火山翻译";
         if ("bdetts".equals(c)) return "bdetts";
         if ("bdotts".equals(c)) return "bdotts";
-        if ("bytedance".equals(c)) return "bytedance";
-        if ("microsoft".equals(c)) return "微软离线";
+        if ("bytedance".equals(c)) return "字节离线";
+        if ("microsoft".equals(c) || "ms".equals(c)) return "微软离线";
+        if ("microsoft_translate".equals(c)) return "微软翻译";
         if ("xiaomi".equals(c)) return "小米语音";
         if ("edgetts".equals(c)) return "Edge";
         if ("baidu".equals(c)) return "百度";
@@ -100,6 +111,81 @@ public final class VoicePlatformNaming {
         return c;
     }
 
+    /**
+     * 平台「所属公司/品牌」分组键：同一家公司的在线、离线、翻译版引擎归到同一组，
+     * 但行内副行仍用 {@link #platformDisplayName(String)} 显示具体引擎名。
+     */
+    public static String platformFamilyKey(String code) {
+        String c = canonicalCode(code);
+        if (c.isEmpty()) return "";
+        if ("family:microsoft".equals(c) || "family:baidu".equals(c)
+                || "family:bytedance".equals(c) || "family:xiaomi".equals(c)
+                || "family:xfpeiyin".equals(c) || "family:google".equals(c)) {
+            return c;
+        }
+        if ("microsoft".equals(c) || "microsoft_translate".equals(c)
+                || "edgetts".equals(c) || "cloud_azure".equals(c) || "ms".equals(c)) {
+            return "family:microsoft";
+        }
+        if ("bdetts".equals(c) || "bdotts".equals(c) || "baidu".equals(c)) {
+            return "family:baidu";
+        }
+        if ("bytedance".equals(c) || "volc_translate".equals(c) || "volc".equals(c)
+                || "cloud_volcengine".equals(c) || c.contains("huoshan")) {
+            return "family:bytedance";
+        }
+        if ("xiaomi".equals(c) || "cloud_mimo".equals(c)) {
+            return "family:xiaomi";
+        }
+        if ("xfpeiyin".equals(c)) {
+            return "family:xfpeiyin";
+        }
+        if ("ggtrans".equals(c) || "cloud_gemini".equals(c)) {
+            return "family:google";
+        }
+        return c;
+    }
+
+    /** 所属公司/品牌分组的用户可读标签。 */
+    public static String platformFamilyName(String codeOrFamilyKey) {
+        String c = codeOrFamilyKey == null ? "" : codeOrFamilyKey.trim();
+        if (c.isEmpty()) return "";
+        String key = c.startsWith("family:") ? c : platformFamilyKey(c);
+        if ("family:microsoft".equals(key)) return "微软";
+        if ("family:baidu".equals(key)) return "百度";
+        if ("family:bytedance".equals(key)) return "字节/火山";
+        if ("family:xiaomi".equals(key)) return "小米";
+        if ("family:xfpeiyin".equals(key)) return "讯飞";
+        if ("family:google".equals(key)) return "Google";
+        return platformDisplayName(key);
+    }
+
+    /** 从已解析出的引擎显示名反推家族（用于 value 解析失败、但 name 前缀带引擎名的旧数据）。 */
+    public static String familyKeyForLabel(String label) {
+        String l = label == null ? "" : label.trim();
+        if (l.isEmpty()) return "";
+        String low = l.toLowerCase(Locale.ROOT);
+        if (l.contains("微软") || low.contains("edge") || low.contains("azure") || low.equals("ms")) {
+            return "family:microsoft";
+        }
+        if (l.contains("百度") || low.equals("bdetts") || low.equals("bdotts")) {
+            return "family:baidu";
+        }
+        if (l.contains("字节") || l.contains("火山") || low.contains("bytedance") || low.contains("volc")) {
+            return "family:bytedance";
+        }
+        if (l.contains("小米") || l.contains("星河") || low.contains("mimo") || low.equals("xiaomi") || low.equals("xinghe")) {
+            return "family:xiaomi";
+        }
+        if (l.contains("讯飞") || low.equals("xfpeiyin")) {
+            return "family:xfpeiyin";
+        }
+        if (l.contains("google") || low.equals("ggtrans") || low.equals("gemini")) {
+            return "family:google";
+        }
+        return "label:" + l;
+    }
+
     /** 从 MultiTTS 的 voiceId（value）解析所属引擎平台键；解析不出返回空串。 */
     public static String resolveEngineCode(String voiceId) {
         if (voiceId == null) return "";
@@ -110,6 +196,9 @@ public final class VoicePlatformNaming {
         for (String code : KNOWN_CODES) {
             if (matchesCode(bare, code)) return canonicalCode(code);
         }
+        // 宿主/旧数据里 voiceId 直接写中文引擎名（例如 value=微软翻译、name=微软翻译•云夏）
+        String aliasCode = resolveChineseLabelAlias(lower);
+        if (!aliasCode.isEmpty()) return aliasCode;
         // 宿主对 volc / huoshan 系列使用统一编号，兼容旧前缀与包含式写法
         if (bare.startsWith("volc") || bare.contains("huoshan")) return "volc_translate";
         if (bare.startsWith("cloud_")) {
@@ -123,6 +212,36 @@ public final class VoicePlatformNaming {
         return "";
     }
 
+    /** 中文显示名/常见别名 → 平台键。 */
+    private static String resolveChineseLabelAlias(String lower) {
+        String s = lower.replace(" ", "").replace("\u3000", "");
+        if (s.equals("微软翻译") || s.equals("microsofttranslate") || s.equals("microsoft翻译")) {
+            return "microsoft_translate";
+        }
+        if (s.equals("微软离线") || s.equals("微软语音") || s.equals("微软在线") || s.equals("ms")) {
+            return "microsoft";
+        }
+        if (s.equals("edge") || s.equals("edge接口") || s.equals("edgetts")) return "edgetts";
+        if (s.equals("微软azure") || s.equals("azure")) return "cloud_azure";
+        if (s.equals("百度") || s.equals("baidu")) return "baidu";
+        if (s.equals("bdotts") || s.equals("百度在线") || s.equals("百度在线tts")) return "bdotts";
+        if (s.equals("字节") || s.equals("字节跳动") || s.equals("字节离线") || s.equals("字节在线")
+                || s.equals("bytedance")) {
+            return "bytedance";
+        }
+        if (s.equals("火山") || s.equals("火山翻译") || s.equals("火山翻译tts")) return "volc_translate";
+        if (s.equals("火山引擎") || s.equals("volcengine")) return "cloud_volcengine";
+        if (s.equals("讯飞") || s.equals("讯飞配音")) return "xfpeiyin";
+        if (s.equals("小米") || s.equals("小米语音") || s.equals("小爱")) return "xiaomi";
+        if (s.equals("小米mimo") || s.equals("mimo")) return "cloud_mimo";
+        if (s.equals("搜狗tts") || s.equals("搜狗")) return "sogou";
+        if (s.equals("google") || s.equals("谷歌")) return "ggtrans";
+        if (s.equals("googlegemini") || s.equals("gemini")) return "cloud_gemini";
+        if (s.equals("阿里云百炼") || s.equals("百炼")) return "cloud_dashscope";
+        if (s.equals("微软离线tts")) return "microsoft";
+        return "";
+    }
+
     private static boolean matchesCode(String lowerId, String code) {
         if (!lowerId.startsWith(code)) return false;
         if (lowerId.length() == code.length()) return true;
@@ -130,6 +249,76 @@ public final class VoicePlatformNaming {
         return next == '_' || next == ':' || next == '-' || next == '.'
                 || next == '·' || next == '•' || next == '：' || next == '|'
                 || next == '｜' || next == ' ' || next == '\u3000';
+    }
+
+    /**
+     * 统一给界面副行/候选列表用的具体引擎名。
+     *
+     * <p>优先用 voiceId 里的权威平台码（bdetts / bdotts / mstrans / xiaomi / edgetts…）；
+     * 解析不到再看 name 自带的「平台 · 音色名」前缀。返回空串表示确实识别不出平台。
+     */
+    public static String platformLabel(String voiceId, String rawName) {
+        String code = resolveEngineCode(voiceId);
+        if (!code.isEmpty()) {
+            String label = platformDisplayName(code);
+            if (!label.isEmpty()) return label;
+        }
+        String prefix = namePrefix(rawName);
+        if (!prefix.isEmpty()) {
+            String prefixCode = resolveEngineCode(prefix);
+            if (!prefixCode.isEmpty()) return platformDisplayName(prefixCode);
+            // 未知但明显是中文引擎名的旧前缀（例如自定义引擎），保留显示；英文可能是音色名，不猜。
+            if (prefix.length() <= 16 && containsCjk(prefix)) return prefix;
+        }
+        return "";
+    }
+
+    /** 从「平台 · 音色名」里取出平台前缀；不像前缀时返回空串。 */
+    public static String namePrefix(String rawName) {
+        if (rawName == null) return "";
+        String s = rawName.trim();
+        int idx = -1;
+        String[] seps = {" · ", " • ", "•", "·", "｜", "|"};
+        for (String sep : seps) {
+            int i = s.indexOf(sep);
+            if (i > 0 && (idx < 0 || i < idx)) idx = i;
+        }
+        if (idx <= 0 || idx >= s.length() - 1) return "";
+        String prefix = s.substring(0, idx).trim();
+        if (prefix.isEmpty() || prefix.length() > 32 || prefix.contains("-") || prefix.contains("_")) {
+            return "";
+        }
+        return prefix;
+    }
+
+    /** 去掉显示名里的「平台 · 」前缀，只留下音色名；看不出平台前缀时原样返回。 */
+    public static String stripPlatformPrefix(String rawName) {
+        if (rawName == null) return "";
+        String s = rawName.trim();
+        int idx = -1;
+        boolean bullet = false;
+        String[] seps = {" · ", " • ", "•", "·", "｜", "|"};
+        for (String sep : seps) {
+            int i = s.indexOf(sep);
+            if (i > 0 && (idx < 0 || i < idx)) {
+                idx = i;
+                bullet = "•".equals(sep);
+            }
+        }
+        if (idx <= 0 || idx >= s.length() - 1) return s;
+        String prefix = s.substring(0, idx).trim();
+        String rest = s.substring(idx + 1).trim();
+        if (rest.isEmpty() || prefix.isEmpty()) return s;
+        if (bullet || !resolveEngineCode(prefix).isEmpty()) return rest;
+        return s;
+    }
+
+    private static boolean containsCjk(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) return true;
+        }
+        return false;
     }
 
     /**
