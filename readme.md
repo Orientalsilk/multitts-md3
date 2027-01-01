@@ -1,8 +1,35 @@
 # MultiTTS MD3 增强版 (v1.8.4 / build 85 · v79)
 
+<p align="left">
+  <img src="https://img.shields.io/badge/UI-Material%20Design%203-006B6F?style=flat-square" alt="Material Design 3">
+  <img src="https://img.shields.io/badge/Android-minSdk%2021-2E7D32?style=flat-square" alt="Android minSdk 21">
+  <a href="https://github.com/Orientalsilk/multitts-md3/releases"><img src="https://img.shields.io/github/v/release/Orientalsilk/multitts-md3?style=flat-square&label=release&color=006B6F" alt="Latest release"></a>
+</p>
+
 基于 MultiTTS 宿主（`1.8.3` / `versionCode 84`）打造的开源扩展模块，重构全局 **Material Design 3** 高对比护眼界面（日/夜间双色同步），接入 **10 大云端 AI 语音引擎与兼容协议**，并为 **EdgeV2 / 讯飞配音 / 火山翻译 / 百度在线（bdotts）** 提供绕过宿主全局互斥锁的纯 Java 并发直连通道，集成 **全本本地人物预扫、对白归属器（`DialogueAttributor`）、自定义 YAML/ZIP 音色词典与 `groups` 分组、外部书本人物表互通（`book_roles.yaml` / `.json` / `.zip`）、AI 文本人物分析、跨句防乱配与防窜音状态机、全链路超时防卡死调度、流式重采样与防爆音后处理、多音字纠错词库及弱网熔断兜底** 完整闭环。
 
 **Telegram 群组：** [multitts-md](https://t.me/+8dfq3TzJLSMzM2Q1)
+
+## 📸 界面预览
+
+<p align="center"><sub>以下截图取自 Android 真机 v79 界面（浅色 / 深色主题）。</sub></p>
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/multitts-home.jpg" alt="MultiTTS 浅色首页" width="100%"><br>
+      <sub><b>浅色首页 · 中文短标签 Tab</b><br>音量 / 语速调节与音色卡片</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/multitts-voice-pool.jpg" alt="MultiTTS 声音池" width="100%"><br>
+      <sub><b>声音池 · 角色与平台筛选</b><br>统一平台命名，音色副行标明具体引擎</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/multitts-voice-pool-dark.jpg" alt="MultiTTS 深色声音池" width="100%"><br>
+      <sub><b>深色模式 · 深岩灰 + 柔矿青</b><br>与浅色主题同步的 MD3 高对比界面</sub>
+    </td>
+  </tr>
+</table>
 
 ## 核心特性
 
@@ -15,6 +42,11 @@
 - **文件选择器直导（零宿主 smali 改动）**：在 **声音池 → 音色元数据校对 → YAML词典 → 从文件导入 (.yaml / .zip)** 直接选择 `.yaml` / `.yml` 或包含词典的 `.zip`（自动按优先级检索并限制单文件/单条目大小）。
 - **自定义角色分组 `groups`**：除了 `gender`、`age`、`tags`、`base_group`（同源防串音组），现支持可选字段 `groups`（兼容 `group` / `role_group` / `role` / `bucket`），自动归一化简称（如 `男主`→`男性主角`、`女主`→`女性主角`、`女中年`→`女性中年`、`男老年`→`男性老年`、`儿童`、`旁白`），支持单音色挂多分组并在校对卡片展示。
 - **非云端音色自动跳过探针**：`VoiceProbeSampler.isProbeableCloudVoice()` 在发起试听前预筛，避免 `microsoft_*` / `edgetts_*` / `huoshan_*` / `bdetts_*` / `bytedance_*` 等非云端音色白占 `maxProbe = 12` 配额或误报 `采样失败`。
+
+<p align="center">
+  <img src="docs/screenshots/multitts-metadata.jpg" alt="MultiTTS 音色元数据校对" width="46%"><br>
+  <sub><b>音色元数据校对</b> · 错桶 / 已打标 / 人工已校计数与卡片式校对</sub>
+</p>
 
 ### 3. 全本图书人物预扫、对白归属与外部人物表互通
 - **全本流式预扫（`BookRoleScanner`）**：在 **YAML词典 → 导入图书分析人物 (.txt / .epub)** 流式逐行读取 TXT（自动识别 UTF-8 BOM / UTF-8 / GB18030）与 EPUB（`ZipInputStream` 逐章剥离 HTML 标签），支持超大网文低内存扫描并实时显示字数/章节/候选进度。
