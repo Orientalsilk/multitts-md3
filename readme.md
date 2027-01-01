@@ -1,4 +1,4 @@
-# MultiTTS MD3 增强版 (v1.8.4 / build 85 · v78)
+# MultiTTS MD3 增强版 (v1.8.4 / build 85 · v79)
 
 基于 MultiTTS 宿主（`1.8.3` / `versionCode 84`）打造的开源扩展模块，重构全局 **Material Design 3** 高对比护眼界面（日/夜间双色同步），接入 **10 大云端 AI 语音引擎与兼容协议**，并为 **EdgeV2 / 讯飞配音 / 火山翻译 / 百度在线（bdotts）** 提供绕过宿主全局互斥锁的纯 Java 并发直连通道，集成 **全本本地人物预扫、对白归属器（`DialogueAttributor`）、自定义 YAML/ZIP 音色词典与 `groups` 分组、外部书本人物表互通（`book_roles.yaml` / `.json` / `.zip`）、AI 文本人物分析、跨句防乱配与防窜音状态机、全链路超时防卡死调度、流式重采样与防爆音后处理、多音字纠错词库及弱网熔断兜底** 完整闭环。
 
@@ -9,7 +9,7 @@
 ### 1. 全局 Material Design 3 统一界面
 - **日 / 夜间护眼高对比与一键切换**：浅色冷雾灰衬底（`#E3E9EB`）+ 1dp 描边纯白卡片（`#FFFFFF`）+ 矿石青（`#006B6F`）；深色深岩灰（`#101415`）+ 深炭灰卡片（`#1A2022`）+ 柔矿青（`#76D1D4`）。软件设置顶栏提供「自动 / 浅色 / 深色」快捷切换胶囊，支持冷启动主题恢复。
 - **全页面视觉与交互一体化**：主界面、侧滑栏、声音池、音色元数据校对、角色管理（区分**旁白青绿**与**对话暖橙**指示条）、软件设置及所有扩展弹窗均统一为 MD3 样式。
-- **无打扰更新机制（`AppUpdateChecker`）**：`PATCH_VERSION` / `PATCH_LABEL` 自动驱动设置页与帮助页版本展示（当前 **`v78`**）；启动仅静默检查一次并缓存状态，可在「软件设置 → 关于 → 检查软件更新」查看详情并下载安装。
+- **无打扰更新机制（`AppUpdateChecker`）**：`PATCH_VERSION` / `PATCH_LABEL` 自动驱动侧栏、设置页「关于 → 检查软件更新」与帮助页版本展示（当前 **`v79 (内核 1.8.4/85)`**，与 GitHub Release Tag `MultiTTS-v79` 对齐）；启动仅静默检查一次并缓存状态，支持同 `versionCode(85)` 覆盖升级与回退。
 
 ### 2. 自定义音色词典（YAML / ZIP）与自动打标优化
 - **文件选择器直导（零宿主 smali 改动）**：在 **声音池 → 音色元数据校对 → YAML词典 → 从文件导入 (.yaml / .zip)** 直接选择 `.yaml` / `.yml` 或包含词典的 `.zip`（自动按优先级检索并限制单文件/单条目大小）。
@@ -54,6 +54,11 @@
 - **流式分帧与音频后处理**：`Pcm16Framer` 奇数字节拼接、连续相位线性重采样、`SonicPcmProcessor` 变速不变调、`AudioPostProcessCallback` 响度平衡与阈值 `28500` 软限幅。
 - **统一 PCM 缓存（`CloudPcmCache`）**：`16MB` 内存 LRU + `80MB` 磁盘缓存（`v76` 缓存键版本隔离）。
 - **跨句防串音与按书隔离**：`DialogueContextTracker`、`ReaderBookDetector`、`ContextProsodyAnalyzer`、`EngineHealthMonitor` 弱网熔断降级、`CloudPrefs`（AndroidKeyStore `AES-256-GCM`）、`PolyphonicDictHelper` 多音字纠错、`WebDAV` 备份与 `TtsDiagnostics` 诊断面板。
+
+### 8. 声音池与平台命名统一（v79）
+- **统一平台口径（`VoicePlatformNaming`）**：收束为单一 `PlatformSpec` 表，与 [legado-with-MD3](https://github.com/Orientalsilk/legado-with-MD3) 共用 `platform-naming-contract.tsv` 契约，修正 `bdetts`（百度离线）/ `bdotts`（百度在线）/ `bytedance`（字节在线）/ `mstrans`（微软翻译）等历史错标与别名双重前缀。
+- **首页与声音池 UI 优化**：首页顶部 Tab 统一为中文短标签（`VoiceTabLabels` 复用 `VoicePlatformNaming`），`layout/` 与 `layout-v22/` 同步单行省略与水平渐变；声音池移除冗余顶部搜索图标，标签/芯片直接读取宿主 `md3_*` 具象色值（修复洋红解析与深浅模式对比度）。
+- **兼容性与稳定性加固**：`VoicePoolUiHelper` 改用 `WeakReference` 消除视图泄漏，避免 API 24/26 独占 API（兼容 `minSdk 21`）；`VoicePoolFilter` 规范化说话人副行逗号空格与连续逗号。
 
 ## 编译与构建说明
 

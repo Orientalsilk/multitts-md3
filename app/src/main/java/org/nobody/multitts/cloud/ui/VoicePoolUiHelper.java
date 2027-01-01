@@ -285,15 +285,37 @@ public final class VoicePoolUiHelper {
                 ctx.getResources().getDisplayMetrics()));
     }
 
+    /**
+     * 解析宿主定义的具象颜色资源（如 md3_on_surface），自动跟随 Day/Night。
+     * 不走 android.R.attr.textColorPrimary：该属性指向含 ?attr 引用的 ColorStateList XML，
+     * 在低 API 版 getResources().getColor(resId) 下会退化成 #FF00FF（洋红）。
+     */
+    private static int namedColor(Context ctx, String name, int fallback) {
+        try {
+            int id = ctx.getResources().getIdentifier(name, "color", ctx.getPackageName());
+            if (id != 0) {
+                return ctx.getResources().getColor(id);
+            }
+        } catch (Throwable ignored) {
+        }
+        return fallback;
+    }
+
     private static int themeColor(Context ctx, int attr, int fallback) {
         try {
             TypedValue tv = new TypedValue();
             if (ctx.getTheme().resolveAttribute(attr, tv, true)) {
+                int color = fallback;
                 if (tv.resourceId != 0) {
-                    // getColor(int) 全 API 可用；Context.getColor 要 API 23，minSdk 是 21。
-                    return ctx.getResources().getColor(tv.resourceId);
+                    if (android.os.Build.VERSION.SDK_INT >= 23) {
+                        color = ctx.getColor(tv.resourceId);
+                    } else {
+                        color = ctx.getResources().getColor(tv.resourceId);
+                    }
+                } else {
+                    color = tv.data;
                 }
-                return tv.data;
+                return color == 0xFFFF00FF ? fallback : color;
             }
         } catch (Throwable ignored) {
         }
@@ -372,10 +394,21 @@ public final class VoicePoolUiHelper {
             container.setClipToPadding(false);
             container.setPadding(0, dp(ctx, 4), 0, 0);
 
-            int textColor = 0xFF1C1B1F;
-            int hintColor = 0xFF79747E;
-            int accent = themeColor(ctx, android.R.attr.colorAccent, 0xFF00695C);
-            int outline = 0x33888888;
+            boolean isDark = (ctx.getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                    == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            // 直接读取 md3_* 具象色值（values 与 values-night 均为 #AARRGGBB），
+            // 与页面 XML 完全一致，且规避 ColorStateList 解析成 #FF00FF。
+            int textColor = namedColor(ctx, "md3_on_surface",
+                    isDark ? 0xFFE4EAEB : 0xFF151B1C);
+            int hintColor = namedColor(ctx, "md3_on_surface_variant",
+                    isDark ? 0xFF98A4A6 : 0xFF536062);
+            int labelColor = hintColor;
+            int accent = namedColor(ctx, "md3_primary",
+                    themeColor(ctx, android.R.attr.colorAccent, isDark ? 0xFF76D1D4 : 0xFF006B6F));
+            int selectedTextColor = isDark ? namedColor(ctx, "md3_surface", 0xFF101415) : 0xFFFFFFFF;
+            int outline = namedColor(ctx, "md3_outline_variant",
+                    isDark ? 0xFF2C3538 : 0xFFBAC7CA);
 
             // 搜索框
             EditText search = new EditText(ctx);
@@ -405,11 +438,11 @@ public final class VoicePoolUiHelper {
 
             // 角色筛选
             if (!roles.isEmpty()) {
-                container.addView(buildChipRow(ctx, "角色", roles, true, textColor, accent));
+                container.addView(buildChipRow(ctx, "角色", roles, true, textColor, labelColor, accent, selectedTextColor, outline));
             }
             // 所属公司/品牌筛选（微软 / 百度 / 字节/火山 / 小米 / 讯飞 等），具体在线/离线引擎仍在条目副行显示
             if (!engines.isEmpty()) {
-                container.addView(buildChipRow(ctx, "平台", engines, false, textColor, accent));
+                container.addView(buildChipRow(ctx, "平台", engines, false, textColor, labelColor, accent, selectedTextColor, outline));
             }
 
             LinearLayout.LayoutParams rvNewLp = new LinearLayout.LayoutParams(
@@ -427,7 +460,7 @@ public final class VoicePoolUiHelper {
                 sQuery = "";
                 sRoleFilter = null;
                 sEngineFilter = null;
-                updateChipStyles(accent, textColor);
+                updateChipStyles(accent, selectedTextColor, textColor, outline);
                 EditText box = sSearchBoxRef == null ? null : sSearchBoxRef.get();
                 if (box != null && box.length() > 0) {
                     // setText 会走 TextWatcher 再刷新一次，不重复调用 refreshFromUi。
@@ -442,7 +475,7 @@ public final class VoicePoolUiHelper {
             sEmptyViewRef = new WeakReference<>(empty);
 
             parent.addView(container, index, rvLp);
-            updateChipStyles(accent, textColor);
+            updateChipStyles(accent, selectedTextColor, textColor, outline);
             rv.post(() -> updateEmptyState(adapter));
         } catch (Throwable t) {
             android.util.Log.e("VoicePoolUi", "attach failed", t);
@@ -455,7 +488,10 @@ public final class VoicePoolUiHelper {
             Map<String, String> options,
             boolean roleMode,
             int textColor,
-            int accent
+            int labelColor,
+            int accent,
+            int selectedTextColor,
+            int outline
     ) {
         HorizontalScrollView scroll = new HorizontalScrollView(ctx);
         scroll.setHorizontalScrollBarEnabled(false);
@@ -470,13 +506,13 @@ public final class VoicePoolUiHelper {
         TextView labelView = new TextView(ctx);
         labelView.setText(label);
         labelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        labelView.setTextColor(0xFF6B7280);
+        labelView.setTextColor(labelColor);
         labelView.setPadding(0, 0, dp(ctx, 6), 0);
         row.addView(labelView);
 
-        addChip(ctx, row, "全部", null, roleMode, textColor, accent);
+        addChip(ctx, row, "全部", null, roleMode, textColor, accent, selectedTextColor, outline);
         for (Map.Entry<String, String> e : options.entrySet()) {
-            addChip(ctx, row, e.getValue(), e.getKey(), roleMode, textColor, accent);
+            addChip(ctx, row, e.getValue(), e.getKey(), roleMode, textColor, accent, selectedTextColor, outline);
         }
         scroll.addView(row, new HorizontalScrollView.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -492,7 +528,9 @@ public final class VoicePoolUiHelper {
             String value,
             boolean roleMode,
             int textColor,
-            int accent
+            int accent,
+            int selectedTextColor,
+            int outline
     ) {
         TextView chip = new TextView(ctx);
         chip.setText(text);
@@ -513,12 +551,12 @@ public final class VoicePoolUiHelper {
             } else {
                 sEngineFilter = value;
             }
-            updateChipStyles(accent, textColor);
+            updateChipStyles(accent, selectedTextColor, textColor, outline);
             refreshFromUi();
         });
     }
 
-    private static void updateChipStyles(int accent, int textColor) {
+    private static void updateChipStyles(int accent, int selectedTextColor, int textColor, int outline) {
         for (ChipBinding b : sChips) {
             TextView chipView = b.viewRef.get();
             if (chipView == null) continue;
@@ -534,9 +572,9 @@ public final class VoicePoolUiHelper {
             int radius = dp(chipView.getContext(), 14);
             if (selected) {
                 chipView.setBackground(roundedBg(accent, 0, radius));
-                chipView.setTextColor(0xFFFFFFFF);
+                chipView.setTextColor(selectedTextColor);
             } else {
-                chipView.setBackground(roundedBg(0x00000000, 0x55888888, radius));
+                chipView.setBackground(roundedBg(0x00000000, outline, radius));
                 chipView.setTextColor(textColor);
             }
         }

@@ -112,8 +112,8 @@ public class RolePasteFix114Test {
     public void metadataEngineLabelsAreVisible() {
         assertEquals("讯飞配音", VoiceMetaStore.engineLabelOf("xfpeiyin_laonian_1", "老年孙憨厚"));
         assertEquals("火山翻译", VoiceMetaStore.engineLabelOf("huoshan_tts.other.BV051_streaming_1", "男童-萌宝"));
-        assertEquals("字节离线", VoiceMetaStore.engineLabelOf("bdetts_4114_112_1", "开朗学长"));
-        assertEquals("BDoTTS", VoiceMetaStore.engineLabelOf("bdotts_along_4114_1", "测试"));
+        assertEquals("百度离线", VoiceMetaStore.engineLabelOf("bdetts_4114_112_1", "开朗学长"));
+        assertEquals("百度在线", VoiceMetaStore.engineLabelOf("bdotts_along_4114_1", "测试"));
         assertEquals("Edge", VoiceMetaStore.engineLabelOf("edgetts_zh-CN-YunxiaNeural_1", "云夏"));
         assertEquals("未知引擎", VoiceMetaStore.engineLabelOf("unknown_voice_1", "未知"));
     }

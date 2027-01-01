@@ -8,15 +8,15 @@ public class Fix124VersionDisplayTest {
 
     @Test
     public void displayIsSingleSharedFormat() {
-        assertEquals("v78 (内核 1.8.4/85)",
+        assertEquals("v79 (内核 1.8.4/85)",
                 AppUpdateChecker.formatVersionDisplay("1.8.4", 85L));
     }
 
     @Test
     public void stripsReleaseSuffixAndHandlesNull() {
-        assertEquals("v78 (内核 1.8.4/85)",
+        assertEquals("v79 (内核 1.8.4/85)",
                 AppUpdateChecker.formatVersionDisplay("1.8.4-md3", 85L));
-        assertEquals("v78 (内核 /85)",
+        assertEquals("v79 (内核 /85)",
                 AppUpdateChecker.formatVersionDisplay(null, 85L));
     }
 }

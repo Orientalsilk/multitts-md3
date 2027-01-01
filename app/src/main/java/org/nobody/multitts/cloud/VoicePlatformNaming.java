@@ -1,6 +1,7 @@
 package org.nobody.multitts.cloud;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -82,7 +83,7 @@ public final class VoicePlatformNaming {
             }
         }
         // 长的放前面，避免 cloud_openai 误吃 cloud_openaicompat。
-        tokens.sort((a, b) -> b.length() - a.length());
+        Collections.sort(tokens, (a, b) -> b.length() - a.length());
         KNOWN_CODES = tokens.toArray(new String[0]);
     }
 
@@ -101,7 +102,6 @@ public final class VoicePlatformNaming {
         if (c.isEmpty()) return "";
         PlatformSpec spec = SPEC_BY_CODE.get(c);
         if (spec != null) return spec.label;
-        if ("volc".equals(c)) return "火山翻译";
         if (c.startsWith("cloud_")) {
             String token = c.substring("cloud_".length()).trim();
             return token.isEmpty() ? "云端引擎" : "云端 · " + token;
@@ -142,8 +142,7 @@ public final class VoicePlatformNaming {
         String low = l.toLowerCase(Locale.ROOT);
         String alias = resolveChineseLabelAlias(low);
         if (!alias.isEmpty()) {
-            String family = platformFamilyKey(alias);
-            return family.startsWith("family:") ? family : "label:" + l;
+            return platformFamilyKey(alias);
         }
         if (low.contains("微软") || low.contains("edge") || low.contains("azure") || low.equals("ms")) {
             return "family:microsoft";
@@ -202,7 +201,7 @@ public final class VoicePlatformNaming {
         String s = lower.replace(" ", "").replace("\u3000", "");
         // 先允许直接写规范键/别名（如 bdetts、mstrans、xinghe）
         String direct = canonicalCode(s);
-        if (!direct.isEmpty() && (SPEC_BY_CODE.containsKey(direct) || ALIAS_TO_CANONICAL.containsKey(s))) {
+        if (!direct.isEmpty() && SPEC_BY_CODE.containsKey(direct)) {
             return direct;
         }
         if (s.equals("微软翻译") || s.equals("microsofttranslate") || s.equals("microsoft翻译")) {

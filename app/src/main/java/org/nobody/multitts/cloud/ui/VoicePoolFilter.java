@@ -49,9 +49,18 @@ public final class VoicePoolFilter {
                     end--;
                 }
                 if (out.length() == 0) continue;
-                out.append(", ");
-                lastSpace = true;
-                while (i + 1 < s.length() && (s.charAt(i + 1) == ' ' || s.charAt(i + 1) == '\u3000')) i++;
+                while (i + 1 < s.length()) {
+                    char next = s.charAt(i + 1);
+                    if (next == ' ' || next == '\u3000' || next == ',' || next == '\uff0c') {
+                        i++;
+                    } else {
+                        break;
+                    }
+                }
+                if (i + 1 < s.length()) {
+                    out.append(", ");
+                    lastSpace = true;
+                }
             } else if (ch == '\u3000' || Character.isWhitespace(ch)) {
                 if (out.length() > 0 && !lastSpace) {
                     out.append(' ');
