@@ -12,21 +12,21 @@
 
 ## 📸 界面预览
 
-<p align="center"><sub>以下截图取自 Android 真机 v79 界面（浅色 / 深色主题）。</sub></p>
+<p align="center"><sub>以下截图取自 Android 真机 v79 界面（已裁去手机顶部状态栏，浅色 / 深色主题）；重点展示本 fork 新增的 MD3 界面、声音池搜索 / 双维标签 / 分组折叠与音色元数据校对。</sub></p>
 
 <table>
   <tr>
     <td align="center" width="33%">
       <img src="docs/screenshots/multitts-home.jpg" alt="MultiTTS 浅色首页" width="100%"><br>
-      <sub><b>浅色首页 · 中文短标签 Tab</b><br>音量 / 语速调节与音色卡片</sub>
+      <sub><b>浅色首页 · 中文短标签 Tab</b><br>音量 / 语速调节胶囊与音色卡片</sub>
     </td>
     <td align="center" width="33%">
       <img src="docs/screenshots/multitts-voice-pool.jpg" alt="MultiTTS 声音池" width="100%"><br>
-      <sub><b>声音池 · 角色与平台筛选</b><br>统一平台命名，音色副行标明具体引擎</sub>
+      <sub><b>声音池 · 搜索 + 角色 / 平台标签 + 分组折叠</b><br>按角色与平台双维筛选，分组显示数量并可折叠，音色副行统一标明具体引擎</sub>
     </td>
     <td align="center" width="33%">
       <img src="docs/screenshots/multitts-voice-pool-dark.jpg" alt="MultiTTS 深色声音池" width="100%"><br>
-      <sub><b>深色模式 · 深岩灰 + 柔矿青</b><br>与浅色主题同步的 MD3 高对比界面</sub>
+      <sub><b>深色模式 · 深岩灰 + 柔矿青</b><br>与浅色主题同步的 MD3 高对比界面，筛选标签与分组折叠保持一致</sub>
     </td>
   </tr>
 </table>
