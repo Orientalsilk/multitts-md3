@@ -48,9 +48,11 @@ public final class VoicePoolUiHelper {
 
     private static WeakReference<Object> sAdapterRef = new WeakReference<>(null);
     private static WeakReference<RecyclerView> sRecyclerViewRef = new WeakReference<>(null);
-    private static EditText sSearchBox;
-    private static TextView sEmptyView;
+    private static WeakReference<EditText> sSearchBoxRef = new WeakReference<>(null);
+    private static WeakReference<TextView> sEmptyViewRef = new WeakReference<>(null);
     private static final List<ChipBinding> sChips = new ArrayList<>();
+    private static String sEngineIdPkg = "";
+    private static int sEngineIdRes = 0;
 
     private static String sQuery = "";
     private static String sRoleFilter = null;
@@ -230,8 +232,12 @@ public final class VoicePoolUiHelper {
             }
             View parent = (View) title.getParent();
             if (parent instanceof ViewGroup) {
-                int id = parent.getResources().getIdentifier("voice_item_engine", "id",
-                        parent.getContext().getPackageName());
+                String pkg = parent.getContext().getPackageName();
+                if (!pkg.equals(sEngineIdPkg)) {
+                    sEngineIdPkg = pkg;
+                    sEngineIdRes = parent.getResources().getIdentifier("voice_item_engine", "id", pkg);
+                }
+                int id = sEngineIdRes;
                 if (id != 0) {
                     View engineView = parent.findViewById(id);
                     if (engineView instanceof TextView) {
@@ -275,7 +281,7 @@ public final class VoicePoolUiHelper {
                 String platform = code.isEmpty() ? "" : VoicePlatformNaming.platformDisplayName(code);
                 String familyKey = engineFamilyKeyOfVoiceItem(item);
                 String familyName = engineFamilyNameOfVoiceItem(item);
-                String haystack = normalize(String.join("\u0001",
+                String haystack = normalize(joinFields(
                         name, value, id, group, engine, platform, code, familyKey, familyName));
                 if (!haystack.contains(q)) continue;
             }
@@ -300,9 +306,18 @@ public final class VoicePoolUiHelper {
         String platform = code.isEmpty() ? "" : VoicePlatformNaming.platformDisplayName(code);
         String familyKey = engineFamilyKeyOfVoiceItem(item);
         String familyName = engineFamilyNameOfVoiceItem(item);
-        String haystack = normalize(String.join("\u0001",
+        String haystack = normalize(joinFields(
                 name, value, id, group, engine, platform, code, familyKey, familyName));
         return haystack.contains(q);
+    }
+
+    private static String joinFields(String... fields) {
+        StringBuilder sb = new StringBuilder();
+        for (String field : fields) {
+            if (sb.length() > 0) sb.append('\u0001');
+            sb.append(field == null ? "" : field);
+        }
+        return sb.toString();
     }
 
     // ------------------------------------------------------------------ UI 注入
@@ -316,7 +331,10 @@ public final class VoicePoolUiHelper {
         try {
             TypedValue tv = new TypedValue();
             if (ctx.getTheme().resolveAttribute(attr, tv, true)) {
-                if (tv.resourceId != 0) return ctx.getColor(tv.resourceId);
+                if (tv.resourceId != 0) {
+                    // getColor(int) 全 API 可用；Context.getColor 要 API 23，minSdk 是 21。
+                    return ctx.getResources().getColor(tv.resourceId);
+                }
                 return tv.data;
             }
         } catch (Throwable ignored) {
@@ -334,11 +352,11 @@ public final class VoicePoolUiHelper {
     }
 
     private static final class ChipBinding {
-        final TextView view;
+        final WeakReference<TextView> viewRef;
         final String value;
 
         ChipBinding(TextView view, String value) {
-            this.view = view;
+            this.viewRef = new WeakReference<>(view);
             this.value = value;
         }
     }
@@ -346,6 +364,15 @@ public final class VoicePoolUiHelper {
     /** smali 钩子：在 g7/l.w 创建 RecyclerView 后插入搜索框与角色/引擎筛选。 */
     public static void attachFragmentView(View root, Object fragment) {
         android.util.Log.d("VoicePoolUi", "attach root=" + (root == null ? "null" : root.getClass().getName()));
+        // 每次挂载先断开旧页面引用并重置筛选，早退分支也不能留着上一个 Fragment/Activity 的 View。
+        sAdapterRef = new WeakReference<>(null);
+        sRecyclerViewRef = new WeakReference<>(null);
+        sSearchBoxRef = new WeakReference<>(null);
+        sEmptyViewRef = new WeakReference<>(null);
+        sChips.clear();
+        sQuery = "";
+        sRoleFilter = null;
+        sEngineFilter = null;
         if (!(root instanceof ViewGroup)) return;
         try {
             Context ctx = root.getContext();
@@ -367,13 +394,8 @@ public final class VoicePoolUiHelper {
             if (!(parentView instanceof ViewGroup)) return;
             ViewGroup parent = (ViewGroup) parentView;
 
-            // 重新进入页面时重置筛选，避免沿用上次的隐藏状态
             sAdapterRef = new WeakReference<>(adapter);
             sRecyclerViewRef = new WeakReference<>(rv);
-            sQuery = "";
-            sRoleFilter = null;
-            sEngineFilter = null;
-            sChips.clear();
 
             List source = (List) readField(adapter, "k");
             Map<String, String> roles = new LinkedHashMap<>();
@@ -384,8 +406,8 @@ public final class VoicePoolUiHelper {
                     roles.put(g.isEmpty() ? OTHER_ROLE : g, g.isEmpty() ? "其他" : g);
                     String familyKey = engineFamilyKeyOfVoiceItem(item);
                     String familyName = engineFamilyNameOfVoiceItem(item);
-                    if (!familyKey.isEmpty() && !familyName.isEmpty()) {
-                        engines.putIfAbsent(familyKey, familyName);
+                    if (!familyKey.isEmpty() && !familyName.isEmpty() && !engines.containsKey(familyKey)) {
+                        engines.put(familyKey, familyName);
                     }
                 }
             }
@@ -428,7 +450,7 @@ public final class VoicePoolUiHelper {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             searchLp.setMargins(dp(ctx, 12), dp(ctx, 4), dp(ctx, 12), dp(ctx, 2));
             container.addView(search, searchLp);
-            sSearchBox = search;
+            sSearchBoxRef = new WeakReference<>(search);
 
             // 角色筛选
             if (!roles.isEmpty()) {
@@ -454,17 +476,23 @@ public final class VoicePoolUiHelper {
                 sQuery = "";
                 sRoleFilter = null;
                 sEngineFilter = null;
-                if (sSearchBox != null) sSearchBox.setText("");
                 updateChipStyles(accent, textColor);
-                refreshFromUi();
+                EditText box = sSearchBoxRef == null ? null : sSearchBoxRef.get();
+                if (box != null && box.length() > 0) {
+                    // setText 会走 TextWatcher 再刷新一次，不重复调用 refreshFromUi。
+                    box.setText("");
+                } else {
+                    refreshFromUi();
+                }
             });
             LinearLayout.LayoutParams emptyLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
             container.addView(empty, emptyLp);
-            sEmptyView = empty;
+            sEmptyViewRef = new WeakReference<>(empty);
 
             parent.addView(container, index, rvLp);
             updateChipStyles(accent, textColor);
+            rv.post(() -> updateEmptyState(adapter));
             android.util.Log.d("VoicePoolUi", "attach: injected chips=" + sChips.size() + " roles=" + roles.size()
                     + " engines=" + engines.size());
         } catch (Throwable t) {
@@ -547,6 +575,8 @@ public final class VoicePoolUiHelper {
 
     private static void updateChipStyles(int accent, int textColor) {
         for (ChipBinding b : sChips) {
+            TextView chipView = b.viewRef.get();
+            if (chipView == null) continue;
             boolean selected;
             boolean isRole = b.value.startsWith("r:");
             String raw = b.value.substring(2);
@@ -556,13 +586,13 @@ public final class VoicePoolUiHelper {
             } else {
                 selected = raw.equals(current);
             }
-            int radius = dp(b.view.getContext(), 14);
+            int radius = dp(chipView.getContext(), 14);
             if (selected) {
-                b.view.setBackground(roundedBg(accent, 0, radius));
-                b.view.setTextColor(0xFFFFFFFF);
+                chipView.setBackground(roundedBg(accent, 0, radius));
+                chipView.setTextColor(0xFFFFFFFF);
             } else {
-                b.view.setBackground(roundedBg(0x00000000, 0x55888888, radius));
-                b.view.setTextColor(textColor);
+                chipView.setBackground(roundedBg(0x00000000, 0x55888888, radius));
+                chipView.setTextColor(textColor);
             }
         }
     }
@@ -598,7 +628,7 @@ public final class VoicePoolUiHelper {
             count = 0;
         }
         RecyclerView rv = sRecyclerViewRef == null ? null : sRecyclerViewRef.get();
-        TextView empty = sEmptyView;
+        TextView empty = sEmptyViewRef == null ? null : sEmptyViewRef.get();
         if (rv != null) rv.setVisibility(count == 0 ? View.GONE : View.VISIBLE);
         if (empty != null) empty.setVisibility(count == 0 ? View.VISIBLE : View.GONE);
     }

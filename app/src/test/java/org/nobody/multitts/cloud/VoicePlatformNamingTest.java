@@ -28,6 +28,56 @@ public class VoicePlatformNamingTest {
         assertEquals("volc_translate", VoicePlatformNaming.resolveEngineCode("volc_translate_1"));
         assertEquals("cloud_custom", VoicePlatformNaming.resolveEngineCode("cloud_custom_voice_1"));
         assertEquals("", VoicePlatformNaming.resolveEngineCode("custom_voice"));
+        assertEquals("sogou", VoicePlatformNaming.resolveEngineCode("sougou_linglan"));
+        assertEquals("bytedance", VoicePlatformNaming.resolveEngineCode("bytedance_BV107_24k"));
+        assertEquals("bytedance", VoicePlatformNaming.resolveEngineCode("字节在线"));
+        assertEquals("volc_translate", VoicePlatformNaming.resolveEngineCode("huoshan_tts_1"));
+        assertEquals("", VoicePlatformNaming.resolveEngineCode("volcano_custom"));
+        assertEquals("", VoicePlatformNaming.resolveEngineCode("voice_huoshan_narration"));
+    }
+
+    @Test
+    public void stripsPlatformPrefixWithFullSeparatorLength() {
+        assertEquals("Algieba", VoicePlatformNaming.stripPlatformPrefix("Google Gemini · Algieba"));
+        assertEquals("Algieba", VoicePlatformNaming.stripPlatformPrefix("Google Gemini • Algieba"));
+        assertEquals("Algieba", VoicePlatformNaming.stripPlatformPrefix("Google Gemini•Algieba"));
+        assertEquals("国学大师24k", VoicePlatformNaming.stripPlatformPrefix("bdetts·国学大师24k"));
+        assertEquals("晓晓", VoicePlatformNaming.stripPlatformPrefix("微软翻译｜晓晓"));
+        assertEquals("晓晓", VoicePlatformNaming.stripPlatformPrefix("mstrans|晓晓"));
+        assertEquals("男童-云亦·v2", VoicePlatformNaming.stripPlatformPrefix("男童-云亦·v2"));
+    }
+
+    @Test
+    public void detectsAliasPrefixesWithoutDoublePrefix() {
+        assertEquals("mstrans · 晓晓",
+                VoicePlatformNaming.normalizeVoicePoolName("mstrans_zh-CN-XiaoxiaoNeural", "mstrans · 晓晓"));
+        assertEquals("Azure · Xiaoxiao",
+                VoicePlatformNaming.normalizeVoicePoolName("cloud_azure_zh-CN-Xiaoxiao", "Azure · Xiaoxiao"));
+        assertEquals("xinghe · 星河",
+                VoicePlatformNaming.normalizeVoicePoolName("xiaomi_xinghe", "xinghe · 星河"));
+        assertEquals("小米 · 星河",
+                VoicePlatformNaming.normalizeVoicePoolName("xiaomi_xinghe", "小米 · 星河"));
+        assertEquals("Fish Audio · 女主",
+                VoicePlatformNaming.normalizeVoicePoolName("cloud_fishaudio_1", "Fish Audio · 女主"));
+        assertEquals("sougou · 玲兰",
+                VoicePlatformNaming.normalizeVoicePoolName("sougou_linglan", "sougou · 玲兰"));
+        assertEquals("云端 · custom · 音色",
+                VoicePlatformNaming.normalizeVoicePoolName("cloud_custom_voice_1", "云端 · custom · 音色"));
+    }
+
+    @Test
+    public void labelsAndFamiliesKeepDomainsConsistent() {
+        assertEquals("字节在线", VoicePlatformNaming.platformDisplayName("bytedance"));
+        assertEquals("family:bytedance", VoicePlatformNaming.platformFamilyKey("bytedance"));
+        assertEquals("family:baidu", VoicePlatformNaming.platformFamilyKey("bdetts"));
+        assertEquals("family:baidu", VoicePlatformNaming.platformFamilyKey("bdotts"));
+        assertEquals("sogou", VoicePlatformNaming.platformFamilyKey("sougou"));
+        assertEquals("Google Gemini", VoicePlatformNaming.platformLabel("cloud_gemini_Algieba", "Algieba"));
+        assertEquals("Google Gemini", VoicePlatformNaming.platformLabel("unknown", "Google Gemini · Algieba"));
+        assertEquals("Fish Audio", VoicePlatformNaming.platformLabel("unknown", "Fish Audio • 女主"));
+        assertEquals("Amazon Polly", VoicePlatformNaming.platformLabel("unknown", "Amazon Polly · Joanna"));
+        assertEquals("智谱 GLM", VoicePlatformNaming.platformLabel("unknown", "智谱 GLM · 清言"));
+        assertEquals("Google Gemini", VoicePlatformNaming.namePrefix("Google Gemini · Algieba"));
     }
 
     @Test

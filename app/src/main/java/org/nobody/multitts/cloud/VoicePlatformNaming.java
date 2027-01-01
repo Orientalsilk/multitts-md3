@@ -54,6 +54,7 @@ public final class VoicePlatformNaming {
             "bdotts",
             "baidu",
             "sogou",
+            "sougou",
             "vivo",
             "ggtrans",
             "ms",
@@ -73,6 +74,7 @@ public final class VoicePlatformNaming {
         if ("cloud_alibaba".equals(c)) return "cloud_dashscope";
         if ("cloud_fish".equals(c)) return "cloud_fishaudio";
         if ("cloud_openai_compat".equals(c)) return "cloud_openaicompat";
+        if ("sougou".equals(c)) return "sogou";
         return c;
     }
 
@@ -84,7 +86,7 @@ public final class VoicePlatformNaming {
         if ("volc_translate".equals(c) || "volc".equals(c)) return "火山翻译";
         if ("bdetts".equals(c)) return "bdetts";
         if ("bdotts".equals(c)) return "bdotts";
-        if ("bytedance".equals(c)) return "字节离线";
+        if ("bytedance".equals(c)) return "字节在线";
         if ("microsoft".equals(c) || "ms".equals(c)) return "微软离线";
         if ("microsoft_translate".equals(c)) return "微软翻译";
         if ("xiaomi".equals(c)) return "小米语音";
@@ -200,7 +202,7 @@ public final class VoicePlatformNaming {
         String aliasCode = resolveChineseLabelAlias(lower);
         if (!aliasCode.isEmpty()) return aliasCode;
         // 宿主对 volc / huoshan 系列使用统一编号，兼容旧前缀与包含式写法
-        if (bare.startsWith("volc") || bare.contains("huoshan")) return "volc_translate";
+        if (isVolcFamilyToken(bare)) return "volc_translate";
         if (bare.startsWith("cloud_")) {
             int second = bare.indexOf('_', "cloud_".length());
             if (second > "cloud_".length()) {
@@ -210,6 +212,14 @@ public final class VoicePlatformNaming {
             return canonicalCode(bare);
         }
         return "";
+    }
+
+    /** 只认真正的 volc / huoshan 引擎前缀，避免 volcano/随机音色名被兜底吞掉。 */
+    private static boolean isVolcFamilyToken(String bare) {
+        if (bare.equals("volc") || bare.equals("huoshan")) return true;
+        if (bare.startsWith("volc_") || bare.startsWith("volc-") || bare.startsWith("volc.")
+                || bare.startsWith("volctranslate")) return true;
+        return bare.startsWith("huoshan_") || bare.startsWith("huoshan-") || bare.startsWith("huoshan.");
     }
 
     /** 中文显示名/常见别名 → 平台键。 */
@@ -222,7 +232,7 @@ public final class VoicePlatformNaming {
             return "microsoft";
         }
         if (s.equals("edge") || s.equals("edge接口") || s.equals("edgetts")) return "edgetts";
-        if (s.equals("微软azure") || s.equals("azure")) return "cloud_azure";
+        if (s.equals("微软azure") || s.equals("azure") || s.equals("microsoftazure")) return "cloud_azure";
         if (s.equals("百度") || s.equals("baidu")) return "baidu";
         if (s.equals("bdotts") || s.equals("百度在线") || s.equals("百度在线tts")) return "bdotts";
         if (s.equals("字节") || s.equals("字节跳动") || s.equals("字节离线") || s.equals("字节在线")
@@ -234,10 +244,21 @@ public final class VoicePlatformNaming {
         if (s.equals("讯飞") || s.equals("讯飞配音")) return "xfpeiyin";
         if (s.equals("小米") || s.equals("小米语音") || s.equals("小爱")) return "xiaomi";
         if (s.equals("小米mimo") || s.equals("mimo")) return "cloud_mimo";
-        if (s.equals("搜狗tts") || s.equals("搜狗")) return "sogou";
+        if (s.equals("搜狗tts") || s.equals("搜狗") || s.equals("sougou")) return "sogou";
         if (s.equals("google") || s.equals("谷歌")) return "ggtrans";
         if (s.equals("googlegemini") || s.equals("gemini")) return "cloud_gemini";
-        if (s.equals("阿里云百炼") || s.equals("百炼")) return "cloud_dashscope";
+        if (s.equals("阿里云百炼") || s.equals("百炼") || s.equals("dashscope")
+                || s.equals("aliyun") || s.equals("alibaba") || s.equals("通义千问")) {
+            return "cloud_dashscope";
+        }
+        if (s.equals("fishaudio") || s.equals("fish") || s.equals("fish语音")) return "cloud_fishaudio";
+        if (s.equals("openai")) return "cloud_openai";
+        if (s.equals("openai兼容") || s.equals("openaicompat")) return "cloud_openaicompat";
+        if (s.equals("amazonpolly") || s.equals("polly") || s.equals("亚马逊polly")) return "cloud_polly";
+        if (s.equals("智谱glm") || s.equals("智谱") || s.equals("zhipu") || s.equals("glm")
+                || s.equals("zhipuglm")) {
+            return "cloud_zhipu";
+        }
         if (s.equals("微软离线tts")) return "microsoft";
         return "";
     }
@@ -296,18 +317,20 @@ public final class VoicePlatformNaming {
         if (rawName == null) return "";
         String s = rawName.trim();
         int idx = -1;
+        int sepLen = 0;
         boolean bullet = false;
         String[] seps = {" · ", " • ", "•", "·", "｜", "|"};
         for (String sep : seps) {
             int i = s.indexOf(sep);
             if (i > 0 && (idx < 0 || i < idx)) {
                 idx = i;
-                bullet = "•".equals(sep);
+                sepLen = sep.length();
+                bullet = sep.indexOf('•') >= 0;
             }
         }
-        if (idx <= 0 || idx >= s.length() - 1) return s;
+        if (idx <= 0 || idx + sepLen >= s.length()) return s;
         String prefix = s.substring(0, idx).trim();
-        String rest = s.substring(idx + 1).trim();
+        String rest = s.substring(idx + sepLen).trim();
         if (rest.isEmpty() || prefix.isEmpty()) return s;
         if (bullet || !resolveEngineCode(prefix).isEmpty()) return rest;
         return s;
@@ -346,15 +369,13 @@ public final class VoicePlatformNaming {
         String c = code == null ? "" : code.trim().toLowerCase(Locale.ROOT);
         String l = label == null ? "" : label.trim().toLowerCase(Locale.ROOT);
         if (equalsOrPrefixed(s, l) || equalsOrPrefixed(s, c)) return true;
-        if ("xiaomi".equals(c) && (equalsOrPrefixed(s, "xinghe") || equalsOrPrefixed(s, "小米"))) return true;
-        if ("microsoft".equals(c) && equalsOrPrefixed(s, "msctts")) return true;
-        if ("cloud_gemini".equals(c) && equalsOrPrefixed(s, "gemini")) return true;
-        if ("cloud_azure".equals(c) && equalsOrPrefixed(s, "azure")) return true;
-        if ("cloud_volcengine".equals(c) && equalsOrPrefixed(s, "volcengine")) return true;
-        if ("cloud_dashscope".equals(c) && (equalsOrPrefixed(s, "dashscope") || equalsOrPrefixed(s, "aliyun"))) return true;
-        if ("cloud_fishaudio".equals(c) && equalsOrPrefixed(s, "fish")) return true;
-        if ("cloud_openaicompat".equals(c) && equalsOrPrefixed(s, "openai兼容")) return true;
-        return false;
+        String canonical = canonicalCode(c);
+        String prefix = namePrefix(name);
+        if (!prefix.isEmpty()) {
+            String prefixCode = resolveEngineCode(prefix);
+            if (!prefixCode.isEmpty() && prefixCode.equals(canonical)) return true;
+        }
+        return equalsOrPrefixed(s, canonical);
     }
 
     private static boolean equalsOrPrefixed(String lowerName, String token) {

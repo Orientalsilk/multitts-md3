@@ -659,7 +659,7 @@ bytedance 12 / xiaomi 4 / microsoft 4，**xfpeiyin 0 条**。而待确认的 271
   - `bindVoiceRow`：读取 `VoiceItem.value`（以及已带「平台 · 音色名」前缀的旧 name），在条目副行 `voice_item_engine` 显示具体引擎名（bdetts/bdotts/小米语音/讯飞配音/Google Gemini 等）；标题自动剥离重复平台前缀，底层 YAML 字段不改。
   - `filterVoiceItems`：替换宿主声音池搜索过滤，搜索覆盖音色名、声音池、引擎中文标签与平台键（NFKC + 去空白），并叠加角色/引擎 chips 筛选。
   - `attachFragmentView`：在 `g7/l` 的 `fragment_recycler` RecyclerView 上方插入搜索框与两排横滑筛选 chips（角色、引擎），带空态与一键清空；`g7/l` 其余 tab 不受影响。
-- `g7/l`：`w(...)` 设置 RecyclerView 后调用 `VoicePoolUiHelper.attachFragmentView(root)`。
+- `g7/l`：`w(...)` 设置 RecyclerView 后调用 `VoicePoolUiHelper.attachFragmentView(root, this)`（第二参数传 Fragment 用于从字段 `Y` 取合并适配器）。
 - `b7/h`：`n(...)` 声音池条目绑定后调用 `VoicePoolUiHelper.bindVoiceRow(holder, voiceItem)`；`g(...)` 声音池分支的宿主过滤调用替换为 `VoicePoolUiHelper.filterVoiceItems(query, source, out)`。
 - `res_patches/layout/item_vocie_pool.xml`、`res_patches/layout-v22/item_vocie_pool.xml`：卡片高度 62→70dp，音色名下方新增 `voice_item_engine` 11sp 副行（maxLines=1，省略号）。
 - 约束：不改 voice_pool.yaml 字段与已有同步/备份格式；引擎名仅展示层推导，未知引擎隐藏副行不猜测。
