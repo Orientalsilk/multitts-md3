@@ -372,9 +372,9 @@ public final class VoicePoolUiHelper {
             container.setClipToPadding(false);
             container.setPadding(0, dp(ctx, 4), 0, 0);
 
-            int textColor = themeColor(ctx, android.R.attr.textColorPrimary, 0xFF1C1B1F);
-            int hintColor = themeColor(ctx, android.R.attr.textColorHint, 0xFF79747E);
-            int accent = themeColor(ctx, android.R.attr.colorAccent, 0xFF6750A4);
+            int textColor = 0xFF1C1B1F;
+            int hintColor = 0xFF79747E;
+            int accent = themeColor(ctx, android.R.attr.colorAccent, 0xFF00695C);
             int outline = 0x33888888;
 
             // 搜索框
@@ -470,7 +470,7 @@ public final class VoicePoolUiHelper {
         TextView labelView = new TextView(ctx);
         labelView.setText(label);
         labelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        labelView.setTextColor(themeColor(ctx, android.R.attr.textColorSecondary, 0xFF49454F));
+        labelView.setTextColor(0xFF6B7280);
         labelView.setPadding(0, 0, dp(ctx, 6), 0);
         row.addView(labelView);
 
