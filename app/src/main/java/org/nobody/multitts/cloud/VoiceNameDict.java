@@ -2247,7 +2247,7 @@ public final class VoiceNameDict {
             {"aliyun_", "阿里"}, {"dashscope_", "阿里"}, {"qwen_", "千问"},
             {"volcengine_", "火山"}, {"volc_", "火山"},
             {"huashan_tts_other:", "火山"}, {"huashan_tts_other_", "火山"}, {"huashan_", "火山"},
-            {"doubao_", "豆包"}, {"bdetts_", "豆包"}, {"bdotts_", "豆包"},
+            {"doubao_", "豆包"}, {"bdetts_", "百度离线"}, {"bdotts_", "百度在线"},
             {"tencent_", "腾讯"}, {"baidu_", "百度"}, {"huawei_", "华为"},
             {"minimax_", "MiniMax"}, {"yunzhisheng_", "云知声"}, {"sogou_", "搜狗"},
             {"shengtang_", "商汤"}, {"moyin_", "魔音工坊"}, {"biaobei_", "标贝"},

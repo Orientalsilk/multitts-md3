@@ -306,7 +306,9 @@ public final class VoicePlatformNaming {
         }
         if (idx <= 0 || idx >= s.length() - 1) return "";
         String prefix = s.substring(0, idx).trim();
-        if (prefix.isEmpty() || prefix.length() > 32 || prefix.contains("-") || prefix.contains("_")) {
+        if (prefix.isEmpty() || prefix.length() > 32) return "";
+        // 已知平台键可能带下划线（如 ms_translate、volc_translate），只有未知前缀才用 -/_ 排除音色名。
+        if ((prefix.contains("-") || prefix.contains("_")) && resolveEngineCode(prefix).isEmpty()) {
             return "";
         }
         return prefix;
