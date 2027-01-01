@@ -1,111 +1,107 @@
 package org.nobody.multitts.cloud;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * 声音池的平台命名规则（MultiTTS 与 Legado 共用的平台分组约定）。
  *
- * <p>只改 voice_pool.yaml 里既有字段 {@code name}，不新增 YAML 字段：宿主仍按
- * {@code VoiceItem(activate/group/name/value)} 蛇形解析，新增未知字段会导致宿主反序列化失败。
- *
- * <p>统一后的显示名为「平台 · 音色名」，例如：
- * <ul>
- *   <li>{@code cloud_gemini_Algieba} + {@code Algieba} → {@code Google Gemini · Algieba}</li>
- *   <li>{@code bdetts_xxx} + {@code 国学大师24k} → {@code bdetts · 国学大师24k}</li>
- *   <li>{@code xiaomi_xxx} + {@code 星河} → {@code 小米语音 · 星河}</li>
- *   <li>{@code xfpeiyin_xxx} + {@code 晓萱} → {@code 讯飞配音 · 晓萱}</li>
- * </ul>
- * 已经带平台前缀的名称保持原样，避免二次叠加。
+ * <p>所有平台元数据收束在单一 {@link #SPECS} 表：规范键、显示名、所属厂商族、别名都由这一张表派生，
+ * 不再维护 KNOWN_CODES / 别名 if 链 / platformDisplayName if 链 / family if 链多套平行分支。
+ * 规则与 Legado 侧 VoicePlatformResolver 保持同一份平台口径（两边独立实现，无代码依赖）。
  */
 public final class VoicePlatformNaming {
 
     private VoicePlatformNaming() {}
 
-    /** 按最长前缀优先排列；匹配时要求后面是结尾或分隔符，避免 cloud_openai 误吃 cloud_openaicompat。 */
-    private static final String[] KNOWN_CODES = {
-            "cloud_openaicompat",
-            "cloud_openai_compat",
-            "cloud_volcengine",
-            "cloud_dashscope",
-            "cloud_alibaba",
-            "cloud_fishaudio",
-            "cloud_fish",
-            "cloud_gemini",
-            "cloud_azure",
-            "cloud_polly",
-            "cloud_mimo",
-            "cloud_zhipu",
-            "cloud_openai",
-            "microsoft_translate",
-            "ms_translate",
-            "mstranslate",
-            "mstrans",
-            "volc_translate",
-            "http_aispeech",
-            "xfpeiyin",
-            "bingtts",
-            "microsoft",
-            "msctts",
-            "bytedance",
-            "edgetts",
-            "xiaomi",
-            "xinghe",
-            "bdetts",
-            "bdotts",
-            "baidu",
-            "sogou",
-            "sougou",
-            "vivo",
-            "ggtrans",
-            "ms",
+    /** 单个平台的完整规格。 */
+    private static final class PlatformSpec {
+        final String code;
+        final String label;
+        final String familyKey;
+        final String familyLabel;
+        final String[] aliases;
+
+        PlatformSpec(String code, String label, String familyKey, String familyLabel, String... aliases) {
+            this.code = code;
+            this.label = label;
+            this.familyKey = familyKey;
+            this.familyLabel = familyLabel;
+            this.aliases = aliases;
+        }
+    }
+
+    // 顺序即展示/识别优先级（具体平台在前，通配短的在后）。
+    private static final PlatformSpec[] SPECS = {
+            new PlatformSpec("xfpeiyin", "讯飞配音", "family:xfpeiyin", "讯飞"),
+            new PlatformSpec("volc_translate", "火山翻译", "family:bytedance", "字节/火山", "volc"),
+            new PlatformSpec("bdetts", "百度离线", "family:baidu", "百度"),
+            new PlatformSpec("bdotts", "百度在线", "family:baidu", "百度"),
+            new PlatformSpec("bytedance", "字节在线", "family:bytedance", "字节/火山"),
+            new PlatformSpec("microsoft", "微软离线", "family:microsoft", "微软", "msctts"),
+            new PlatformSpec("ms", "微软离线", "family:microsoft", "微软"),
+            new PlatformSpec("microsoft_translate", "微软翻译", "family:microsoft", "微软",
+                    "ms_translate", "mstranslate", "mstrans", "bingtts"),
+            new PlatformSpec("xiaomi", "小米语音", "family:xiaomi", "小米", "xinghe"),
+            new PlatformSpec("edgetts", "Edge", "family:microsoft", "微软"),
+            new PlatformSpec("baidu", "百度", "family:baidu", "百度"),
+            new PlatformSpec("sogou", "搜狗TTS", "sogou", "搜狗TTS", "sougou"),
+            new PlatformSpec("vivo", "vivo", "vivo", "vivo"),
+            new PlatformSpec("ggtrans", "Google", "family:google", "Google"),
+            new PlatformSpec("http_aispeech", "爱吆语音", "http_aispeech", "爱吆语音"),
+            new PlatformSpec("cloud_dashscope", "阿里云百炼", "cloud_dashscope", "阿里云百炼", "cloud_alibaba"),
+            new PlatformSpec("cloud_mimo", "小米 MiMo", "family:xiaomi", "小米"),
+            new PlatformSpec("cloud_fishaudio", "Fish Audio", "cloud_fishaudio", "Fish Audio", "cloud_fish"),
+            new PlatformSpec("cloud_azure", "微软 Azure", "family:microsoft", "微软"),
+            new PlatformSpec("cloud_polly", "Amazon Polly", "cloud_polly", "Amazon Polly"),
+            new PlatformSpec("cloud_volcengine", "火山引擎", "family:bytedance", "字节/火山"),
+            new PlatformSpec("cloud_gemini", "Google Gemini", "family:google", "Google"),
+            new PlatformSpec("cloud_zhipu", "智谱 GLM", "cloud_zhipu", "智谱 GLM"),
+            new PlatformSpec("cloud_openaicompat", "OpenAI 兼容", "cloud_openaicompat", "OpenAI 兼容",
+                    "cloud_openai_compat"),
+            new PlatformSpec("cloud_openai", "OpenAI", "cloud_openai", "OpenAI"),
     };
 
-    /** 把不同拼写归到同一个平台键，保证 Legado 分组不会出现「小米 / xinghe」两段。 */
+    private static final Map<String, PlatformSpec> SPEC_BY_CODE = new HashMap<>();
+    private static final Map<String, String> ALIAS_TO_CANONICAL = new HashMap<>();
+    private static final String[] KNOWN_CODES;
+
+    static {
+        List<String> tokens = new ArrayList<>();
+        for (PlatformSpec spec : SPECS) {
+            SPEC_BY_CODE.put(spec.code, spec);
+            tokens.add(spec.code);
+        }
+        for (PlatformSpec spec : SPECS) {
+            for (String alias : spec.aliases) {
+                ALIAS_TO_CANONICAL.put(alias, spec.code);
+                tokens.add(alias);
+            }
+        }
+        // 长的放前面，避免 cloud_openai 误吃 cloud_openaicompat。
+        tokens.sort((a, b) -> b.length() - a.length());
+        KNOWN_CODES = tokens.toArray(new String[0]);
+    }
+
+    /** 把不同拼写归到同一个平台键，保证分组不会出现「小米 / xinghe」两段。 */
     public static String canonicalCode(String code) {
         if (code == null) return "";
         String c = code.trim().toLowerCase(Locale.ROOT);
         if (c.isEmpty()) return "";
-        if ("xinghe".equals(c)) return "xiaomi";
-        if ("msctts".equals(c)) return "microsoft";
-        if ("ms_translate".equals(c) || "mstranslate".equals(c) || "mstrans".equals(c)
-                || "bingtts".equals(c)) {
-            return "microsoft_translate";
-        }
-        if ("cloud_alibaba".equals(c)) return "cloud_dashscope";
-        if ("cloud_fish".equals(c)) return "cloud_fishaudio";
-        if ("cloud_openai_compat".equals(c)) return "cloud_openaicompat";
-        if ("sougou".equals(c)) return "sogou";
-        return c;
+        String alias = ALIAS_TO_CANONICAL.get(c);
+        return alias != null ? alias : c;
     }
 
-    /** 平台键 → 用户可读的短标签（用于导出前缀与 Legado 分组标题）。 */
+    /** 平台键 → 用户可读的短标签（用于导出前缀、界面副行与分组标题）。 */
     public static String platformDisplayName(String code) {
         String c = canonicalCode(code);
         if (c.isEmpty()) return "";
-        if ("xfpeiyin".equals(c)) return "讯飞配音";
-        if ("volc_translate".equals(c) || "volc".equals(c)) return "火山翻译";
-        if ("bdetts".equals(c)) return "bdetts";
-        if ("bdotts".equals(c)) return "bdotts";
-        if ("bytedance".equals(c)) return "字节在线";
-        if ("microsoft".equals(c) || "ms".equals(c)) return "微软离线";
-        if ("microsoft_translate".equals(c)) return "微软翻译";
-        if ("xiaomi".equals(c)) return "小米语音";
-        if ("edgetts".equals(c)) return "Edge";
-        if ("baidu".equals(c)) return "百度";
-        if ("sogou".equals(c)) return "搜狗TTS";
-        if ("vivo".equals(c)) return "vivo";
-        if ("ggtrans".equals(c)) return "Google";
-        if ("http_aispeech".equals(c)) return "爱吆语音";
-        if ("cloud_dashscope".equals(c)) return "阿里云百炼";
-        if ("cloud_mimo".equals(c)) return "小米 MiMo";
-        if ("cloud_fishaudio".equals(c)) return "Fish Audio";
-        if ("cloud_azure".equals(c)) return "微软 Azure";
-        if ("cloud_polly".equals(c)) return "Amazon Polly";
-        if ("cloud_volcengine".equals(c)) return "火山引擎";
-        if ("cloud_gemini".equals(c)) return "Google Gemini";
-        if ("cloud_zhipu".equals(c)) return "智谱 GLM";
-        if ("cloud_openaicompat".equals(c)) return "OpenAI 兼容";
-        if ("cloud_openai".equals(c)) return "OpenAI";
+        PlatformSpec spec = SPEC_BY_CODE.get(c);
+        if (spec != null) return spec.label;
+        if ("volc".equals(c)) return "火山翻译";
         if (c.startsWith("cloud_")) {
             String token = c.substring("cloud_".length()).trim();
             return token.isEmpty() ? "云端引擎" : "云端 · " + token;
@@ -120,31 +116,10 @@ public final class VoicePlatformNaming {
     public static String platformFamilyKey(String code) {
         String c = canonicalCode(code);
         if (c.isEmpty()) return "";
-        if ("family:microsoft".equals(c) || "family:baidu".equals(c)
-                || "family:bytedance".equals(c) || "family:xiaomi".equals(c)
-                || "family:xfpeiyin".equals(c) || "family:google".equals(c)) {
-            return c;
-        }
-        if ("microsoft".equals(c) || "microsoft_translate".equals(c)
-                || "edgetts".equals(c) || "cloud_azure".equals(c) || "ms".equals(c)) {
-            return "family:microsoft";
-        }
-        if ("bdetts".equals(c) || "bdotts".equals(c) || "baidu".equals(c)) {
-            return "family:baidu";
-        }
-        if ("bytedance".equals(c) || "volc_translate".equals(c) || "volc".equals(c)
-                || "cloud_volcengine".equals(c) || c.contains("huoshan")) {
-            return "family:bytedance";
-        }
-        if ("xiaomi".equals(c) || "cloud_mimo".equals(c)) {
-            return "family:xiaomi";
-        }
-        if ("xfpeiyin".equals(c)) {
-            return "family:xfpeiyin";
-        }
-        if ("ggtrans".equals(c) || "cloud_gemini".equals(c)) {
-            return "family:google";
-        }
+        if (c.startsWith("family:")) return c;
+        PlatformSpec spec = SPEC_BY_CODE.get(c);
+        if (spec != null) return spec.familyKey;
+        if (c.contains("huoshan")) return "family:bytedance";
         return c;
     }
 
@@ -153,12 +128,10 @@ public final class VoicePlatformNaming {
         String c = codeOrFamilyKey == null ? "" : codeOrFamilyKey.trim();
         if (c.isEmpty()) return "";
         String key = c.startsWith("family:") ? c : platformFamilyKey(c);
-        if ("family:microsoft".equals(key)) return "微软";
-        if ("family:baidu".equals(key)) return "百度";
-        if ("family:bytedance".equals(key)) return "字节/火山";
-        if ("family:xiaomi".equals(key)) return "小米";
-        if ("family:xfpeiyin".equals(key)) return "讯飞";
-        if ("family:google".equals(key)) return "Google";
+        for (PlatformSpec spec : SPECS) {
+            if (spec.familyKey.equals(key)) return spec.familyLabel;
+        }
+        if (key.startsWith("family:")) return key.substring("family:".length());
         return platformDisplayName(key);
     }
 
@@ -167,7 +140,12 @@ public final class VoicePlatformNaming {
         String l = label == null ? "" : label.trim();
         if (l.isEmpty()) return "";
         String low = l.toLowerCase(Locale.ROOT);
-        if (l.contains("微软") || low.contains("edge") || low.contains("azure") || low.equals("ms")) {
+        String alias = resolveChineseLabelAlias(low);
+        if (!alias.isEmpty()) {
+            String family = platformFamilyKey(alias);
+            return family.startsWith("family:") ? family : "label:" + l;
+        }
+        if (low.contains("微软") || low.contains("edge") || low.contains("azure") || low.equals("ms")) {
             return "family:microsoft";
         }
         if (l.contains("百度") || low.equals("bdetts") || low.equals("bdotts")) {
@@ -205,11 +183,8 @@ public final class VoicePlatformNaming {
         if (isVolcFamilyToken(bare)) return "volc_translate";
         if (bare.startsWith("cloud_")) {
             int second = bare.indexOf('_', "cloud_".length());
-            if (second > "cloud_".length()) {
-                String token = bare.substring(0, second);
-                if (token.length() > "cloud_".length()) return canonicalCode(token);
-            }
-            return canonicalCode(bare);
+            String token = second > "cloud_".length() ? bare.substring(0, second) : bare;
+            return canonicalCode(token);
         }
         return "";
     }
@@ -225,6 +200,11 @@ public final class VoicePlatformNaming {
     /** 中文显示名/常见别名 → 平台键。 */
     private static String resolveChineseLabelAlias(String lower) {
         String s = lower.replace(" ", "").replace("\u3000", "");
+        // 先允许直接写规范键/别名（如 bdetts、mstrans、xinghe）
+        String direct = canonicalCode(s);
+        if (!direct.isEmpty() && (SPEC_BY_CODE.containsKey(direct) || ALIAS_TO_CANONICAL.containsKey(s))) {
+            return direct;
+        }
         if (s.equals("微软翻译") || s.equals("microsofttranslate") || s.equals("microsoft翻译")) {
             return "microsoft_translate";
         }
@@ -235,6 +215,7 @@ public final class VoicePlatformNaming {
         if (s.equals("微软azure") || s.equals("azure") || s.equals("microsoftazure")) return "cloud_azure";
         if (s.equals("百度") || s.equals("baidu")) return "baidu";
         if (s.equals("bdotts") || s.equals("百度在线") || s.equals("百度在线tts")) return "bdotts";
+        if (s.equals("bdetts") || s.equals("百度离线") || s.equals("百度离线tts")) return "bdetts";
         if (s.equals("字节") || s.equals("字节跳动") || s.equals("字节离线") || s.equals("字节在线")
                 || s.equals("bytedance")) {
             return "bytedance";
@@ -380,12 +361,9 @@ public final class VoicePlatformNaming {
         return equalsOrPrefixed(s, canonical);
     }
 
-    private static boolean equalsOrPrefixed(String lowerName, String token) {
-        if (token == null || token.isEmpty()) return false;
-        if (!lowerName.startsWith(token)) return false;
-        if (lowerName.length() == token.length()) return true;
-        char next = lowerName.charAt(token.length());
-        return next == '·' || next == '•' || next == '-' || next == '_' || next == ':'
-                || next == '：' || next == '|' || next == '｜' || next == ' ' || next == '\u3000';
+    private static boolean equalsOrPrefixed(String text, String token) {
+        if (text == null || token == null || token.isEmpty()) return false;
+        if (!text.startsWith(token)) return false;
+        return matchesCode(text, token);
     }
 }

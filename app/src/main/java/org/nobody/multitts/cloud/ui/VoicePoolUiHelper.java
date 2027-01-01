@@ -59,6 +59,7 @@ public final class VoicePoolUiHelper {
     private static String sEngineFilter = null;
 
     private static final Map<String, Field> FIELD_CACHE = new LinkedHashMap<>();
+    private static final Map<String, Method> METHOD_CACHE = new LinkedHashMap<>();
 
     private VoicePoolUiHelper() {}
 
@@ -80,6 +81,17 @@ public final class VoicePoolUiHelper {
             }
         }
         return null;
+    }
+
+    /** 反射方法缓存：每次按键 refresh 都要调 adapter.g / adapter.e，不能每帧重复 getMethod。 */
+    private static Method cachedMethod(Class<?> type, String name, Class<?>... params) throws NoSuchMethodException {
+        String key = type.getName() + "#" + name;
+        Method cached = METHOD_CACHE.get(key);
+        if (cached != null) return cached;
+        Method m = type.getMethod(name, params);
+        m.setAccessible(true);
+        METHOD_CACHE.put(key, m);
+        return m;
     }
 
     private static String readString(Object obj, String fieldName) {
@@ -118,14 +130,7 @@ public final class VoicePoolUiHelper {
     }
 
     private static String normalize(String raw) {
-        if (raw == null) return "";
-        String s = Normalizer.normalize(raw, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
-        StringBuilder sb = new StringBuilder(s.length());
-        for (int i = 0; i < s.length(); i++) {
-            char ch = s.charAt(i);
-            if (!Character.isWhitespace(ch) && ch != '\u3000') sb.append(ch);
-        }
-        return sb.toString();
+        return VoicePoolFilter.normalize(raw);
     }
 
     // ------------------------------------------------------------------ 引擎名
@@ -134,7 +139,7 @@ public final class VoicePoolUiHelper {
         String value = readString(voiceItem, "value");
         String code = VoicePlatformNaming.resolveEngineCode(value);
         if (!code.isEmpty()) return code;
-        String prefix = splitNamePrefix(readString(voiceItem, "name"));
+        String prefix = VoicePlatformNaming.namePrefix(readString(voiceItem, "name"));
         if (!prefix.isEmpty()) {
             String canonical = VoicePlatformNaming.resolveEngineCode(prefix);
             if (!canonical.isEmpty()) return canonical;
@@ -179,36 +184,6 @@ public final class VoicePoolUiHelper {
         return VoicePlatformNaming.platformLabel(value, name);
     }
 
-    private static String splitNamePrefix(String name) {
-        if (name == null) return "";
-        String s = name.trim();
-        int idx = s.indexOf(" · ");
-        if (idx <= 0) idx = s.indexOf(" • ");
-        if (idx <= 0) idx = s.indexOf('•');
-        if (idx <= 0) idx = s.indexOf('·');
-        if (idx <= 0) idx = s.indexOf('｜');
-        if (idx <= 0) idx = s.indexOf('|');
-        if (idx <= 0) return "";
-        String prefix = s.substring(0, idx).trim();
-        // 「男童-云亦」这类是音色名本身，不做前缀拆解
-        if (prefix.isEmpty() || prefix.contains("-") || prefix.contains("_")) return "";
-        return prefix;
-    }
-
-    private static String stripEnginePrefix(String name, String engineLabel) {
-        String s = name == null ? "" : name.trim();
-        if (engineLabel == null || engineLabel.isEmpty()) return s;
-        String[] separators = {" · ", " • ", "•", "·", "｜", "|"};
-        for (String sep : separators) {
-            String prefix = engineLabel + sep;
-            if (s.length() > prefix.length() && s.regionMatches(true, 0, prefix, 0, prefix.length())) {
-                String rest = s.substring(prefix.length()).trim();
-                if (!rest.isEmpty()) return rest;
-            }
-        }
-        return s;
-    }
-
     /** smali 钩子：在 b7/h.n 绑定声音池条目后补齐引擎副行。 */
     public static void bindVoiceRow(Object holder, Object voiceItem) {
         if (holder == null || voiceItem == null) return;
@@ -219,7 +194,9 @@ public final class VoicePoolUiHelper {
             TextView title = (TextView) titleObj;
             String rawName = readString(voiceItem, "name");
             String engine = engineLabelOfVoiceItem(voiceItem);
-            String cleanName = stripEnginePrefix(rawName, engine);
+            // 复用 VoicePlatformNaming.stripPlatformPrefix：只剥掉真实平台前缀（别名也认），
+            // 不再依赖 engine 标签与名称前缀逐字相等。
+            String cleanName = VoicePlatformNaming.stripPlatformPrefix(rawName);
             if (!cleanName.isEmpty() && !cleanName.contentEquals(title.getText())) {
                 title.setText(cleanName);
             }
@@ -267,41 +244,27 @@ public final class VoicePoolUiHelper {
         String roleFilter = sRoleFilter;
         String engineFilter = sEngineFilter;
         for (Object item : source) {
-            if (item == null) continue;
-            String group = readString(item, "group").trim();
-            String roleKey = group.isEmpty() ? OTHER_ROLE : group;
-            if (roleFilter != null && !roleFilter.equals(roleKey)) continue;
-            String engine = engineLabelOfVoiceItem(item);
-            if (!matchesEngineFilter(item, engineFilter)) continue;
-            if (!q.isEmpty()) {
-                String value = readString(item, "value");
-                String id = readString(item, "id");
-                String name = readString(item, "name");
-                String code = VoicePlatformNaming.resolveEngineCode(value);
-                String platform = code.isEmpty() ? "" : VoicePlatformNaming.platformDisplayName(code);
-                String familyKey = engineFamilyKeyOfVoiceItem(item);
-                String familyName = engineFamilyNameOfVoiceItem(item);
-                String haystack = normalize(joinFields(
-                        name, value, id, group, engine, platform, code, familyKey, familyName));
-                if (!haystack.contains(q)) continue;
-            }
-            out.add(item);
+            if (item != null && matchesItem(item, q, roleFilter, engineFilter)) out.add(item);
         }
     }
 
     /** 供 cloud 侧或测试直接调用：判断单个条目是否匹配关键词与筛选。 */
     public static boolean matchesVoiceItem(Object item, String query, String roleFilter, String engineFilter) {
         if (item == null) return false;
+        return matchesItem(item, normalize(query == null ? "" : query), roleFilter, engineFilter);
+    }
+
+    /** filterVoiceItems 与 matchesVoiceItem 的唯一共用判定逻辑（q 必须已 normalize）。 */
+    private static boolean matchesItem(Object item, String q, String roleFilter, String engineFilter) {
         String group = readString(item, "group").trim();
         String roleKey = group.isEmpty() ? OTHER_ROLE : group;
         if (roleFilter != null && !roleFilter.equals(roleKey)) return false;
-        String engine = engineLabelOfVoiceItem(item);
         if (!matchesEngineFilter(item, engineFilter)) return false;
-        String q = normalize(query == null ? "" : query);
         if (q.isEmpty()) return true;
         String value = readString(item, "value");
         String id = readString(item, "id");
         String name = readString(item, "name");
+        String engine = engineLabelOfVoiceItem(item);
         String code = VoicePlatformNaming.resolveEngineCode(value);
         String platform = code.isEmpty() ? "" : VoicePlatformNaming.platformDisplayName(code);
         String familyKey = engineFamilyKeyOfVoiceItem(item);
@@ -312,12 +275,7 @@ public final class VoicePoolUiHelper {
     }
 
     private static String joinFields(String... fields) {
-        StringBuilder sb = new StringBuilder();
-        for (String field : fields) {
-            if (sb.length() > 0) sb.append('\u0001');
-            sb.append(field == null ? "" : field);
-        }
-        return sb.toString();
+        return VoicePoolFilter.joinFields(fields);
     }
 
     // ------------------------------------------------------------------ UI 注入
@@ -363,7 +321,6 @@ public final class VoicePoolUiHelper {
 
     /** smali 钩子：在 g7/l.w 创建 RecyclerView 后插入搜索框与角色/引擎筛选。 */
     public static void attachFragmentView(View root, Object fragment) {
-        android.util.Log.d("VoicePoolUi", "attach root=" + (root == null ? "null" : root.getClass().getName()));
         // 每次挂载先断开旧页面引用并重置筛选，早退分支也不能留着上一个 Fragment/Activity 的 View。
         sAdapterRef = new WeakReference<>(null);
         sRecyclerViewRef = new WeakReference<>(null);
@@ -377,18 +334,12 @@ public final class VoicePoolUiHelper {
         try {
             Context ctx = root.getContext();
             int rvId = ctx.getResources().getIdentifier("recycler_list", "id", ctx.getPackageName());
-            if (rvId == 0) {
-                android.util.Log.w("VoicePoolUi", "attach: recycler_list id not found in " + ctx.getPackageName());
-                return;
-            }
+            if (rvId == 0) return;
             View rvView = root.findViewById(rvId);
-            android.util.Log.d("VoicePoolUi", "attach: rv=" + (rvView == null ? "null" : rvView.getClass().getName()));
             if (!(rvView instanceof RecyclerView)) return;
             RecyclerView rv = (RecyclerView) rvView;
             // 宿主 R8 裁剪掉了 RecyclerView.getAdapter()，不能直接调用；从 Fragment 字段 Y 取合并适配器。
             Object adapter = readField(fragment, "Y");
-            android.util.Log.d("VoicePoolUi", "attach: adapter=" + (adapter == null ? "null" : adapter.getClass().getName())
-                    + " parent=" + (rv.getParent() == null ? "null" : rv.getParent().getClass().getName()));
             if (adapter == null || !"b7.h".equals(adapter.getClass().getName())) return;
             View parentView = (View) rv.getParent();
             if (!(parentView instanceof ViewGroup)) return;
@@ -454,11 +405,11 @@ public final class VoicePoolUiHelper {
 
             // 角色筛选
             if (!roles.isEmpty()) {
-                container.addView(buildChipRow(ctx, "角色", roles, true, textColor, accent, outline));
+                container.addView(buildChipRow(ctx, "角色", roles, true, textColor, accent));
             }
             // 所属公司/品牌筛选（微软 / 百度 / 字节/火山 / 小米 / 讯飞 等），具体在线/离线引擎仍在条目副行显示
             if (!engines.isEmpty()) {
-                container.addView(buildChipRow(ctx, "平台", engines, false, textColor, accent, outline));
+                container.addView(buildChipRow(ctx, "平台", engines, false, textColor, accent));
             }
 
             LinearLayout.LayoutParams rvNewLp = new LinearLayout.LayoutParams(
@@ -493,15 +444,10 @@ public final class VoicePoolUiHelper {
             parent.addView(container, index, rvLp);
             updateChipStyles(accent, textColor);
             rv.post(() -> updateEmptyState(adapter));
-            android.util.Log.d("VoicePoolUi", "attach: injected chips=" + sChips.size() + " roles=" + roles.size()
-                    + " engines=" + engines.size());
         } catch (Throwable t) {
             android.util.Log.e("VoicePoolUi", "attach failed", t);
         }
     }
-
-    private static int sAccent = 0xFF6750A4;
-    private static int sTextColor = 0xFF1C1B1F;
 
     private static HorizontalScrollView buildChipRow(
             Context ctx,
@@ -509,13 +455,13 @@ public final class VoicePoolUiHelper {
             Map<String, String> options,
             boolean roleMode,
             int textColor,
-            int accent,
-            int outline
+            int accent
     ) {
-        sAccent = accent;
-        sTextColor = textColor;
         HorizontalScrollView scroll = new HorizontalScrollView(ctx);
         scroll.setHorizontalScrollBarEnabled(false);
+        // 芯片行可横滑，右缘加渐变提示还有内容，避免「男性青」「Goog」被生硬截断。
+        scroll.setHorizontalFadingEdgeEnabled(true);
+        scroll.setFadingEdgeLength(dp(ctx, 24));
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -528,9 +474,9 @@ public final class VoicePoolUiHelper {
         labelView.setPadding(0, 0, dp(ctx, 6), 0);
         row.addView(labelView);
 
-        addChip(ctx, row, "全部", null, roleMode, textColor, accent, outline);
+        addChip(ctx, row, "全部", null, roleMode, textColor, accent);
         for (Map.Entry<String, String> e : options.entrySet()) {
-            addChip(ctx, row, e.getValue(), e.getKey(), roleMode, textColor, accent, outline);
+            addChip(ctx, row, e.getValue(), e.getKey(), roleMode, textColor, accent);
         }
         scroll.addView(row, new HorizontalScrollView.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -546,8 +492,7 @@ public final class VoicePoolUiHelper {
             String value,
             boolean roleMode,
             int textColor,
-            int accent,
-            int outline
+            int accent
     ) {
         TextView chip = new TextView(ctx);
         chip.setText(text);
@@ -601,10 +546,8 @@ public final class VoicePoolUiHelper {
         Object adapter = sAdapterRef == null ? null : sAdapterRef.get();
         if (adapter == null) return;
         try {
-            Method g = adapter.getClass().getMethod("g", String.class, String.class);
-            g.setAccessible(true);
+            Method g = cachedMethod(adapter.getClass(), "g", String.class, String.class);
             g.invoke(adapter, "", sQuery == null ? "" : sQuery);
-            android.util.Log.d("VoicePoolUi", "refresh ok query=[" + sQuery + "] role=" + sRoleFilter + " engine=" + sEngineFilter);
         } catch (Throwable t) {
             android.util.Log.e("VoicePoolUi", "refresh g failed", t);
         }
@@ -619,8 +562,7 @@ public final class VoicePoolUiHelper {
     private static void updateEmptyState(Object adapter) {
         int count;
         try {
-            Method e = adapter.getClass().getMethod("e");
-            e.setAccessible(true);
+            Method e = cachedMethod(adapter.getClass(), "e");
             Object v = e.invoke(adapter);
             count = v instanceof Number ? ((Number) v).intValue() : 0;
         } catch (Throwable t) {
@@ -631,5 +573,13 @@ public final class VoicePoolUiHelper {
         TextView empty = sEmptyViewRef == null ? null : sEmptyViewRef.get();
         if (rv != null) rv.setVisibility(count == 0 ? View.GONE : View.VISIBLE);
         if (empty != null) empty.setVisibility(count == 0 ? View.VISIBLE : View.GONE);
+    }
+
+    /**
+     * smali 钩子（Z6/x.n）：统一说话人副行里的逗号空格，如 "zh-CN,Xiaoxiao" → "zh-CN, Xiaoxiao"，
+     * 多余空白压成单个空格；配合 item_speaker.xml 单行省略，长 ID 不再硬断行掉出孤立字母。
+     */
+    public static String normalizeSpeakerDesc(String desc) {
+        return VoicePoolFilter.normalizeSpeakerDesc(desc);
     }
 }

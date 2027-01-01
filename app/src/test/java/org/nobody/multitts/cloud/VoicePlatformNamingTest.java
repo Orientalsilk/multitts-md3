@@ -84,7 +84,7 @@ public class VoicePlatformNamingTest {
     public void normalizesOnlyUnprefixedNames() {
         assertEquals("Google Gemini · Algieba",
                 VoicePlatformNaming.normalizeVoicePoolName("cloud_gemini_Algieba", "Algieba"));
-        assertEquals("bdetts · 国学大师24k",
+        assertEquals("百度离线 · 国学大师24k",
                 VoicePlatformNaming.normalizeVoicePoolName("bdetts_guoxue24k", "国学大师24k"));
         assertEquals("小米语音 · 星河",
                 VoicePlatformNaming.normalizeVoicePoolName("xiaomi_xinghe", "星河"));
@@ -101,6 +101,40 @@ public class VoicePlatformNamingTest {
                 VoicePlatformNaming.normalizeVoicePoolName("cloud_custom_voice_1", "音色"));
         assertEquals("云端 · custom · 音色",
                 VoicePlatformNaming.normalizeVoicePoolName("cloud_custom_voice_1", "云端 · custom · 音色"));
+    }
+
+    @Test
+    public void acceptsKnownPlatformKeysWithUnderscoreAndHyphenAsPrefix() {
+        assertEquals("volc_translate", VoicePlatformNaming.resolveEngineCode("volc_translate"));
+        assertEquals("microsoft_translate", VoicePlatformNaming.resolveEngineCode("ms_translate"));
+        assertEquals("cloud_gemini", VoicePlatformNaming.resolveEngineCode("cloud_gemini"));
+        assertEquals("cloud_gemini", VoicePlatformNaming.namePrefix("cloud_gemini · Algieba"));
+        assertEquals("ms_translate", VoicePlatformNaming.namePrefix("ms_translate · 晓晓"));
+        // 未知下划线前缀仍视为音色名本身，不拆
+        assertEquals("", VoicePlatformNaming.namePrefix("voice_huoshan_narration"));
+        assertEquals("百度离线", VoicePlatformNaming.platformLabel("bdetts_guoxue24k", "国学大师24k"));
+        assertEquals("百度在线", VoicePlatformNaming.platformLabel("bdotts_zh_cn_1", "晓晓"));
+    }
+
+    @Test
+    public void sharedPlatformContractStaysInSyncWithLegado() throws Exception {
+        java.io.InputStream in = getClass().getClassLoader().getResourceAsStream("platform-naming-contract.tsv");
+        assertTrue(in != null);
+        java.util.List<String> lines = new java.util.ArrayList<>();
+        try (java.io.BufferedReader br = new java.io.BufferedReader(
+                new java.io.InputStreamReader(in, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) lines.add(line);
+        }
+        for (int i = 1; i < lines.size(); i++) {
+            if (lines.get(i).trim().isEmpty()) continue;
+            String[] f = lines.get(i).split("\t", -1);
+            String alias = f[0];
+            assertEquals("canonical for " + alias, f[1], VoicePlatformNaming.canonicalCode(alias));
+            assertEquals("label for " + alias, f[2], VoicePlatformNaming.platformDisplayName(alias));
+            assertEquals("family key for " + alias, f[3], VoicePlatformNaming.platformFamilyKey(alias));
+            assertEquals("family label for " + alias, f[4], VoicePlatformNaming.platformFamilyName(alias));
+        }
     }
 
     @Test
@@ -123,7 +157,7 @@ public class VoicePlatformNamingTest {
             assertTrue(added >= 1);
             String yaml = new String(Files.readAllBytes(pool.toPath()), StandardCharsets.UTF_8);
             assertTrue(yaml.contains("name: 'Google Gemini · Algieba'"));
-            assertTrue(yaml.contains("name: 'bdetts · 国学大师24k'"));
+            assertTrue(yaml.contains("name: '百度离线 · 国学大师24k'"));
         } finally {
             for (File f : dir.listFiles()) {
                 //noinspection ResultOfMethodCallIgnored
