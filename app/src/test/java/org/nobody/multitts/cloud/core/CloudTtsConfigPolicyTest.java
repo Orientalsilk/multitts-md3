@@ -1,7 +1,9 @@
 package org.nobody.multitts.cloud.core;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -64,5 +66,52 @@ public class CloudTtsConfigPolicyTest {
                 CloudTtsConfigPolicy.migrateRetiredGeminiModel("gemini-3.8-flash-lite-tts"));
         assertEquals("models/gemini-3.8-flash-tts",
                 CloudTtsConfigPolicy.migrateRetiredGeminiModel(" models/gemini-3.8-flash-tts "));
+    }
+
+    @Test
+    public void normalizesEndpointSpeedPitchAndLoopback() {
+        assertEquals("", CloudTtsConfigPolicy.normalizeEndpointForCache(null));
+        assertEquals("https://x/v1", CloudTtsConfigPolicy.normalizeEndpointForCache(" https://x/v1/// "));
+        assertTrue(CloudTtsConfigPolicy.isLocalLoopbackUrl("http://127.0.0.1:8080"));
+        assertTrue(CloudTtsConfigPolicy.isLocalLoopbackUrl("http://localhost:8080"));
+        assertTrue(CloudTtsConfigPolicy.isLocalLoopbackUrl("http://[::1]:8080"));
+        assertFalse(CloudTtsConfigPolicy.isLocalLoopbackUrl("https://example.com"));
+        assertFalse(CloudTtsConfigPolicy.isLocalLoopbackUrl(null));
+        assertEquals(1.0f, CloudTtsConfigPolicy.normalizeHttpSpeed(0f), 0.001f);
+        assertEquals(1.0f, CloudTtsConfigPolicy.normalizeHttpSpeed(50f), 0.001f);
+        assertEquals(1.5f, CloudTtsConfigPolicy.normalizeHttpSpeed(75f), 0.001f);
+        assertEquals(0.25f, CloudTtsConfigPolicy.normalizeHttpSpeed(0.1f), 0.001f);
+        assertEquals(1.0f, CloudTtsConfigPolicy.normalizePitchRatio(0f), 0.001f);
+        assertEquals(1.5f, CloudTtsConfigPolicy.normalizePitchRatio(75f), 0.001f);
+        assertEquals(2.0f, CloudTtsConfigPolicy.normalizePitchRatio(500f), 0.001f);
+    }
+
+    @Test
+    public void resolvesEnrollModelAndPrefix() {
+        assertEquals("qwen-audio-3.1-tts-flash", CloudTtsConfigPolicy.resolveEnrollTargetModel(null));
+        assertEquals("qwen-audio-3.1-tts-flash", CloudTtsConfigPolicy.resolveEnrollTargetModel(" "));
+        assertEquals("qwen-audio-3.1-tts-flash", CloudTtsConfigPolicy.resolveEnrollTargetModel(" qwen3-tts-plus "));
+        assertEquals("custom-model", CloudTtsConfigPolicy.resolveEnrollTargetModel("custom-model"));
+        assertEquals("", CloudTtsConfigPolicy.normalizeEnrollPrefix(null));
+        assertEquals("", CloudTtsConfigPolicy.normalizeEnrollPrefix("中文--"));
+        assertEquals("abc123", CloudTtsConfigPolicy.normalizeEnrollPrefix("AbC-123"));
+        assertEquals("abcdefghij", CloudTtsConfigPolicy.normalizeEnrollPrefix("ABCDEFGHIJKLMN"));
+    }
+
+    @Test
+    public void resolvesMimoCloneAndDesignModels() {
+        assertTrue(CloudTtsConfigPolicy.isMimoCloneParam("cloud_file:x"));
+        assertTrue(CloudTtsConfigPolicy.isMimoCloneParam("data:audio/wav;base64,abc"));
+        assertTrue(CloudTtsConfigPolicy.isMimoCloneParam(new String(new char[129]).replace('\0', 'a')));
+        assertFalse(CloudTtsConfigPolicy.isMimoCloneParam("白桦"));
+        assertEquals("mimo-v2.5-tts-voiceclone",
+                CloudTtsConfigPolicy.resolveMimoEffectiveModel("mimo-v2.5-tts", "cloud_file:clone", "", "mimo-v2.5-tts"));
+        assertEquals("mimo-v2.5-tts-voicedesign",
+                CloudTtsConfigPolicy.resolveMimoEffectiveModel("mimo-v2.5-tts", "design:温柔", "", "mimo-v2.5-tts"));
+        assertEquals("mimo-v2.5-tts",
+                CloudTtsConfigPolicy.resolveMimoEffectiveModel("", "白桦", "", "mimo-v2.5-tts"));
+        assertEquals("mimo-v2.5-tts-voiceclone",
+                CloudTtsConfigPolicy.resolveMimoEffectiveModel("", "", "data:audio/x", "mimo-v2.5-tts"));
+        assertEquals("custom", CloudTtsConfigPolicy.resolveMimoEffectiveModel(" custom ", "", "", "mimo-v2.5-tts"));
     }
 }

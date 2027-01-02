@@ -3,6 +3,7 @@ package org.nobody.multitts.cloud;
 
 
 import org.nobody.multitts.cloud.core.SonicPcmProcessor;
+import org.nobody.multitts.cloud.core.CloudKeyFailoverPolicy;
 import org.nobody.multitts.cloud.core.Pcm16Framer;
 import R6.g;
 import R6.h;
@@ -60,34 +61,30 @@ public class CloudAiTtsEngine implements h {
 
     static boolean shouldRetryStreamTimeout(boolean sentAny, boolean cancelled, int timeoutFailures,
                                             long nowMs, long deadlineMs, int offset, int keyCount) {
-        if (sentAny || cancelled) return false;
-        if (timeoutFailures >= 2 || nowMs >= deadlineMs) return false;
-        return offset < keyCount - 1;
+        return org.nobody.multitts.cloud.core.CloudStreamPolicy.shouldRetryStreamTimeout(
+                sentAny, cancelled, timeoutFailures, nowMs, deadlineMs, offset, keyCount);
     }
 
     static boolean shouldRetryStreamIoError(boolean sentAny, boolean cancelled, int ioFailures,
                                             long nowMs, long deadlineMs, int offset, int keyCount) {
-        if (sentAny || cancelled) return false;
-        if (ioFailures >= 2 || nowMs >= deadlineMs) return false;
-        return offset < keyCount - 1;
+        return org.nobody.multitts.cloud.core.CloudStreamPolicy.shouldRetryStreamIoError(
+                sentAny, cancelled, ioFailures, nowMs, deadlineMs, offset, keyCount);
     }
 
     static boolean shouldRetryStreamHttpStatus(int code) {
-        return code == 401 || code == 403 || code == 429 || code == 502 || code == 503 || code == 504;
+        return org.nobody.multitts.cloud.core.CloudStreamPolicy.shouldRetryStreamHttpStatus(code);
     }
 
     static boolean isUsableStreamedFirstChunk(boolean started, long pcmBytes, boolean failed) {
-        return started && pcmBytes > 0L && !failed;
+        return org.nobody.multitts.cloud.core.CloudStreamPolicy.isUsableStreamedFirstChunk(started, pcmBytes, failed);
     }
 
     static boolean canFallbackAfterUnsupportedGeminiCodec(boolean sentAnyPcm) {
-        return !sentAnyPcm;
+        return org.nobody.multitts.cloud.core.CloudStreamPolicy.canFallbackAfterUnsupportedGeminiCodec(sentAnyPcm);
     }
 
     static boolean isUnsupportedGeminiCodec(String mimeType) {
-        if (mimeType == null) return false;
-        String mime = mimeType.toLowerCase(Locale.US);
-        return mime.contains("mpeg") || mime.contains("mp3");
+        return org.nobody.multitts.cloud.core.CloudStreamPolicy.isUnsupportedGeminiCodec(mimeType);
     }
 
     public interface DirectSink {
@@ -292,17 +289,17 @@ public class CloudAiTtsEngine implements h {
         switch (config.providerType) {
             case MIMO:
                 if (TextUtils.isEmpty(config.style) && !s.isEmpty()) {
-                    config.style = mapEmotionToMimoStyle(s);
+                    config.style = org.nobody.multitts.cloud.core.EmotionStylePolicy.mapEmotionToMimoStyle(s);
                 }
                 break;
             case AZURE:
                 if (TextUtils.isEmpty(config.style) && !s.isEmpty()) {
-                    config.style = mapEmotionToAzureStyle(s);
+                    config.style = org.nobody.multitts.cloud.core.EmotionStylePolicy.mapEmotionToAzureStyle(s);
                 }
                 break;
             case VOLCENGINE:
                 if (TextUtils.isEmpty(config.style) && !s.isEmpty()) {
-                    config.style = mapEmotionToVolcStyle(s);
+                    config.style = org.nobody.multitts.cloud.core.EmotionStylePolicy.mapEmotionToVolcStyle(s);
                 }
                 break;
             case OPENAI:
@@ -315,41 +312,6 @@ public class CloudAiTtsEngine implements h {
                 break;
             default:
                 break;
-        }
-    }
-
-    private static String mapEmotionToMimoStyle(String s) {
-        switch (s) {
-            case "whisper": return "小声";
-            case "cheerful": return "开心";
-            case "sad": return "悲伤";
-            case "angry": return "愤怒";
-            case "fearful": return "恐惧";
-            case "surprised": return "惊讶";
-            default: return "";
-        }
-    }
-
-    private static String mapEmotionToAzureStyle(String s) {
-        switch (s) {
-            case "whisper": return "whispering";
-            case "cheerful": return "cheerful";
-            case "sad": return "sad";
-            case "angry": return "angry";
-            case "fearful": return "fearful";
-            case "surprised": return "excited";
-            default: return "";
-        }
-    }
-
-    private static String mapEmotionToVolcStyle(String s) {
-        switch (s) {
-            case "cheerful": return "happy";
-            case "sad": return "sad";
-            case "angry": return "angry";
-            case "fearful": return "scared";
-            case "surprised": return "surprised";
-            default: return "";
         }
     }
 
@@ -390,7 +352,7 @@ public class CloudAiTtsEngine implements h {
         if (list.isEmpty()) return "";
         String slotKey = (engine != null && !TextUtils.isEmpty(engine.code)) ? engine.code : config.providerType.engineType;
         Integer idx = ACTIVE_KEY_INDEX.get(slotKey);
-        int i = idx != null ? Math.floorMod(idx, list.size()) : 0;
+        int i = CloudKeyFailoverPolicy.startIndex(idx, list.size());
         return list.get(i);
     }
 
@@ -440,18 +402,12 @@ public class CloudAiTtsEngine implements h {
     }
 
     static boolean isRequestCallbackCurrent(boolean cancelled, long currentEpoch, long requestEpoch) {
-        return !cancelled && currentEpoch == requestEpoch;
+        return org.nobody.multitts.cloud.core.CloudStreamPolicy
+                .isRequestCallbackCurrent(cancelled, currentEpoch, requestEpoch);
     }
 
     private static String sanitizeSpeakable(String s) {
-        if (s == null) return "";
-        String cleaned = s.replaceAll("[\\u200B-\\u200D\\uFEFF\\u00AD]", "").trim();
-        for (int i = 0; i < cleaned.length(); i++) {
-            if (Character.isLetterOrDigit(cleaned.charAt(i))) {
-                return cleaned;
-            }
-        }
-        return "";
+        return org.nobody.multitts.cloud.core.CloudTextChunkPolicy.sanitizeSpeakable(s);
     }
 
 
@@ -1033,148 +989,23 @@ public class CloudAiTtsEngine implements h {
         });
     }
     static java.util.List<String> splitBySentence(String text, int maxChunkLen, boolean splitEverySentence, int commaFallbackLen) {
-        java.util.List<String> out = new java.util.ArrayList<>();
-        if (TextUtils.isEmpty(text)) return out;
-        String trimmed = text.trim();
-        if (trimmed.isEmpty()) return out;
-        int hardLimit = maxChunkLen > 0 ? maxChunkLen : 350;
-        int softLimit = commaFallbackLen > 0 ? commaFallbackLen : hardLimit;
-        if (!splitEverySentence) {
-            if (trimmed.length() <= hardLimit) {
-                out.add(trimmed);
-                return out;
-            }
-            java.util.List<String> sentences = splitBySentence(trimmed, hardLimit, true, softLimit);
-            java.util.List<String> packed = new java.util.ArrayList<>();
-            StringBuilder buf = new StringBuilder();
-            for (String s : sentences) {
-                if (buf.length() == 0) {
-                    buf.append(s);
-                } else if (buf.length() + s.length() <= hardLimit) {
-                    buf.append(s);
-                } else {
-                    packed.add(buf.toString());
-                    buf.setLength(0);
-                    buf.append(s);
-                }
-            }
-            if (buf.length() > 0) {
-                packed.add(buf.toString());
-            }
-            if (packed.isEmpty()) packed.add(trimmed);
-            return packed;
-        }
-        StringBuilder cur = new StringBuilder();
-        for (int i = 0; i < trimmed.length(); i++) {
-            char ch = trimmed.charAt(i);
-            cur.append(ch);
-            boolean isHardBreak = (ch == '。' || ch == '！' || ch == '？' || ch == '\n' || ch == '；' || ch == '!' || ch == '?');
-            boolean isSoftBreak = (ch == '，' || ch == ',' || ch == '、');
-            boolean shouldCut = (isHardBreak && cur.length() >= 12)
-                    || (isSoftBreak && cur.length() >= softLimit)
-                    || cur.length() >= softLimit + 50;
-            if (shouldCut) {
-                while (i + 1 < trimmed.length()) {
-                    char nextCh = trimmed.charAt(i + 1);
-                    if (nextCh == '”' || nextCh == '」' || nextCh == '』' || nextCh == '"' || nextCh == '’'
-                            || nextCh == '…' || nextCh == '。' || nextCh == '！' || nextCh == '？'
-                            || nextCh == '!' || nextCh == '?') {
-                        cur.append(nextCh);
-                        i++;
-                    } else {
-                        break;
-                    }
-                }
-                String seg = cur.toString().trim();
-                if (!seg.isEmpty()) {
-                    if (sanitizeSpeakable(seg).isEmpty()) {
-                        if (!out.isEmpty()) {
-                            int last = out.size() - 1;
-                            out.set(last, out.get(last) + seg);
-                        }
-                    } else {
-                        out.add(seg);
-                    }
-                }
-                cur.setLength(0);
-            }
-        }
-        if (cur.length() > 0) {
-            String tail = cur.toString().trim();
-            if (!tail.isEmpty()) {
-                if (!out.isEmpty() && (tail.length() < 12 || sanitizeSpeakable(tail).isEmpty())) {
-                    int last = out.size() - 1;
-                    out.set(last, out.get(last) + tail);
-                } else if (!sanitizeSpeakable(tail).isEmpty()) {
-                    out.add(tail);
-                }
-            }
-        }
-        if (out.isEmpty()) out.add(trimmed);
-        return out;
+        return org.nobody.multitts.cloud.core.CloudTextChunkPolicy
+                .splitBySentence(text, maxChunkLen, splitEverySentence, commaFallbackLen);
     }
 
     static java.util.List<String> splitLongTextForConcurrency(String text, int maxChunkLen) {
-        java.util.List<String> out = new java.util.ArrayList<>();
-        if (TextUtils.isEmpty(text)) return out;
-        String trimmed = text.trim();
-        if (trimmed.length() <= 36) {
-            out.add(trimmed);
-            return out;
-        }
-        StringBuilder cur = new StringBuilder();
-        for (int i = 0; i < trimmed.length(); i++) {
-            char ch = trimmed.charAt(i);
-            cur.append(ch);
-            boolean isFirst = out.isEmpty();
-            boolean isHardBreak = (ch == '。' || ch == '！' || ch == '？' || ch == '\n' || ch == '；' || ch == '!' || ch == '?');
-            boolean isSoftBreak = (ch == '，' || ch == ',' || ch == '、');
-            boolean shouldCut = isFirst
-                    ? ((isHardBreak && cur.length() >= 12) || (isSoftBreak && cur.length() >= 18) || cur.length() >= 34)
-                    : ((isHardBreak && cur.length() >= 30) || (isSoftBreak && cur.length() >= maxChunkLen) || cur.length() >= maxChunkLen + 40);
-            if (shouldCut) {
-                String seg = cur.toString().trim();
-                if (!seg.isEmpty()) {
-                    if (sanitizeSpeakable(seg).isEmpty()) {
-                        if (!out.isEmpty()) {
-                            int last = out.size() - 1;
-                            out.set(last, out.get(last) + seg);
-                        }
-                    } else {
-                        out.add(seg);
-                    }
-                }
-                cur.setLength(0);
-            }
-        }
-        if (cur.length() > 0) {
-            String tail = cur.toString().trim();
-            if (!tail.isEmpty()) {
-                if (!out.isEmpty() && (tail.length() < 12 || sanitizeSpeakable(tail).isEmpty())) {
-                    int last = out.size() - 1;
-                    out.set(last, out.get(last) + tail);
-                } else if (!sanitizeSpeakable(tail).isEmpty()) {
-                    out.add(tail);
-                }
-            }
-        }
-        if (out.isEmpty()) out.add(trimmed);
-        return out;
+        return org.nobody.multitts.cloud.core.CloudTextChunkPolicy
+                .splitLongTextForConcurrency(text, maxChunkLen);
     }
 
     public static String enrollAlibabaVoice(CloudTtsConfig cfg, String dataUrl, String preferredName) throws Exception {
         String base = cleanBaseUrl(cfg.effectiveBaseUrl());
         String url = base.endsWith("/customization") ? base : base + "/services/audio/tts/customization";
-        String rawModel = !TextUtils.isEmpty(cfg.model) ? cfg.model.trim() : "qwen-audio-3.1-tts-flash";
-        boolean isLegacyQwen3 = rawModel.startsWith("qwen3-tts");
-        String targetModel = isLegacyQwen3 ? "qwen-audio-3.1-tts-flash" : rawModel;
-        String safeName = !TextUtils.isEmpty(preferredName)
-                ? preferredName.replaceAll("[^a-zA-Z0-9]", "").toLowerCase(Locale.US)
-                : "";
+        String targetModel = org.nobody.multitts.cloud.core.CloudTtsConfigPolicy.resolveEnrollTargetModel(cfg.model);
+        String safeName = org.nobody.multitts.cloud.core.CloudTtsConfigPolicy.normalizeEnrollPrefix(preferredName);
         if (TextUtils.isEmpty(safeName)) {
             safeName = "mtts" + UUID.randomUUID().toString().substring(0, 6);
         }
-        if (safeName.length() > 10) safeName = safeName.substring(0, 10);
 
         Map<String, String> headers = new HashMap<>();
         headers.put("Authorization", "Bearer " + cfg.apiKey);
@@ -1348,9 +1179,7 @@ public class CloudAiTtsEngine implements h {
     }
 
     static boolean isLocalLoopbackUrl(String url) {
-        if (url == null) return false;
-        String low = url.trim().toLowerCase(Locale.US);
-        return low.contains("://127.0.0.1") || low.contains("://localhost") || low.contains("://[::1]");
+        return org.nobody.multitts.cloud.core.CloudTtsConfigPolicy.isLocalLoopbackUrl(url);
     }
 
     private static boolean isLocalLoopbackEngine(Engine engine, CloudTtsConfig cfg) {
@@ -1359,15 +1188,11 @@ public class CloudAiTtsEngine implements h {
     }
 
     public static float normalizeHttpSpeed(float speed) {
-        if (speed <= 0f) return 1.0f;
-        float ratio = speed >= 5.0f ? (speed / 50.0f) : speed;
-        return Math.max(0.25f, Math.min(4.0f, ratio));
+        return org.nobody.multitts.cloud.core.CloudTtsConfigPolicy.normalizeHttpSpeed(speed);
     }
 
     public static float normalizePitchRatio(float pitch) {
-        if (pitch <= 0f) return 1.0f;
-        float ratio = pitch > 5.0f ? (pitch / 50.0f) : pitch;
-        return Math.max(0.25f, Math.min(2.0f, ratio));
+        return org.nobody.multitts.cloud.core.CloudTtsConfigPolicy.normalizePitchRatio(pitch);
     }
 
     private byte[] callPlainHttp(float speed, float pitch, String text) throws Exception {
@@ -1875,7 +1700,7 @@ public class CloudAiTtsEngine implements h {
 
         String slotKey = (engine != null && !TextUtils.isEmpty(engine.code)) ? engine.code : config.providerType.engineType;
         Integer stored = ACTIVE_KEY_INDEX.get(slotKey);
-        int startIdx = stored != null ? Math.floorMod(stored, keys.size()) : 0;
+        int startIdx = CloudKeyFailoverPolicy.startIndex(stored, keys.size());
         int fishTimeoutMs = Math.max(30_000, Math.min(180_000, config.timeoutSeconds * 1000));
         long deadlineMs = System.currentTimeMillis() + fishTimeoutMs;
         int ioFailures = 0;
@@ -1887,7 +1712,7 @@ public class CloudAiTtsEngine implements h {
                 return true;
             }
             if (offset > 0) lastMetrics.keySwitched = true;
-            int keyIdx = (startIdx + offset) % keys.size();
+            int keyIdx = CloudKeyFailoverPolicy.indexForOffset(startIdx, offset, keys.size());
             String apiKey = keys.get(keyIdx);
             CleartextPolicy.requireAllowed(url);
             HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
@@ -2024,7 +1849,7 @@ public class CloudAiTtsEngine implements h {
         }
         String slotKey = (engine != null && !TextUtils.isEmpty(engine.code)) ? engine.code : config.providerType.engineType;
         Integer stored = ACTIVE_KEY_INDEX.get(slotKey);
-        int startIdx = stored != null ? Math.floorMod(stored, keys.size()) : 0;
+        int startIdx = CloudKeyFailoverPolicy.startIndex(stored, keys.size());
         Exception lastEx = null;
         final long deadlineMs = System.currentTimeMillis() + 14_000L;
         int timeoutFailures = 0;
@@ -2033,7 +1858,7 @@ public class CloudAiTtsEngine implements h {
             if (offset > 0 && System.currentTimeMillis() >= deadlineMs) {
                 throw lastEx != null ? lastEx : new java.net.SocketTimeoutException("Multi-key timeout budget exceeded");
             }
-            int idx = (startIdx + offset) % keys.size();
+            int idx = CloudKeyFailoverPolicy.indexForOffset(startIdx, offset, keys.size());
             try {
                 byte[] out = synthesizeOnceWithKey(speed, pitch, text, epoch, keys.get(idx));
                 ACTIVE_KEY_INDEX.put(slotKey, idx);
@@ -2042,12 +1867,15 @@ public class CloudAiTtsEngine implements h {
                 lastEx = ex;
                 if (isTimeoutException(ex)) {
                     timeoutFailures++;
-                    if (timeoutFailures >= 2 || System.currentTimeMillis() >= deadlineMs || offset == keys.size() - 1) {
+                    if (!CloudKeyFailoverPolicy.shouldRetryTimeout(timeoutFailures, offset, keys.size())
+                            || System.currentTimeMillis() >= deadlineMs) {
                         throw ex;
                     }
                     continue;
                 }
-                if ((!isQuotaOrAuthError(ex) && !isTransientGatewayOrNetError(ex)) || offset == keys.size() - 1) {
+                if (!CloudKeyFailoverPolicy.shouldRetryOtherFailure(
+                        isQuotaOrAuthError(ex), isTransientGatewayOrNetError(ex), offset, keys.size())
+                        || offset == keys.size() - 1) {
                     throw ex;
                 }
             }
@@ -2089,12 +1917,7 @@ public class CloudAiTtsEngine implements h {
     }
 
     public static String normalizeEndpointForCache(String url) {
-        if (url == null) return "";
-        String u = url.trim();
-        while (u.endsWith("/")) {
-            u = u.substring(0, u.length() - 1);
-        }
-        return u;
+        return org.nobody.multitts.cloud.core.CloudTtsConfigPolicy.normalizeEndpointForCache(url);
     }
 
     public static String buildAudioIdentity(Engine eng, Speaker spk, CloudTtsConfig cfg) {
@@ -2375,34 +2198,11 @@ public class CloudAiTtsEngine implements h {
     }
 
     private static int parseGeminiSampleRate(String mimeType) {
-        if (TextUtils.isEmpty(mimeType)) return 24000;
-        int rateIdx = mimeType.toLowerCase(Locale.US).indexOf("rate=");
-        if (rateIdx >= 0) {
-            try {
-                String tail = mimeType.substring(rateIdx + 5).split("[;\\s]")[0];
-                int parsed = Integer.parseInt(tail);
-                if (parsed >= 8000 && parsed <= 96000) return parsed;
-            } catch (Throwable ignored) {}
-        }
-        return 24000;
+        return org.nobody.multitts.cloud.core.AudioPcmFormatPolicy.parseSampleRateFromMime(mimeType, 24000);
     }
 
     private static int findWavDataOffset(byte[] buf) {
-        if (buf == null || buf.length < 44) return 0;
-        if (buf[0] != 'R' || buf[1] != 'I' || buf[2] != 'F' || buf[3] != 'F') return 0;
-        int pos = 12;
-        while (pos + 8 <= buf.length) {
-            if (buf[pos] == 'd' && buf[pos + 1] == 'a' && buf[pos + 2] == 't' && buf[pos + 3] == 'a') {
-                return Math.min(buf.length, pos + 8);
-            }
-            int chunkSize = (buf[pos + 4] & 0xFF)
-                    | ((buf[pos + 5] & 0xFF) << 8)
-                    | ((buf[pos + 6] & 0xFF) << 16)
-                    | ((buf[pos + 7] & 0xFF) << 24);
-            if (chunkSize < 0) break;
-            pos += 8 + chunkSize + (chunkSize & 1);
-        }
-        return 44;
+        return org.nobody.multitts.cloud.core.AudioPcmFormatPolicy.findWavDataOffset(buf);
     }
 
     private static final class GeminiSseState {
@@ -2466,7 +2266,7 @@ public class CloudAiTtsEngine implements h {
 
         String slotKey = (engine != null && !TextUtils.isEmpty(engine.code)) ? engine.code : config.providerType.engineType;
         Integer stored = ACTIVE_KEY_INDEX.get(slotKey);
-        int startIdx = stored != null ? Math.floorMod(stored, keys.size()) : 0;
+        int startIdx = CloudKeyFailoverPolicy.startIndex(stored, keys.size());
         long deadlineMs = System.currentTimeMillis() + 22_000L;
         int ioFailures = 0;
         final long reqStartMs = System.currentTimeMillis();
@@ -2477,7 +2277,7 @@ public class CloudAiTtsEngine implements h {
                 return true;
             }
             if (offset > 0) lastMetrics.keySwitched = true;
-            int keyIdx = (startIdx + offset) % keys.size();
+            int keyIdx = CloudKeyFailoverPolicy.indexForOffset(startIdx, offset, keys.size());
             String apiKey = keys.get(keyIdx);
             CleartextPolicy.requireAllowed(url);
             HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
@@ -2681,27 +2481,12 @@ public class CloudAiTtsEngine implements h {
 
     // 3. MimoCloudTtsProvider
     static boolean isMimoCloneParam(String param) {
-        if (param == null) return false;
-        String p = param.trim();
-        return p.startsWith("cloud_file:") || p.startsWith("data:audio/") || p.length() > 128;
+        return org.nobody.multitts.cloud.core.CloudTtsConfigPolicy.isMimoCloneParam(param);
     }
 
     public static String resolveMimoEffectiveModel(String configuredModel, String speakerParam, String refAudioBase64) {
-        if (isMimoCloneParam(speakerParam)) {
-            return "mimo-v2.5-tts-voiceclone";
-        }
-        if (speakerParam != null && !speakerParam.trim().isEmpty()) {
-            String trimmedSp = speakerParam.trim();
-            if (trimmedSp.startsWith("design:") || "mimo-v2.5-tts-voicedesign".equalsIgnoreCase(configuredModel)) {
-                return "mimo-v2.5-tts-voicedesign";
-            }
-            return CloudTtsProviderType.MIMO.defaultModel;
-        }
-        if (isMimoCloneParam(refAudioBase64)) {
-            return "mimo-v2.5-tts-voiceclone";
-        }
-        return (configuredModel == null || configuredModel.trim().isEmpty())
-                ? CloudTtsProviderType.MIMO.defaultModel : configuredModel.trim();
+        return org.nobody.multitts.cloud.core.CloudTtsConfigPolicy.resolveMimoEffectiveModel(
+                configuredModel, speakerParam, refAudioBase64, CloudTtsProviderType.MIMO.defaultModel);
     }
 
     private byte[] callMimo(String text, long epoch) throws Exception {

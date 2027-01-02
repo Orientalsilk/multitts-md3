@@ -4102,7 +4102,7 @@
 .end method
 
 .method public final onSynthesizeText(Landroid/speech/tts/SynthesisRequest;Landroid/speech/tts/SynthesisCallback;)V
-    .locals 11
+    .locals 12
 
     invoke-static {p0, p1, p2}, Lorg/nobody/multitts/cloud/AudioPostProcessCallback;->wrap(Landroid/content/Context;Landroid/speech/tts/SynthesisRequest;Landroid/speech/tts/SynthesisCallback;)Landroid/speech/tts/SynthesisCallback;
 
@@ -4876,6 +4876,16 @@
     .line 379
     .line 380
     iget-object p2, p1, LO5/v;->b:Ljava/lang/String;
+
+    if-eqz p2, :cond_a
+
+    const/4 v11, 0x0
+
+    invoke-virtual {p2}, Ljava/lang/String;->length()I
+
+    move-result v11
+
+    if-nez v11, :cond_a
 
     .line 381
     .line 382

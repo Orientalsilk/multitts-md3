@@ -27,6 +27,23 @@ public class DialogueTurnPolicyTest {
     }
 
     @Test
+    public void detectsDeferentialRepliesAndInnerThoughtCues() {
+        assertTrue(DialogueTurnPolicy.isDeferentialReply("“是！师父。”"));
+        assertTrue(DialogueTurnPolicy.isDeferentialReply("“遵命！”"));
+        assertTrue(DialogueTurnPolicy.isDeferentialReply("属下明白，大人。"));
+        assertFalse(DialogueTurnPolicy.isDeferentialReply("“是！师父今天有点晚了。”"));
+        assertFalse(DialogueTurnPolicy.isDeferentialReply(null));
+        assertFalse(DialogueTurnPolicy.isDeferentialReply("   "));
+
+        assertTrue(DialogueTurnPolicy.isInnerThoughtCue("他心中暗道："));
+        assertTrue(DialogueTurnPolicy.isInnerThoughtCue("赵明远心想，"));
+        assertTrue(DialogueTurnPolicy.isInnerThoughtCue("很长的一段旁白" + "甲".repeat(30) + "暗忖"));
+        assertFalse(DialogueTurnPolicy.isInnerThoughtCue("赵明远说道："));
+        assertFalse(DialogueTurnPolicy.isInnerThoughtCue(null));
+        assertFalse(DialogueTurnPolicy.isInnerThoughtCue("   "));
+    }
+
+    @Test
     public void detectsSameSpeakerExclamationRun() {
         assertFalse(DialogueTurnPolicy.looksLikeSameSpeakerExclamationRun("太好啦！", "真好呀！"));
         assertTrue(DialogueTurnPolicy.looksLikeSameSpeakerExclamationRun("这高度真吓人！", "比山还高得多！"));

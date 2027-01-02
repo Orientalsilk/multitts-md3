@@ -1136,7 +1136,6 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     private long lastPcmAtMs;
     /** perf178：看门狗代际，防止旧回调在 start 重入后误触发新一轮请求的超时。 */
     private long idleWatchdogGeneration;
-    private static final float GAIN_SMOOTH_REFERENCE_MS = 20.0f;
     private static final ThreadLocal<java.security.MessageDigest> SHA256 = ThreadLocal.withInitial(() -> {
         try {
             return java.security.MessageDigest.getInstance("SHA-256");
@@ -1152,18 +1151,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     static float smoothRmsGain(float previousGain, float desiredGain, int sampleValues,
                                int sampleRate, int channelCount, boolean hasPrevious) {
-        if (sampleValues <= 0 || sampleRate <= 0) return previousGain;
-        int channels = Math.max(1, channelCount);
-        double frames = (double) sampleValues / channels;
-        double referenceFrames = sampleRate * (GAIN_SMOOTH_REFERENCE_MS / 1000.0);
-        double durationRatio = frames / Math.max(1.0, referenceFrames);
-        float baseAlpha = hasPrevious
-                ? (desiredGain < previousGain ? 0.16f : 0.15f)
-                : 0.45f;
-        float alpha = (float) (1.0 - Math.pow(1.0 - baseAlpha, durationRatio));
-        if (alpha < 0.0f) alpha = 0.0f;
-        if (alpha > 1.0f) alpha = 1.0f;
-        return previousGain * (1.0f - alpha) + desiredGain * alpha;
+        return org.nobody.multitts.cloud.core.AudioPostProcessPolicy.smoothRmsGain(
+                previousGain, desiredGain, sampleValues, sampleRate, channelCount, hasPrevious);
     }
     static final class SpeakerGainCache {
         private final int maxEntries;
@@ -1294,11 +1283,11 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     }
 
     static String normalizeSpeakerKey(String key) {
-        return (key != null && !key.trim().isEmpty()) ? key.trim() : "default";
+        return org.nobody.multitts.cloud.core.AudioPostProcessPolicy.normalizeSpeakerKey(key);
     }
 
     static boolean hasSpeakerKeyChanged(String current, String next) {
-        return !normalizeSpeakerKey(current).equals(normalizeSpeakerKey(next));
+        return org.nobody.multitts.cloud.core.AudioPostProcessPolicy.hasSpeakerKeyChanged(current, next);
     }
 
     public synchronized void setActiveSpeakerKey(String key) {
@@ -1425,7 +1414,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     }
 
     static float effectiveVolumeScale(boolean slave, float fallbackScale) {
-        return slave ? 1.0f : Math.max(0.0f, Math.min(3.0f, fallbackScale));
+        return org.nobody.multitts.cloud.core.AudioPostProcessPolicy.effectiveVolumeScale(slave, fallbackScale);
     }
 
     public static SynthesisCallback wrap(Context ctx, SynthesisRequest req, SynthesisCallback delegate) {
@@ -1714,30 +1703,13 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
     static byte[] buildFadeOutSilence(int sampleRate, int channelCount, int totalBytes,
                                       int lastLeft, int lastRight) {
-        int channels = Math.max(1, channelCount);
-        int evenBytes = Math.max(0, totalBytes & ~1);
-        byte[] silence = new byte[evenBytes];
-        int frames = evenBytes / (channels * 2);
-        if (frames <= 0) return silence;
-        int fadeFrames = Math.min(frames, Math.max(1, (Math.max(1, sampleRate) * 6) / 1000));
-        for (int frame = 0; frame < fadeFrames; frame++) {
-            float gain = 1.0f - ((float) (frame + 1) / (float) fadeFrames);
-            for (int channel = 0; channel < channels; channel++) {
-                int sample = Math.round((channel == 1 ? lastRight : lastLeft) * gain);
-                int index = (frame * channels + channel) * 2;
-                silence[index] = (byte) (sample & 0xFF);
-                silence[index + 1] = (byte) ((sample >> 8) & 0xFF);
-            }
-        }
-        return silence;
+        return org.nobody.multitts.cloud.core.AudioPostProcessPolicy.buildFadeOutSilence(
+                sampleRate, channelCount, totalBytes, lastLeft, lastRight);
     }
 
     static int alignedSilenceChunkSize(int preferredMax, int remaining) {
-        if (remaining < 2) return 0;
-        int max = Math.max(2, Math.min(8192, preferredMax));
-        max &= ~1;
-        if (max < 2) max = 2;
-        return Math.min(max, remaining & ~1);
+        return org.nobody.multitts.cloud.core.AudioPostProcessPolicy
+                .alignedSilenceChunkSize(preferredMax, remaining);
     }
 
     private void cancelIdleWatchdog() {

@@ -265,8 +265,7 @@ public final class AudioPcmFormatPolicy {
         return mono;
     }
 
-    public static byte[] resamplePcm16Mono(byte[] src, int srcRate, int dstRate) {
-        if (src == null || src.length < 4 || srcRate <= 0 || dstRate <= 0 || srcRate == dstRate) {
+    public static byte[] resamplePcm16Mono(byte[] src, int srcRate, int dstRate) {        if (src == null || src.length < 4 || srcRate <= 0 || dstRate <= 0 || srcRate == dstRate) {
             return src;
         }
         int srcSamples = src.length / 2;
@@ -287,5 +286,63 @@ public final class AudioPcmFormatPolicy {
             out.putShort((short) interp);
         }
         return dst;
+    }
+
+    /** 缓存前裁掉奇数末尾字节，保证 PCM16 样本完整。 */
+    public static byte[] preparePcm16ForCache(byte[] pcm) {
+        if (pcm == null) return null;
+        int evenLength = pcm.length & ~1;
+        if (evenLength <= 0) return new byte[0];
+        return evenLength == pcm.length ? pcm : Arrays.copyOf(pcm, evenLength);
+    }
+
+    /** 多段合成统一采样率：只在已知上限更高时向上取整，非法值回落到 24k。 */
+    public static int resolveUpwardTargetRate(int detectedRate, int maxKnownPlanRate, boolean multiSegment) {
+        int base = (detectedRate >= 8000 && detectedRate <= 96000) ? detectedRate : maxKnownPlanRate;
+        if (base < 8000 || base > 96000) base = 24000;
+        return (multiSegment && maxKnownPlanRate >= 8000 && maxKnownPlanRate <= 96000 && maxKnownPlanRate > base)
+                ? maxKnownPlanRate : base;
+    }
+
+    /** 计算不超过回调缓冲上限、且不拆开 PCM16 样本的写入块大小。 */
+    public static int alignedPcmChunkSize(int preferredMax, int remaining, int minimum) {
+        if (remaining < 2) return 0;
+        int max = Math.max(minimum, Math.min(8192, preferredMax));
+        max &= ~1;
+        if (max < 2) max = 2;
+        return Math.min(max, remaining & ~1);
+    }
+
+    /** 从 MIME/参数串（如 audio/L16;codec=pcm;rate=24000）解析采样率，非法时用默认值。 */
+    public static int parseSampleRateFromMime(String mimeType, int fallbackRate) {
+        if (mimeType == null || mimeType.isEmpty()) return fallbackRate;
+        int rateIdx = mimeType.toLowerCase(java.util.Locale.US).indexOf("rate=");
+        if (rateIdx >= 0) {
+            try {
+                String tail = mimeType.substring(rateIdx + 5).split("[;\\s]")[0];
+                int parsed = Integer.parseInt(tail);
+                if (parsed >= 8000 && parsed <= 96000) return parsed;
+            } catch (Throwable ignored) {}
+        }
+        return fallbackRate;
+    }
+
+    /** 定位 RIFF/WAVE 中 data 块之后的 PCM 起点；非 WAV 或缺少 data 块时按旧行为返回 0/44。 */
+    public static int findWavDataOffset(byte[] buf) {
+        if (buf == null || buf.length < 44) return 0;
+        if (buf[0] != 'R' || buf[1] != 'I' || buf[2] != 'F' || buf[3] != 'F') return 0;
+        int pos = 12;
+        while (pos + 8 <= buf.length) {
+            if (buf[pos] == 'd' && buf[pos + 1] == 'a' && buf[pos + 2] == 't' && buf[pos + 3] == 'a') {
+                return Math.min(buf.length, pos + 8);
+            }
+            int chunkSize = (buf[pos + 4] & 0xFF)
+                    | ((buf[pos + 5] & 0xFF) << 8)
+                    | ((buf[pos + 6] & 0xFF) << 16)
+                    | ((buf[pos + 7] & 0xFF) << 24);
+            if (chunkSize < 0) break;
+            pos += 8 + chunkSize + (chunkSize & 1);
+        }
+        return 44;
     }
 }

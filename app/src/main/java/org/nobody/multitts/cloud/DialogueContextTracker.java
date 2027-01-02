@@ -14,6 +14,7 @@ import org.nobody.multitts.cloud.core.DialogueFillPlanner;
 import org.nobody.multitts.cloud.core.DialogueTurnPolicy;
 import org.nobody.multitts.cloud.core.SelfIdentityPolicy;
 import org.nobody.multitts.cloud.core.ChineseSpeechCue;
+import org.nobody.multitts.cloud.core.DialogueTextPolicy;
 import android.content.Context;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -42,12 +43,6 @@ import java.util.regex.Pattern;
 public final class DialogueContextTracker {
 
     private static final long SESSION_TIMEOUT_MS = 15 * 60_000L;
-    /** 旁白超过这个长度且出现时间跳跃词，才认为是"换场景"。 */
-    private static final int SCENE_BREAK_NARRATION_LEN = 80;
-    /** 超长旁白（纯景物/心理描写）才无条件断开，避免一段 100 字旁白就把 A/B 交替对清掉。 */
-    private static final int SCENE_BREAK_HARD_LEN = 400;
-    private static final Pattern SCENE_TIME_JUMP = Pattern.compile(
-            "^(?:第[二三四五六七八九十百]+天|次日|翌日|隔天|第二天|三天后|数日后|半月后|一个月后|半年后|一年后|多年后|转眼|光阴似箭|与此同时|另一边|另外一边|同一时间)");
     private static final int MAX_RECENT_SPEAKERS = 4;
     private static final int CONTEXT_LENGTH = 64;
     /**
@@ -70,8 +65,6 @@ public final class DialogueContextTracker {
     private static final Pattern HAS_SENTENCE_PUNC = Pattern.compile(".*[。！？…!?].*");
     private static final Pattern PREV_SPEECH_CUE = Pattern.compile(".*" + SPEECH_VERBS + "\\s*[：:，,。]?$");
     private static final Pattern SPEECH_CUE_ONLY = Pattern.compile(".*(?:道|说|问|答|喊|叫|叹|叫起来|喊起来|笑起来|哭起来)$");
-    private static final Pattern THOUGHT_CUE = Pattern.compile(".*(?:心想|暗想|暗道|暗忖|心道|思忖|默念|嘀咕|心下|心中|脑中|心头|暗自|不禁想|想道)(?:道)?\\s*[，,：:]?$");
-    private static final Pattern CHAPTER_BREAK = Pattern.compile("^(?:第[一二三四五六七八九十百千万零0-9]+[章节回卷集篇].*|序章.*|序言.*|楔子.*|引子.*|前言.*|后记.*|尾声.*|番外.*|完本感言.*|作者的话.*|(?i)Chapter\\s*\\d+.*|[*=\\-—]{3,})$");
 
     private static String sSpeakerA = null;
     private static String sSpeakerB = null;
@@ -449,28 +442,11 @@ public final class DialogueContextTracker {
     }
     private static final Map<String, Integer> TRANSIENT_ROLE_COUNTS = new HashMap<>();
     private static final Pattern CLAUSE_SPLIT = Pattern.compile("[。！？…；，,、\\s“”‘’「」『』:：]");
-    private static final Pattern ADVERB_TAIL_PHRASE = Pattern.compile(
-            "(?:轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|继续|不确定|忍不住|不由|下意识的|下意识地|连忙|急忙|随即|接着|终于|立刻|忽然|突然|撇嘴|抿嘴|摇摇头|摇头|点点头|点头|皱眉|挑眉|咧嘴|瞪眼|叹了口气|叹气|低头|抬头|转身|起身|拱手|抱拳|笑着|微笑|轻笑|冷笑|苦笑|冷哼|大怒|大惊|大喜|大笑|狂笑|一笑|一愣|一怔|一叹|微怔|微愣|沉吟|谦然|淡然|默然|冷然|毅然|决然|陡然|骤然|欣然|惨然|惘然|黯然|愕然|茫然|骇然|凛然|肃然|傲然|泰然|安然|悠然|飘然|悄然|勃然|愤然|颓然|恍然|悚然|凄然|怅然|粲然|怡然|坦然|断然|幡然|哑然|木然|哂然|嫣然|莞尔|幽幽|禁不住|情不自禁|下意识|也不禁|却不禁|竟不禁|也不|却不|竟不|还不|都不|亦不|终不|也是|也就|也都|苦涩|悲凉|凄凉|沧桑|沙哑|干涩|嘶哑|沉重|凝重|严肃|正色|冷峻|阴沉|平静|淡定|从容|温和|温柔|欣慰|开心|高兴|兴奋|激动|惊恐|惊讶|诧异|疑惑|好奇|无奈|得意|尴尬|羞涩|羞恼|恼怒|委屈|愧疚|心虚|紧张|担忧|担心|害怕|恐惧|吃惊|震惊|纳闷|不解|困惑|迷茫|嘲讽|讥讽|戏谑|调侃|诚恳|恭敬|谦虚|客气|冷漠|淡漠|镇定|烦躁|郁闷|沮丧|失落|愤怒|气愤|生气|欢喜|惊喜|狂喜|哀伤|悲伤|忧伤|凄楚|幽怨|继续|颇为|甚为|极为|大为|尤为)$");
-    private static final Pattern STATE_TAIL_CLAUSE = Pattern.compile(
-            "(?:[\u4e00-\u9fa5]然间"
-            + "|(?:脸色|面色|神色|神情|眼神|目光|声音|语气|嗓音|眉头|眉宇|嘴角)[\u4e00-\u9fa5]{0,3}"
-            + "|(?:哀声|厉声|沉声|冷声|低声|轻声|高声|朗声|嘶声|哭声|怒声|柔声|干声|哑声|颤声|笑声)[\u4e00-\u9fa5]{0,2}"
-            + "|(?:站出来|走出来|退出来|走上前|走过来|走过去|冲过来|冲过去|扑过来|转过身|回过头|抬起头|低下头|跪下来|坐下来|站起身|退后|上前|跪下|坐下|蹲下)"
-            + "|(?:没有|并未|并没有|没再|不再|没法|不能|不敢|不肯|不愿|不想|不会|没能)[\u4e00-\u9fa5]{0,2})$");
-    private static final String ADVERB_TAIL_CHARS = "又也却便就还都更忙大笑冷苦轻淡惊喜怒地没回慢";
     private static final Pattern LEADING_JUNK = Pattern.compile("^(?:只见|但见|却见|只听|听到|听见|这时|此时|然后|随后|接着|于是|而|但|便|又|可|却|就|那个|这个|另一个|另一名|那名|这名|一名|一位|那位|这位|那(?!拉)|这)+");
     private static final Pattern TRANSIENT_AFTER = Pattern.compile("^[，,。\\s]*([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS);
     private static final Pattern TRANSIENT_BEFORE = Pattern.compile("^([\\u4e00-\\u9fa5]{1,8}?)" + SPEECH_VERBS + "$");
     private static final Pattern SPEECH_VERBS_PATTERN = Pattern.compile(SPEECH_VERBS);
     private static final Pattern AFTER_HEAD_ZH_PATTERN = Pattern.compile("^([\\u4e00-\\u9fa5]{2,5})");
-    private static final String OBJECT_MARKERS = "对把将跟给向被让叫请令使找喊唤骂瞪盯拉推扶抱拍抓碰摸拦挡追随陪替从与和同朝冲问看望求劝等听信怕怪恨爱帮救带见谢打杀骗欺";
-    private static final String[] OBJECT_PREFIXES_2 = {
-            "对着", "向着", "朝着", "冲着", "看着", "盯着", "望着", "拉着", "扶着", "陪着", "跟着",
-            "介绍", "告诉", "通知", "提醒", "询问", "提起", "想起", "问起", "说到", "谈到", "想到",
-            "吩咐", "嘱咐", "叮嘱", "交代", "交待", "安排", "命令", "喝令"
-    };
-    private static final Pattern DIRECTIVE_CLAUSE_VERB = Pattern.compile(
-            "(?:吩咐|嘱咐|叮嘱|交代|交待|命令|喝令|告诉|通知|提醒|询问|对着|向着|朝着|冲着)");
     private static final String BAD_START = "的了是在也都就还又却但只于而且并这那有被把将对向跟给和与及或如若虽既因所其";
 
     private static final class RolePatterns {
@@ -490,62 +466,8 @@ public final class DialogueContextTracker {
         }
     }
 
-    private static final String POSSESSIVE_OR_ATTR_MARKERS = "他她它的之其像比如似";
-
     static boolean hasObjectMarkerBefore(String s, int pos) {
-        if (s == null || pos <= 0 || pos > s.length()) return false;
-        char prevCh = s.charAt(pos - 1);
-        if (OBJECT_MARKERS.indexOf(prevCh) >= 0 || POSSESSIVE_OR_ATTR_MARKERS.indexOf(prevCh) >= 0) return true;
-        // 顿号并列宾语/受话人传递（如「请殷鹏、赵臻」「与殷鹏、赵臻」）：跳过前一项人名（2~4字）再检查前置介词/动词，避免把「张向、李明」里的名字尾字误判为介词
-        if (prevCh == '、') {
-            int commaIdx = pos - 1;
-            int minCheck = Math.max(0, commaIdx - 10);
-            int charsAfterComma = 0;
-            for (int k = commaIdx - 1; k >= minCheck; k--) {
-                char c = s.charAt(k);
-                if (c == '、') {
-                    charsAfterComma = 0;
-                    continue;
-                }
-                if (c < '\u4e00' || c > '\u9fa5') break;
-                charsAfterComma++;
-                if (charsAfterComma >= 3 && OBJECT_MARKERS.indexOf(c) >= 0) {
-                    return true;
-                }
-            }
-        }
-        // Prefixes include both two- and three-character constructions (e.g. "告诉" and "对着").
-        // Compare each complete suffix; truncating every candidate to two chars makes all
-        // three-character markers impossible to match and can misattribute an object as speaker.
-        for (String marker : OBJECT_PREFIXES_2) {
-            int markerLength = marker.length();
-            if (pos >= markerLength && s.regionMatches(pos - markerLength, marker, 0, markerLength)) {
-                return true;
-            }
-        }
-        if (pos >= 2) {
-            String two = s.substring(pos - 2, pos);
-            if ("没有".equals(two) || "不如".equals(two) || "不像".equals(two)) return true;
-        }
-        // 同子句内若出现「吩咐/嘱咐/告诉/对着...」等指向受话人的动词（如「韩谦又吩咐...的林胜、何柳锋：」），
-        // 即使中间隔着修饰语或顿号，其后紧邻冒号的人名也属于受话对象而非说话人。
-        int clauseStart = Math.max(0, pos - 28);
-        for (int i = pos - 1; i >= clauseStart; i--) {
-            char ch = s.charAt(i);
-            if (ch == '。' || ch == '！' || ch == '？' || ch == '；' || ch == '，' || ch == ','
-                    || ch == '：' || ch == ':' || ch == '\n' || ch == '“' || ch == '”'
-                    || ch == '「' || ch == '」' || ch == '『' || ch == '』') {
-                clauseStart = i + 1;
-                break;
-            }
-        }
-        if (pos > clauseStart) {
-            String clausePrefix = s.substring(clauseStart, pos);
-            if (DIRECTIVE_CLAUSE_VERB.matcher(clausePrefix).find()) {
-                return true;
-            }
-        }
-        return false;
+        return org.nobody.multitts.cloud.core.DialogueReferencePolicy.hasObjectMarkerBefore(s, pos);
     }
     private static final Pattern TRANSIENT_THROWAWAY = Pattern.compile("^(?:众人|大家|所有人|有人|对方|那人|此人|旁人|其他人|大伙|他们|她们|我们|你们|咱们|两人|三人|二人|几人|一人|来人|自己|别人|无人|声音|话音|气愤|愤怒|生气|高兴|开心|兴奋|激动|惊恐|惊讶|疑惑|好奇|无奈|得意|欣喜|悲伤|凄然|黯然|傲然|冷然|漠然|默然|茫然|愕然|骇然|恍然|只是|还是|就是|却是|正是|倒也|哂然|嫣然|莞尔|幽幽|禁不住|忍不住|不由得|情不自禁|下意识|多少|有些|更加|越发|愈发|甚至|反而|倒是|究竟|到底|难道|莫非|岂非|多半|大致|几乎|差点|险些|建议|提议|质疑|负手|背手|袖手|叉腰|抱臂|抱胸|和稀|微笑|苦笑|冷笑|大笑|轻笑|继续|颇为|极为|甚为|大为|尤为|极度|略微|稍微|十分|非常|格外|异常|相当|极其|无比|实在|着实|果真|果然|竟然|居然|显然|明显|似乎|好像|仿佛|大概|或许|也许|暗暗|偷偷|悄悄|默默|静静|缓缓|慢慢|轻轻|重重|微微|淡淡|冷冷|急忙|连忙|赶忙|赶紧|赶快|迅速|立刻|马上|顿时|忽然|突然|猛然|不禁|不由|勉强|故意|刻意|索性|干脆|怀疑|犹豫|迟疑|警惕|谨慎|尴尬|羞涩|羞恼|恼怒|委屈|愧疚|心虚|紧张|担忧|担心|害怕|恐惧|吃惊|震惊|诧异|纳闷|不解|困惑|迷茫|沉吟|思考|思索|琢磨|感叹|感慨|叹息|嘲讽|讥讽|戏谑|调侃|郑重|严肃|认真|诚恳|恭敬|谦虚|客气|冷漠|淡漠|平静|镇定|从容)$");
     private static final Pattern KINSHIP_ANONYMOUS = Pattern.compile("^(?:父亲|母亲|爹爹|娘亲|爷爷|奶奶|外公|外婆|伯父|伯母|叔父|婶婶|姑姑|姑父|舅舅|舅妈|哥哥|姐姐|弟弟|妹妹|夫君|娘子|相公|媳妇|孩子|孩儿|儿子|女儿|小子|丫头|师父|师傅|家伙)$");
@@ -967,46 +889,13 @@ public final class DialogueContextTracker {
     }
 
     private static String stripAdverbTail(String raw) {
-        if (raw == null || raw.isEmpty()) return "";
-        String s = raw;
-        boolean changed = true;
-        while (changed && !s.isEmpty()) {
-            changed = false;
-            String sc = STATE_TAIL_CLAUSE.matcher(s).replaceFirst("");
-            if (!sc.equals(s)) {
-                String sc2 = STATE_TAIL_CLAUSE.matcher(sc).replaceFirst("");
-                if (!sc2.isEmpty()) sc = sc2;
-            }
-            if (sc.length() >= 2 && !sc.equals(s)) { s = sc; continue; }
-            Matcher phrase = ADVERB_TAIL_PHRASE.matcher(s);
-            if (phrase.find()) {
-                s = s.substring(0, phrase.start());
-                changed = true;
-                continue;
-            }
-            if (s.length() >= 3 && ADVERB_TAIL_CHARS.indexOf(s.charAt(s.length() - 1)) >= 0) {
-                char last = s.charAt(s.length() - 1);
-                // 叠字人名不能当成副词尾巴剥掉
-                if (last != s.charAt(s.length() - 2)) {
-                    s = s.substring(0, s.length() - 1);
-                    changed = true;
-                }
-            }
-        }
-        return s;
+        return org.nobody.multitts.cloud.core.DialogueNamePolicy.stripAdverbTail(raw);
     }
 
     private static String sLastDialogueText = null;
 
-    private static final Pattern DEFERENTIAL_REPLY_PATTERN = Pattern.compile(
-            "^(?:是|遵命|诺|明白|知道了|好的|多谢|谢过|参见|拜见|弟子遵命|谨遵|小的明白|属下明白)(?:[！!，,。\\s]*)(?:师父|师傅|师兄|师姐|师叔|师伯|师祖|宗主|掌门|大人|殿下|陛下|王爷|将军|老爷|夫人|小姐|公子|前辈|长老)?[！!。.]*$"
-    );
-
     public static boolean isDeferentialReply(String text) {
-        if (text == null) return false;
-        String t = text.replace('“', ' ').replace('”', ' ').replace('"', ' ')
-                .replace('「', ' ').replace('」', ' ').replace('『', ' ').replace('』', ' ').trim();
-        return !t.isEmpty() && t.length() <= 16 && DEFERENTIAL_REPLY_PATTERN.matcher(t).matches();
+        return DialogueTurnPolicy.isDeferentialReply(text);
     }
 
     private static boolean isValidHostRoleLabel(String hostRoleTag) {
@@ -1082,11 +971,7 @@ public final class DialogueContextTracker {
 
     /** 是否真的"换场景"：只有超长旁白，或"次日/三天后"这类时间跳跃才清空 A/B 交替对。 */
     private static boolean isSceneBreakNarration(String s) {
-        if (s == null) return false;
-        String t = s.trim();
-        if (t.isEmpty()) return false;
-        if (t.length() >= SCENE_BREAK_HARD_LEN) return true;
-        return t.length() >= SCENE_BREAK_NARRATION_LEN && SCENE_TIME_JUMP.matcher(t).find();
+        return org.nobody.multitts.cloud.core.DialogueTextPolicy.isSceneBreakNarration(s);
     }
 
     /**
@@ -1212,11 +1097,10 @@ public final class DialogueContextTracker {
      * 直接显示会当成角色名，匹配声音池也会落空。这里统一剥成纯人名。
      */
     /** perf177：高频路径预编译引号/空白剥离正则，避免每次朗读分句都重新编译 Pattern。 */
-    private static final Pattern QUOTES_WHITESPACE = Pattern.compile("[“”\"「」『』\\s]");
     private static final Pattern SURNAME_MOU = Pattern.compile("([\\u4e00-\\u9fa5])某");
 
     static String stripQuotesAndWhitespace(String s) {
-        return s == null ? "" : QUOTES_WHITESPACE.matcher(s).replaceAll("");
+        return DialogueTextPolicy.stripQuotesAndWhitespace(s);
     }
 
     public static String stripBookPrefix(String s) {
@@ -1224,16 +1108,8 @@ public final class DialogueContextTracker {
     }
 
     /** fix162：群体/复数名词（“蚕农们”“商贾们”“群臣”）不是具体说话人，不能拿来承载第一人称台词。 */
-    private static final java.util.Set<String> COLLECTIVE_ROLE_NAMES = new java.util.HashSet<>(java.util.Arrays.asList(
-            "众人", "大家", "所有人", "群臣", "百官", "百姓", "民众", "群众", "人群",
-            "士兵", "军士", "将士", "侍卫", "护卫", "家丁", "丫鬟", "婆子", "小厮",
-            "随从", "手下", "商贾", "蚕农", "村民", "工匠", "路人", "围观者"));
-
     static boolean isCollectiveRoleName(String role) {
-        String pure = stripBookPrefix(role);
-        if (isEmptyStr(pure) || pure.length() < 2) return false;
-        if (pure.endsWith("们") || pure.endsWith("人群")) return true;
-        return COLLECTIVE_ROLE_NAMES.contains(pure);
+        return org.nobody.multitts.cloud.core.DialogueNamePolicy.isCollectiveRoleName(role);
     }
 
     static boolean isCollectiveCharacterRoleForTest(String role) {
@@ -1241,12 +1117,7 @@ public final class DialogueContextTracker {
     }
 
     static boolean isConcreteCharacterRole(String role) {
-        String pure = stripBookPrefix(role);
-        if (isEmptyStr(pure) || isBarePronoun(pure) || isCollectiveRoleName(pure)) return false;
-        return !"旁白".equals(pure) && !"对话".equals(pure) && !"未知".equals(pure)
-                && !"不确定".equals(pure) && !"交替对另一人".equals(pure)
-                && !"用户指定".equals(pure) && !pure.startsWith("对话(")
-                && !"第一人称（我）".equals(pure) && !"第一人称".equals(pure);
+        return org.nobody.multitts.cloud.core.DialogueNamePolicy.isConcreteCharacterRole(role);
     }
 
     static void rememberSceneRoleForVoice(String role, String voice) {
@@ -1471,45 +1342,17 @@ public final class DialogueContextTracker {
     }
 
     /** "想起/提到/说起/问起 X" 里的 X 是被提及者，不是说话人，不能抢话。 */
-    private static final String[] MENTION_VERBS = {
-            "想起", "想到", "提起", "提到", "说起", "说到", "问起", "念起", "回忆", "记起", "念叨", "听说", "梦见", "得知"
-    };
-
     private static boolean isMentionObject(String text, int nameStart) {
-        if (text == null || nameStart <= 0) return false;
-        int from = Math.max(0, nameStart - 4);
-        String pre = text.substring(from, nameStart);
-        for (String v : MENTION_VERBS) {
-            if (pre.endsWith(v)) return true;
-        }
-        return false;
+        return org.nobody.multitts.cloud.core.DialogueReferencePolicy.isMentionObject(text, nameStart);
     }
 
     private static boolean isSubstantiveNarration(String s) {
-        if (s == null || s.isEmpty()) return false;
-        int meaningful = 0;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if ((c >= '\u4e00' && c <= '\u9fff') || Character.isLetter(c)) {
-                meaningful++;
-                if (meaningful >= 2) return true;
-            }
-        }
-        return false;
+        return org.nobody.multitts.cloud.core.DialogueReferencePolicy.isSubstantiveNarration(s);
     }
 
     /** fix120：短应答（“这…”“啊？”“嗯”等）没有足够信息时不应被 AI 滑窗拉到配对外的第三音色。 */
     private static boolean isShortNeutralReply(String segText) {
-        if (segText == null) return false;
-        int meaningful = 0;
-        for (int i = 0; i < segText.length(); i++) {
-            char c = segText.charAt(i);
-            if ((c >= '\u4e00' && c <= '\u9fff') || Character.isLetterOrDigit(c)) {
-                meaningful++;
-                if (meaningful > 4) return false;
-            }
-        }
-        return meaningful > 0;
+        return org.nobody.multitts.cloud.core.DialogueReferencePolicy.isShortNeutralReply(segText);
     }
 
     public static synchronized void reset() {
@@ -1617,17 +1460,11 @@ public final class DialogueContextTracker {
     }
 
     public static boolean isChapterBreak(String text) {
-        if (text == null) return false;
-        String t = text.trim();
-        return !t.isEmpty() && t.length() <= 45 && CHAPTER_BREAK.matcher(t).matches();
+        return DialogueTextPolicy.isChapterBreak(text);
     }
 
     public static boolean isInnerThoughtCue(String prevText) {
-        if (prevText == null) return false;
-        String t = prevText.trim();
-        if (t.isEmpty()) return false;
-        String tail = t.length() > 24 ? t.substring(t.length() - 24) : t;
-        return THOUGHT_CUE.matcher(tail).matches();
+        return DialogueTurnPolicy.isInnerThoughtCue(prevText);
     }
 
     private static final Pattern EXTRACT_PREV_SPEAKER = Pattern.compile(
@@ -2528,7 +2365,7 @@ public final class DialogueContextTracker {
         // 2) 长前文唯一主语匹配（如「杨帆嘿嘿一笑，把那盘子往怀里一塞，说道：」或「韩谦又吩咐...的林胜、何柳锋：」）
         boolean hasDirectiveColon = !before.isEmpty()
                 && (before.endsWith("：") || before.endsWith(":"))
-                && DIRECTIVE_CLAUSE_VERB.matcher(before).find();
+                && org.nobody.multitts.cloud.core.DialogueReferencePolicy.isDirectiveClauseVerb(before);
         if (!before.isEmpty() && (PREV_SPEECH_CUE.matcher(before).matches() || hasDirectiveColon || before.endsWith("：") || before.endsWith(":"))) {
             String uniqueSubject = null;
             for (String name : candidates) {
@@ -2684,7 +2521,8 @@ public final class DialogueContextTracker {
                     // 若前一小句末尾紧挨着介词/受话标记，放弃
                     if (i > 0) {
                         String prevCl = clauses[i - 1].trim();
-                        if (!prevCl.isEmpty() && OBJECT_MARKERS.indexOf(prevCl.charAt(prevCl.length() - 1)) >= 0) {
+                        if (!prevCl.isEmpty() && org.nobody.multitts.cloud.core.DialogueReferencePolicy
+                                .isObjectMarkerChar(prevCl.charAt(prevCl.length() - 1))) {
                             return null;
                         }
                     }
@@ -5228,19 +5066,11 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
     }
 
     static boolean startsWithOpenQuote(String s) {
-        if (s == null) return false;
-        String t = s.trim();
-        if (t.isEmpty()) return false;
-        char c = t.charAt(0);
-        return c == '“' || c == '「' || c == '『' || c == '"' || c == '\uff02';
+        return DialogueTextPolicy.startsWithOpenQuote(s);
     }
 
     static boolean endsWithCloseQuote(String s) {
-        if (s == null) return false;
-        String t = s.trim();
-        if (t.isEmpty()) return false;
-        char c = t.charAt(t.length() - 1);
-        return c == '”' || c == '」' || c == '』' || c == '"' || c == '\uff02';
+        return DialogueTextPolicy.endsWithCloseQuote(s);
     }
 
     /**
@@ -5253,20 +5083,8 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
      * 但「他的朋友张三」「他拍了拍张三」里的张三仍是宾语/被提及对象。
      */
     private static boolean isNarrationSubjectObjectPosition(String t, int idx) {
-        if (idx > 0) {
-            char prev = t.charAt(idx - 1);
-            if (prev == '的' || prev == '之' || prev == '其') {
-                int limit = Math.max(0, idx - 6);
-                for (int k = idx - 2; k >= limit; k--) {
-                    char c = t.charAt(k);
-                    if ("，,。；;：:！？".indexOf(c) >= 0) break;
-                    if (c == '他' || c == '她' || c == '它') return true;
-                }
-                return false;
-            }
-            if (POSSESSIVE_OR_ATTR_MARKERS.indexOf(prev) >= 0) return true;
-        }
-        return hasObjectMarkerBefore(t, idx);
+        return org.nobody.multitts.cloud.core.DialogueReferencePolicy
+                .isNarrationSubjectObjectPosition(t, idx);
     }
 
     /** fix140：常见单姓；用于从旁白高频统计中补捞未进角色库但反复出场的人物名。 */
@@ -5465,43 +5283,11 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
     }
 
     static int countOpenQuotes(String s) {
-        if (s == null) return 0;
-        int n = 0;
-        boolean asciiOpen = false;
-        boolean fullWidthOpen = false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '“' || c == '「' || c == '『') {
-                n++;
-            } else if (c == '"') {
-                if (!asciiOpen) n++;
-                asciiOpen = !asciiOpen;
-            } else if (c == '\uff02') {
-                if (!fullWidthOpen) n++;
-                fullWidthOpen = !fullWidthOpen;
-            }
-        }
-        return n;
+        return DialogueTextPolicy.countOpenQuotes(s);
     }
 
     static int countCloseQuotes(String s) {
-        if (s == null) return 0;
-        int n = 0;
-        boolean asciiOpen = false;
-        boolean fullWidthOpen = false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '”' || c == '」' || c == '』') {
-                n++;
-            } else if (c == '"') {
-                if (asciiOpen) n++;
-                asciiOpen = !asciiOpen;
-            } else if (c == '\uff02') {
-                if (fullWidthOpen) n++;
-                fullWidthOpen = !fullWidthOpen;
-            }
-        }
-        return n;
+        return DialogueTextPolicy.countCloseQuotes(s);
     }
 
     /**
@@ -5510,13 +5296,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
      * 必为引导下一句对白，禁止被上一句误用作后置归因。
      */
     static boolean isIntroducesNextNarration(String s) {
-        if (s == null) return false;
-        String t = s.trim();
-        if (t.isEmpty()) return false;
-        char last = t.charAt(t.length() - 1);
-        if (last != '：' && last != ':') return false;
-        String body = t.substring(0, t.length() - 1);
-        return !HAS_SENTENCE_PUNC.matcher(body).matches();
+        return DialogueTextPolicy.introducesNextNarration(s);
     }
 
     /**
@@ -5524,38 +5304,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
      * 返回 >0 表示存在未闭合开引号层数，<0 表示出现段首孤立闭引号，0 表示引号成对闭合。
      */
     static int computeQuoteStackBalance(String s) {
-        if (s == null || s.isEmpty()) return 0;
-        char[] stack = new char[16];
-        int top = 0;
-        int leadingClose = 0;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '“' || c == '「' || c == '『') {
-                char expectedClose = (c == '“') ? '”' : (c == '「' ? '」' : '』');
-                if (top < stack.length) stack[top++] = expectedClose;
-            } else if (c == '”' || c == '」' || c == '』') {
-                if (top > 0 && stack[top - 1] == c) {
-                    top--;
-                } else if (top > 0) {
-                    // 跨层容错：向栈内查找匹配
-                    int found = -1;
-                    for (int j = top - 1; j >= 0; j--) {
-                        if (stack[j] == c) { found = j; break; }
-                    }
-                    if (found >= 0) top = found;
-                    else leadingClose++;
-                } else {
-                    leadingClose++;
-                }
-            } else if (c == '"' || c == '\uff02') {
-                if (top > 0 && stack[top - 1] == c) {
-                    top--;
-                } else if (top < stack.length) {
-                    stack[top++] = c;
-                }
-            }
-        }
-        return top > 0 ? top : -leadingClose;
+        return DialogueTextPolicy.computeQuoteStackBalance(s);
     }
 
     private static void updateQuoteCarryAfterDialogue(String segText, String speaker, String role) {
@@ -5610,15 +5359,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
      */
     /** 【系统提示】【属性面板】（作者注）（本章完）这类内容，按旁白念，不参与角色归属。 */
     static boolean isSystemNoticeText(String text) {
-        if (text == null) return false;
-        String t = text.trim();
-        if (t.isEmpty()) return false;
-        if (t.startsWith("【") && (t.contains("】") || t.length() < 80)) return true;
-        if (t.startsWith("〖") || t.startsWith("〔")) return true;
-        if (t.startsWith("（") && t.contains("本章") && t.length() <= 20) return true;
-        if (t.startsWith("(") && t.contains("本章") && t.length() <= 20) return true;
-        if (t.contains("作者的话") || t.contains("作者注") || t.contains("求月票") || t.contains("求推荐票")) return true;
-        return false;
+        return DialogueTextPolicy.isSystemNoticeText(text);
     }
 
     public static boolean matchesFirstPersonSpeechCue(String prevText) {
@@ -5801,14 +5542,8 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         }
     }
 
-    /** 音色反查角色名：诊断页别记 "A"/"B"，这两个槽位会随着说话轮换。 */
     static boolean isBarePronoun(String role) {
-        if (isEmptyStr(role)) return false;
-        String r = role.trim();
-        return "我".equals(r) || "你".equals(r) || "您".equals(r)
-                || "他".equals(r) || "她".equals(r) || "它".equals(r)
-                || "我们".equals(r) || "你们".equals(r) || "他们".equals(r)
-                || "她们".equals(r) || "自己".equals(r) || "本人".equals(r);
+        return org.nobody.multitts.cloud.core.DialogueNamePolicy.isBarePronoun(role);
     }
 
     static String roleNameForVoiceFromMap(Map<String, String> map, String voice, String preferredRole) {

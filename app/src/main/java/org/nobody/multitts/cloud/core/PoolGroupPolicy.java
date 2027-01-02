@@ -54,4 +54,16 @@ public final class PoolGroupPolicy {
                 || "女性中年".equals(g) || "男性中年".equals(g)
                 || "女性老年".equals(g) || "男性老年".equals(g);
     }
+
+    /** 目标分组不在当前标准桶里时，挑出需要提示冲突的当前标准桶；无冲突返回空串。 */
+    public static String pickMismatchCurrentGroup(java.util.Set<String> curGroups, String targetGroup) {
+        if (curGroups == null || curGroups.isEmpty() || targetGroup == null || targetGroup.isEmpty()) {
+            return "";
+        }
+        if (curGroups.contains(targetGroup)) return "";
+        for (String g : curGroups) {
+            if (isStandardAgeBucket(g) && !g.equals(targetGroup)) return g;
+        }
+        return "";
+    }
 }

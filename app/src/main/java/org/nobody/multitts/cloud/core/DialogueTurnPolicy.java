@@ -14,6 +14,11 @@ public final class DialogueTurnPolicy {
             Pattern.compile("^(?:是|好|嗯|啊|行|遵命|明白|知道了|对)[，,！!。？！? ]");
     private static final Pattern QUOTES_WHITESPACE =
             Pattern.compile("[“”\"「」『』\\s]");
+    private static final Pattern DEFERENTIAL_REPLY_PATTERN = Pattern.compile(
+            "^(?:是|遵命|诺|明白|知道了|好的|多谢|谢过|参见|拜见|弟子遵命|谨遵|小的明白|属下明白)(?:[！!，,。\\s]*)(?:师父|师傅|师兄|师姐|师叔|师伯|师祖|宗主|掌门|大人|殿下|陛下|王爷|将军|老爷|夫人|小姐|公子|前辈|长老)?[！!。.]*$"
+    );
+    private static final Pattern THOUGHT_CUE = Pattern.compile(
+            ".*(?:心想|暗想|暗道|暗忖|心道|思忖|默念|嘀咕|心下|心中|脑中|心头|暗自|不禁想|想道)(?:道)?\\s*[，,：:]?$");
 
     private static final String[] HYPOTHETICAL_HEADS =
             {"要是", "如果", "若是", "假如", "假设", "万一", "一旦"};
@@ -51,6 +56,23 @@ public final class DialogueTurnPolicy {
             }
         }
         return false;
+    }
+
+    /** 简短恭敬应答（是/遵命/参见…），一般为听者回应而非旁白主语自语。 */
+    public static boolean isDeferentialReply(String text) {
+        if (text == null) return false;
+        String t = text.replace('“', ' ').replace('”', ' ').replace('"', ' ')
+                .replace('「', ' ').replace('」', ' ').replace('『', ' ').replace('』', ' ').trim();
+        return !t.isEmpty() && t.length() <= 16 && DEFERENTIAL_REPLY_PATTERN.matcher(t).matches();
+    }
+
+    /** 前句结尾是否为“心想/暗道/默念…”等内心独白引导语（只看末尾 24 字）。 */
+    public static boolean isInnerThoughtCue(String prevText) {
+        if (prevText == null) return false;
+        String t = prevText.trim();
+        if (t.isEmpty()) return false;
+        String tail = t.length() > 24 ? t.substring(t.length() - 24) : t;
+        return THOUGHT_CUE.matcher(tail).matches();
     }
 
     /** 条件假设旁白（“要是李世民…”）不构成换人边界，下句通常还是上一位在说。 */

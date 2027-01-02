@@ -499,13 +499,7 @@ public final class AiConfigHelper {
     }
 
     private static List<String> splitKeys(String raw) {
-        List<String> out = new ArrayList<>();
-        if (TextUtils.isEmpty(raw)) return out;
-        for (String line : raw.split("\\r?\\n")) {
-            String t = line.trim();
-            if (!t.isEmpty()) out.add(t);
-        }
-        return out;
+        return org.nobody.multitts.cloud.core.LlmTextPolicy.splitKeys(raw);
     }
 
     private static String getManualRawKey(Context ctx) {
@@ -1419,18 +1413,6 @@ public final class AiConfigHelper {
 
     /** 剥离 Groq/Qwen3/推理模型可能输出的 <think>...</think> 思考块，避免破坏 JSON 解析。 */
     static String stripThinkTags(String raw) {
-        if (raw == null) return "";
-        String s = raw;
-        while (true) {
-            int start = s.indexOf("<think>");
-            if (start < 0) break;
-            int end = s.indexOf("</think>", start + 7);
-            if (end < 0) {
-                s = s.substring(0, start);
-                break;
-            }
-            s = s.substring(0, start) + s.substring(end + 8);
-        }
-        return s.trim();
+        return org.nobody.multitts.cloud.core.LlmTextPolicy.stripThinkTags(raw);
     }
 }

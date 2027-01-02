@@ -90,4 +90,27 @@ public class VoiceMetaPolicyTest {
         assertEquals("男性青年", VoiceMetaPolicy.uniqueStandardAgeBucket("男性青年,男主角", "male", "", ""));
         assertEquals("", VoiceMetaPolicy.uniqueStandardAgeBucket("男性青年", "male", "", "elder"));
     }
+
+    @Test
+    public void mapsTagSourceGenderAgeAndSourceLabels() {
+        assertEquals("人工", VoiceMetaPolicy.tagSourceLabel("manual"));
+        assertEquals("词典", VoiceMetaPolicy.tagSourceLabel("dict"));
+        assertEquals("Gemini", VoiceMetaPolicy.tagSourceLabel("gemini"));
+        assertEquals("声学", VoiceMetaPolicy.tagSourceLabel("acoustic"));
+        assertEquals("关键词", VoiceMetaPolicy.tagSourceLabel("keyword"));
+        assertEquals("待打标", VoiceMetaPolicy.tagSourceLabel(null));
+        assertEquals("女", VoiceMetaPolicy.genderLabel("female"));
+        assertEquals("男", VoiceMetaPolicy.genderLabel("male"));
+        assertEquals("未知", VoiceMetaPolicy.genderLabel(""));
+        assertEquals("儿童", VoiceMetaPolicy.ageLabel("child"));
+        assertEquals("少年", VoiceMetaPolicy.ageLabel("teen"));
+        assertEquals("青年", VoiceMetaPolicy.ageLabel("young"));
+        assertEquals("中年", VoiceMetaPolicy.ageLabel("middle"));
+        assertEquals("老年", VoiceMetaPolicy.ageLabel("elder"));
+        assertEquals("未标", VoiceMetaPolicy.ageLabel(null));
+        assertEquals("人工已校", VoiceMetaPolicy.sourceLabel("manual"));
+        assertEquals("原生字段", VoiceMetaPolicy.sourceLabel("native"));
+        assertEquals("词典确认", VoiceMetaPolicy.sourceLabel("dict"));
+        assertEquals("待确认", VoiceMetaPolicy.sourceLabel("guess"));
+    }
 }

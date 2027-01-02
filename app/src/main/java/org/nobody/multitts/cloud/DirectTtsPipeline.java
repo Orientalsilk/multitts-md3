@@ -30,12 +30,9 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.locks.ReentrantLock;
@@ -72,16 +69,11 @@ public final class DirectTtsPipeline {
                 t.setDaemon(true);
                 return t;
             });
-    private static final java.util.regex.Pattern NON_SPEAKABLE_CHARS = java.util.regex.Pattern.compile("[\\s\\p{P}\\p{S}]");
     private static final long HOST_JS_FIRST_AUDIO_TIMEOUT_MS = 10_000L;
     private static final long CUSTOM_REMOTE_JS_FIRST_AUDIO_TIMEOUT_MS = 20_000L;
     private static final long OFFLINE_HOST_FIRST_AUDIO_TIMEOUT_MS = 15_000L;
     private static final long OFFLINE_HOST_STALL_TIMEOUT_MS = 10_000L;
     private static final long OFFLINE_HOST_TOTAL_TIMEOUT_MS = 45_000L;
-    private static final int PREFETCH_QUEUE_CAPACITY = 8;
-    // fix106：在线 JS 最多 4 路并发预取 + 主段 1 + 离线直通段 1，留到 6 个线程，
-    // SynchronousQueue 不排队，避免满载时 AbortPolicy 直接拒单把段落打进失败回退。
-    private static final int HOST_JS_MAX_THREADS = 6;
     private static final ThreadPoolExecutor HOST_JS_EXEC = createHostJsExecutor(new ThreadFactory() {
         @Override public Thread newThread(Runnable r) {
             Thread t = new Thread(r, "CloudMD3-HostJs");
@@ -108,28 +100,20 @@ public final class DirectTtsPipeline {
             });
 
     static ThreadPoolExecutor createHostJsExecutor(ThreadFactory factory) {
-        return new ThreadPoolExecutor(0, HOST_JS_MAX_THREADS, 30L, TimeUnit.SECONDS,
-                new SynchronousQueue<Runnable>(), factory, new ThreadPoolExecutor.AbortPolicy());
+        return org.nobody.multitts.cloud.core.PipelineExecutorPolicy.createHostJsExecutor(factory);
     }
 
     static ThreadPoolExecutor createPrefetchExecutor(ThreadFactory factory) {
-        return new ThreadPoolExecutor(4, 4, 0L, TimeUnit.MILLISECONDS,
-                new ArrayBlockingQueue<Runnable>(PREFETCH_QUEUE_CAPACITY), factory,
-                new ThreadPoolExecutor.AbortPolicy());
+        return org.nobody.multitts.cloud.core.PipelineExecutorPolicy.createPrefetchExecutor(factory);
     }
 
     static ThreadPoolExecutor createOfflinePrefetchExecutor(ThreadFactory factory) {
-        return new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-                new ArrayBlockingQueue<Runnable>(4), factory, new ThreadPoolExecutor.AbortPolicy());
+        return org.nobody.multitts.cloud.core.PipelineExecutorPolicy.createOfflinePrefetchExecutor(factory);
     }
 
 
     static void cancelPrefetchFuture(ThreadPoolExecutor executor, Future<?> task) {
-        if (task == null) return;
-        try { task.cancel(true); } catch (Throwable ignored) {}
-        if (executor != null && task instanceof Runnable) {
-            try { executor.remove((Runnable) task); } catch (Throwable ignored) {}
-        }
+        org.nobody.multitts.cloud.core.PipelineExecutorPolicy.cancelPrefetchFuture(executor, task);
     }
 
     private static Future<PrefetchResult> submitPrefetchTask(Callable<PrefetchResult> task) {
@@ -178,34 +162,14 @@ public final class DirectTtsPipeline {
     }
 
     private static boolean isOfflineBuiltInEngine(Engine engine, Speaker speaker) {
-        String code = (engine != null && engine.code != null) ? engine.code.toLowerCase(java.util.Locale.US) : "";
-        String name = (engine != null && engine.name != null) ? engine.name.toLowerCase(java.util.Locale.US) : "";
-        String grp = (speaker != null && speaker.group != null) ? speaker.group.toLowerCase(java.util.Locale.US) : "";
-        String id = (speaker != null && speaker.id != null) ? speaker.id.toLowerCase(java.util.Locale.US) : "";
-        String url = (engine != null && engine.url != null) ? engine.url.toLowerCase(java.util.Locale.US) : "";
-        if (code.contains("bdetts") || name.contains("bdetts") || grp.contains("bdetts") || id.startsWith("bdetts_")) {
-            return true;
-        }
-        if ((speaker != null && speaker.type == 0) && (code.contains("bytedance") || grp.contains("bytedance") || id.startsWith("bytedance_"))) {
-            return true;
-        }
-        if (code.contains("xiaomi") || code.contains("xinghe")
-                || name.contains("小米") || name.contains("星河")
-                || grp.contains("xiaomi") || grp.contains("小米") || grp.contains("星河")
-                || id.startsWith("xiaomi_") || id.startsWith("xinghe_")) {
-            return true;
-        }
-        if ((code.equals("ms") || code.contains("microsoft")
-                || name.equals("ms") || name.contains("微软")
-                || grp.equals("ms") || grp.contains("微软")
-                || id.startsWith("microsoft_"))
-                && !url.contains("http://") && !url.contains("https://")) {
-            return true;
-        }
-        if (code.contains("local") || code.contains("sherpa") || code.contains("vits") || code.contains("espeak") || code.contains("ekho")) {
-            return true;
-        }
-        return false;
+        return org.nobody.multitts.cloud.core.PipelineIdentityPolicy.isOfflineBuiltInCandidate(
+                engine != null ? engine.code : null,
+                engine != null ? engine.name : null,
+                speaker != null ? speaker.group : null,
+                speaker != null ? speaker.id : null,
+                speaker != null,
+                speaker != null ? speaker.type : 0,
+                engine != null ? engine.url : null);
     }
 
     /**
@@ -225,36 +189,14 @@ public final class DirectTtsPipeline {
             if (engine == null && speaker == null) return false;
             if (CloudAiTtsEngine.shouldUseCloudEngine(engine)) return false;
             if (isDirectBuiltInEngine(engine, speaker)) return false;
-            String code = (engine != null && engine.code != null) ? engine.code.trim().toLowerCase(java.util.Locale.US) : "";
-            String name = (engine != null && engine.name != null) ? engine.name.trim().toLowerCase(java.util.Locale.US) : "";
-            String grp = (speaker != null && speaker.group != null) ? speaker.group.trim().toLowerCase(java.util.Locale.US) : "";
-            String id = (speaker != null && speaker.id != null) ? speaker.id.trim().toLowerCase(java.util.Locale.US) : "";
-            String url = (engine != null && engine.url != null) ? engine.url.toLowerCase(java.util.Locale.US) : "";
-            // 带 HTTP/WS URL 的是在线 JS 引擎，不属于离线直通
-            if (url.contains("http://") || url.contains("https://") || url.contains("ws://") || url.contains("wss://")) return false;
-            // 百度离线
-            if (code.contains("bdetts") || name.contains("bdetts") || grp.contains("bdetts") || id.startsWith("bdetts_")) {
-                return true;
-            }
-            // 字节跳动（宿主 type==0 的内置离线音色）
-            if ((speaker != null && speaker.type == 0)
-                    && (code.contains("bytedance") || grp.contains("bytedance") || id.startsWith("bytedance_"))) {
-                return true;
-            }
-            // 小米语音
-            if (code.contains("xiaomi") || code.contains("xinghe")
-                    || name.contains("小米") || name.contains("星河")
-                    || grp.contains("xiaomi") || grp.contains("小米") || grp.contains("星河")
-                    || id.startsWith("xiaomi_") || id.startsWith("xinghe_")) {
-                return true;
-            }
-            // 微软离线（MS）
-            if (code.equals("ms") || code.contains("microsoft")
-                    || name.equals("ms") || name.contains("微软")
-                    || grp.equals("ms") || grp.contains("微软")
-                    || id.startsWith("microsoft_")) {
-                return true;
-            }
+            return org.nobody.multitts.cloud.core.PipelineIdentityPolicy.isHostBridgeOfflineCandidate(
+                    engine != null ? engine.code : null,
+                    engine != null ? engine.name : null,
+                    speaker != null ? speaker.group : null,
+                    speaker != null ? speaker.id : null,
+                    speaker != null,
+                    speaker != null ? speaker.type : 0,
+                    engine != null ? engine.url : null);
         } catch (Throwable ignored) {}
         return false;
     }
@@ -264,25 +206,20 @@ public final class DirectTtsPipeline {
      * flagA=false 且游标有效时沿用当前槽位（同一段续句不换声）；flagA=true 或游标失效时前进一格取模。
      */
     static int resolveGenericDialoguePoolIndex(int curK, boolean advance, int poolLen) {
-        if (poolLen <= 0) return -1;
-        if (!advance && curK >= 0 && curK < poolLen) return curK;
-        return (curK < 0 ? 0 : (curK + 1) % poolLen);
+        return org.nobody.multitts.cloud.core.DialogueAlternationPolicy
+                .resolveGenericDialoguePoolIndex(curK, advance, poolLen);
     }
 
     /** fix155：通用对话兜底诊断标签，避免把通用音色反查成角色名。 */
     static String genericDialogueDiagLabel(int poolLen) {
-        return poolLen > 1 ? "通用对话轮换" : "通用对话";
+        return org.nobody.multitts.cloud.core.DialogueAlternationPolicy.genericDialogueDiagLabel(poolLen);
     }
 
     /** fix107：小米语音（星河）离线直通音色的起播防咔哒判定（只对这家做首段淡入，其他引擎不动）。 */
     static boolean isXiaomiVoiceSpeaker(Speaker speaker) {
         if (speaker == null) return false;
-        String grp = speaker.group != null ? speaker.group.trim().toLowerCase(java.util.Locale.US) : "";
-        String id = speaker.id != null ? speaker.id.trim().toLowerCase(java.util.Locale.US) : "";
-        String name = speaker.name != null ? speaker.name.trim().toLowerCase(java.util.Locale.US) : "";
-        return grp.contains("xiaomi") || grp.contains("小米") || grp.contains("星河")
-                || id.startsWith("xiaomi_") || id.startsWith("xinghe_")
-                || name.contains("小米") || name.contains("星河");
+        return org.nobody.multitts.cloud.core.PipelineIdentityPolicy.isXiaomiVoiceSpeaker(
+                speaker.group, speaker.id, speaker.name);
     }
 
     /**
@@ -435,12 +372,8 @@ public final class DirectTtsPipeline {
     /** fix116：离线兜底不能再选刚失败的同一引擎（如云希 MS 失败后降级到云逸 MS，再空音频一次）。 */
     static boolean sameEngineFamily(Engine a, Engine b) {
         if (a == null || b == null) return false;
-        String ac = a.code != null ? a.code.trim().toLowerCase(java.util.Locale.US) : "";
-        String bc = b.code != null ? b.code.trim().toLowerCase(java.util.Locale.US) : "";
-        if (!ac.isEmpty() && ac.equals(bc)) return true;
-        String an = a.name != null ? a.name.trim().toLowerCase(java.util.Locale.US) : "";
-        String bn = b.name != null ? b.name.trim().toLowerCase(java.util.Locale.US) : "";
-        return !an.isEmpty() && an.equals(bn);
+        return org.nobody.multitts.cloud.core.PipelineIdentityPolicy.sameEngineFamily(
+                a.code, a.name, b.code, b.name);
     }
 
     static boolean isOnlineJsEngineForTest(Engine engine, Speaker speaker) {
@@ -617,7 +550,7 @@ public final class DirectTtsPipeline {
         String engKey = engine != null ? engine.code : "";
         float engGain = AudioGainProfile.gainFor(ctx, engKey);
         float narrVol = NarrationTuning.volumeFactor(ctx, isNarration);
-        return Math.max(0.0f, Math.min(150.0f, 50.0f * engGain * narrVol));
+        return org.nobody.multitts.cloud.core.AudioPostProcessPolicy.clientVolume(engGain, narrVol);
     }
 
     static final class SegmentPlan {
@@ -658,60 +591,32 @@ public final class DirectTtsPipeline {
     private static boolean sameSpeakerIdentity(Speaker a, Speaker b) {
         if (a == b) return true;
         if (a == null || b == null) return false;
-        if (!strEmpty(a.id) && !strEmpty(b.id)) {
-            return a.id.equals(b.id);
-        }
-        return strEq(a.name, b.name) && strEq(a.group, b.group);
+        return org.nobody.multitts.cloud.core.PipelineIdentityPolicy.sameSpeakerIdentity(
+                a.id, a.name, a.group, b.id, b.name, b.group);
     }
 
     private static boolean sameEngineIdentity(Engine a, Engine b) {
         if (a == b) return true;
         if (a == null || b == null) return false;
-        if (!strEmpty(a.code) && !strEmpty(b.code)) {
-            return a.code.equals(b.code);
-        }
-        return strEq(a.name, b.name) && strEq(a.type, b.type);
+        return org.nobody.multitts.cloud.core.PipelineIdentityPolicy.sameEngineIdentity(
+                a.code, a.name, a.type, b.code, b.name, b.type);
     }
 
     private static String joinMergedSegmentText(String prevText, String curText) {
-        String a = prevText != null ? prevText : "";
-        String b = curText != null ? curText : "";
-        if (a.isEmpty()) return b;
-        if (b.isEmpty()) return a;
-        char last = a.charAt(a.length() - 1);
-        char first = b.charAt(0);
-        // Segment boundaries are implementation details, not punctuation boundaries.
-        // Preserve source text exactly for CJK and never invent a comma between clauses.
-        // Add a separator only for adjacent ASCII word characters, where concatenation
-        // would otherwise change two independently supplied English tokens.
-        if (!Character.isWhitespace(last) && !Character.isWhitespace(first)
-                && last <= 0x7F && first <= 0x7F
-                && (Character.isLetterOrDigit(last) || last == '_')
-                && (Character.isLetterOrDigit(first) || first == '_')) {
-            return a + " " + b;
-        }
-        return a + b;
+        return org.nobody.multitts.cloud.core.PipelineIdentityPolicy
+                .joinMergedSegmentText(prevText, curText);
     }
 
     static String buildSpeakerGainKey(Engine engine, Speaker speaker) {
-        StringBuilder key = new StringBuilder(96);
-        appendGainKeyPart(key, engine != null ? engine.type : "");
-        appendGainKeyPart(key, engine != null ? engine.code : "");
-        if (speaker != null) {
-            String speakerId = !isEmptyStr(speaker.id) ? speaker.id
-                    : (!isEmptyStr(speaker.code) ? speaker.code : speaker.name);
-            appendGainKeyPart(key, speakerId);
-            appendGainKeyPart(key, String.valueOf(speaker.type));
-            appendGainKeyPart(key, speaker.group);
-        } else {
-            appendGainKeyPart(key, "default");
-        }
-        return key.toString();
-    }
-
-    private static void appendGainKeyPart(StringBuilder target, String value) {
-        String safe = value != null ? value : "";
-        target.append(safe.length()).append(':').append(safe).append('|');
+        return org.nobody.multitts.cloud.core.PipelineIdentityPolicy.buildSpeakerGainKey(
+                engine != null ? engine.type : "",
+                engine != null ? engine.code : "",
+                speaker != null,
+                speaker != null ? speaker.id : null,
+                speaker != null ? speaker.code : null,
+                speaker != null ? speaker.name : null,
+                speaker != null ? speaker.type : 0,
+                speaker != null ? speaker.group : null);
     }
 
     private static boolean hasSameRoleProsody(Context ctx, Speaker spk, String roleA, String roleB) {
@@ -722,17 +627,13 @@ public final class DirectTtsPipeline {
     }
 
     private static int resolveMergeCharLimit(Engine eng, Speaker spk) {
-        // Local synthesis has no network first-byte penalty. Prefer a coherent
-        // paragraph-sized request; retain a conservative ceiling for providers
-        // whose request limits/latency characteristics differ.
-        if (CloudAiTtsEngine.shouldUseCloudEngine(eng) || isDirectBuiltInEngine(eng, spk)) {
-            return 480;
-        }
-        return 1200;
+        boolean cloudOrDirectBuiltIn = CloudAiTtsEngine.shouldUseCloudEngine(eng)
+                || isDirectBuiltInEngine(eng, spk);
+        return org.nobody.multitts.cloud.core.PlaybackPolicy.mergeCharLimit(cloudOrDirectBuiltIn);
     }
 
     private static boolean isGenericRoleLabel(String label) {
-        return strEmpty(label) || "对话".equals(label) || "旁白".equals(label);
+        return org.nobody.multitts.cloud.core.PipelineIdentityPolicy.isGenericRoleLabel(label);
     }
 
     static boolean canMergeRoleIdentity(Context ctx, SegmentPlan prev, SegmentPlan cur) {
@@ -787,31 +688,12 @@ public final class DirectTtsPipeline {
 
     static int computeInterSegmentBreathPauseMs(Context ctx, SegmentPlan cur, SegmentPlan next) {
         if (cur == null || next == null) return 0;
-        if (ctx != null && !AudioPostProcessCallback.isBreathPauseEnabled(ctx)) return 0;
-        String t = cur.text != null ? cur.text.trim() : "";
-        if (t.isEmpty()) return 0;
+        boolean enabled = ctx == null || AudioPostProcessCallback.isBreathPauseEnabled(ctx);
         boolean typeSwitched = cur.isNarration != next.isNarration;
         boolean voiceSwitched = !sameSpeakerIdentity(cur.speaker, next.speaker)
                 || !strEq(cur.roleName, next.roleName);
-        if (!typeSwitched && !voiceSwitched) return 0;
-        // 先剥离尾随闭引号，再识别省略号；否则“…… ”这类带引号结尾会被误判成普通停顿。
-        int idx = t.length() - 1;
-        while (idx > 0 && (t.charAt(idx) == '”' || t.charAt(idx) == '’' || t.charAt(idx) == '"'
-                || t.charAt(idx) == '\'' || t.charAt(idx) == '」' || t.charAt(idx) == '』' || t.charAt(idx) == '）' || t.charAt(idx) == ')')) {
-            idx--;
-        }
-        if ((idx >= 1 && t.charAt(idx) == '…' && t.charAt(idx - 1) == '…')
-                || (idx >= 2 && t.charAt(idx) == '.' && t.charAt(idx - 1) == '.' && t.charAt(idx - 2) == '.')) {
-            return 180;
-        }
-        char endCh = t.charAt(idx);
-        if (endCh == '。' || endCh == '！' || endCh == '？' || endCh == '.' || endCh == '!' || endCh == '?') {
-            return typeSwitched ? 130 : 95;
-        }
-        if (endCh == '：' || endCh == ':' || endCh == '，' || endCh == ',' || endCh == '；' || endCh == ';') {
-            return typeSwitched ? 105 : 80;
-        }
-        return 85;
+        return org.nobody.multitts.cloud.core.PlaybackPolicy.breathPauseMs(
+                cur.text, enabled, typeSwitched, voiceSwitched);
     }
 
     static List<SegmentPlan> mergeAdjacentSameVoicePlans(HostParams host, List<SegmentPlan> rawPlans) {
@@ -1207,7 +1089,7 @@ public final class DirectTtsPipeline {
     }
 
     static boolean isBlankSpeakText(String text) {
-        return text == null || NON_SPEAKABLE_CHARS.matcher(text).replaceAll("").isEmpty();
+        return org.nobody.multitts.cloud.core.PipelineIdentityPolicy.isBlankSpeakText(text);
     }
 
     private static final class SegmentPrep {
@@ -1334,7 +1216,7 @@ public final class DirectTtsPipeline {
 
     /** 旧版短句 filler 缓存优化只适用于非从属模式；从属模式必须保留情绪/表演差异。 */
     static boolean shouldBlankShortCacheHints(boolean slave, String text) {
-        return !slave && text != null && text.trim().length() <= 6;
+        return org.nobody.multitts.cloud.core.PipelineIdentityPolicy.shouldBlankShortCacheHints(slave, text);
     }
 
     static String normalizeEndpointForCache(String url) {
@@ -1347,11 +1229,13 @@ public final class DirectTtsPipeline {
 
     static boolean isPrefetchResultCurrent(boolean cancelled, long taskEpoch, long currentEpoch,
                                              boolean errored, boolean clientStopped) {
-        return !cancelled && taskEpoch == currentEpoch && !errored && !clientStopped;
+        return org.nobody.multitts.cloud.core.PipelineCompletionPolicy.isPrefetchResultCurrent(
+                cancelled, taskEpoch, currentEpoch, errored, clientStopped);
     }
 
     static boolean isPrefetchAudioComplete(boolean completed, boolean failed, boolean hasAudio) {
-        return completed && !failed && hasAudio;
+        return org.nobody.multitts.cloud.core.PipelineCompletionPolicy
+                .isPrefetchAudioComplete(completed, failed, hasAudio);
     }
 
     private static final class PrefetchResult {
@@ -2508,36 +2392,33 @@ public final class DirectTtsPipeline {
     }
 
     static boolean isFallbackCloudComplete(boolean completed, boolean audioWritten, String error) {
-        return completed && audioWritten && error == null;
+        return org.nobody.multitts.cloud.core.PipelineCompletionPolicy
+                .isCloudSegmentComplete(completed, audioWritten, error);
     }
 
     /** fix171：宿主离线首次调用未吐任何 PCM 的可重试错误。 */
     static boolean isOfflineNoAudioFailure(String err) {
-        return err != null && err.contains("completed without audio");
+        return org.nobody.multitts.cloud.core.PipelineCompletionPolicy.isOfflineNoAudioFailure(err);
     }
 
     static boolean isOfflineFallbackComplete(boolean completed, boolean audioWritten, String error,
                                              boolean clientStopped, boolean epochCurrent) {
-        return completed && audioWritten && error == null && !clientStopped && epochCurrent;
+        return org.nobody.multitts.cloud.core.PipelineCompletionPolicy
+                .isOfflineSegmentComplete(completed, audioWritten, error, clientStopped, epochCurrent);
     }
 
     /**
      * fix154：宿主 TTSService 只要收到非 null 错误串就 Toast/通知（O5/v.b）。
-     * 离线兜底/降级链路的内部失败已经写入诊断日志，不再把技术细节反复弹给用户。
+     * 读屏、朗读等场景的正常抢占/取消会高频触发回调拒绝或云端取消异常；
+     * 这些内部技术错误统一只写诊断日志，不再通过 TTS 回调向宿主反向弹 Toast。
+     * 保留方法签名供宿主桥与既有测试调用。
      */
     static String hostFacingError(String err) {
-        return hostFacingError(err, CallerProtocol.isSlaveMode());
+        return null;
     }
 
     static String hostFacingError(String err, boolean slave) {
-        if (slave || isEmptyStr(err)) return null;
-        String lower = err.toLowerCase(java.util.Locale.ROOT);
-        if (lower.contains("offline fallback") || lower.contains("offline bridge")
-                || err.contains("离线兜底") || err.contains("离线直通")
-                || err.contains("降级【") || err.contains("降级失败")) {
-            return null;
-        }
-        return err;
+        return null;
     }
 
     private static String safeMsg(String m) {
@@ -2771,25 +2652,17 @@ public final class DirectTtsPipeline {
     }
 
     static byte[] prepareHostPcmForCache(byte[] pcm) {
-        if (pcm == null) return null;
-        int evenLength = pcm.length & ~1;
-        if (evenLength <= 0) return new byte[0];
-        return evenLength == pcm.length ? pcm : java.util.Arrays.copyOf(pcm, evenLength);
+        return org.nobody.multitts.cloud.core.AudioPcmFormatPolicy.preparePcm16ForCache(pcm);
     }
 
     static int resolveUpwardTargetRate(int detectedRate, int maxKnownPlanRate, boolean multiSegment) {
-        int base = (detectedRate >= 8000 && detectedRate <= 96000) ? detectedRate : maxKnownPlanRate;
-        if (base < 8000 || base > 96000) base = 24000;
-        return (multiSegment && maxKnownPlanRate >= 8000 && maxKnownPlanRate <= 96000 && maxKnownPlanRate > base)
-                ? maxKnownPlanRate : base;
+        return org.nobody.multitts.cloud.core.AudioPcmFormatPolicy.resolveUpwardTargetRate(
+                detectedRate, maxKnownPlanRate, multiSegment);
     }
 
     static int alignedPcmChunkSize(int preferredMax, int remaining, int minimum) {
-        if (remaining < 2) return 0;
-        int max = Math.max(minimum, Math.min(8192, preferredMax));
-        max &= ~1;
-        if (max < 2) max = 2;
-        return Math.min(max, remaining & ~1);
+        return org.nobody.multitts.cloud.core.AudioPcmFormatPolicy.alignedPcmChunkSize(
+                preferredMax, remaining, minimum);
     }
 
     static boolean completeCallbackSafely(SynthesisCallback callback, AtomicBoolean clientStopped,
@@ -2803,20 +2676,15 @@ public final class DirectTtsPipeline {
         try {
             int ret = callback.done();
             if (ret != TextToSpeech.SUCCESS) {
+                // Host has already stopped/flushed this utterance (screen-reader barge-in,
+                // pause, page switch). done() rejecting completion is normal cancellation,
+                // not a synthesis failure; never surface it as an error string/toast.
                 if (clientStopped != null) clientStopped.set(true);
-                if (failedFlag != null) failedFlag.set(true);
-                if (errMsg != null) errMsg.compareAndSet(null, "Host audio callback rejected completion");
                 return false;
             }
             return true;
         } catch (RuntimeException e) {
             if (clientStopped != null) clientStopped.set(true);
-            if (failedFlag != null) failedFlag.set(true);
-            if (errMsg != null) {
-                String msg = e.getMessage();
-                errMsg.compareAndSet(null, "Host audio callback done exception: "
-                        + (msg != null ? msg : e.getClass().getSimpleName()));
-            }
             TtsDiagnostics.recordRuntimeWarning("DirectTtsPipeline",
                     "Host audio callback done threw " + e.getClass().getSimpleName());
             return false;
@@ -3567,8 +3435,9 @@ public final class DirectTtsPipeline {
                     if (isLast && started.get()) {
                         int result = mainCallback.done();
                         if (result != TextToSpeech.SUCCESS) {
-                            err.compareAndSet(null, "Host audio callback rejected completion");
-                            return result;
+                            // 宿主已停止/冲刷当前句：按正常取消处理，交给外层静默收尾。
+                            clientStopped.set(true);
+                            return TextToSpeech.SUCCESS;
                         }
                     }
                     completed.set(true);

@@ -128,4 +128,76 @@ public final class DialogueNamePolicy {
                 || n.endsWith("声") || n.endsWith("句") || n.endsWith("下") || n.endsWith("阵")) return false;
         return true;
     }
+
+    private static final java.util.regex.Pattern ADVERB_TAIL_PHRASE = java.util.regex.Pattern.compile(
+            "(?:轻轻|缓缓|淡淡|冷冷|低声|沉声|轻声|大声|微微|继续|不确定|忍不住|不由|下意识的|下意识地|连忙|急忙|随即|接着|终于|立刻|忽然|突然|撇嘴|抿嘴|摇摇头|摇头|点点头|点头|皱眉|挑眉|咧嘴|瞪眼|叹了口气|叹气|低头|抬头|转身|起身|拱手|抱拳|笑着|微笑|轻笑|冷笑|苦笑|冷哼|大怒|大惊|大喜|大笑|狂笑|一笑|一愣|一怔|一叹|微怔|微愣|沉吟|谦然|淡然|默然|冷然|毅然|决然|陡然|骤然|欣然|惨然|惘然|黯然|愕然|茫然|骇然|凛然|肃然|傲然|泰然|安然|悠然|飘然|悄然|勃然|愤然|颓然|恍然|悚然|凄然|怅然|粲然|怡然|坦然|断然|幡然|哑然|木然|哂然|嫣然|莞尔|幽幽|禁不住|情不自禁|下意识|也不禁|却不禁|竟不禁|也不|却不|竟不|还不|都不|亦不|终不|也是|也就|也都|苦涩|悲凉|凄凉|沧桑|沙哑|干涩|嘶哑|沉重|凝重|严肃|正色|冷峻|阴沉|平静|淡定|从容|温和|温柔|欣慰|开心|高兴|兴奋|激动|惊恐|惊讶|诧异|疑惑|好奇|无奈|得意|尴尬|羞涩|羞恼|恼怒|委屈|愧疚|心虚|紧张|担忧|担心|害怕|恐惧|吃惊|震惊|纳闷|不解|困惑|迷茫|嘲讽|讥讽|戏谑|调侃|诚恳|恭敬|谦虚|客气|冷漠|淡漠|镇定|烦躁|郁闷|沮丧|失落|愤怒|气愤|生气|欢喜|惊喜|狂喜|哀伤|悲伤|忧伤|凄楚|幽怨|继续|颇为|甚为|极为|大为|尤为)$");
+    private static final java.util.regex.Pattern STATE_TAIL_CLAUSE = java.util.regex.Pattern.compile(
+            "(?:[\u4e00-\u9fa5]然间"
+            + "|(?:脸色|面色|神色|神情|眼神|目光|声音|语气|嗓音|眉头|眉宇|嘴角)[\u4e00-\u9fa5]{0,3}"
+            + "|(?:哀声|厉声|沉声|冷声|低声|轻声|高声|朗声|嘶声|哭声|怒声|柔声|干声|哑声|颤声|笑声)[\u4e00-\u9fa5]{0,2}"
+            + "|(?:站出来|走出来|退出来|走上前|走过来|走过去|冲过来|冲过去|扑过来|转过身|回过头|抬起头|低下头|跪下来|坐下来|站起身|退后|上前|跪下|坐下|蹲下)"
+            + "|(?:没有|并未|并没有|没再|不再|没法|不能|不敢|不肯|不愿|不想|不会|没能)[\u4e00-\u9fa5]{0,2})$");
+    private static final String ADVERB_TAIL_CHARS = "又也却便就还都更忙大笑冷苦轻淡惊喜怒地没回慢";
+
+    public static String stripAdverbTail(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String s = raw;
+        boolean changed = true;
+        while (changed && !s.isEmpty()) {
+            changed = false;
+            String sc = STATE_TAIL_CLAUSE.matcher(s).replaceFirst("");
+            if (!sc.equals(s)) {
+                String sc2 = STATE_TAIL_CLAUSE.matcher(sc).replaceFirst("");
+                if (!sc2.isEmpty()) sc = sc2;
+            }
+            if (sc.length() >= 2 && !sc.equals(s)) { s = sc; continue; }
+            java.util.regex.Matcher phrase = ADVERB_TAIL_PHRASE.matcher(s);
+            if (phrase.find()) {
+                s = s.substring(0, phrase.start());
+                changed = true;
+                continue;
+            }
+            if (s.length() >= 3 && ADVERB_TAIL_CHARS.indexOf(s.charAt(s.length() - 1)) >= 0) {
+                char last = s.charAt(s.length() - 1);
+                // 叠字人名不能当成副词尾巴剥掉
+                if (last != s.charAt(s.length() - 2)) {
+                    s = s.substring(0, s.length() - 1);
+                    changed = true;
+                }
+            }
+        }
+        return s;
+    }
+
+    private static final Set<String> COLLECTIVE_ROLE_NAMES = new HashSet<>(Arrays.asList(
+            "众人", "大家", "所有人", "群臣", "百官", "百姓", "民众", "群众", "人群",
+            "士兵", "军士", "将士", "侍卫", "护卫", "家丁", "丫鬟", "婆子", "小厮",
+            "随从", "手下", "商贾", "蚕农", "村民", "工匠", "路人", "围观者"));
+
+    /** fix162：群体/复数名词（“蚕农们”“商贾们”“群臣”）不是具体说话人，不能拿来承载第一人称台词。 */
+    public static boolean isCollectiveRoleName(String role) {
+        String pure = BookNameCodec.stripBookPrefix(role);
+        if (pure == null || pure.isEmpty() || pure.length() < 2) return false;
+        if (pure.endsWith("们") || pure.endsWith("人群")) return true;
+        return COLLECTIVE_ROLE_NAMES.contains(pure);
+    }
+
+    /** 音色反查角色名：诊断页别记 "A"/"B"，这两个槽位会随着说话轮换。 */
+    public static boolean isBarePronoun(String role) {
+        if (role == null || role.isEmpty()) return false;
+        String r = role.trim();
+        return "我".equals(r) || "你".equals(r) || "您".equals(r)
+                || "他".equals(r) || "她".equals(r) || "它".equals(r)
+                || "我们".equals(r) || "你们".equals(r) || "他们".equals(r)
+                || "她们".equals(r) || "自己".equals(r) || "本人".equals(r);
+    }
+
+    public static boolean isConcreteCharacterRole(String role) {
+        String pure = BookNameCodec.stripBookPrefix(role);
+        if (pure == null || pure.isEmpty() || isBarePronoun(pure) || isCollectiveRoleName(pure)) return false;
+        return !"旁白".equals(pure) && !"对话".equals(pure) && !"未知".equals(pure)
+                && !"不确定".equals(pure) && !"交替对另一人".equals(pure)
+                && !"用户指定".equals(pure) && !pure.startsWith("对话(")
+                && !"第一人称（我）".equals(pure) && !"第一人称".equals(pure);
+    }
 }

@@ -36,4 +36,35 @@ public class DialogueNamePolicyTest {
         assertTrue(DialogueNamePolicy.isHeaderBlacklisted("目录"));
         assertFalse(DialogueNamePolicy.isHeaderBlacklisted("苏晴"));
     }
+
+    @Test
+    public void stripsAdverbTailAndProtectsRepeatedChars() {
+        assertEquals("", DialogueNamePolicy.stripAdverbTail(null));
+        assertEquals("李四", DialogueNamePolicy.stripAdverbTail("李四轻声"));
+        assertEquals("王五", DialogueNamePolicy.stripAdverbTail("王五淡淡"));
+        assertEquals("王五淡淡道", DialogueNamePolicy.stripAdverbTail("王五淡淡道"));
+        assertEquals("赵六", DialogueNamePolicy.stripAdverbTail("赵六冷冷"));
+        assertEquals("小明", DialogueNamePolicy.stripAdverbTail("小明点点头"));
+        assertEquals("李四", DialogueNamePolicy.stripAdverbTail("李四又"));
+        assertEquals("李又又", DialogueNamePolicy.stripAdverbTail("李又又"));
+    }
+
+    @Test
+    public void classifiesPronounCollectiveAndConcreteRoles() {
+        assertTrue(DialogueNamePolicy.isBarePronoun("我"));
+        assertTrue(DialogueNamePolicy.isBarePronoun("他们"));
+        assertFalse(DialogueNamePolicy.isBarePronoun("秦寿"));
+        assertFalse(DialogueNamePolicy.isBarePronoun(""));
+        assertTrue(DialogueNamePolicy.isCollectiveRoleName("蚕农们"));
+        assertTrue(DialogueNamePolicy.isCollectiveRoleName("商贾们"));
+        assertTrue(DialogueNamePolicy.isCollectiveRoleName("群臣"));
+        assertFalse(DialogueNamePolicy.isCollectiveRoleName("李漱"));
+        assertFalse(DialogueNamePolicy.isConcreteCharacterRole("群臣"));
+        assertFalse(DialogueNamePolicy.isConcreteCharacterRole("我"));
+        assertFalse(DialogueNamePolicy.isConcreteCharacterRole("旁白"));
+        assertFalse(DialogueNamePolicy.isConcreteCharacterRole("对话(甲)"));
+        assertFalse(DialogueNamePolicy.isConcreteCharacterRole(null));
+        assertTrue(DialogueNamePolicy.isConcreteCharacterRole("李漱"));
+        assertTrue(DialogueNamePolicy.isConcreteCharacterRole("潘安"));
+    }
 }

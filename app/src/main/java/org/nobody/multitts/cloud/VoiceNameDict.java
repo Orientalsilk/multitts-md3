@@ -2308,27 +2308,25 @@ public final class VoiceNameDict {
 
     /** 合并同代号的多条记录：空字段互相补齐，非空且互斥才算真歧义。 */
     private static Entry merge(Entry a, Entry b) {
-        if (!a.name.equals(b.name) && !a.name.isEmpty() && !b.name.isEmpty()) return null;
-        String name = a.name.isEmpty() ? b.name : a.name;
-        if (!a.gender.isEmpty() && !b.gender.isEmpty() && !a.gender.equals(b.gender)) return null;
-        String g = a.gender.isEmpty() ? b.gender : a.gender;
-        if (!a.ageGroup.isEmpty() && !b.ageGroup.isEmpty() && !a.ageGroup.equals(b.ageGroup)) return null;
-        String age = a.ageGroup.isEmpty() ? b.ageGroup : a.ageGroup;
-        String tags = a.tags.isEmpty() ? b.tags : a.tags;
-        return new Entry(a.platform.isEmpty() ? b.platform : a.platform, name, g, age, tags);
+        org.nobody.multitts.cloud.core.VoiceNameRowPolicy.Row merged =
+                org.nobody.multitts.cloud.core.VoiceNameRowPolicy.merge(
+                        new org.nobody.multitts.cloud.core.VoiceNameRowPolicy.Row(
+                                a.platform, a.name, a.gender, a.ageGroup, a.tags),
+                        new org.nobody.multitts.cloud.core.VoiceNameRowPolicy.Row(
+                                b.platform, b.name, b.gender, b.ageGroup, b.tags));
+        return merged == null ? null : new Entry(
+                merged.platform, merged.name, merged.gender, merged.ageGroup, merged.tags);
     }
 
     private static String[] keyOf(String row) {
-        int p1 = row.indexOf('|');
-        int p2 = row.indexOf('|', p1 + 1);
-        return new String[]{row.substring(0, p1), row.substring(p1 + 1, p2)};
+        return org.nobody.multitts.cloud.core.VoiceNameRowPolicy.keyOf(row);
     }
 
     private static Entry parse(String row) {
-        String[] p = row.split("\\|", -1);
-        if (p.length < 3) return null;
-        return new Entry(p[0], p.length > 2 ? p[2] : "", p.length > 3 ? p[3] : "",
-                p.length > 4 ? p[4] : "", p.length > 5 ? p[5] : "");
+        org.nobody.multitts.cloud.core.VoiceNameRowPolicy.Row parsed =
+                org.nobody.multitts.cloud.core.VoiceNameRowPolicy.parse(row);
+        return parsed == null ? null : new Entry(
+                parsed.platform, parsed.name, parsed.gender, parsed.ageGroup, parsed.tags);
     }
 
     /** 从引擎 id 前缀判断平台；认不出返回空。 */

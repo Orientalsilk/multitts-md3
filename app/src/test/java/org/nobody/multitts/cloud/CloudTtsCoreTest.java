@@ -3004,9 +3004,27 @@ public class CloudTtsCoreTest {
         long beforeWarn = TtsDiagnostics.getRuntimeWarningCount();
         assertFalse(DirectTtsPipeline.completeCallbackSafely(throwingCb, stopped2, failed2, err2));
         assertTrue(stopped2.get());
-        assertTrue(failed2.get());
-        assertTrue(err2.get().contains("mock done crash"));
+        assertFalse("宿主回调异常按取消处理，不应标记为合成失败", failed2.get());
+        assertNull("取消/回调拒绝不得生成宿主错误串", err2.get());
         assertTrue(TtsDiagnostics.getRuntimeWarningCount() > beforeWarn);
+
+        android.speech.tts.SynthesisCallback rejectedCb = (android.speech.tts.SynthesisCallback)
+                java.lang.reflect.Proxy.newProxyInstance(
+                        android.speech.tts.SynthesisCallback.class.getClassLoader(),
+                        new Class<?>[] { android.speech.tts.SynthesisCallback.class },
+                        (proxy, method, args) -> {
+                            if ("done".equals(method.getName())) return android.speech.tts.TextToSpeech.ERROR;
+                            if ("hasStarted".equals(method.getName())) return true;
+                            if ("hasFinished".equals(method.getName())) return false;
+                            return 0;
+                        });
+        AtomicBoolean stopped3 = new AtomicBoolean(false);
+        AtomicBoolean failed3 = new AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicReference<String> err3 = new java.util.concurrent.atomic.AtomicReference<>();
+        assertFalse(DirectTtsPipeline.completeCallbackSafely(rejectedCb, stopped3, failed3, err3));
+        assertTrue(stopped3.get());
+        assertFalse("宿主已停止时 done() 返回 ERROR 属于正常抢占取消", failed3.get());
+        assertNull(err3.get());
     }
 
     @Test

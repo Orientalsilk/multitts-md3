@@ -14,10 +14,13 @@ public class FallbackToastSuppressionTest {
     }
 
     @Test
-    public void realConfigErrorsStillReachHost() {
-        assertEquals("分段缺少可用音色（秦寿）",
-                DirectTtsPipeline.hostFacingError("分段缺少可用音色（秦寿）"));
-        assertEquals("Cloud TTS Error", DirectTtsPipeline.hostFacingError("Cloud TTS Error"));
+    public void allTtsCallbackErrorsAreSuppressedFromHostToast() {
+        assertNull(DirectTtsPipeline.hostFacingError("分段缺少可用音色（秦寿）"));
+        assertNull(DirectTtsPipeline.hostFacingError("Cloud TTS Error"));
+        assertNull(DirectTtsPipeline.hostFacingError("Host audio callback rejected completion"));
+        assertNull(DirectTtsPipeline.hostFacingError("Host audio callback start rejected", false));
+        assertNull(DirectTtsPipeline.hostFacingError("Cloud TTS Error", true));
         assertNull(DirectTtsPipeline.hostFacingError(null));
+        assertNull(DirectTtsPipeline.hostFacingError(""));
     }
 }

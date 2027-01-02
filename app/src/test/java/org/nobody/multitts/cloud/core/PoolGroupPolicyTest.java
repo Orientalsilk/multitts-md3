@@ -45,4 +45,16 @@ public class PoolGroupPolicyTest {
         assertEquals("", PoolGroupPolicy.mapToStandardPoolGroup("male", ""));
         assertEquals("", PoolGroupPolicy.mapToStandardPoolGroup("male", "unknown"));
     }
+
+    @Test
+    public void picksMismatchCurrentStandardGroup() {
+        java.util.Set<String> cur = new java.util.HashSet<>(java.util.Arrays.asList("女性青年", "男主角"));
+        assertEquals("", PoolGroupPolicy.pickMismatchCurrentGroup(null, "男性青年"));
+        assertEquals("", PoolGroupPolicy.pickMismatchCurrentGroup(cur, ""));
+        assertEquals("", PoolGroupPolicy.pickMismatchCurrentGroup(cur, null));
+        assertEquals("", PoolGroupPolicy.pickMismatchCurrentGroup(cur, "女性青年"));
+        assertEquals("女性青年", PoolGroupPolicy.pickMismatchCurrentGroup(cur, "男性青年"));
+        java.util.Set<String> plain = new java.util.HashSet<>(java.util.Arrays.asList("男主角", "旁白"));
+        assertEquals("", PoolGroupPolicy.pickMismatchCurrentGroup(plain, "男性青年"));
+    }
 }

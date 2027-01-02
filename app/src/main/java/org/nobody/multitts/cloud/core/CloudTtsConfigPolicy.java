@@ -89,4 +89,69 @@ public final class CloudTtsConfigPolicy {
         }
         return model.trim();
     }
+
+    public static String normalizeEndpointForCache(String url) {
+        if (url == null) return "";
+        String u = url.trim();
+        while (u.endsWith("/")) {
+            u = u.substring(0, u.length() - 1);
+        }
+        return u;
+    }
+
+    public static boolean isLocalLoopbackUrl(String url) {
+        if (url == null) return false;
+        String low = url.trim().toLowerCase(Locale.US);
+        return low.contains("://127.0.0.1") || low.contains("://localhost") || low.contains("://[::1]");
+    }
+
+    public static float normalizeHttpSpeed(float speed) {
+        if (speed <= 0f) return 1.0f;
+        float ratio = speed >= 5.0f ? (speed / 50.0f) : speed;
+        return Math.max(0.25f, Math.min(4.0f, ratio));
+    }
+
+    public static float normalizePitchRatio(float pitch) {
+        if (pitch <= 0f) return 1.0f;
+        float ratio = pitch > 5.0f ? (pitch / 50.0f) : pitch;
+        return Math.max(0.25f, Math.min(2.0f, ratio));
+    }
+
+    public static boolean isMimoCloneParam(String param) {
+        if (param == null) return false;
+        String p = param.trim();
+        return p.startsWith("cloud_file:") || p.startsWith("data:audio/") || p.length() > 128;
+    }
+
+    public static String resolveEnrollTargetModel(String configuredModel) {
+        String raw = (configuredModel != null && !configuredModel.trim().isEmpty())
+                ? configuredModel.trim() : "qwen-audio-3.1-tts-flash";
+        return raw.startsWith("qwen3-tts") ? "qwen-audio-3.1-tts-flash" : raw;
+    }
+
+    /** 音色克隆前缀：仅保留字母数字并转小写，最多 10 位；无可用字符返回空串。 */
+    public static String normalizeEnrollPrefix(String preferredName) {
+        if (preferredName == null || preferredName.trim().isEmpty()) return "";
+        String safe = preferredName.replaceAll("[^a-zA-Z0-9]", "").toLowerCase(Locale.US);
+        return safe.length() > 10 ? safe.substring(0, 10) : safe;
+    }
+
+    public static String resolveMimoEffectiveModel(String configuredModel, String speakerParam,
+                                                   String refAudioBase64, String defaultModel) {
+        if (isMimoCloneParam(speakerParam)) {
+            return "mimo-v2.5-tts-voiceclone";
+        }
+        if (speakerParam != null && !speakerParam.trim().isEmpty()) {
+            String trimmedSp = speakerParam.trim();
+            if (trimmedSp.startsWith("design:") || "mimo-v2.5-tts-voicedesign".equalsIgnoreCase(configuredModel)) {
+                return "mimo-v2.5-tts-voicedesign";
+            }
+            return defaultModel;
+        }
+        if (isMimoCloneParam(refAudioBase64)) {
+            return "mimo-v2.5-tts-voiceclone";
+        }
+        return (configuredModel == null || configuredModel.trim().isEmpty())
+                ? defaultModel : configuredModel.trim();
+    }
 }

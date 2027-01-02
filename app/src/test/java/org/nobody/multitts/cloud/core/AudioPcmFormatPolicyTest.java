@@ -56,6 +56,37 @@ public class AudioPcmFormatPolicyTest {
     }
 
     @Test
+    public void trimsPcm16ForCacheAndAlignsChunkBoundaries() {
+        assertNull(AudioPcmFormatPolicy.preparePcm16ForCache(null));
+        assertEquals(0, AudioPcmFormatPolicy.preparePcm16ForCache(new byte[1]).length);
+        byte[] odd = { 1, 2, 3 };
+        byte[] trimmed = AudioPcmFormatPolicy.preparePcm16ForCache(odd);
+        assertEquals(2, trimmed.length);
+        assertEquals(1, trimmed[0]);
+        assertEquals(2, trimmed[1]);
+        byte[] even = { 4, 5 };
+        assertEquals(even, AudioPcmFormatPolicy.preparePcm16ForCache(even));
+
+        assertEquals(0, AudioPcmFormatPolicy.alignedPcmChunkSize(4096, 1, 2));
+        assertEquals(2, AudioPcmFormatPolicy.alignedPcmChunkSize(1, 5, 1));
+        assertEquals(1024, AudioPcmFormatPolicy.alignedPcmChunkSize(1024, 8192, 2));
+        assertEquals(8192, AudioPcmFormatPolicy.alignedPcmChunkSize(16384, 9001, 2));
+        assertEquals(4, AudioPcmFormatPolicy.alignedPcmChunkSize(4096, 5, 2));
+    }
+
+    @Test
+    public void resolvesUpwardTargetRateWithinSupportedRange() {
+        assertEquals(24000, AudioPcmFormatPolicy.resolveUpwardTargetRate(24000, 48000, false));
+        assertEquals(48000, AudioPcmFormatPolicy.resolveUpwardTargetRate(48000, 24000, false));
+        assertEquals(48000, AudioPcmFormatPolicy.resolveUpwardTargetRate(24000, 48000, true));
+        assertEquals(48000, AudioPcmFormatPolicy.resolveUpwardTargetRate(48000, 24000, true));
+        assertEquals(24000, AudioPcmFormatPolicy.resolveUpwardTargetRate(24000, 24000, true));
+        assertEquals(48000, AudioPcmFormatPolicy.resolveUpwardTargetRate(0, 48000, true));
+        assertEquals(24000, AudioPcmFormatPolicy.resolveUpwardTargetRate(1000, 7000, true));
+        assertEquals(44100, AudioPcmFormatPolicy.resolveUpwardTargetRate(44100, 999999, true));
+    }
+
+    @Test
     public void resamplesWithEndpointPreservingLinearInterpolation() {
         byte[] src = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
                 .putShort((short) 0).putShort((short) 1000).array();
@@ -66,5 +97,25 @@ public class AudioPcmFormatPolicyTest {
         ByteBuffer bb = ByteBuffer.wrap(up).order(ByteOrder.LITTLE_ENDIAN);
         assertEquals(0, bb.getShort(0));
         assertEquals(1000, bb.getShort(6));
+    }
+
+    @Test
+    public void parsesSampleRateFromMimeAndLocatesWavData() {
+        assertEquals(24000, AudioPcmFormatPolicy.parseSampleRateFromMime(null, 24000));
+        assertEquals(24000, AudioPcmFormatPolicy.parseSampleRateFromMime("", 24000));
+        assertEquals(24000, AudioPcmFormatPolicy.parseSampleRateFromMime("audio/L16", 24000));
+        assertEquals(48000, AudioPcmFormatPolicy.parseSampleRateFromMime("audio/L16;rate=48000;channels=1", 24000));
+        assertEquals(16000, AudioPcmFormatPolicy.parseSampleRateFromMime("audio/L16;codec=pcm;rate=16000", 24000));
+        assertEquals(24000, AudioPcmFormatPolicy.parseSampleRateFromMime("audio/L16;rate=100", 24000));
+        assertEquals(24000, AudioPcmFormatPolicy.parseSampleRateFromMime("audio/L16;rate=abc", 24000));
+
+        assertEquals(0, AudioPcmFormatPolicy.findWavDataOffset(null));
+        assertEquals(0, AudioPcmFormatPolicy.findWavDataOffset(new byte[10]));
+        assertEquals(0, AudioPcmFormatPolicy.findWavDataOffset(new byte[64]));
+        byte[] wav = AudioPcmFormatPolicy.pcm16MonoToWav(new byte[]{1, 2, 3, 4}, 24000);
+        assertEquals(44, AudioPcmFormatPolicy.findWavDataOffset(wav));
+        byte[] noData = new byte[60];
+        noData[0] = 'R'; noData[1] = 'I'; noData[2] = 'F'; noData[3] = 'F';
+        assertEquals(44, AudioPcmFormatPolicy.findWavDataOffset(noData));
     }
 }

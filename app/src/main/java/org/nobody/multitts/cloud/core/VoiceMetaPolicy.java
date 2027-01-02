@@ -15,8 +15,41 @@ public final class VoiceMetaPolicy {
     private static final String SRC_DICT = "dict";
     private static final String SRC_GEMINI = "gemini";
     private static final String SRC_ACOUSTIC = "acoustic";
+    private static final String SRC_KEYWORD = "keyword";
+    private static final String SRC_NATIVE = "native";
 
     private VoiceMetaPolicy() {
+    }
+
+    public static String tagSourceLabel(String ts) {
+        if (SRC_MANUAL.equals(ts)) return "人工";
+        if (SRC_DICT.equals(ts)) return "词典";
+        if (SRC_GEMINI.equals(ts)) return "Gemini";
+        if (SRC_ACOUSTIC.equals(ts)) return "声学";
+        if (SRC_KEYWORD.equals(ts)) return "关键词";
+        return "待打标";
+    }
+
+    public static String genderLabel(String g) {
+        if ("female".equals(g)) return "女";
+        if ("male".equals(g)) return "男";
+        return "未知";
+    }
+
+    public static String ageLabel(String a) {
+        if ("child".equals(a)) return "儿童";
+        if ("teen".equals(a)) return "少年";
+        if ("young".equals(a)) return "青年";
+        if ("middle".equals(a)) return "中年";
+        if ("elder".equals(a)) return "老年";
+        return "未标";
+    }
+
+    public static String sourceLabel(String s) {
+        if (SRC_MANUAL.equals(s)) return "人工已校";
+        if (SRC_NATIVE.equals(s)) return "原生字段";
+        if (SRC_DICT.equals(s)) return "词典确认";
+        return "待确认";
     }
 
     /**

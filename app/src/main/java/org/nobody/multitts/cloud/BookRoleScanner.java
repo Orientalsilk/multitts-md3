@@ -76,13 +76,10 @@ public final class BookRoleScanner {
     static final Set<String> TEEN_CUES = org.nobody.multitts.cloud.core.RoleCueVocabulary.TEEN_CUES;
     static final Set<String> MIDDLE_CUES = org.nobody.multitts.cloud.core.RoleCueVocabulary.MIDDLE_CUES;
     static final Set<String> ELDER_CUES = org.nobody.multitts.cloud.core.RoleCueVocabulary.ELDER_CUES;
-    // fix68：死亡/高龄强线索，用于 description 里没有显式 age 字段时补年龄
-    static final Set<String> DEATH_AGE_CUES = new HashSet<>();
     // fix68：标准音色分组白名单——YAML 里的 group 若是「阵营/关系」而不是这 12 类之一，就忽略它、按性别年龄重推
     static final Set<String> STANDARD_VOICE_GROUPS = new HashSet<>();
 
     static {
-        Collections.addAll(DEATH_AGE_CUES, "病逝", "临终", "逝世", "去世", "年事已高", "暮年", "高龄", "年老", "白发苍苍");
         Collections.addAll(STANDARD_VOICE_GROUPS, "男性主角", "女性主角", "男性少年", "女性少年",
                 "男性青年", "女性青年", "男性中年", "女性中年", "男性老年", "女性老年", "儿童", "旁白");
     }
@@ -847,17 +844,7 @@ public final class BookRoleScanner {
 
     /** 从 book_roles.yaml 头部的 {@code book: 《书名》} 读书名。 */
     private static String extractBookNameFromYaml(String text) {
-        if (TextUtils.isEmpty(text)) return "";
-        for (String line : text.split("\r?\n")) {
-            String t = line.trim();
-            if (t.startsWith("book:") || t.startsWith("书名:") || t.startsWith("book_title:")) {
-                String v = unquote(t.substring(t.indexOf(':') + 1).trim());
-                v = v.replace("《", "").replace("》", "").trim();
-                return AudioPostProcessCallback.cleanBookName(v);
-            }
-            if (t.startsWith("- ") || t.startsWith("roles:") || t.startsWith("characters:")) break;
-        }
-        return "";
+        return org.nobody.multitts.cloud.core.BookRoleImportPolicy.extractBookNameFromYaml(text);
     }
 
     /**
@@ -1298,9 +1285,7 @@ public final class BookRoleScanner {
     }
 
     private static int rolePriority(String tier) {
-        if ("male_lead".equals(tier) || "female_lead".equals(tier)) return 0;
-        if ("major".equals(tier)) return 1;
-        return 2;
+        return org.nobody.multitts.cloud.core.BookRoleImportPolicy.rolePriority(tier);
     }
 
     static BackgroundRoleAnalyzer.PoolVoice toPoolVoice(RoleTemplateHelper.SpeakerInfo sp) {
@@ -1374,40 +1359,13 @@ public final class BookRoleScanner {
     }
 
     static String formatDroppedSummary(int total, List<String> missing, List<String> ambiguous) {
-        if (total <= 0) return "";
-        List<String> parts = new ArrayList<>();
-        if (missing != null && !missing.isEmpty()) parts.add("缺失:" + TextUtils.join(",", missing));
-        if (ambiguous != null && !ambiguous.isEmpty()) parts.add("重名:" + TextUtils.join(",", ambiguous));
-        return " 丢弃=" + total + (parts.isEmpty() ? "" : "(" + TextUtils.join("; ", parts) + ")");
+        return org.nobody.multitts.cloud.core.BookRoleImportPolicy
+                .formatDroppedSummary(total, missing, ambiguous);
     }
 
     /** fix93：改为与 STANDARD_VOICE_GROUPS 对齐的精确归一表，杜绝「少妇/少爷/中老年」子串误判及「男主/女主」不对称。 */
     static String inferAgeFromGroup(String group) {
-        if (group == null) return "";
-        String norm = CustomVoiceDictStore.normalizeSingleGroup(group);
-        if (norm.isEmpty()) return "";
-        switch (norm) {
-            case "儿童":
-            case "男童":
-            case "女童":
-                return "child";
-            case "男性少年":
-            case "女性少年":
-                return "teen";
-            case "男性青年":
-            case "女性青年":
-            case "男性主角":
-            case "女性主角":
-                return "young";
-            case "男性中年":
-            case "女性中年":
-                return "middle";
-            case "男性老年":
-            case "女性老年":
-                return "elder";
-            default:
-                return "";
-        }
+        return org.nobody.multitts.cloud.core.BookRoleImportPolicy.inferAgeFromGroup(group);
     }
 
     /**
@@ -1415,11 +1373,7 @@ public final class BookRoleScanner {
      * 兼容「女主 ↔ 女性主角」「男主 ↔ 男性主角」等别名。
      */
     static boolean matchesPoolGroup(String pvGroup, String wantGroup) {
-        if (pvGroup == null || wantGroup == null) return false;
-        String pg = CustomVoiceDictStore.normalizeSingleGroup(pvGroup);
-        String wg = CustomVoiceDictStore.normalizeSingleGroup(wantGroup);
-        if (pg.isEmpty() || wg.isEmpty()) return false;
-        return pg.equalsIgnoreCase(wg);
+        return org.nobody.multitts.cloud.core.BookRoleImportPolicy.matchesPoolGroup(pvGroup, wantGroup);
     }
 
     static RoleTemplateHelper.SpeakerInfo pickSpeakerForRoleUnified(
@@ -1795,29 +1749,15 @@ public final class BookRoleScanner {
     }
 
     private static String unquote(String s) {
-        if (s == null) return "";
-        String t = s.trim();
-        if (t.length() >= 2 && ((t.startsWith("\"") && t.endsWith("\"")) || (t.startsWith("'") && t.endsWith("'")))) {
-            return t.substring(1, t.length() - 1).trim();
-        }
-        return t;
+        return org.nobody.multitts.cloud.core.BookRoleImportPolicy.unquote(s);
     }
 
     private static String normalizeGender(String g) {
-        String s = g == null ? "" : g.trim().toLowerCase(Locale.ROOT);
-        if (s.equals("male") || s.equals("m") || s.contains("男")) return "male";
-        if (s.equals("female") || s.equals("f") || s.contains("女")) return "female";
-        return "";
+        return org.nobody.multitts.cloud.core.BookRoleImportPolicy.normalizeGender(g);
     }
 
     private static String normalizeAge(String a) {
-        String s = a == null ? "" : a.trim().toLowerCase(Locale.ROOT);
-        if (s.equals("child") || s.contains("童") || s.contains("娃") || s.contains("幼")) return "child";
-        if (s.equals("teen") || s.contains("少") || s.contains("萝莉")) return "teen";
-        if (s.equals("young") || s.contains("青")) return "young";
-        if (s.equals("middle") || s.contains("中")) return "middle";
-        if (s.equals("elder") || s.contains("老")) return "elder";
-        return "";
+        return org.nobody.multitts.cloud.core.BookRoleImportPolicy.normalizeAge(a);
     }
 
     /**
@@ -1825,20 +1765,7 @@ public final class BookRoleScanner {
      * 之前解析只认 role_tier/tier/type，漏掉了 role_type，导致所有角色都默认 major。
      */
     private static String mapRoleTier(String raw, String gender) {
-        String s = raw == null ? "" : raw.trim();
-        if (s.isEmpty()) return "major";
-        String lower = s.toLowerCase(Locale.ROOT);
-        if (lower.equals("male_lead") || lower.equals("female_lead") || lower.equals("major") || lower.equals("minor")) {
-            return lower;
-        }
-        if (s.contains("主角")) {
-            if ("male".equals(gender)) return "male_lead";
-            if ("female".equals(gender)) return "female_lead";
-            return "major";
-        }
-        if (s.contains("核心") || s.contains("主要") || s.contains("重要")) return "major";
-        if (s.contains("配角") || s.contains("反派") || s.contains("龙套") || s.contains("次要") || s.contains("群众")) return "minor";
-        return "major";
+        return org.nobody.multitts.cloud.core.BookRoleImportPolicy.mapRoleTier(raw, gender);
     }
 
     /**
@@ -1846,34 +1773,6 @@ public final class BookRoleScanner {
      * 推断不出的返回空串，由分配逻辑按「未知年龄」在全池里打散，而不是强写 young。
      */
     private static String inferAgeGroup(String name, String description) {
-        String text = (name == null ? "" : name) + " " + (description == null ? "" : description);
-        int elder = cueHits(text, ELDER_CUES);
-        int middle = cueHits(text, MIDDLE_CUES);
-        int teen = cueHits(text, TEEN_CUES);
-        int child = cueHits(text, CHILD_CUES);
-        for (String c : DEATH_AGE_CUES) {
-            if (text.contains(c)) elder += 2;
-        }
-        // 「老X」名字前缀（老村长/老管家/老将军）通常偏年长
-        if (name != null && name.startsWith("老") && name.length() <= 4) elder += 2;
-        // fix80：亲属称谓（夫人/母亲/父亲/老爹/娘亲/亲娘）只在角色「自身名字」出现时才判中年，
-        // 避免描述里提到别人（如“与某夫人为表亲”“XX之母”）误把年轻角色判成中年。
-        if (name != null && (name.contains("夫人") || name.contains("母亲") || name.contains("父亲")
-                || name.contains("老爹") || name.contains("娘亲") || name.contains("亲娘"))) {
-            middle += 2;
-        }
-        if (elder >= 2 && elder >= middle && elder >= teen && elder >= child) return "elder";
-        if (middle >= 2 && middle >= teen && middle >= child) return "middle";
-        if (child >= 2) return "child";
-        if (teen >= 2) return "teen";
-        return "";
-    }
-
-    private static int cueHits(String text, Set<String> cues) {
-        int n = 0;
-        for (String c : cues) {
-            if (text.contains(c)) n += 2;
-        }
-        return n;
+        return org.nobody.multitts.cloud.core.BookRoleImportPolicy.inferAgeGroup(name, description);
     }
 }

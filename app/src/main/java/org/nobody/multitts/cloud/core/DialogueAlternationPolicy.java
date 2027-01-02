@@ -37,6 +37,21 @@ public final class DialogueAlternationPolicy {
     }
 
     /**
+     * fix155：通用对话发音人轮换。flagA=false 且游标有效时沿用当前槽位；
+     * flagA=true 或游标失效时前进一格取模。
+     */
+    public static int resolveGenericDialoguePoolIndex(int curK, boolean advance, int poolLen) {
+        if (poolLen <= 0) return -1;
+        if (!advance && curK >= 0 && curK < poolLen) return curK;
+        return (curK < 0 ? 0 : (curK + 1) % poolLen);
+    }
+
+    /** fix155：通用对话兜底诊断标签，避免把通用音色反查成角色名。 */
+    public static String genericDialogueDiagLabel(int poolLen) {
+        return poolLen > 1 ? "通用对话轮换" : "通用对话";
+    }
+
+    /**
      * fix128：中文小说常把双字名缩成“名 + 哥儿/兄弟/妹妹”来称呼，如李恪→“恪哥儿”。
      * 旧逻辑只认姓+称谓，会把“恪哥儿，丽质……”误判成李恪本人说的。
      */
