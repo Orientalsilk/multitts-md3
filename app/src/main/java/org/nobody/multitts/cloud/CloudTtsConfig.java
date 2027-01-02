@@ -1,7 +1,6 @@
 package org.nobody.multitts.cloud;
 
 import android.text.TextUtils;
-import java.util.Locale;
 import org.json.JSONObject;
 import org.nobody.multitts.tts.engine.Engine;
 
@@ -24,54 +23,17 @@ public class CloudTtsConfig {
     public int timeoutSeconds = 25;
 
     public java.util.List<String> getApiKeyList() {
-        java.util.List<String> out = new java.util.ArrayList<>();
-        if (apiKey == null || apiKey.trim().isEmpty()) return out;
-        for (String line : apiKey.split("\\r?\\n")) {
-            String t = line.trim();
-            if (!t.isEmpty()) out.add(t);
-        }
-        return out;
+        return org.nobody.multitts.cloud.core.CloudTtsConfigPolicy.apiKeyList(apiKey);
     }
 
     public String effectiveBaseUrl() {
-        String raw = !TextUtils.isEmpty(baseUrl) ? baseUrl.trim() : providerType.defaultBaseUrl;
-        int commaIdx = raw.indexOf(",={");
-        if (commaIdx > 0) {
-            raw = raw.substring(0, commaIdx).trim();
-        }
-        while (raw.endsWith("/")) {
-            raw = raw.substring(0, raw.length() - 1);
-        }
-        return raw;
+        return org.nobody.multitts.cloud.core.CloudTtsConfigPolicy
+                .effectiveBaseUrl(baseUrl, providerType.defaultBaseUrl);
     }
 
     private static CloudTtsProviderType inferFromUrlOrName(String url, String name) {
-        String combined = ((url != null ? url : "") + " " + (name != null ? name : "")).toLowerCase(Locale.US);
-        if (combined.contains("fish.audio") || combined.contains("fish audio") || combined.contains("fishaudio")) {
-            return CloudTtsProviderType.FISHAUDIO;
-        }
-        if (combined.contains("xiaomimimo") || combined.contains("mimo")) {
-            return CloudTtsProviderType.MIMO;
-        }
-        if (combined.contains("generativelanguage") || combined.contains("gemini")) {
-            return CloudTtsProviderType.GEMINI;
-        }
-        if (combined.contains("speech.microsoft.com") || combined.contains("azure")) {
-            return CloudTtsProviderType.AZURE;
-        }
-        if (combined.contains("dashscope") || combined.contains("aliyuncs") || combined.contains("qwen") || combined.contains("alibaba")) {
-            return CloudTtsProviderType.ALIBABA;
-        }
-        if (combined.contains("polly") || combined.contains("amazonaws")) {
-            return CloudTtsProviderType.POLLY;
-        }
-        if (combined.contains("openspeech.bytedance") || combined.contains("volcengine") || combined.contains("volcano")) {
-            return CloudTtsProviderType.VOLCENGINE;
-        }
-        if (combined.contains("bigmodel.cn") || combined.contains("zhipu") || combined.contains("glm-tts") || combined.contains("智谱")) {
-            return CloudTtsProviderType.ZHIPU;
-        }
-        return null;
+        return CloudTtsProviderType.fromEngineType(
+                org.nobody.multitts.cloud.core.CloudTtsConfigPolicy.inferEngineType(url, name));
     }
 
     private static final java.util.Map<Engine, EngineConfigCacheEntry> ENGINE_CONFIG_CACHE =
@@ -151,12 +113,7 @@ public class CloudTtsConfig {
             cfg.name = engine.name;
         }
         if (!isBlank(engine.url)) {
-            String clean = engine.url.trim();
-            int commaIdx = clean.indexOf(",={");
-            if (commaIdx > 0) {
-                clean = clean.substring(0, commaIdx).trim();
-            }
-            cfg.baseUrl = clean;
+            cfg.baseUrl = org.nobody.multitts.cloud.core.CloudTtsConfigPolicy.trimEndpoint(engine.url);
         }
         if (!isBlank(engine.param)) {
             try {
@@ -212,16 +169,7 @@ public class CloudTtsConfig {
     }
 
     public static String migrateRetiredGeminiModel(String model) {
-        if (model == null) return "gemini-3.8-flash-tts";
-        String m = model.trim();
-        if (m.startsWith("models/")) m = m.substring(7);
-        if (m.isEmpty()
-                || "gemini-2.5-flash-preview-tts".equalsIgnoreCase(m)
-                || "gemini-2.5-pro-preview-tts".equalsIgnoreCase(m)
-                || "gemini-3.1-flash-tts-preview".equalsIgnoreCase(m)) {
-            return "gemini-3.8-flash-tts";
-        }
-        return model.trim();
+        return org.nobody.multitts.cloud.core.CloudTtsConfigPolicy.migrateRetiredGeminiModel(model);
     }
 
     public static void prepareStoredEngine(android.content.Context ctx, Engine engine, CloudTtsConfig cfg) {

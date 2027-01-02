@@ -3,6 +3,7 @@ package org.nobody.multitts.cloud;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.nobody.multitts.cloud.core.SelfIdentityPolicy;
 
 import java.util.Arrays;
 
@@ -76,8 +77,8 @@ public class AddressAndSurnameIdentityTest {
 
     @Test
     public void surnameReferenceExtractorRejectsGenericWords() {
-        assertTrue(SelfIdentityResolver.extractSurnameSelfReferences("“某某人来了，秦某地。”").isEmpty());
-        assertEquals(Arrays.asList("秦", "张"), SelfIdentityResolver.extractSurnameSelfReferences(
+        assertTrue(SelfIdentityPolicy.extractSurnameSelfReferences("“某某人来了，秦某地。”").isEmpty());
+        assertEquals(Arrays.asList("秦", "张"), SelfIdentityPolicy.extractSurnameSelfReferences(
                 "“秦某感谢诸位，张某先行告辞。”"));
     }
 }

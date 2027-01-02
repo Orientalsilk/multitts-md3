@@ -1,5 +1,7 @@
 package org.nobody.multitts.cloud;
 
+
+import org.nobody.multitts.cloud.core.RoleNameSanitizer;
 import org.junit.After;
 import org.junit.Test;
 

@@ -52,11 +52,6 @@ public final class CloudPrefs {
         if (key != null && !key.isEmpty()) FAILED_DECRYPT_KEYS.add(key);
     }
 
-    public static java.util.List<String> getFailedDecryptKeys() {
-        synchronized (FAILED_DECRYPT_KEYS) {
-            return new java.util.ArrayList<>(FAILED_DECRYPT_KEYS);
-        }
-    }
 
     public static java.util.List<String> getAndClearFailedDecryptKeys() {
         synchronized (FAILED_DECRYPT_KEYS) {

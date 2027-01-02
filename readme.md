@@ -88,7 +88,7 @@
 - **跨句防串音与按书隔离**：`DialogueContextTracker`、`ReaderBookDetector`、`ContextProsodyAnalyzer`、`EngineHealthMonitor` 弱网熔断降级、`CloudPrefs`（AndroidKeyStore `AES-256-GCM`）、`PolyphonicDictHelper` 多音字纠错、`WebDAV` 备份与 `TtsDiagnostics` 诊断面板。
 
 ### 8. 声音池与平台命名统一（v79）
-- **统一平台口径（`VoicePlatformNaming`）**：收束为单一 `PlatformSpec` 表，与 [legado-with-MD3](https://github.com/Orientalsilk/legado-with-MD3) 共用 `platform-naming-contract.tsv` 契约，修正 `bdetts`（百度离线）/ `bdotts`（百度在线）/ `bytedance`（字节在线）/ `mstrans`（微软翻译）等历史错标与别名双重前缀。
+- **统一平台口径（`VoicePlatformNaming`）**：收束为单一 `PlatformSpec` 表，与 [legado-with-MD3](https://github.com/Orientalsilk/legado-with-MD3) 共用 `platform-naming-contract.tsv` 契约，修正 `bdetts`（百度离线）/ `bdotts`（百度在线）/ `bytedance`（字节离线）/ `mstrans`（微软翻译）等历史错标与别名双重前缀。
 - **首页与声音池 UI 优化**：首页顶部 Tab 统一为中文短标签（`VoiceTabLabels` 复用 `VoicePlatformNaming`），`layout/` 与 `layout-v22/` 同步单行省略与水平渐变；声音池移除冗余顶部搜索图标，标签/芯片直接读取宿主 `md3_*` 具象色值（修复洋红解析与深浅模式对比度）。
 - **兼容性与稳定性加固**：`VoicePoolUiHelper` 改用 `WeakReference` 消除视图泄漏，避免 API 24/26 独占 API（兼容 `minSdk 21`）；`VoicePoolFilter` 规范化说话人副行逗号空格与连续逗号。
 

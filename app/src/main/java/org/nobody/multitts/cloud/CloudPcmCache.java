@@ -1,12 +1,13 @@
 package org.nobody.multitts.cloud;
 
+
+import org.nobody.multitts.cloud.core.PcmCaptureBuffer;
+import org.nobody.multitts.cloud.core.PcmDiskBudgetTracker;
 import android.content.Context;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -26,21 +27,12 @@ public final class CloudPcmCache {
     private static final long MAX_DISK_BYTES = 80L * 1024L * 1024L;
     static final int MAX_ENTRY_BYTES = 8 * 1024 * 1024;
     private static final String CACHE_DIR_NAME = "tts_pcm_cache";
-    /** perf177：复用一个线程私有的 SHA-256 实例，避免每次 buildKey 重复 getInstance 与构造开销。 */
-    private static final ThreadLocal<MessageDigest> SHA256 = ThreadLocal.withInitial(() -> {
-        try {
-            return MessageDigest.getInstance("SHA-256");
-        } catch (Exception e) {
-            return null;
-        }
-    });
-    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
 
     private static final LinkedHashMap<String, byte[]> MEM_LRU = new LinkedHashMap<>(64, 0.75f, true);
     // Keep slow filesystem work off the memory-cache monitor. Lock order is
     // DISK_LOCK -> MEM_LRU; clear() never holds both in the opposite order.
     private static final Object DISK_LOCK = new Object();
-    private static final PcmDiskBudget DISK_BUDGET = new PcmDiskBudget();
+    private static final PcmDiskBudgetTracker DISK_BUDGET = new PcmDiskBudgetTracker();
     private static int sMemBytes = 0;
     private static long sCacheGeneration = 0L;
     private static final java.util.concurrent.atomic.AtomicLong sSessionHits = new java.util.concurrent.atomic.AtomicLong(0L);
@@ -177,69 +169,17 @@ public final class CloudPcmCache {
         }
     }
 
-    private static void appendLenField(StringBuilder sb, String s) {
-        String v = s != null ? s : "";
-        sb.append(v.length()).append(':').append(v).append('|');
-    }
-
-    private static String normalizeTextForKey(String text) {
-        if (text == null) return "";
-        String t = text.replace('\u3000', ' ').trim();
-        if (t.isEmpty()) return "";
-        StringBuilder sb = new StringBuilder(t.length());
-        boolean prevSpace = false;
-        for (int i = 0; i < t.length(); i++) {
-            char ch = t.charAt(i);
-            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
-                if (!prevSpace) {
-                    sb.append(' ');
-                    prevSpace = true;
-                }
-            } else {
-                sb.append(ch);
-                prevSpace = false;
-            }
-        }
-        return sb.toString();
-    }
-
     public static String buildKey(String speakerId, float speed, float pitch, int sampleRate,
                                   String styleHint, String instructionHint, String text) {
-        return buildKey(speakerId, speed, pitch, sampleRate, styleHint, instructionHint, text, 1000);
+        return org.nobody.multitts.cloud.core.PcmCacheKeyPolicy.buildKey(
+                speakerId, speed, pitch, sampleRate, styleHint, instructionHint, text);
     }
 
     /** fix94/fix95：纳入 volumePermille（0.1% 精度），避免旁白 0.90 与对白 1.00 或调音量后互相踩缓存。 */
     public static String buildKey(String speakerId, float speed, float pitch, int sampleRate,
                                   String styleHint, String instructionHint, String text, int volumePermille) {
-        String normText = normalizeTextForKey(text);
-        if (normText.isEmpty() || normText.length() > 2500) return null;
-        try {
-            MessageDigest md = SHA256.get();
-            if (md == null) md = MessageDigest.getInstance("SHA-256");
-            md.reset();
-            StringBuilder raw = new StringBuilder(128);
-            raw.append("v76|");
-            appendLenField(raw, speakerId);
-            // Match CloudAiTtsEngine's 0.01 precision. Coarser rounding can
-            // reuse PCM generated with a visibly different speed or pitch.
-            raw.append(Math.round(speed * 100f)).append('|')
-                    .append(Math.round(pitch * 100f)).append('|')
-                    .append(volumePermille).append('|')
-                    .append(sampleRate).append('|');
-            appendLenField(raw, styleHint);
-            appendLenField(raw, instructionHint);
-            appendLenField(raw, normText);
-            byte[] digest = md.digest(raw.toString().getBytes(StandardCharsets.UTF_8));
-            char[] out = new char[digest.length * 2];
-            for (int i = 0; i < digest.length; i++) {
-                int v = digest[i] & 0xFF;
-                out[i * 2] = HEX_DIGITS[v >>> 4];
-                out[i * 2 + 1] = HEX_DIGITS[v & 0x0F];
-            }
-            return new String(out);
-        } catch (Exception t) {
-            return null;
-        }
+        return org.nobody.multitts.cloud.core.PcmCacheKeyPolicy.buildKey(
+                speakerId, speed, pitch, sampleRate, styleHint, instructionHint, text, volumePermille);
     }
 
     public static final class NativeEntry {
@@ -252,25 +192,13 @@ public final class CloudPcmCache {
         }
     }
 
-    private static final byte[] NATIVE_MAGIC = new byte[] { 'M', 'P', 'C', '1' };
-
     public static NativeEntry getNative(Context ctx, String key, long expectedGeneration) {
         // fix174：内存/磁盘原文只取一份内部只读引用，MPC1 头解析后只拷贝一次 PCM；
         // 原来先 get() 整段复制、再在 getNative() 二次复制，长句命中缓存时会在主线程多搬一遍 MB 级数据。
         byte[] raw = getRawShared(ctx, key, expectedGeneration);
-        if (raw == null || raw.length <= 8) return null;
-        if (raw[0] != NATIVE_MAGIC[0] || raw[1] != NATIVE_MAGIC[1]
-                || raw[2] != NATIVE_MAGIC[2] || raw[3] != NATIVE_MAGIC[3]) {
-            return null;
-        }
-        int sr = ((raw[4] & 0xFF) << 24)
-                | ((raw[5] & 0xFF) << 16)
-                | ((raw[6] & 0xFF) << 8)
-                | (raw[7] & 0xFF);
-        if (sr < 8000 || sr > 96000) return null;
-        byte[] pcm = new byte[raw.length - 8];
-        System.arraycopy(raw, 8, pcm, 0, pcm.length);
-        return pcm.length > 0 ? new NativeEntry(sr, pcm) : null;
+        org.nobody.multitts.cloud.core.Mpc1PcmCodec.Decoded decoded =
+                org.nobody.multitts.cloud.core.Mpc1PcmCodec.decode(raw);
+        return decoded == null ? null : new NativeEntry(decoded.sampleRate, decoded.pcm);
     }
 
     /**
@@ -332,25 +260,11 @@ public final class CloudPcmCache {
     }
 
     private static boolean isWrappedNative(byte[] wrapped) {
-        if (wrapped == null || wrapped.length <= 8 || wrapped.length > MAX_ENTRY_BYTES) return false;
-        return wrapped[0] == NATIVE_MAGIC[0] && wrapped[1] == NATIVE_MAGIC[1]
-                && wrapped[2] == NATIVE_MAGIC[2] && wrapped[3] == NATIVE_MAGIC[3];
+        return org.nobody.multitts.cloud.core.Mpc1PcmCodec.isWrapped(wrapped);
     }
 
     private static byte[] wrapNative(int sampleRate, byte[] pcm) {
-        if (((pcm) == null) || pcm.length == 0
-                || sampleRate < 8000 || sampleRate > 96000
-                || pcm.length + 8 > MAX_ENTRY_BYTES) {
-            return null;
-        }
-        byte[] wrapped = new byte[8 + pcm.length];
-        System.arraycopy(NATIVE_MAGIC, 0, wrapped, 0, 4);
-        wrapped[4] = (byte) ((sampleRate >>> 24) & 0xFF);
-        wrapped[5] = (byte) ((sampleRate >>> 16) & 0xFF);
-        wrapped[6] = (byte) ((sampleRate >>> 8) & 0xFF);
-        wrapped[7] = (byte) (sampleRate & 0xFF);
-        System.arraycopy(pcm, 0, wrapped, 8, pcm.length);
-        return wrapped;
+        return org.nobody.multitts.cloud.core.Mpc1PcmCodec.wrap(sampleRate, pcm);
     }
 
     public static byte[] get(Context ctx, String key) {

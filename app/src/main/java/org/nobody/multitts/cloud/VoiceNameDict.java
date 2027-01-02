@@ -2333,12 +2333,7 @@ public final class VoiceNameDict {
 
     /** 从引擎 id 前缀判断平台；认不出返回空。 */
     public static String platformOf(String rawId) {
-        if (TextUtils.isEmpty(rawId)) return "";
-        String s = rawId.toLowerCase(java.util.Locale.ROOT);
-        for (String[] pp : PREFIX_PLATFORM) {
-            if (s.startsWith(pp[0])) return pp[1];
-        }
-        return "";
+        return org.nobody.multitts.cloud.core.VoiceIdCandidatePolicy.platformOf(rawId, PREFIX_PLATFORM);
     }
 
     /**
@@ -2376,49 +2371,9 @@ public final class VoiceNameDict {
 
     /** 生成各种归一化写法：原样、去序号、去前缀、冒号后半段、下划线转横线。 */
     private static java.util.List<String> candidates(String rawId) {
-        java.util.List<String> out = new java.util.ArrayList<>(4);
-        String s = rawId.trim().toLowerCase(java.util.Locale.ROOT);
-        addUnique(out, s);
-        int colon = s.lastIndexOf(':');
-        if (colon >= 0) s = s.substring(colon + 1);
-        addUnique(out, s);
-        String noSeq = s.replaceAll("_\\d+$", "");
-        addUnique(out, noSeq);
-        String noPrefix = noSeq;
-        for (String[] pp : PREFIX_PLATFORM) {
-            if (noPrefix.startsWith(pp[0])) {
-                noPrefix = noPrefix.substring(pp[0].length());
-                break;
-            }
-        }
-        // 先剥平台前缀再剥序号：海豚配音的代号本身就是数字（haitun_2），
-        // 若先做 _\d+$ 会把代号吃掉
-        String pre = s;
-        for (String[] pp : PREFIX_PLATFORM) {
-            if (pre.startsWith(pp[0])) {
-                pre = pre.substring(pp[0].length());
-                break;
-            }
-        }
-        addUnique(out, pre);
-        addUnique(out, pre.replace('_', '-'));
-        addUnique(out, pre.replace('-', '_'));
-        addUnique(out, noPrefix);
-        addUnique(out, noPrefix.replace('_', '-'));
-        addUnique(out, noPrefix.replace('-', '_'));
-        // Edge / Azure 长代号：zh-CN-YunzheNeural -> 去 Neural -> 去 zh-CN- -> yunzhe
-        String noNeural = noPrefix.replaceAll("-?neural$", "");
-        addUnique(out, noNeural);
-        addUnique(out, noNeural.replace('_', '-'));
-        String noLocale = noNeural.replaceAll("^[a-z]{2,3}(-[a-z0-9]{2,8})+-", "");
-        addUnique(out, noLocale);
-        addUnique(out, noLocale.replace('-', '_'));
-        return out;
+        return org.nobody.multitts.cloud.core.VoiceIdCandidatePolicy.candidates(rawId, PREFIX_PLATFORM);
     }
 
-    private static void addUnique(java.util.List<String> list, String v) {
-        if (!TextUtils.isEmpty(v) && !list.contains(v)) list.add(v);
-    }
 
     /** 代号能认出中文名时优先用中文名，否则原样返回。 */
     public static String preferChineseName(String rawId, String fallback) {
@@ -2427,8 +2382,4 @@ public final class VoiceNameDict {
         return fallback == null ? "" : fallback;
     }
 
-    public static String tagsOf(String rawId) {
-        Entry e = lookup(rawId);
-        return e == null ? "" : e.tags;
-    }
 }

@@ -3,6 +3,7 @@ package org.nobody.multitts.cloud;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.nobody.multitts.cloud.core.DialogueTurnPolicy;
 
 import java.util.Arrays;
 
@@ -36,24 +37,24 @@ public class Fix143AddressLeadingAndExclamationRunTest {
 
     @Test
     public void consecutiveExclamationRunStaysWithSameSpeaker() {
-        assertTrue(DialogueContextTracker.looksLikeSameSpeakerExclamationRun(
+        assertTrue(DialogueTurnPolicy.looksLikeSameSpeakerExclamationRun(
                 "“120丈高度！”", "“200多丈爆炸范围！”"));
-        assertTrue(DialogueContextTracker.looksLikeSameSpeakerExclamationRun(
+        assertTrue(DialogueTurnPolicy.looksLikeSameSpeakerExclamationRun(
                 "“200多丈爆炸范围！”", "“比炼铁炉还高的温度？”"));
         // 短应答 / 不同句式的对白不能误当成同一人
-        assertFalse(DialogueContextTracker.looksLikeSameSpeakerExclamationRun(
+        assertFalse(DialogueTurnPolicy.looksLikeSameSpeakerExclamationRun(
                 "“臣回家自尽！”", "“啊！父皇你…”"));
-        assertFalse(DialogueContextTracker.looksLikeSameSpeakerExclamationRun(
+        assertFalse(DialogueTurnPolicy.looksLikeSameSpeakerExclamationRun(
                 "“朕要是不给呢？”", "“臣回家自尽！”"));
-        assertFalse(DialogueContextTracker.looksLikeSameSpeakerExclamationRun(
+        assertFalse(DialogueTurnPolicy.looksLikeSameSpeakerExclamationRun(
                 "“启禀皇上，有，但是…”", "“爱卿有话直言！”"));
     }
 
     @Test
     public void hypotheticalNarrationDoesNotTurnFlip() {
-        assertTrue(DialogueContextTracker.isHypotheticalNarration(
+        assertTrue(DialogueTurnPolicy.isHypotheticalNarration(
                 "要是李世民他索要烟花玩的不当，炸了皇宫自己担待不起责任，那起爆上百米高的烟火…"));
-        assertFalse(DialogueContextTracker.isHypotheticalNarration(
+        assertFalse(DialogueTurnPolicy.isHypotheticalNarration(
                 "秦寿吞吞吐吐的话，李世民心中很是不爽。"));
     }
 

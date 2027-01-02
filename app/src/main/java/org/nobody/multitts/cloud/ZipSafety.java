@@ -3,6 +3,8 @@ package org.nobody.multitts.cloud;
 import android.content.Context;
 import android.net.Uri;
 
+import org.nobody.multitts.cloud.core.ZipSafetyPolicy;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -17,10 +19,10 @@ import java.util.zip.ZipInputStream;
  */
 public final class ZipSafety {
 
-    private static final long MAX_TOTAL_BYTES = 512L * 1024L * 1024L;
-    private static final long MAX_ENTRY_BYTES = 256L * 1024L * 1024L;
-    private static final int MAX_ENTRIES = 50000;
-    private static final int BUF_SIZE = 8192;
+    private static final long MAX_TOTAL_BYTES = ZipSafetyPolicy.MAX_TOTAL_BYTES;
+    private static final long MAX_ENTRY_BYTES = ZipSafetyPolicy.MAX_ENTRY_BYTES;
+    private static final int MAX_ENTRIES = ZipSafetyPolicy.MAX_ENTRIES;
+    private static final int BUF_SIZE = ZipSafetyPolicy.BUF_SIZE;
 
     private ZipSafety() {
     }
@@ -51,20 +53,20 @@ public final class ZipSafety {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 entryCount++;
-                if (entryCount > MAX_ENTRIES) throw new SecurityException("压缩包条目数量超过上限");
+                ZipSafetyPolicy.checkEntryCount(entryCount);
                 String name = entry.getName();
                 if (name == null || name.isEmpty()) continue;
-                name = name.replace('\\', '/');
-                if (name.endsWith(".bak.yaml")) {
+                name = ZipSafetyPolicy.normalizeEntryName(name);
+                if (ZipSafetyPolicy.isBackupArtifact(name)) {
                     zis.closeEntry();
                     continue;
                 }
-                if (name.indexOf('\0') >= 0 || name.startsWith("/")) {
+                if (ZipSafetyPolicy.isIllegalEntryName(name)) {
                     throw new SecurityException("压缩包包含非法路径: " + name);
                 }
                 File dest = new File(root, name);
                 String canonical = dest.getCanonicalPath();
-                if (!canonical.equals(rootPath) && !canonical.startsWith(rootPrefix)) {
+                if (!ZipSafetyPolicy.isWithinRoot(canonical, rootPath, rootPrefix)) {
                     throw new SecurityException("压缩包包含路径穿越条目: " + name);
                 }
                 if (entry.isDirectory()) {
@@ -73,16 +75,14 @@ public final class ZipSafety {
                     continue;
                 }
                 long declared = entry.getSize();
-                if (declared > MAX_ENTRY_BYTES) {
-                    throw new SecurityException("压缩包单条目解压大小超过上限: " + name);
-                }
+                ZipSafetyPolicy.checkDeclaredSize(declared, name);
                 File parent = dest.getParentFile();
                 if (parent != null && !parent.exists() && !parent.mkdirs()) {
                     throw new IOException("无法创建目标目录");
                 }
                 if (parent != null) {
                     String parentCanonical = parent.getCanonicalPath();
-                    if (!parentCanonical.equals(rootPath) && !parentCanonical.startsWith(rootPrefix)) {
+                    if (!ZipSafetyPolicy.isWithinRoot(parentCanonical, rootPath, rootPrefix)) {
                         throw new SecurityException("压缩包包含路径穿越条目: " + name);
                     }
                 }
@@ -94,9 +94,7 @@ public final class ZipSafety {
                         while ((n = zis.read(buf)) != -1) {
                             entryBytes += n;
                             totalBytes += n;
-                            if (entryBytes > MAX_ENTRY_BYTES || totalBytes > MAX_TOTAL_BYTES) {
-                                throw new SecurityException("压缩包解压大小超过上限");
-                            }
+                            ZipSafetyPolicy.checkStreamingBytes(entryBytes, totalBytes);
                             fos.write(buf, 0, n);
                         }
                         fos.flush();

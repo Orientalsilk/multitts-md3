@@ -3,9 +3,7 @@ package org.nobody.multitts.cloud.ui;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
-import android.content.res.Configuration;
 import android.database.Cursor;
-import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.provider.OpenableColumns;
@@ -19,7 +17,6 @@ import android.view.Window;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -414,13 +411,12 @@ public class AddCloudEngineBottomSheet {
 
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
-        boolean night = isNight(activity);
-        root.setBackgroundColor(Color.parseColor(night ? "#121212" : "#FAFAFA"));
+        root.setBackgroundColor(CloudThemeHelper.card(activity));
         root.setPadding(dp(activity, 20), dp(activity, 14), dp(activity, 20), dp(activity, 24));
 
         View handle = new View(activity);
         GradientDrawable handleBg = new GradientDrawable();
-        handleBg.setColor(Color.parseColor("#C2C7BA"));
+        handleBg.setColor(CloudThemeHelper.textSecondary(activity));
         handleBg.setCornerRadius(dp(activity, 2));
         handle.setBackground(handleBg);
         LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(dp(activity, 36), dp(activity, 4));
@@ -430,19 +426,19 @@ public class AddCloudEngineBottomSheet {
 
         TextView title = new TextView(activity);
         title.setText("云端 AI 朗读引擎");
-        title.setTextSize(17);
-        title.setTextColor(Color.parseColor(isNight(activity) ? "#E8E8E8" : "#212121"));
+        title.setTextSize(18);
+        title.setTextColor(CloudThemeHelper.textPrimary(activity));
         title.setPadding(0, 0, 0, dp(activity, 14));
         root.addView(title);
 
         TextView typeLabel = new TextView(activity);
         typeLabel.setText("云引擎类型");
-        typeLabel.setTextSize(12);
-        typeLabel.setTextColor(Color.parseColor("#5C6057"));
+        typeLabel.setTextSize(12.5f);
+        typeLabel.setTextColor(CloudThemeHelper.textSecondary(activity));
         root.addView(typeLabel);
 
         Button typeBtn = makePillButton(activity, config.providerType.displayName,
-                night ? "#1E1E1E" : "#FFFFFF", night ? "#E8E8E8" : "#212121");
+                CloudThemeHelper.card(activity), CloudThemeHelper.textPrimary(activity));
         root.addView(typeBtn, lpMarginTop(activity, 6));
 
         TextView guideTv = new TextView(activity);
@@ -466,8 +462,8 @@ public class AddCloudEngineBottomSheet {
 
         TextView keyHeaderTv = new TextView(activity);
         keyHeaderTv.setText("API Key / Access Key（支持多 Key 额度耗尽自动轮换）");
-        keyHeaderTv.setTextSize(12);
-        keyHeaderTv.setTextColor(Color.parseColor(night ? "#B0B0B0" : "#666666"));
+        keyHeaderTv.setTextSize(12.5f);
+        keyHeaderTv.setTextColor(CloudThemeHelper.textSecondary(activity));
         keyHeaderTv.setPadding(dp(activity, 4), 0, dp(activity, 4), dp(activity, 4));
         keySection.addView(keyHeaderTv);
 
@@ -503,25 +499,30 @@ public class AddCloudEngineBottomSheet {
 
             EditText et = new EditText(activity);
             et.setText(initialVal != null ? initialVal : "");
-            et.setTextSize(14);
+            et.setTextSize(14.5f);
             et.setSingleLine(true);
             et.setHorizontallyScrolling(true);
-            et.setTextColor(Color.parseColor(night ? "#ECECEC" : "#1F1F1F"));
-            et.setHintTextColor(Color.parseColor(night ? "#777777" : "#999999"));
+            et.setMinHeight(dp(activity, 48));
+            et.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+            et.setTextColor(CloudThemeHelper.textPrimary(activity));
+            et.setHintTextColor(CloudThemeHelper.textSecondary(activity));
             et.setInputType(keyVisible[0]
                     ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
                     : (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD));
             et.setPadding(dp(activity, 12), dp(activity, 10), dp(activity, 12), dp(activity, 10));
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(Color.parseColor(night ? "#252525" : "#F0F2F5"));
+            bg.setColor(CloudThemeHelper.surface(activity));
             bg.setCornerRadius(dp(activity, 12));
+            bg.setStroke(dp(activity, 1), CloudThemeHelper.outlineStrong(activity));
             et.setBackground(bg);
 
             TextView delBtn = new TextView(activity);
             delBtn.setText("×");
             delBtn.setTextSize(18);
             delBtn.setGravity(Gravity.CENTER);
-            delBtn.setTextColor(Color.parseColor(night ? "#F5B8B3" : "#B3261E"));
+            delBtn.setMinWidth(dp(activity, 48));
+            delBtn.setMinHeight(dp(activity, 48));
+            delBtn.setTextColor(CloudThemeHelper.onErrorContainer(activity));
             delBtn.setPadding(dp(activity, 10), dp(activity, 4), dp(activity, 6), dp(activity, 4));
             delBtn.setOnClickListener(v -> {
                 if (keyEdits.size() <= 1) return;
@@ -591,7 +592,7 @@ public class AddCloudEngineBottomSheet {
         View regionWrap = (View) regionEdit.getParent();
 
         Button modelSelectBtn = makePillButton(activity, "合成引擎 / 模型：" + config.model,
-                night ? "#1E1E1E" : "#FFFFFF", night ? "#E8E8E8" : "#212121");
+                CloudThemeHelper.card(activity), CloudThemeHelper.textPrimary(activity));
         root.addView(modelSelectBtn, lpMarginTop(activity, 12));
 
         EditText modelEdit = addInput(activity, root, "自定义模型 ID", config.model, false);
@@ -601,7 +602,8 @@ public class AddCloudEngineBottomSheet {
         EditText voiceEdit = addInput(activity, root, "音色 / Voice ID（可选，Fish Audio 填 reference_id）", config.voice, false);
         View voiceWrap = (View) voiceEdit.getParent();
 
-        Button quickVoiceBtn = makePillButton(activity, "快捷选择预设音色", "#EEF2F6", "#1565C0");
+        Button quickVoiceBtn = makePillButton(activity, "快捷选择预设音色",
+                CloudThemeHelper.primaryContainer(activity), CloudThemeHelper.onPrimaryContainer(activity));
         root.addView(quickVoiceBtn, lpMarginTop(activity, 8));
 
         Button aliEnrollBtn = CloudThemeHelper.createPillButton(activity, "上传 WAV / MP3 一键复刻阿里云音色", false);
@@ -637,16 +639,17 @@ public class AddCloudEngineBottomSheet {
                 !TextUtils.isEmpty(config.referenceAudioBase64)
                         ? ("重新选择参考音频（" + (TextUtils.isEmpty(config.referenceAudioName) ? "已载入" : config.referenceAudioName) + "）")
                         : "选择 MP3 / WAV 参考音频",
-                "#FFFFFF", "#212121");
+                CloudThemeHelper.card(activity), CloudThemeHelper.textPrimary(activity));
         root.addView(pickAudioBtn, lpMarginTop(activity, 10));
 
-        Button clearAudioBtn = makePillButton(activity, "清除参考音频", "#F0F0F0", "#424242");
+        Button clearAudioBtn = makePillButton(activity, "清除参考音频",
+                CloudThemeHelper.cardHigh(activity), CloudThemeHelper.textPrimary(activity));
         root.addView(clearAudioBtn, lpMarginTop(activity, 8));
 
         TextView mimoCloneHint = new TextView(activity);
         mimoCloneHint.setText("从手机文件中选择 MP3 或 WAV（约 10～30 秒，不超过 1.5 MB）。应用会在本机编码为 Data URL 并保存在引擎配置中；克隆模型使用非流式请求。");
-        mimoCloneHint.setTextSize(12);
-        mimoCloneHint.setTextColor(Color.parseColor("#5C6057"));
+        mimoCloneHint.setTextSize(12.5f);
+        mimoCloneHint.setTextColor(CloudThemeHelper.textSecondary(activity));
         mimoCloneHint.setPadding(dp(activity, 4), dp(activity, 8), dp(activity, 4), dp(activity, 4));
         root.addView(mimoCloneHint);
 
@@ -869,7 +872,7 @@ public class AddCloudEngineBottomSheet {
                 config.timeoutSeconds = Math.max(10, Math.min(180, Integer.parseInt(timeoutEdit.getText().toString().trim())));
             } catch (Throwable ignored) {}
             statusTv.setVisibility(View.VISIBLE);
-            statusTv.setTextColor(Color.parseColor("#5C6057"));
+            statusTv.setTextColor(CloudThemeHelper.textSecondary(activity));
             statusTv.setText("正在逐条检测连接与密钥...");
             testBtn.setEnabled(false);
             SynthesisLimiter.runBackground(() -> {
@@ -879,7 +882,7 @@ public class AddCloudEngineBottomSheet {
                     testBtn.setEnabled(true);
                     statusTv.setTextColor(res.startsWith("连接成功")
                             ? CloudThemeHelper.primary(activity)
-                            : Color.parseColor("#BA1A1A"));
+                            : CloudThemeHelper.onErrorContainer(activity));
                     statusTv.setText(res);
                 });
             });
@@ -1163,19 +1166,18 @@ public class AddCloudEngineBottomSheet {
 
     public static void showCustomHttpDialog(Activity activity, Engine existing, OnSavedListener listener) {
         boolean isEdit = existing != null && !TextUtils.isEmpty(existing.code);
-        boolean night = isNight(activity);
 
         Dialog dialog = new Dialog(activity);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor(night ? "#121212" : "#FAFAFA"));
+        root.setBackgroundColor(CloudThemeHelper.card(activity));
         root.setPadding(dp(activity, 20), dp(activity, 14), dp(activity, 20), dp(activity, 24));
 
         View handle = new View(activity);
         GradientDrawable handleBg = new GradientDrawable();
-        handleBg.setColor(Color.parseColor("#C2C7BA"));
+        handleBg.setColor(CloudThemeHelper.textSecondary(activity));
         handleBg.setCornerRadius(dp(activity, 2));
         handle.setBackground(handleBg);
         LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(dp(activity, 36), dp(activity, 4));
@@ -1185,8 +1187,8 @@ public class AddCloudEngineBottomSheet {
 
         TextView title = new TextView(activity);
         title.setText(isEdit ? "编辑 HTTP 协议 TTS" : "添加自定义 HTTP 协议 TTS");
-        title.setTextSize(17);
-        title.setTextColor(Color.parseColor(night ? "#E8E8E8" : "#212121"));
+        title.setTextSize(18);
+        title.setTextColor(CloudThemeHelper.textPrimary(activity));
         title.setPadding(0, 0, 0, dp(activity, 10));
         root.addView(title);
 
@@ -1302,12 +1304,12 @@ public class AddCloudEngineBottomSheet {
 
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor(isNight(activity) ? "#121212" : "#FAFAFA"));
+        root.setBackgroundColor(CloudThemeHelper.card(activity));
         root.setPadding(dp(activity, 20), dp(activity, 14), dp(activity, 20), dp(activity, 24));
 
         View handle = new View(activity);
         GradientDrawable handleBg = new GradientDrawable();
-        handleBg.setColor(Color.parseColor("#C2C7BA"));
+        handleBg.setColor(CloudThemeHelper.textSecondary(activity));
         handleBg.setCornerRadius(dp(activity, 2));
         handle.setBackground(handleBg);
         LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(dp(activity, 36), dp(activity, 4));
@@ -1317,8 +1319,8 @@ public class AddCloudEngineBottomSheet {
 
         TextView title = new TextView(activity);
         title.setText((existingSp == null ? "添加音色 · " : "编辑音色 · ") + engine.name);
-        title.setTextSize(17);
-        title.setTextColor(Color.parseColor(isNight(activity) ? "#E8E8E8" : "#212121"));
+        title.setTextSize(18);
+        title.setTextColor(CloudThemeHelper.textPrimary(activity));
         title.setPadding(0, 0, 0, dp(activity, 12));
         root.addView(title);
 
@@ -1367,7 +1369,8 @@ public class AddCloudEngineBottomSheet {
             initVoice = existingSp != null && !TextUtils.isEmpty(existingSp.param) ? existingSp.param : cfg.voice;
         }
 
-        Button mimoModeBtn = makePillButton(activity, "音色类型：预设音色 (mimo-v2.5-tts)", "#EEF2F6", "#1565C0");
+        Button mimoModeBtn = makePillButton(activity, "音色类型：预设音色 (mimo-v2.5-tts)",
+                CloudThemeHelper.primaryContainer(activity), CloudThemeHelper.onPrimaryContainer(activity));
         if (isMimoSp) {
             root.addView(mimoModeBtn, lpMarginTop(activity, 2));
         }
@@ -1396,20 +1399,22 @@ public class AddCloudEngineBottomSheet {
                 TextUtils.isEmpty(cloneHolder.referenceAudioName)
                         ? "选择 MP3 / WAV 参考音频"
                         : "重新选择参考音频（" + cloneHolder.referenceAudioName + "）",
-                "#EEF2F6", "#1565C0");
-        Button clearAudioBtn = makePillButton(activity, "清除参考音频", "#F2E4E4", "#8C1D18");
+                CloudThemeHelper.primaryContainer(activity), CloudThemeHelper.onPrimaryContainer(activity));
+        Button clearAudioBtn = makePillButton(activity, "清除参考音频",
+                CloudThemeHelper.errorContainer(activity), CloudThemeHelper.onErrorContainer(activity));
         TextView cloneStatusTv = new TextView(activity);
-        cloneStatusTv.setTextSize(12);
+        cloneStatusTv.setTextSize(12.5f);
         cloneStatusTv.setPadding(dp(activity, 4), dp(activity, 8), dp(activity, 4), 0);
 
-        Button quickBtn = makePillButton(activity, "快捷选择预设音色", "#EEF2F6", "#1565C0");
+        Button quickBtn = makePillButton(activity, "快捷选择预设音色",
+                CloudThemeHelper.primaryContainer(activity), CloudThemeHelper.onPrimaryContainer(activity));
         String[] presets = isHttp ? new String[0]
                 : presetVoicesFor(cfg.providerType, isMimoSp ? CloudTtsProviderType.MIMO.defaultModel : cfg.model);
 
         if (isMimoSp) {
             root.addView(pickAudioBtn, lpMarginTop(activity, 10));
             root.addView(clearAudioBtn, lpMarginTop(activity, 8));
-            cloneStatusTv.setTextColor(Color.parseColor("#5C6057"));
+            cloneStatusTv.setTextColor(CloudThemeHelper.textSecondary(activity));
             root.addView(cloneStatusTv);
             if (presets.length > 0) {
                 root.addView(quickBtn, lpMarginTop(activity, 8));
@@ -1682,15 +1687,16 @@ public class AddCloudEngineBottomSheet {
 
         TextView tv = new TextView(activity);
         tv.setText(label);
-        tv.setTextSize(12);
-        boolean night = isNight(activity);
-        tv.setTextColor(Color.parseColor(night ? "#A0A0A0" : "#757575"));
+        tv.setTextSize(12.5f);
+        tv.setTextColor(CloudThemeHelper.textSecondary(activity));
         wrap.addView(tv);
 
         EditText et = new EditText(activity);
         et.setText(val != null ? val : "");
-        et.setTextSize(14);
-        et.setTextColor(Color.parseColor(night ? "#E8E8E8" : "#212121"));
+        et.setTextSize(14.5f);
+        et.setTextColor(CloudThemeHelper.textPrimary(activity));
+        et.setHintTextColor(CloudThemeHelper.textSecondary(activity));
+        et.setMinHeight(dp(activity, 48));
         et.setBackground(inputBox(activity));
         et.setPadding(dp(activity, 14), dp(activity, 11), dp(activity, 14), dp(activity, 11));
         if (password) {
@@ -1706,11 +1712,14 @@ public class AddCloudEngineBottomSheet {
         btn.setText(text);
         btn.setAllCaps(false);
         btn.setTextSize(14);
+        btn.setGravity(Gravity.CENTER);
+        btn.setMinHeight(dp(activity, 48));
         btn.setTextColor(fgColor);
         GradientDrawable d = new GradientDrawable();
         d.setColor(bgColor);
-        d.setCornerRadius(dp(activity, 20));
+        d.setCornerRadius(dp(activity, 24));
         btn.setBackground(d);
+        btn.setPadding(dp(activity, 16), dp(activity, 12), dp(activity, 16), dp(activity, 12));
         return btn;
     }
 
@@ -1721,42 +1730,19 @@ public class AddCloudEngineBottomSheet {
         return d;
     }
 
-    private static Button makePillButton(Activity activity, String text, String bgHex, String fgHex) {
-        Button btn = new Button(activity);
-        btn.setText(text);
-        btn.setAllCaps(false);
-        btn.setTextColor(Color.parseColor(fgHex));
-        btn.setBackground(roundedBox(activity, bgHex));
-        btn.setPadding(dp(activity, 16), dp(activity, 12), dp(activity, 16), dp(activity, 12));
-        return btn;
-    }
-
-    private static boolean isNight(Activity activity) {
-        return (activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                == Configuration.UI_MODE_NIGHT_YES;
-    }
-
     private static GradientDrawable sheetBg(Activity activity) {
         GradientDrawable d = new GradientDrawable();
-        d.setColor(Color.parseColor(isNight(activity) ? "#121212" : "#FAFAFA"));
+        d.setColor(CloudThemeHelper.card(activity));
         float r = dp(activity, 24);
         d.setCornerRadii(new float[] { r, r, r, r, 0, 0, 0, 0 });
         return d;
     }
 
     private static GradientDrawable inputBox(Activity activity) {
-        boolean night = isNight(activity);
         GradientDrawable d = new GradientDrawable();
-        d.setColor(Color.parseColor(night ? "#222222" : "#F2F3F5"));
+        d.setColor(CloudThemeHelper.surface(activity));
         d.setCornerRadius(dp(activity, 12));
-        d.setStroke(dp(activity, 1), Color.parseColor(night ? "#3A3A3A" : "#D6D8DC"));
-        return d;
-    }
-
-    private static GradientDrawable roundedBox(Activity activity, String hex) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(Color.parseColor(hex));
-        d.setCornerRadius(dp(activity, 14));
+        d.setStroke(dp(activity, 1), CloudThemeHelper.outlineStrong(activity));
         return d;
     }
 

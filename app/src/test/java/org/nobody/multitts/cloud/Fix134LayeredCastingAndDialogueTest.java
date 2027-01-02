@@ -1,5 +1,10 @@
 package org.nobody.multitts.cloud;
 
+
+import org.nobody.multitts.cloud.core.DialogueSceneMemory;
+import static org.nobody.multitts.cloud.core.VoiceCastingPolicy.isCandidateCore;
+import static org.nobody.multitts.cloud.core.VoiceCastingPolicy.isCandidateExtra;
+import static org.nobody.multitts.cloud.core.VoiceCastingPolicy.sharingAllowed;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -114,16 +119,20 @@ public class Fix134LayeredCastingAndDialogueTest {
     @Test
     public void voiceCastingPolicyClassifiesCoreAndExtra() {
         BookRoleScanner.RoleCandidate lead = candidate("男主", "male", "male_lead", 0);
-        assertTrue(VoiceCastingPolicy.isCore(lead));
+        assertTrue(isCandidateCore(lead.roleTier, lead.attributed, lead.dialogueHits, lead.mentions));
         BookRoleScanner.RoleCandidate major = candidate("重要配角", "female", "major", 12);
-        assertTrue(VoiceCastingPolicy.isCore(major));
+        assertTrue(isCandidateCore(major.roleTier, major.attributed, major.dialogueHits, major.mentions));
         BookRoleScanner.RoleCandidate lowMajor = candidate("低戏份配角", "female", "major", 2);
-        assertFalse(VoiceCastingPolicy.isCore(lowMajor));
-        assertTrue(VoiceCastingPolicy.isExtra(lowMajor));
+        assertFalse(isCandidateCore(lowMajor.roleTier, lowMajor.attributed, lowMajor.dialogueHits, lowMajor.mentions));
+        assertTrue(isCandidateExtra(lowMajor.roleTier, lowMajor.attributed, lowMajor.dialogueHits));
         BookRoleScanner.RoleCandidate minor = candidate("龙套", "male", "minor", 1);
-        assertTrue(VoiceCastingPolicy.isExtra(minor));
-        assertTrue(VoiceCastingPolicy.sharingAllowed(lowMajor, minor));
-        assertFalse(VoiceCastingPolicy.sharingAllowed(lead, minor));
+        assertTrue(isCandidateExtra(minor.roleTier, minor.attributed, minor.dialogueHits));
+        assertTrue(sharingAllowed(
+                isCandidateCore(lowMajor.roleTier, lowMajor.attributed, lowMajor.dialogueHits, lowMajor.mentions),
+                isCandidateCore(minor.roleTier, minor.attributed, minor.dialogueHits, minor.mentions)));
+        assertFalse(sharingAllowed(
+                isCandidateCore(lead.roleTier, lead.attributed, lead.dialogueHits, lead.mentions),
+                isCandidateCore(minor.roleTier, minor.attributed, minor.dialogueHits, minor.mentions)));
     }
 
     @Test

@@ -1,5 +1,7 @@
 package org.nobody.multitts.cloud;
 
+
+import org.nobody.multitts.cloud.core.RoleNameSanitizer;
 import android.content.Context;
 
 import java.io.BufferedReader;

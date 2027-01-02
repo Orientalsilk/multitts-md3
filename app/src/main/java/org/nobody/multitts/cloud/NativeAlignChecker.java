@@ -91,9 +91,6 @@ public final class NativeAlignChecker {
         return 0;
     }
 
-    public static boolean is16kDevice() {
-        return devicePageSize() >= ALIGN_16K;
-    }
 
     /**
      * 扫描当前已安装 APK 解压出来的原生库目录（就是系统真正 loadLibrary 的那批文件）。

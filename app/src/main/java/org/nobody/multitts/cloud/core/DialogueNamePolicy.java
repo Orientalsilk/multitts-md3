@@ -1,0 +1,131 @@
+package org.nobody.multitts.cloud.core;
+
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+
+/**
+ * 对话归属的纯人名形态判定：冒号噪声清理与「像人名」黑/白名单规则。
+ */
+public final class DialogueNamePolicy {
+
+    private static final Set<String> HEADER_BLACKLIST = new HashSet<>(Arrays.asList(
+            "时间", "地点", "备注", "注", "说明", "电话", "手机", "地址", "作者", "简介", "内容",
+            "标题", "目录", "序", "序言", "前言", "后记", "章节", "正文", "本章", "上架", "公告",
+            "状态", "属性", "等级", "任务", "奖励", "提示", "系统", "评分", "价格", "数量", "合计",
+            "姓名", "性别", "年龄", "身份", "职业", "门派", "境界", "功法", "技能", "装备", "物品",
+            "类型", "来源", "目标", "结果", "原因", "问题", "答案", "注意", "警告", "声明", "版权"));
+
+    private static final Set<String> NON_NAMES = new HashSet<>(Arrays.asList(
+            "他们", "她们", "我们", "你们", "咱们", "大家", "众人", "所有人", "二人", "三人", "两人",
+            "一人", "自己", "对方", "此人", "那人", "这人", "有人", "没人", "别人", "旁人",
+            "此时", "此刻", "当下", "随后", "于是", "因此", "不过", "但是", "然后", "接着",
+            "这个", "那个", "这种", "那种", "这样", "那样", "心中", "心里", "脸上", "眼中",
+            "声音", "语气", "神色", "表情", "目光", "身子", "手里", "身上", "一切", "所有",
+            "什么", "怎么", "为什么", "如何", "哪里", "这里", "那里", "一边", "一边儿",
+            "聪明", "居然", "竟然", "果然", "突然", "忽然", "只有", "只是", "只要", "也就",
+            "也是", "也没", "没有", "也没有", "还没", "还没没", "还是", "还有", "都是",
+            "也都", "其实", "本来", "原来", "当然", "虽然", "如果", "因为", "所以", "而且",
+            "已经", "一直", "一起", "一下", "一点", "一口气", "一阵", "一番", "一些", "一点儿",
+            "三个", "两个", "一个", "四个", "五个", "几个", "多少", "群臣", "众人", "大臣",
+            "文武", "百官", "百姓", "众人", "大家", "满朝", "皇帝", "陛下", "殿下", "臣等",
+            "就叫", "就是", "就算", "就算了", "就算有", "点点头", "摇摇头", "叹口气", "摆摆手",
+            "眨眨眼", "皱皱眉", "撇撇嘴", "笑一笑", "说一声", "问一句", "乱骂客",
+            "想要", "要是", "直接", "可以", "试图", "如实", "或者", "足以", "睁眼", "多嘴",
+            "俗话", "说来", "贺礼", "明知", "谁知", "早知", "才知", "要知", "好说", "按理",
+            "确切", "好奇", "开口", "在怎么", "哇哇大", "带着疑", "明知故", "按理来", "好说歹",
+            "倒是", "总是", "若是", "怕是", "像是", "本是", "原是", "或是", "便是", "才是",
+            "仍是", "竟是", "连忙", "赶紧", "立刻", "马上", "随即", "继续", "准备", "打算",
+            "决定", "开始", "终于", "仿佛", "似乎", "好像", "应该", "必须", "需要", "能够",
+            "愿意", "希望", "明白", "理解", "觉得", "感觉", "认为", "以为", "听说", "记得",
+            "忘记", "发现", "看到", "看见", "听到", "听见", "问道", "说道", "笑道", "答道", "喊道"));
+
+    private static final Set<String> NAME_TAIL_REJECT = new HashSet<>(Arrays.asList(
+            "低声", "轻声", "大声", "小声", "冷声", "沉声", "柔声", "厉声", "高声", "冷笑",
+            "苦笑", "淡笑", "微笑", "忽然", "突然", "连忙", "急忙", "赶紧", "缓缓", "慢慢",
+            "轻轻", "淡淡", "冷冷", "平静", "沉默", "顿了", "顿了顿", "点头", "摇头", "叹气",
+            "抬眼", "抬头", "低头", "回头", "转身", "开口", "接着", "随即", "随后", "一边",
+            "知道", "不知", "难道", "味道", "街道", "知道", "说道", "叫道", "问道", "答道",
+            "听说", "说明", "说话", "回答", "问题", "学问", "学问家"));
+
+    public static final String SURNAME_CHARS =
+            "赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜谢邹喻柏窦章"
+            + "苏潘葛范彭鲁韦马苗方俞任袁柳鲍史唐费薛雷贺倪汤罗毕郝邬安乐傅齐康伍余顾孟"
+            + "黄穆萧尹姚邵汪祁毛狄米贝臧伏成戴宋茅庞熊纪舒屈项祝董梁杜阮蓝闵席季麻强贾路"
+            + "江童颜郭梅盛林钟徐邱骆高夏蔡田樊胡凌霍虞柯管卢莫房裘解应宗丁宣邓郁单杭洪包"
+            + "诸左石崔龚程邢裴陆荣翁荀羊惠甄曲封储靳段富巫乌焦巴牧侯秋仲伊宫宁仇栾暴甘厉"
+            + "戎祖武符刘景詹龙叶幸司黎怀蒲鄂索赖卓屠蒙池乔闻党翟谭贡劳姬申扶冉雍桑桂牛寿"
+            + "边燕浦尚温庄晏柴瞿阎慕连茹艾鱼容易廖终居衡步耿满匡寇欧利隆师巩聂晁勾融冷简"
+            + "饶曾沙鞠丰巢关荆红游盖桓";
+
+    private DialogueNamePolicy() {
+    }
+
+    public static boolean isHeaderBlacklisted(String name) {
+        return name != null && HEADER_BLACKLIST.contains(name);
+    }
+
+    /** 清理冒号前的“听到/看见/对着…”等转述前缀、介词首字与说话动作后缀。 */
+    public static String stripColonNoise(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        String[] prefixes = {"听到", "听见", "看到", "看见", "却是", "只是", "正是", "对着"};
+        for (String p : prefixes) {
+            if (s.startsWith(p) && s.length() - p.length() >= 2) s = s.substring(p.length());
+        }
+        while (s.length() > 2 && "对向让被把和与见听看".indexOf(s.charAt(0)) >= 0) {
+            s = s.substring(1);
+        }
+        while (s.length() >= 3 && "当而可但却于因跟替给为再又则也还便就".indexOf(s.charAt(0)) >= 0
+                && SURNAME_CHARS.indexOf(s.charAt(1)) >= 0) {
+            s = s.substring(1);
+        }
+        return DialogueTextPolicy.stripNameSuffix(s);
+    }
+
+    /** 形态上是否像中文人名：2~4 个汉字、非黑名单、无动作/方位/副词/数量词等特征。 */
+    /** fix140：行政/地点类后缀的名字（“长乐乡”“长安城”）不是说话人，不能进临时池或交替对。 */
+    public static boolean isLikelyPlaceName(String n) {
+        if (n == null || n.isEmpty()) return false;
+        String s = n.trim();
+        if (s.length() < 3) return false;
+        char last = s.charAt(s.length() - 1);
+        return "乡镇村县郡州府城关寨堡集庄".indexOf(last) >= 0;
+    }
+
+    public static boolean isLikelyName(String s) {
+        if (s == null) return false;
+        String n = s.trim();
+        if (n.length() < 2 || n.length() > 4) return false;
+        if (NON_NAMES.contains(n) || HEADER_BLACKLIST.contains(n)) return false;
+        if (NAME_TAIL_REJECT.contains(n)) return false;
+        for (int i = 0; i < n.length(); i++) {
+            char c = n.charAt(i);
+            if (c < 0x4E00 || c > 0x9FFF) return false;
+        }
+        if (n.endsWith("的") || n.endsWith("了") || n.endsWith("着") || n.endsWith("过")
+                || n.endsWith("地") || n.contains("着")) return false;
+        char cl = n.charAt(n.length() - 1);
+        if ("里外上下中前后边间处口询疑故歹".indexOf(cl) >= 0) return false;
+        if (n.length() >= 3 && "知来所大".indexOf(cl) >= 0) return false;
+        char c0 = n.charAt(0);
+        if (c0 == '我' || c0 == '你' || c0 == '他' || c0 == '她' || c0 == '咱' || c0 == '俺') return false;
+        if (n.length() >= 3 && "当而可在".indexOf(c0) >= 0) return false;
+        if (n.contains("不") || n.contains("没") || n.contains("也") || n.contains("只")
+                || n.contains("很") || n.contains("太") || n.contains("都") || n.contains("更")
+                || n.contains("最") || n.contains("竟") || n.contains("然")) return false;
+        if (n.contains("是")) return false;
+        if (n.length() >= 2 && (n.startsWith("一") || n.startsWith("两") || n.startsWith("三")
+                || n.startsWith("四") || n.startsWith("五") || n.startsWith("六")
+                || n.startsWith("七") || n.startsWith("八") || n.startsWith("九")
+                || n.startsWith("十") || n.startsWith("几") || n.startsWith("每")
+                || n.startsWith("就") || n.startsWith("还") || n.startsWith("又")
+                || n.startsWith("再") || n.startsWith("刚"))) return false;
+        if (n.length() == 3 && (n.charAt(0) == n.charAt(1) || n.charAt(1) == n.charAt(2))
+                && ("点摇摆眨皱撇冷轻低快慢看想听笑说问".indexOf(n.charAt(0)) >= 0
+                    || n.endsWith("头") || n.endsWith("手") || n.endsWith("眼") || n.endsWith("眉"))) return false;
+        if (n.endsWith("个") || n.endsWith("气") || n.endsWith("次") || n.endsWith("回")
+                || n.endsWith("声") || n.endsWith("句") || n.endsWith("下") || n.endsWith("阵")) return false;
+        return true;
+    }
+}

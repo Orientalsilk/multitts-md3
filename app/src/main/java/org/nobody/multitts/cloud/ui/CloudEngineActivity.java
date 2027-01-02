@@ -1,17 +1,13 @@
 package org.nobody.multitts.cloud.ui;
 
 import org.nobody.multitts.cloud.AppUpdateChecker;
-import org.nobody.multitts.cloud.EngineHealthMonitor;
 import org.nobody.multitts.cloud.SynthesisLimiter;
-import org.nobody.multitts.cloud.TtsDiagnostics;
 import org.nobody.multitts.cloud.HostBridge;
 import org.nobody.multitts.cloud.NativeAlignChecker;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.res.Configuration;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioAttributes;
@@ -35,7 +31,6 @@ import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import org.nobody.multitts.cloud.AiConfigHelper;
@@ -138,9 +133,8 @@ public class CloudEngineActivity extends Activity {
         backBg.setShape(GradientDrawable.OVAL);
         backBg.setColor(CloudThemeHelper.topBarActionBg(this));
         back.setBackground(backBg);
-        back.setElevation(dp(2));
         back.setOnClickListener(v -> finish());
-        LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+        LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(dp(48), dp(48));
         backLp.rightMargin = dp(12);
         topBar.addView(back, backLp);
 
@@ -163,15 +157,17 @@ public class CloudEngineActivity extends Activity {
         moreBtn.setElevation(dp(2));
         sortBtn = new TextView(this);
         sortBtn.setText("排序");
-        sortBtn.setTextSize(12);
+        sortBtn.setTextSize(13);
         sortBtn.setTextColor(CloudThemeHelper.onTopBar(this));
         sortBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        sortBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        sortBtn.setGravity(Gravity.CENTER);
+        sortBtn.setMinHeight(dp(48));
+        sortBtn.setMinWidth(dp(48));
+        sortBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
         GradientDrawable sortBg = new GradientDrawable();
         sortBg.setColor(CloudThemeHelper.topBarActionBg(this));
-        sortBg.setCornerRadius(dp(14));
+        sortBg.setCornerRadius(dp(24));
         sortBtn.setBackground(sortBg);
-        sortBtn.setElevation(dp(2));
         sortBtn.setOnClickListener(v -> showTopBarSortDialog());
         LinearLayout.LayoutParams sortLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         topBar.addView(sortBtn, sortLp);
@@ -410,18 +406,6 @@ public class CloudEngineActivity extends Activity {
         });
     }
 
-    private void showCustomAuditionDialog() {
-        String cur = getSharedPreferences("cloud_tts_ui", MODE_PRIVATE)
-                .getString("audition_text", "你好，这是云端音色试听测试。");
-        CloudThemeHelper.showInput(this, "自定义试听文本", "支持长段落，用于并发测试整段合成", "试听文本", cur, 4, "保存",
-                text -> {
-                    String val = text == null ? "" : text.trim();
-                    if (TextUtils.isEmpty(val)) val = "你好，这是云端音色试听测试。";
-                    getSharedPreferences("cloud_tts_ui", MODE_PRIVATE).edit()
-                            .putString("audition_text", val).apply();
-                    Toast.makeText(this, "已更新试听文本", Toast.LENGTH_SHORT).show();
-                }, null);
-    }
 
     private static void exportCloudBackupToClipboard(final Activity act) {
         CloudThemeHelper.showMessage(act, "导出配置到剪贴板",
@@ -513,45 +497,12 @@ public class CloudEngineActivity extends Activity {
         return SecretRedactor.redactJsonSecrets(note);
     }
 
-    private static String redactNoteJsonLegacy(String note) {
-        if (TextUtils.isEmpty(note)) return "";
-        try {
-            org.json.JSONObject obj = new org.json.JSONObject(note);
-            for (String k : new String[] { "apiKey", "secretKey", "appId", "token" }) {
-                if (obj.has(k) && !TextUtils.isEmpty(obj.optString(k, ""))) {
-                    obj.put(k, "");
-                }
-            }
-            return obj.toString();
-        } catch (Throwable ignored) {
-            return note;
-        }
-    }
 
     private static String redactHeaderJson(String header) {
         if (TextUtils.isEmpty(header)) return "";
         return SecretRedactor.redactJsonSecrets(header);
     }
 
-    private static String redactHeaderJsonLegacy(String header) {
-        if (TextUtils.isEmpty(header)) return "";
-        try {
-            org.json.JSONObject obj = new org.json.JSONObject(header);
-            java.util.Iterator<String> it = obj.keys();
-            List<String> toClear = new ArrayList<>();
-            while (it.hasNext()) {
-                String k = it.next();
-                String low = k.toLowerCase(java.util.Locale.US);
-                if (low.contains("auth") || low.contains("key") || low.contains("token") || low.contains("secret")) {
-                    toClear.add(k);
-                }
-            }
-            for (String k : toClear) obj.put(k, "");
-            return obj.toString();
-        } catch (Throwable ignored) {
-            return header;
-        }
-    }
 
     private static void importCloudBackupFromClipboard(final Activity act, final Runnable onImported) {
         android.content.ClipboardManager cm = (android.content.ClipboardManager) act.getSystemService(CLIPBOARD_SERVICE);
@@ -851,7 +802,7 @@ public class CloudEngineActivity extends Activity {
             }
             subTv.setText(effModel + " · " + voiceInfo);
         }
-        subTv.setTextSize(11.5f);
+        subTv.setTextSize(12.5f);
         subTv.setTextColor(cTextSecondary());
         subTv.setSingleLine(true);
         subTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
@@ -1533,7 +1484,7 @@ public class CloudEngineActivity extends Activity {
             subTv.setText("检测离线 .so 能否在 16KB 页设备加载");
             subTv.setTextColor(cTextSecondary());
         }
-        subTv.setTextSize(11.5f);
+        subTv.setTextSize(12.5f);
         subTv.setPadding(0, dp(3), 0, 0);
         subTv.setMaxLines(3);
         textCol.addView(nameTv);
@@ -1622,7 +1573,7 @@ public class CloudEngineActivity extends Activity {
             row.addView(nameTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             TextView alignTv = new TextView(this);
-            alignTv.setTextSize(11);
+            alignTv.setTextSize(12);
             alignTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             if (lib.error != null) {
                 alignTv.setText(lib.error);
@@ -1730,7 +1681,7 @@ public class CloudEngineActivity extends Activity {
         }
         TextView subTv = new TextView(this);
         subTv.setText(sb.toString());
-        subTv.setTextSize(11.5f);
+        subTv.setTextSize(12.5f);
         subTv.setTextColor(cTextSecondary());
         subTv.setSingleLine(true);
         subTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -1855,7 +1806,7 @@ public class CloudEngineActivity extends Activity {
 
         TextView hint = new TextView(this);
         hint.setText("点平台 → 填 Key；模型/音色可从预置下拉里选（已配置的带 ✓，点开可改）");
-        hint.setTextSize(11.5f);
+        hint.setTextSize(12.5f);
         hint.setTextColor(CloudThemeHelper.textSecondary(this));
         card.addView(hint);
 
@@ -1881,7 +1832,7 @@ public class CloudEngineActivity extends Activity {
             final Engine existing = matched;
             String btnText = (existing != null ? "✓ " : "+ ") + labels[i];
             Button btn = CloudThemeHelper.createPillButton(this, btnText, existing != null);
-            btn.setTextSize(11.5f);
+            btn.setTextSize(13f);
             btn.setSingleLine(true);
             btn.setOnClickListener(v -> {
                 if (existing != null) {
@@ -1952,7 +1903,7 @@ public class CloudEngineActivity extends Activity {
         textCol.setOrientation(LinearLayout.VERTICAL);
         TextView nameTv = new TextView(this);
         nameTv.setText(!TextUtils.isEmpty(e.name) ? e.name : e.code);
-        nameTv.setTextSize(14);
+        nameTv.setTextSize(15);
         nameTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         nameTv.setTextColor(cTextPrimary());
         nameTv.setSingleLine(true);
@@ -1960,7 +1911,7 @@ public class CloudEngineActivity extends Activity {
 
         TextView subTv = new TextView(this);
         subTv.setText(subtitle);
-        subTv.setTextSize(11.5f);
+        subTv.setTextSize(12.5f);
         subTv.setTextColor(cTextSecondary());
         subTv.setSingleLine(true);
         subTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -2024,23 +1975,27 @@ public class CloudEngineActivity extends Activity {
     private TextView makeChip(String text, int bgColor, int fgColor) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextSize(12);
+        tv.setTextSize(13);
         tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         tv.setTextColor(fgColor);
+        tv.setGravity(Gravity.CENTER);
+        tv.setMinWidth(dp(48));
+        tv.setMinHeight(dp(48));
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(bgColor);
-        bg.setCornerRadius(dp(11));
+        bg.setCornerRadius(dp(16));
         tv.setBackground(bg);
-        tv.setPadding(dp(11), dp(6), dp(11), dp(6));
+        tv.setPadding(dp(14), dp(10), dp(14), dp(10));
         return tv;
     }
 
     private TextView makeTab(String text, boolean active) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextSize(12);
+        tv.setTextSize(14);
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(0, dp(9), 0, dp(9));
+        tv.setMinHeight(dp(48));
+        tv.setPadding(0, 0, 0, 0);
         applyTabStyle(tv, active);
         return tv;
     }
@@ -2338,43 +2293,4 @@ public class CloudEngineActivity extends Activity {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
-    public static void showEngineHealthDialog(final Activity act, final Runnable onReset) {
-        if (act == null || act.isFinishing()) return;
-        Button btnDiag = CloudThemeHelper.createPillButton(act, "实时诊断日志", false);
-        LinearLayout outer = CloudThemeHelper.createDialogShell(act, "引擎健康度与熔断状态", btnDiag);
-        ScrollView sv = new ScrollView(act);
-        LinearLayout card = CloudThemeHelper.createCard(act);
-        TextView tv = new TextView(act);
-        tv.setText(org.nobody.multitts.cloud.EngineHealthMonitor.buildSummaryReport());
-        tv.setTextSize(13f);
-        tv.setTextColor(CloudThemeHelper.textPrimary(act));
-        card.addView(tv);
-        sv.addView(card);
-        outer.addView(sv, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        LinearLayout row = new LinearLayout(act);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        Button btnClose = CloudThemeHelper.createPillButton(act, "关闭", false);
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        cLp.rightMargin = CloudThemeHelper.dp(act, 8);
-        row.addView(btnClose, cLp);
-        Button btnReset = CloudThemeHelper.createPillButton(act, "恢复被停用的引擎", true);
-        row.addView(btnReset, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
-        outer.addView(row);
-
-        final android.app.Dialog dlg = CloudThemeHelper.createMd3Dialog(act, outer);
-        btnDiag.setOnClickListener(v -> {
-            CloudThemeHelper.safeDismissDialog(dlg);
-            org.nobody.multitts.cloud.TtsDiagnostics.showDialog(act);
-        });
-        btnReset.setOnClickListener(v -> {
-            org.nobody.multitts.cloud.EngineHealthMonitor.resetAll();
-            if (onReset != null) onReset.run();
-            CloudThemeHelper.safeDismissDialog(dlg);
-            Toast.makeText(act, "已重置所有引擎熔断状态", Toast.LENGTH_SHORT).show();
-        });
-        btnClose.setOnClickListener(v -> CloudThemeHelper.safeDismissDialog(dlg));
-        CloudThemeHelper.safeShowDialog(act, dlg);
-    }
 }

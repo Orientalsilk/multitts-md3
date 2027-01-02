@@ -1,5 +1,15 @@
 package org.nobody.multitts.cloud;
 
+
+
+
+
+
+import org.nobody.multitts.cloud.core.PcmCaptureBuffer;
+import org.nobody.multitts.cloud.core.OfflinePrefetchPolicy;
+import org.nobody.multitts.cloud.core.OfflinePcmOnsetSmoother;
+import org.nobody.multitts.cloud.core.Pcm16Framer;
+import org.nobody.multitts.cloud.core.ContextProsodyAnalyzer;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
@@ -15,7 +25,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -54,13 +63,6 @@ public final class DirectTtsPipeline {
     private static final Set<DirectBuiltInTtsClient> ACTIVE_DIRECT_CLIENTS = ConcurrentHashMap.newKeySet();
     private static final Set<Object> ACTIVE_HOST_RPS = ConcurrentHashMap.newKeySet();
     private static final Map<Object, ReentrantLock> HOST_RUNTIME_LOCKS = Collections.synchronizedMap(new WeakHashMap<Object, ReentrantLock>());
-    private static final int MAX_ORPHAN_CLEANUP_KEYS = 256;
-    private static final Map<String, Boolean> CLEANED_ORPHANS = Collections.synchronizedMap(
-            new LinkedHashMap<String, Boolean>(64, 0.75f, true) {
-                @Override protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
-                    return size() > MAX_ORPHAN_CLEANUP_KEYS;
-                }
-            });
     private static final int PREFETCH_AHEAD = 2;
     private static final int MAX_CACHEABLE_PCM_BYTES = 8 * 1024 * 1024;
     private static final long FIRST_PCM_FALLBACK_TIMEOUT_MS = 45_000L;
@@ -121,9 +123,6 @@ public final class DirectTtsPipeline {
                 new ArrayBlockingQueue<Runnable>(4), factory, new ThreadPoolExecutor.AbortPolicy());
     }
 
-    static ThreadPoolExecutor getOfflinePrefetchPoolForTest() {
-        return OFFLINE_PREFETCH_POOL;
-    }
 
     static void cancelPrefetchFuture(ThreadPoolExecutor executor, Future<?> task) {
         if (task == null) return;
@@ -549,108 +548,8 @@ public final class DirectTtsPipeline {
         return findFallbackSpeaker(host.ctx, null, null, host.narrators, null);
     }
 
-    private static void replaceOrphanInHostPools(Object riObj, HostParams host, String badKey, String repKey) {
-        if (isEmptyStr(badKey) || isEmptyStr(repKey)) return;
-        if (host.narrators != null) {
-            for (int i = 0; i < host.narrators.length; i++) {
-                if (badKey.equals(host.narrators[i])) host.narrators[i] = repKey;
-            }
-        }
-        if (host.dialogues != null) {
-            for (int i = 0; i < host.dialogues.length; i++) {
-                if (badKey.equals(host.dialogues[i])) host.dialogues[i] = repKey;
-            }
-        }
-        try {
-            Class<?> riCls = riObj.getClass();
-            Object aArr = riCls.getField("a").get(riObj);
-            if (aArr instanceof String[]) {
-                String[] arr = (String[]) aArr;
-                for (int i = 0; i < arr.length; i++) {
-                    if (badKey.equals(arr[i])) arr[i] = repKey;
-                }
-            }
-            Object bArr = riCls.getField("b").get(riObj);
-            if (bArr instanceof String[]) {
-                String[] arr = (String[]) bArr;
-                for (int i = 0; i < arr.length; i++) {
-                    if (badKey.equals(arr[i])) arr[i] = repKey;
-                }
-            }
-        } catch (Throwable ignored) {}
-    }
 
-    private static boolean markOrphanCleanupKey(String badKey) {
-        synchronized (CLEANED_ORPHANS) {
-            if (CLEANED_ORPHANS.containsKey(badKey)) return false;
-            CLEANED_ORPHANS.put(badKey, Boolean.TRUE);
-            return true;
-        }
-    }
 
-    private static void cleanupOrphanAsync(final Context ctx, final String badKey, final String repKey) {
-        if (ctx == null || isEmptyStr(badKey) || !markOrphanCleanupKey(badKey)) return;
-        try {
-            PREFETCH_POOL.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    String[] dbNames = ctx.databaseList();
-                    if (dbNames != null) {
-                        for (String dbName : dbNames) {
-                            if (dbName == null || dbName.endsWith("-wal") || dbName.endsWith("-shm") || dbName.endsWith("-journal")) continue;
-                            File dbFile = ctx.getDatabasePath(dbName);
-                            if (dbFile == null || !dbFile.exists()) continue;
-                            try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE)) {
-                                String vpTbl = findTableWithColumns(db, "person", "voice");
-                                if (vpTbl != null) {
-                                    if (!isEmptyStr(repKey)) {
-                                        db.execSQL("UPDATE `" + vpTbl + "` SET `voice` = ? WHERE `voice` = ?", new Object[]{repKey, badKey});
-                                    } else {
-                                        db.execSQL("DELETE FROM `" + vpTbl + "` WHERE `voice` = ?", new Object[]{badKey});
-                                    }
-                                }
-                                String spTbl = findTableWithColumns(db, "id", "name", "type");
-                                if (spTbl != null) {
-                                    db.execSQL("DELETE FROM `" + spTbl + "` WHERE `id` = ?", new Object[]{badKey});
-                                }
-                            } catch (Throwable ignored) {}
-                        }
-                    }
-                    HostBridge.deleteRoleBinding(badKey);
-                    try {
-                        Object roleListObj = Class.forName("O6.d").getField("k").get(null);
-                        if (roleListObj instanceof List<?>) {
-                            Speaker repSpk = !isEmptyStr(repKey) ? resolveSpeakerByName(repKey) : null;
-                            String repName = repSpk != null ? repSpk.name : null;
-                            for (Object rc : (List<?>) roleListObj) {
-                                if (rc == null) continue;
-                                try {
-                                    Class<?> rcCls = rc.getClass();
-                                    Field fSpkId = rcCls.getField("speakerId");
-                                    Object sidObj = fSpkId.get(rc);
-                                    String sid = sidObj != null ? String.valueOf(sidObj) : "";
-                                    if (badKey.equals(sid) || (!isEmptyStr(sid) && resolveSpeakerByName(sid) == null)) {
-                                        if (!isEmptyStr(repKey)) {
-                                            fSpkId.set(rc, repKey);
-                                            try {
-                                                Field fSpkName = rcCls.getField("speakerName");
-                                                if (!isEmptyStr(repName)) fSpkName.set(rc, repName);
-                                            } catch (Throwable ignored) {}
-                                        }
-                                    }
-                                } catch (Throwable ignored) {}
-                            }
-                        }
-                    } catch (Throwable ignored) {}
-                    HostBridge.invalidateRoleMemoryCache();
-                } catch (Throwable ignored) {}
-            }
-        });
-        } catch (RejectedExecutionException rejected) {
-            CLEANED_ORPHANS.remove(badKey);
-        }
-    }
 
     private static Speaker resolveSpeakerByName(String name) {
         if (isEmptyStr(name)) return null;
@@ -1096,8 +995,10 @@ public final class DirectTtsPipeline {
             }
         }
         if (speaker == null) {
-            TtsDiagnostics.record("从属模式", text, "", "", 0L, true,
-                    "无法从 voiceName 解析音色，回退宿主分段链");
+            String rawVoice = !isEmptyStr(caller.voiceName) ? caller.voiceName : "-";
+            String rawRole = !isEmptyStr(caller.roleName) ? caller.roleName : "-";
+            TtsDiagnostics.record("从属模式", text, rawRole, "-", 0L, true,
+                    "无法从 voiceName=" + rawVoice + " 解析音色（legado.slave），回退宿主分段链");
             return UNHANDLED;
         }
         Engine engine = resolveEngine(speaker);
@@ -1992,7 +1893,7 @@ public final class DirectTtsPipeline {
                     for (int pj = idx + 1; pj <= probeEnd; pj++) {
                         SegmentPrep pProbe = preps.get(pj);
                         if (pProbe.useCloud && pProbe.plan != null && pProbe.plan.engine != null) {
-                            EngineHealthMonitor.Status st = EngineHealthMonitor.getStatus(pProbe.plan.engine.code);
+                            org.nobody.multitts.cloud.core.EngineHealthPolicy.Status st = EngineHealthMonitor.getStatus(pProbe.plan.engine.code);
                             if (st != null && st.lastLatencyMs >= 5000L) {
                                 prefetchAhead = PREFETCH_AHEAD + 1;
                                 break;
@@ -2703,13 +2604,7 @@ public final class DirectTtsPipeline {
             return srcRate;
         }
 
-        synchronized int getSrcAudioFormat() {
-            return srcAudioFormat;
-        }
 
-        synchronized int getSrcChannels() {
-            return srcChannels;
-        }
 
         synchronized boolean isFormatSupported() {
             return formatSupported;
@@ -3116,7 +3011,7 @@ public final class DirectTtsPipeline {
             } catch (Throwable ignored) {}
         }
         // fix145：同一角色降级时固定落到同一个离线音色，不同角色按稳定哈希分散，避免几个男声全撞第一个
-        String pickedKey = FallbackVoiceSelector.pick(normalKeys, roleName);
+        String pickedKey = org.nobody.multitts.cloud.core.FallbackVoicePolicy.pick(normalKeys, roleName);
         if (!isEmptyStr(pickedKey)) {
             Speaker s = resolveSpeakerByName(pickedKey);
             if (s != null) return s;

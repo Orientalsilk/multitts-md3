@@ -24,6 +24,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.Test;
+import org.nobody.multitts.cloud.core.DialogueTurnPolicy;
 
 /** perf177：高频路径优化（看门狗不再逐块重建、EQ 换采样率重算、正则预编译、缓存键复用摘要）回归。 */
 public class PerformanceHotPathFix177Test {
@@ -124,7 +125,7 @@ public class PerformanceHotPathFix177Test {
         assertEquals("female", BackgroundRoleAnalyzer.inferVoiceGender("晓晓", "女声", 0));
         assertEquals("male", BackgroundRoleAnalyzer.inferVoiceGender("云希", "男声", 0));
         assertEquals("child", BackgroundRoleAnalyzer.inferRoleAgeFromContext(null, "小娃娃"));
-        assertFalse(DialogueTurnRules.looksLikeSameSpeakerExclamationRun("太好啦！", "真好呀！"));
-        assertTrue(DialogueTurnRules.looksLikeSameSpeakerExclamationRun("这高度真吓人！", "比山还高得多！"));
+        assertFalse(DialogueTurnPolicy.looksLikeSameSpeakerExclamationRun("太好啦！", "真好呀！"));
+        assertTrue(DialogueTurnPolicy.looksLikeSameSpeakerExclamationRun("这高度真吓人！", "比山还高得多！"));
     }
 }

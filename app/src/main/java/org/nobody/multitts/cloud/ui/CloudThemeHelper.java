@@ -6,7 +6,6 @@ import android.app.Dialog;
 import android.app.UiModeManager;
 import android.content.Context;
 import android.content.ContextWrapper;
-import android.content.SharedPreferences;
 import android.os.Build;
 import android.widget.PopupMenu;
 import android.widget.Toast;
@@ -123,6 +122,11 @@ public final class CloudThemeHelper {
         return Color.parseColor(isNight(ctx) ? "#2C3538" : "#BAC7CA");
     }
 
+    /** 输入框、按钮等可交互边界的描边色，对卡片/背景均需 ≥3:1。 */
+    public static int outlineStrong(Context ctx) {
+        return Color.parseColor(isNight(ctx) ? "#7C8D90" : "#6F8184");
+    }
+
     public static LinearLayout createCard(Context ctx) {
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -130,7 +134,7 @@ public final class CloudThemeHelper {
         card.setPadding(p, p, p, p);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(card(ctx));
-        bg.setCornerRadius(dp(ctx, 14));
+        bg.setCornerRadius(dp(ctx, 16));
         bg.setStroke(dp(ctx, 1), divider(ctx));
         card.setBackground(bg);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -143,7 +147,7 @@ public final class CloudThemeHelper {
     public static TextView createSectionTitle(Context ctx, String text) {
         TextView tv = new TextView(ctx);
         tv.setText(text);
-        tv.setTextSize(13.5f);
+        tv.setTextSize(13f);
         tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         tv.setTextColor(primary(ctx));
         tv.setPadding(0, 0, 0, dp(ctx, 6));
@@ -156,20 +160,21 @@ public final class CloudThemeHelper {
         et.setText(value != null ? value : "");
         et.setTextColor(textPrimary(ctx));
         et.setHintTextColor(textSecondary(ctx));
-        et.setTextSize(13.5f);
+        et.setTextSize(14.5f);
+        et.setMinHeight(dp(ctx, 48));
         if (minLines > 1) {
             et.setMinLines(minLines);
             et.setGravity(Gravity.TOP | Gravity.START);
         } else {
             et.setSingleLine(true);
+            et.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         }
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(surface(ctx));
-        bg.setCornerRadius(dp(ctx, 10));
-        bg.setStroke(dp(ctx, 1), divider(ctx));
+        bg.setCornerRadius(dp(ctx, 12));
+        bg.setStroke(dp(ctx, 1), outlineStrong(ctx));
         et.setBackground(bg);
-        int p = dp(ctx, 10);
-        et.setPadding(p, p, p, p);
+        et.setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(ctx, 8);
@@ -181,14 +186,16 @@ public final class CloudThemeHelper {
         Button b = new Button(ctx);
         b.setText(text);
         b.setAllCaps(false);
-        b.setTextSize(13f);
+        b.setTextSize(14f);
+        b.setGravity(Gravity.CENTER);
+        b.setMinHeight(dp(ctx, 48));
         b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         b.setTextColor(primaryBtn ? onPrimary(ctx) : onPrimaryContainer(ctx));
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(primaryBtn ? primary(ctx) : primaryContainer(ctx));
-        bg.setCornerRadius(dp(ctx, 20));
+        bg.setCornerRadius(dp(ctx, 24));
         b.setBackground(bg);
-        b.setPadding(dp(ctx, 14), dp(ctx, 8), dp(ctx, 14), dp(ctx, 8));
+        b.setPadding(dp(ctx, 16), dp(ctx, 12), dp(ctx, 16), dp(ctx, 12));
         return b;
     }
 
@@ -268,8 +275,8 @@ public final class CloudThemeHelper {
         LinearLayout outer = new LinearLayout(ctx);
         outer.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable shellBg = new GradientDrawable();
-        shellBg.setColor(surface(ctx));
-        shellBg.setCornerRadius(dp(ctx, 20));
+        shellBg.setColor(card(ctx));
+        shellBg.setCornerRadius(dp(ctx, 24));
         shellBg.setStroke(dp(ctx, 1), divider(ctx));
         outer.setBackground(shellBg);
         int p = dp(ctx, 16);
@@ -285,7 +292,7 @@ public final class CloudThemeHelper {
 
         TextView titleTv = new TextView(ctx);
         titleTv.setText(title);
-        titleTv.setTextSize(17.5f);
+        titleTv.setTextSize(18f);
         titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         titleTv.setTextColor(textPrimary(ctx));
         topRow.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -341,12 +348,12 @@ public final class CloudThemeHelper {
     public static android.graphics.drawable.Drawable rowBackground(Context ctx, boolean accent) {
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(card(ctx));
-        bg.setCornerRadius(dp(ctx, 14));
+        bg.setCornerRadius(dp(ctx, 16));
         bg.setStroke(dp(ctx, accent ? 2 : 1),
                 accent ? primary(ctx) : divider(ctx));
         GradientDrawable mask = new GradientDrawable();
         mask.setColor(Color.WHITE);
-        mask.setCornerRadius(dp(ctx, 14));
+        mask.setCornerRadius(dp(ctx, 16));
         return new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf((primary(ctx) & 0x00FFFFFF) | 0x33000000),
                 bg, mask);
@@ -362,9 +369,10 @@ public final class CloudThemeHelper {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        int hp = dp(ctx, 13);
-        int vp = dp(ctx, 11);
+        int hp = dp(ctx, 14);
+        int vp = dp(ctx, 12);
         row.setPadding(hp, vp, hp, vp);
+        row.setMinimumHeight(dp(ctx, 48));
         row.setClickable(true);
         row.setFocusable(true);
         row.setBackground(rowBackground(ctx, item != null && item.accent));
@@ -378,7 +386,7 @@ public final class CloudThemeHelper {
 
         TextView tvName = new TextView(ctx);
         tvName.setText(item == null || item.title == null ? "" : item.title);
-        tvName.setTextSize(14.5f);
+        tvName.setTextSize(15f);
         tvName.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         tvName.setTextColor(textPrimary(ctx));
         tvName.setMaxLines(2);
@@ -389,7 +397,7 @@ public final class CloudThemeHelper {
         if (item != null && item.tag != null && !item.tag.isEmpty()) {
             TextView tvTag = new TextView(ctx);
             tvTag.setText(item.tag);
-            tvTag.setTextSize(10.5f);
+            tvTag.setTextSize(12.5f);
             tvTag.setTextColor(onPrimaryContainer(ctx));
             GradientDrawable tbg = new GradientDrawable();
             tbg.setColor(primaryContainer(ctx));
@@ -406,7 +414,7 @@ public final class CloudThemeHelper {
         if (item != null && item.subtitle != null && !item.subtitle.isEmpty()) {
             TextView tvSub = new TextView(ctx);
             tvSub.setText(item.subtitle);
-            tvSub.setTextSize(11.5f);
+            tvSub.setTextSize(12.5f);
             tvSub.setTextColor(textSecondary(ctx));
             tvSub.setLineSpacing(dp(ctx, 1), 1f);
             tvSub.setMaxLines(2);
@@ -420,7 +428,7 @@ public final class CloudThemeHelper {
         if (item != null && item.trailing != null && !item.trailing.isEmpty()) {
             TextView btn = new TextView(ctx);
             btn.setText(item.trailing);
-            btn.setTextSize(11.5f);
+            btn.setTextSize(12.5f);
             btn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             btn.setTextColor(onPrimaryContainer(ctx));
             GradientDrawable bg = new GradientDrawable();
@@ -533,7 +541,7 @@ public final class CloudThemeHelper {
         if (footer != null && !footer.isEmpty()) {
             TextView ft = new TextView(activity);
             ft.setText(footer);
-            ft.setTextSize(11.5f);
+            ft.setTextSize(12.5f);
             ft.setTextColor(onPrimaryContainer(activity));
             GradientDrawable fbg = new GradientDrawable();
             fbg.setColor(primaryContainer(activity));
@@ -786,21 +794,7 @@ public final class CloudThemeHelper {
         } catch (Throwable ignored) {}
     }
 
-    public static AlertDialog safeShowAlert(Activity activity, AlertDialog.Builder builder) {
-        if (!isActivityAlive(activity) || builder == null) return null;
-        try {
-            return builder.show();
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
 
-    public static void safeShowPopup(Activity activity, PopupMenu menu) {
-        if (!isActivityAlive(activity) || menu == null) return;
-        try {
-            menu.show();
-        } catch (Throwable ignored) {}
-    }
 
     public static void safeToast(Context ctx, String msg, int duration) {
         if (!isContextAlive(ctx) || msg == null) return;

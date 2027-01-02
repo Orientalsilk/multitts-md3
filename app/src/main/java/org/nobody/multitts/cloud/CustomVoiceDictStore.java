@@ -2,6 +2,7 @@ package org.nobody.multitts.cloud;
 
 import android.content.Context;
 import android.text.TextUtils;
+import org.nobody.multitts.cloud.core.BuiltinVoiceDictSource;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -11,7 +12,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -85,7 +85,7 @@ public final class CustomVoiceDictStore {
             if (f == null) return;
             boolean need = !f.isFile() || f.length() < 64 || !SEED_VERSION.equals(readSeedVersion(f));
             if (!need) return;
-            String y = BuiltinVoiceDict.yaml();
+            String y = BuiltinVoiceDictSource.yaml();
             if (TextUtils.isEmpty(y)) return;
             java.io.FileOutputStream fos = new java.io.FileOutputStream(f);
             fos.write(("# seed_version: " + SEED_VERSION + "\n"
@@ -93,7 +93,7 @@ public final class CustomVoiceDictStore {
                     + y).getBytes(StandardCharsets.UTF_8));
             fos.close();
             // fix60：种子升级时自动清理旧缓存（保留人工校对），并立即失效声音池快照
-            BuiltinVoiceDict.invalidate();
+            BuiltinVoiceDictSource.invalidate();
             // fix69：这里正持着 CustomVoiceDictStore 锁，不能再同步去拿 VoiceMetaStore 锁，
             // 否则与 syncCustomDict 的「VM 锁 → CDV.ensureLoaded」形成 AB-BA 死锁；改后台触发。
             final String purgedVer = SEED_VERSION;
@@ -147,37 +147,8 @@ public final class CustomVoiceDictStore {
     private static volatile String userStamp = "-";
 
 
-    public static final class Entry {
-        public final String id;          // 完整 voiceId，如 bdetts_xinlu1（推荐，零跨平台冲突）
-        public final String engine;      // 引擎前缀，如 bdetts / microsoft / bytedance
-        public final String platform;    // 平台名，如 微软 / 豆包 / 讯飞
-        public final String code;        // 平台内短代号，如 xiaoyan / xinlu1
-        public final String name;        // 中文显示名
-        public final String gender;      // male / female / ""
-        public final String ageGroup;    // child / teen / young / middle / elder / ""
-        public final String tags;        // 逗号分隔的标准 10 个标签
-        public final String baseGroup;   // 同源/近似音色组，如 Xiaoxuan（用于避免多角色串音）
-        public final String groups;      // 自定义角色分组，逗号分隔（如 男性主角,男性青年 / 女性中年,女性主角）
-        public final float confidence;   // 0.0~1.0，未填为 -1
-        public final boolean reviewed;   // 是否已人工复核
-        public final String hint;        // 听辨重点提示（可选）
-
-        // fix56：vcge 声学分析字段（schema v2，全部可选，旧词典缺省 -1 / 空串，保持向后兼容）
-        public final float quality;      // 声学质量分 0~100，未填 -1
-        public final String scenes;      // 推荐场景，逗号分隔（如 动画,儿童内容,旁白）
-        public final float rateCps;      // 实际字/秒，未填 -1
-        public final float f0Med;        // F0 中位数 Hz，未填 -1
-        public final float f0P10;        // F0 10 分位 Hz，未填 -1
-        public final float f0P90;        // F0 90 分位 Hz，未填 -1
-        public final float f0RangeSt;    // 音域跨度 st，未填 -1
-        public final float hnr;          // HNR dB，未填 -1
-        public final float jitter;       // Jitter %，未填 -1
-        public final float shimmer;      // Shimmer %，未填 -1
-        public final float f0Sd;         // F0 标准差 Hz，未填 -1
-        public final int sampleRate;     // 原始采样率 Hz，未填 0
-        public final String locale;      // 语言/口音标记，如 zh-CN / zh-TW / yue，未填空串
-        public final String dataSource;  // 声学数据来源（如 vcge），未填空串
-        public final float expressiveness; // fix59：起伏度 0~100，未填 -1
+    public static final class Entry
+            extends org.nobody.multitts.cloud.core.VoiceDictEntryParsePolicy.ParsedFields {
 
         Entry(String id, String engine, String platform, String code, String name,
               String gender, String ageGroup, String tags, String baseGroup,
@@ -210,34 +181,11 @@ public final class CustomVoiceDictStore {
               float quality, String scenes, float rateCps, float f0Med, float f0P10, float f0P90,
               float f0RangeSt, float hnr, float jitter, float shimmer, float f0Sd,
               int sampleRate, String locale, String dataSource, float expressiveness) {
-            this.id = safe(id);
-            this.engine = safe(engine);
-            this.platform = safe(platform);
-            this.code = safe(code);
-            this.name = safe(name);
-            this.gender = safe(gender);
-            this.ageGroup = safe(ageGroup);
-            this.tags = safe(tags);
-            this.baseGroup = safe(baseGroup);
-            this.groups = safe(groups);
-            this.confidence = confidence;
-            this.reviewed = reviewed;
-            this.hint = safe(hint);
-            this.quality = quality;
-            this.scenes = normalizeScenes(scenes);
-            this.rateCps = rateCps;
-            this.f0Med = f0Med;
-            this.f0P10 = f0P10;
-            this.f0P90 = f0P90;
-            this.f0RangeSt = f0RangeSt;
-            this.hnr = hnr;
-            this.jitter = jitter;
-            this.shimmer = shimmer;
-            this.f0Sd = f0Sd;
-            this.sampleRate = sampleRate;
-            this.locale = safe(locale);
-            this.dataSource = safe(dataSource);
-            this.expressiveness = expressiveness;
+            super(safe(id), safe(engine), safe(platform), safe(code), safe(name), safe(gender),
+                    safe(ageGroup), safe(tags), safe(baseGroup), safe(groups), confidence, reviewed,
+                    safe(hint), quality, normalizeScenes(scenes), rateCps, f0Med, f0P10, f0P90,
+                    f0RangeSt, hnr, jitter, shimmer, f0Sd, sampleRate, safe(locale),
+                    safe(dataSource), expressiveness);
         }
 
         /** fix121：词典 groups 若和明确 gender/age 冲突（如男性中年硬标男性老年），不能覆盖元数据去抢角色；儿童组兼容男童/女童。 */
@@ -246,52 +194,26 @@ public final class CustomVoiceDictStore {
         }
 
         public boolean hasGroup(String target) {
-            String raw = safe(target);
-            String t = normalizeSingleGroup(raw);
-            if (t.isEmpty() || groups.isEmpty()) return false;
-            // fix121：normalizeSingleGroup 会把男童/女童统一成“儿童”，这里先用原值做性别校验，
-            // 避免男童音色被女童组误命中。
-            if (raw.contains("童") && !groupAllowedByMeta(raw)) return false;
-            for (String g : groups.split("[,，]+")) {
-                String ng = normalizeSingleGroup(g);
-                // fix123：目标标签和词典里存的分组都要过元数据校验，脏 YAML 的整体冲突组不能借别名混过。
-                if (t.equals(ng) && groupAllowedByMeta(raw) && groupAllowedByMeta(g)) return true;
-            }
-            return false;
+            return org.nobody.multitts.cloud.core.VoiceDictMatchPolicy
+                    .matchesGroup(groups, target, gender, ageGroup);
         }
 
         /** fix56：推荐场景匹配（精确 token，不区分大小写）。 */
         public boolean hasScene(String target) {
-            String t = safe(target).toLowerCase(Locale.ROOT);
-            if (t.isEmpty() || scenes.isEmpty()) return false;
-            for (String sc : scenes.split(",")) {
-                if (t.equals(sc.trim().toLowerCase(Locale.ROOT))) return true;
-            }
-            return false;
+            return org.nobody.multitts.cloud.core.VoiceDictMatchPolicy
+                    .matchesScene(scenes, target);
         }
 
         /** fix56：是否带 vcge 声学数据。 */
         public boolean hasAcoustic() {
-            return quality >= 0f || hnr >= 0f || rateCps >= 0f || !scenes.isEmpty();
+            return org.nobody.multitts.cloud.core.VoiceDictMatchPolicy
+                    .hasAcoustic(quality, hnr, rateCps, scenes);
         }
     }
 
     /** fix123：把分组标签的性别/年龄约束抽成纯函数，供词典匹配和自动分组共用。空字段表示不约束。 */
     public static boolean groupAllowedByMeta(String group, String gender, String ageGroup) {
-        if (group == null) return false;
-        String g = safe(gender).toLowerCase(Locale.ROOT);
-        boolean reqMale = group.contains("男");
-        boolean reqFemale = group.contains("女");
-        if (reqMale && !reqFemale && !g.isEmpty() && !"male".equals(g)) return false;
-        if (reqFemale && !reqMale && !g.isEmpty() && !"female".equals(g)) return false;
-        String reqAge = "";
-        if (group.contains("童")) reqAge = "child";
-        else if (group.contains("少年")) reqAge = "teen";
-        else if (group.contains("青年")) reqAge = "young";
-        else if (group.contains("中年")) reqAge = "middle";
-        else if (group.contains("老年")) reqAge = "elder";
-        String a = safe(ageGroup).toLowerCase(Locale.ROOT);
-        return reqAge.isEmpty() || a.isEmpty() || reqAge.equals(a);
+        return org.nobody.multitts.cloud.core.VoiceGroupPolicy.groupAllowedByMeta(group, gender, ageGroup);
     }
 
     public static final class ImportResult {
@@ -330,9 +252,6 @@ public final class CustomVoiceDictStore {
     /** fix48：内置层索引缓存（只解析一次），用于"用户层只存差异"的比对。 */
     private static volatile Map<String, Entry> baseIndex = null;
 
-    public static boolean isBuiltinLayer() {
-        return builtinLayer;
-    }
 
     /** fix48：内置层（dex 内嵌，常驻）条数。 */
     public static int baseEntryCount() {
@@ -344,18 +263,14 @@ public final class CustomVoiceDictStore {
         return userCount;
     }
 
-    /** fix48：external 那份文件是不是"内置整份镜像"（旧版落盘的重复数据，已忽略）。 */
-    public static boolean isMirrorFileSkipped() {
-        return mirrorFileSkipped;
-    }
 
     /**
-     * fix50：把 assets 读流入口交给 BuiltinVoiceDict（dex 里已不再内嵌 base64）。
+     * fix50：把 assets 读流入口交给 BuiltinVoiceDictSource（dex 里已不再内嵌 base64）。
      * 重复调用安全；换 Context 时重新注入并清缓存。
      */
     private static void installAssetOpener(Context ctx) {
         final Context app = ctx.getApplicationContext() == null ? ctx : ctx.getApplicationContext();
-        BuiltinVoiceDict.setOpener(new BuiltinVoiceDict.Opener() {
+        BuiltinVoiceDictSource.setOpener(new BuiltinVoiceDictSource.Opener() {
             @Override
             public java.io.InputStream open(String name) throws Exception {
                 return app.getAssets().open(name);
@@ -405,7 +320,7 @@ public final class CustomVoiceDictStore {
         if (base.isEmpty()) {
             // 种子文件缺失/损坏：用 dex 里的内置表兜底（并尝试把文件重建出来，下次就读文件）
             try {
-                String y = BuiltinVoiceDict.yaml();
+                String y = BuiltinVoiceDictSource.yaml();
                 if (!TextUtils.isEmpty(y)) base = parseYaml(y);
             } catch (Throwable ignored) {
             }
@@ -414,7 +329,7 @@ public final class CustomVoiceDictStore {
                     java.io.FileOutputStream fos = new java.io.FileOutputStream(sf);
                     fos.write(("# seed_version: " + SEED_VERSION + "\n"
                             + "# 内置音色词典（含 vcge 声学分析，可手工修改，改动立即生效）。\n"
-                            + BuiltinVoiceDict.yaml()).getBytes(StandardCharsets.UTF_8));
+                            + BuiltinVoiceDictSource.yaml()).getBytes(StandardCharsets.UTF_8));
                     fos.close();
                     seedStamp = stamp(sf);
                 } catch (Throwable ignored) {
@@ -467,7 +382,7 @@ public final class CustomVoiceDictStore {
     public static synchronized void refreshIfChanged(Context ctx) {
         if (ctx == null) return;
         CTX_HOLDER = ctx.getApplicationContext();
-        if (!BuiltinVoiceDict.hasOpener()) installAssetOpener(ctx);
+        if (!BuiltinVoiceDictSource.hasOpener()) installAssetOpener(ctx);
         java.io.File sf = seedFile(ctx);
         java.io.File uf = null;
         for (java.io.File c : readCandidates(ctx)) {
@@ -510,7 +425,7 @@ public final class CustomVoiceDictStore {
         m = new HashMap<>();
         try {
             String y = readText(seedFile(CTX_HOLDER));
-            if (TextUtils.isEmpty(y)) y = BuiltinVoiceDict.yaml();
+            if (TextUtils.isEmpty(y)) y = BuiltinVoiceDictSource.yaml();
             if (!TextUtils.isEmpty(y)) {
                 for (Entry e : parseYaml(y)) m.put(keyOf(e), e);
             }
@@ -534,9 +449,8 @@ public final class CustomVoiceDictStore {
             Entry b = base.get(en.getKey());
             Entry u = en.getValue();
             if (b == null || u == null) continue;
-            if (TextUtils.equals(b.gender, u.gender) && TextUtils.equals(b.ageGroup, u.ageGroup)
-                    && TextUtils.equals(b.tags, u.tags) && TextUtils.equals(b.groups, u.groups)
-                    && sameAcousticCompat(b, u)) {
+            if (org.nobody.multitts.cloud.core.VoiceDictEntryComparePolicy
+                    .sameSeedDuplicate(b, u)) {
                 it.remove();
                 dropped++;
             }
@@ -546,18 +460,19 @@ public final class CustomVoiceDictStore {
 
     /** 这份文件是不是内置表的整份镜像（键值几乎完全一致）。 */
     static boolean isBuiltinMirror(List<Entry> user, List<Entry> base) {
-        if (user == null || base == null || base.isEmpty()) return false;
-        if (user.size() < base.size() * 0.9) return false;
-        java.util.Map<String, Entry> bm = new HashMap<>();
-        for (Entry e : base) bm.put(keyOf(e), e);
-        int same = 0;
-        for (Entry e : user) {
-            Entry b = bm.get(keyOf(e));
-            if (b == null) continue;
-            if (TextUtils.equals(b.gender, e.gender) && TextUtils.equals(b.ageGroup, e.ageGroup)
-                    && TextUtils.equals(b.tags, e.tags) && sameAcousticCompat(b, e)) same++;
+        return org.nobody.multitts.cloud.core.VoiceDictEntryComparePolicy
+                .isBuiltinMirror(toParsedList(user), toParsedList(base));
+    }
+
+    private static List<org.nobody.multitts.cloud.core.VoiceDictEntryParsePolicy.ParsedFields>
+            toParsedList(List<Entry> entries) {
+        List<org.nobody.multitts.cloud.core.VoiceDictEntryParsePolicy.ParsedFields> out = new ArrayList<>();
+        if (entries != null) {
+            for (Entry e : entries) {
+                if (e != null) out.add(e);
+            }
         }
-        return same >= (int) (user.size() * 0.9);
+        return out;
     }
 
     /** 单条写入索引（用户层覆盖内置层用）。 */
@@ -624,9 +539,6 @@ public final class CustomVoiceDictStore {
         totalCount = Math.max(totalCount, byId.size());
     }
 
-    public static synchronized int autoEntryCount() {
-        return autoEntries.size();
-    }
 
     /**
      * fix50：自动补全的条目直接并进用户层 {@code files/voice/custom_voice_dict.yaml}（只补缺、不覆盖），
@@ -730,62 +642,28 @@ public final class CustomVoiceDictStore {
      * 只在唯一命中时返回，避免 `alice` 这种短代号把整批女性音色全配错。
      */
     static synchronized Entry codeFuzzyMatch(String code) {
-        if (TextUtils.isEmpty(code) || code.length() < 3) return null;
-        String c = code.toLowerCase(Locale.ROOT);
-        Entry only = null;
-        int hits = 0;
-        for (Map.Entry<String, Entry> en : byCode.entrySet()) {
-            String k = en.getKey();
-            if (k.length() < 3 || k.equals(c)) continue;
-            if (!k.endsWith(c) && !c.endsWith(k)) continue;
-            only = en.getValue();
-            hits++;
-            if (hits > 1) return null;   // 多个都像就不猜
-        }
-        return hits == 1 ? only : null;
+        String key = org.nobody.multitts.cloud.core.VoiceDictTextPolicy.fuzzyUniqueKey(byCode.keySet(), code);
+        return key == null ? null : byCode.get(key);
     }
 
     /** 去掉 `_1` / `_2` 这类尾部序号（只在最后一段是纯数字时剥）。 */
     static String stripIndexSuffix(String s) {
-        if (TextUtils.isEmpty(s)) return s;
-        int i = s.lastIndexOf('_');
-        if (i <= 0 || i == s.length() - 1) return s;
-        String tail = s.substring(i + 1);
-        for (int k = 0; k < tail.length(); k++) {
-            if (!Character.isDigit(tail.charAt(k))) return s;
-        }
-        return s.substring(0, i);
+        return org.nobody.multitts.cloud.core.VoiceDictTextPolicy.stripIndexSuffix(s);
     }
 
     /** 抽出 2~6 个连续汉字，用于按音色中文名兜底匹配。 */
     static List<String> chineseRuns(String s) {
-        List<String> out = new ArrayList<>();
-        if (TextUtils.isEmpty(s)) return out;
-        StringBuilder cur = new StringBuilder();
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c >= 0x4E00 && c <= 0x9FFF) {
-                cur.append(c);
-            } else {
-                if (cur.length() >= 2 && cur.length() <= 6) out.add(cur.toString());
-                cur.setLength(0);
-            }
-        }
-        if (cur.length() >= 2 && cur.length() <= 6) out.add(cur.toString());
-        return out;
+        return org.nobody.multitts.cloud.core.VoiceDictTextPolicy.chineseRuns(s);
     }
 
     /** 取字符串尾部 N 个字符（音色名通常在显示名末尾）。 */
     static String tailName(String s, int n) {
-        if (TextUtils.isEmpty(s) || n <= 0) return "";
-        return s.length() <= n ? s : s.substring(s.length() - n);
+        return org.nobody.multitts.cloud.core.VoiceDictTextPolicy.tailName(s, n);
     }
 
     /** 词典 name 归一：去括号备注与空白。 */
     static String normalizeName(String name) {
-        if (TextUtils.isEmpty(name)) return "";
-        String s = name.replaceAll("[（(].*?[)）]", "").replaceAll("[\\s·・]+", "");
-        return s.trim();
+        return org.nobody.multitts.cloud.core.VoiceDictTextPolicy.normalizeName(name);
     }
 
     public static Entry lookup(Context ctx, String voiceId, String displayName) {
@@ -863,99 +741,28 @@ public final class CustomVoiceDictStore {
     /** 键相同且值也相同（只比会落盘的字段，避免 reviewed/hint 之类抖动被当成冲突）。 */
     private static boolean sameMeta(Entry a, Entry b) {
         if (a == null || b == null) return false;
-        return TextUtils.equals(a.gender, b.gender)
-                && TextUtils.equals(a.ageGroup, b.ageGroup)
-                && TextUtils.equals(a.tags, b.tags)
-                && TextUtils.equals(a.groups, b.groups)
-                && TextUtils.equals(a.name, b.name)
-                && sameConfidenceCompat(a.confidence, b.confidence)
-                && sameAcousticCompat(a, b);
+        return org.nobody.multitts.cloud.core.VoiceDictEntryComparePolicy
+                .sameMeta(a, b);
     }
 
-    /** 任一方没填才视为不一致；任一方缺省（-1/空）时按兼容处理，不把旧格式误判成冲突。 */
-    private static boolean sameConfidenceCompat(float a, float b) {
-        if (a < 0f || b < 0f) return true;
-        return sameConfidence(a, b);
-    }
-
-    /** fix56：声学字段兼容比较——只比较双方都填了的字段；旧格式缺省不算冲突。 */
-    private static boolean sameAcousticCompat(Entry a, Entry b) {
-        if (a == null || b == null) return true;
-        if (a.quality >= 0f && b.quality >= 0f && !sameFloat(a.quality, b.quality)) return false;
-        if (!a.scenes.isEmpty() && !b.scenes.isEmpty() && !TextUtils.equals(a.scenes, b.scenes)) return false;
-        if (a.rateCps >= 0f && b.rateCps >= 0f && !sameFloat(a.rateCps, b.rateCps)) return false;
-        if (a.f0Med >= 0f && b.f0Med >= 0f && !sameFloat(a.f0Med, b.f0Med)) return false;
-        if (a.f0P10 >= 0f && b.f0P10 >= 0f && !sameFloat(a.f0P10, b.f0P10)) return false;
-        if (a.f0P90 >= 0f && b.f0P90 >= 0f && !sameFloat(a.f0P90, b.f0P90)) return false;
-        if (a.f0RangeSt >= 0f && b.f0RangeSt >= 0f && !sameFloat(a.f0RangeSt, b.f0RangeSt)) return false;
-        if (a.hnr >= 0f && b.hnr >= 0f && !sameFloat(a.hnr, b.hnr)) return false;
-        if (a.jitter >= 0f && b.jitter >= 0f && !sameFloat(a.jitter, b.jitter)) return false;
-        if (a.shimmer >= 0f && b.shimmer >= 0f && !sameFloat(a.shimmer, b.shimmer)) return false;
-        if (a.f0Sd >= 0f && b.f0Sd >= 0f && !sameFloat(a.f0Sd, b.f0Sd)) return false;
-        if (a.sampleRate > 0 && b.sampleRate > 0 && a.sampleRate != b.sampleRate) return false;
-        if (!a.locale.isEmpty() && !b.locale.isEmpty() && !TextUtils.equals(a.locale, b.locale)) return false;
-        if (a.expressiveness >= 0f && b.expressiveness >= 0f && !sameFloat(a.expressiveness, b.expressiveness)) return false;
-        return true;
-    }
-
-    /** fix56：用户层旧条目覆盖 seed 时，把缺省的声学字段从 seed 条目补回来。 */
+    /** fix56：声学字段是否一致（导入去重/镜像检测用，避免把新增声学数据当重复丢掉）。 */
     static Entry mergeMissingAcoustic(Entry user, Entry base) {
         if (user == null) return base;
         if (base == null) return user;
-        String baseGroup = user.baseGroup.isEmpty() ? base.baseGroup : user.baseGroup;
-        String name = user.name.isEmpty() ? base.name : user.name;
-        String gender = user.gender.isEmpty() ? base.gender : user.gender;
-        String ageGroup = user.ageGroup.isEmpty() ? base.ageGroup : user.ageGroup;
-        String tags = user.tags.isEmpty() ? base.tags : user.tags;
-        String groups = user.groups.isEmpty() ? base.groups : user.groups;
-        String hint = user.hint.isEmpty() ? base.hint : user.hint;
-        float confidence = user.confidence >= 0f ? user.confidence : base.confidence;
-        float quality = user.quality >= 0f ? user.quality : base.quality;
-        String scenes = user.scenes.isEmpty() ? base.scenes : user.scenes;
-        float rateCps = user.rateCps >= 0f ? user.rateCps : base.rateCps;
-        float f0Med = user.f0Med >= 0f ? user.f0Med : base.f0Med;
-        float f0P10 = user.f0P10 >= 0f ? user.f0P10 : base.f0P10;
-        float f0P90 = user.f0P90 >= 0f ? user.f0P90 : base.f0P90;
-        float f0RangeSt = user.f0RangeSt >= 0f ? user.f0RangeSt : base.f0RangeSt;
-        float hnr = user.hnr >= 0f ? user.hnr : base.hnr;
-        float jitter = user.jitter >= 0f ? user.jitter : base.jitter;
-        float shimmer = user.shimmer >= 0f ? user.shimmer : base.shimmer;
-        float f0Sd = user.f0Sd >= 0f ? user.f0Sd : base.f0Sd;
-        int sampleRate = user.sampleRate > 0 ? user.sampleRate : base.sampleRate;
-        String locale = user.locale.isEmpty() ? base.locale : user.locale;
-        String source = user.dataSource.isEmpty() ? base.dataSource : user.dataSource;
-        float expressiveness = user.expressiveness >= 0f ? user.expressiveness : base.expressiveness;
-        return new Entry(user.id, user.engine, user.platform, user.code, name,
-                gender, ageGroup, tags, baseGroup, groups,
-                confidence, user.reviewed, hint, quality, scenes, rateCps, f0Med, f0P10,
-                f0P90, f0RangeSt, hnr, jitter, shimmer, f0Sd, sampleRate, locale, source, expressiveness);
+        return fromParsedFields(org.nobody.multitts.cloud.core.VoiceDictEntryComparePolicy
+                .mergeMissingAcoustic(user, base));
     }
 
     /** fix56：声学字段是否一致（导入去重/镜像检测用，避免把新增声学数据当重复丢掉）。 */
     private static boolean sameAcoustic(Entry a, Entry b) {
-        return sameFloat(a.quality, b.quality)
-                && TextUtils.equals(a.scenes, b.scenes)
-                && sameFloat(a.rateCps, b.rateCps)
-                && sameFloat(a.f0Med, b.f0Med)
-                && sameFloat(a.f0P10, b.f0P10)
-                && sameFloat(a.f0P90, b.f0P90)
-                && sameFloat(a.f0RangeSt, b.f0RangeSt)
-                && sameFloat(a.hnr, b.hnr)
-                && sameFloat(a.jitter, b.jitter)
-                && sameFloat(a.shimmer, b.shimmer)
-                && sameFloat(a.f0Sd, b.f0Sd)
-                && a.sampleRate == b.sampleRate
-                && TextUtils.equals(a.locale, b.locale)
-                && sameFloat(a.expressiveness, b.expressiveness);
+        return org.nobody.multitts.cloud.core.VoiceDictEntryComparePolicy
+                .sameAcoustic(a, b);
     }
 
     private static boolean sameFloat(float a, float b) {
-        return Math.abs(a - b) < 0.0001f;
+        return org.nobody.multitts.cloud.core.VoiceDictYamlScalarPolicy.sameFloat(a, b);
     }
 
-    private static boolean sameConfidence(float a, float b) {
-        return Math.abs(a - b) < 0.0001f;
-    }
 
     /** 读当前用户层（files/voice/custom_voice_dict.yaml），键 = keyOf。 */
     private static Map<String, Entry> readUserMap(Context ctx) {
@@ -1036,17 +843,6 @@ public final class CustomVoiceDictStore {
         }
     }
 
-    /**
-     * 兼容旧入口：预分析 + 直接覆盖写入（没人选就按"覆盖"处理）。
-     * fix50 起 UI 改走 {@link #planImport} + {@link #applyImport}，不再经过这里。
-     */
-    public static synchronized ImportResult importYamlText(Context ctx, String rawYaml) {
-        ImportPlan plan = planImport(ctx, rawYaml);
-        if (plan.incoming.isEmpty() && plan.invalid == 0) {
-            return new ImportResult(0, 0, "YAML 内容为空");
-        }
-        return applyImport(ctx, plan, true);
-    }
 
 
     /** 单测用：把 YAML 文本解析成条目列表（生产路径请用 lookup/ensureLoaded）。 */
@@ -1056,47 +852,23 @@ public final class CustomVoiceDictStore {
 
     private static String keyOf(Entry e) {
         if (e == null) return "";
-        if (!e.id.isEmpty()) return "id:" + e.id.toLowerCase(Locale.ROOT);
-        if (!e.engine.isEmpty() && !e.code.isEmpty()) {
-            return "ec:" + (e.engine + "_" + e.code).toLowerCase(Locale.ROOT);
-        }
-        return "pc:" + (e.platform + ":" + e.code).toLowerCase(Locale.ROOT);
+        return org.nobody.multitts.cloud.core.VoiceDictEntryComparePolicy.keyOf(e);
     }
 
     /** 把内存里的条目写成规范 YAML（导入后落盘用，字段顺序固定、可直接再导入）。 */
     static String serialize(List<Entry> entries) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("# 自定义音色词典（由 MultiTTS 自动生成，可继续手工编辑再导入）\n");
-        for (Entry e : entries) {
-            if (e == null) continue;
-            sb.append("-");
-            if (!e.id.isEmpty()) sb.append(" id: ").append(quote(e.id));
-            sb.append("\n");
-            if (!e.engine.isEmpty()) sb.append("  engine: ").append(quote(e.engine)).append("\n");
-            if (!e.platform.isEmpty()) sb.append("  platform: ").append(quote(e.platform)).append("\n");
-            if (!e.code.isEmpty()) sb.append("  code: ").append(quote(e.code)).append("\n");
-            if (!e.name.isEmpty()) sb.append("  name: ").append(quote(e.name)).append("\n");
-            if (!e.gender.isEmpty()) sb.append("  gender: ").append(e.gender).append("\n");
-            if (!e.ageGroup.isEmpty()) sb.append("  age: ").append(e.ageGroup).append("\n");
-            if (!e.tags.isEmpty()) sb.append("  tags: [").append(e.tags.replace(",", ", ")).append("]\n");
-            if (!e.baseGroup.isEmpty()) sb.append("  base_group: ").append(quote(e.baseGroup)).append("\n");
-            if (!e.groups.isEmpty()) sb.append("  groups: [").append(e.groups).append("]\n");
-            if (e.confidence >= 0f) sb.append("  confidence: ").append(e.confidence).append("\n");
-            sb.append("  reviewed: ").append(e.reviewed).append("\n");
-            if (!e.hint.isEmpty()) sb.append("  hint: ").append(quote(e.hint)).append("\n");
-            appendAcousticYaml(sb, e, "  ");
+        List<org.nobody.multitts.cloud.core.VoiceDictEntryParsePolicy.ParsedFields> list = new ArrayList<>();
+        if (entries != null) {
+            for (Entry e : entries) {
+                if (e == null) continue;
+                list.add(e);
+            }
         }
-        return sb.toString();
+        return org.nobody.multitts.cloud.core.VoiceDictEntryParsePolicy.Serializer.serialize(list);
     }
 
     private static String quote(String v) {
-        String s = v == null ? "" : v;
-        if (s.isEmpty()) return "''";
-        boolean need = s.contains(":") || s.contains("#") || s.startsWith(" ") || s.endsWith(" ")
-                || s.startsWith("-") || s.startsWith("[") || s.startsWith("{") || s.startsWith("'")
-                || s.startsWith("\"");
-        if (!need) return s;
-        return "'" + s.replace("'", "''") + "'";
+        return org.nobody.multitts.cloud.core.VoiceDictYamlScalarPolicy.quote(v);
     }
 
     public static synchronized void clear(Context ctx) {
@@ -1138,32 +910,13 @@ public final class CustomVoiceDictStore {
             if (!e.hint.isEmpty()) sb.append("  hint: ").append(quote(e.hint)).append('\n');
             if (e.confidence >= 0f) sb.append("  confidence: ").append(e.confidence).append('\n');
             sb.append("  reviewed: ").append(e.reviewed).append('\n');
-            appendAcousticYaml(sb, e, "  ");
+            org.nobody.multitts.cloud.core.VoiceDictEntryParsePolicy.Serializer
+                    .appendAcousticYaml(sb, e, "  ");
         }
         return sb.toString();
     }
 
     /** fix56：声学字段的 YAML 输出（serialize 与 exportMergedYaml 共用）。 */
-    private static void appendAcousticYaml(StringBuilder sb, Entry e, String indent) {
-        if (e.quality >= 0f) sb.append(indent).append("quality: ").append(e.quality).append('\n');
-        if (!e.scenes.isEmpty()) {
-            sb.append(indent).append("scenes: [").append(e.scenes.replace(",", ", ")).append("]\n");
-        }
-        if (e.rateCps >= 0f) sb.append(indent).append("rate_cps: ").append(e.rateCps).append('\n');
-        if (e.f0Med >= 0f) sb.append(indent).append("f0_med: ").append(e.f0Med).append('\n');
-        if (e.f0P10 >= 0f) sb.append(indent).append("f0_p10: ").append(e.f0P10).append('\n');
-        if (e.f0P90 >= 0f) sb.append(indent).append("f0_p90: ").append(e.f0P90).append('\n');
-        if (e.f0RangeSt >= 0f) sb.append(indent).append("f0_range_st: ").append(e.f0RangeSt).append('\n');
-        if (e.hnr >= 0f) sb.append(indent).append("hnr: ").append(e.hnr).append('\n');
-        if (e.jitter >= 0f) sb.append(indent).append("jitter: ").append(e.jitter).append('\n');
-        if (e.shimmer >= 0f) sb.append(indent).append("shimmer: ").append(e.shimmer).append('\n');
-        if (e.f0Sd >= 0f) sb.append(indent).append("f0_sd: ").append(e.f0Sd).append('\n');
-        if (e.expressiveness >= 0f) sb.append(indent).append("expressiveness: ").append(e.expressiveness).append('\n');
-        if (e.sampleRate > 0) sb.append(indent).append("sample_rate: ").append(e.sampleRate).append('\n');
-        if (!e.locale.isEmpty()) sb.append(indent).append("locale: ").append(quote(e.locale)).append('\n');
-        if (!e.dataSource.isEmpty()) sb.append(indent).append("source: ").append(quote(e.dataSource)).append('\n');
-    }
-
     /** 导出到应用私有目录，返回绝对路径；失败返回 null。 */
     public static synchronized String exportMergedYamlToFile(Context ctx) {
         if (ctx == null) return null;
@@ -1261,233 +1014,60 @@ public final class CustomVoiceDictStore {
         return out;
     }
 
-    /**
-     * 扁平 YAML 块解析：支持
-     *   - id: xxx / 缩进下一行 key: value
-     *   tags: [a, b]
-     *   tags:
-     *     - a
-     *     - b        ← 标准块式列表（v23-fix1 会静默丢标签，这里补上）
-     * 不支持嵌套对象/多文档——够用且零依赖。
-     */
     static List<Map<String, String>> parseYamlBlocks(String raw) {
-        List<Map<String, String>> list = new ArrayList<>();
-        if (TextUtils.isEmpty(raw)) return list;
-        if (raw.startsWith("\uFEFF")) raw = raw.substring(1);
-        String[] lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n");
-        Map<String, String> cur = null;
-        String listKey = null;
-        for (String orig : lines) {
-            if (orig == null) continue;
-            String noComment = stripComment(orig);
-            String trimmed = noComment.trim();
-            if (trimmed.isEmpty()) continue;
-            if (trimmed.equals("voices:") || trimmed.equals("entries:") || trimmed.equals("---")) continue;
-            int indent = leadingSpaces(noComment);
-            if (trimmed.startsWith("- ")) {
-                String rest = trimmed.substring(2).trim();
-                boolean blockItem = listKey != null && indent > 0 && rest.indexOf(':') < 0;
-                if (blockItem && cur != null) {
-                    appendListValue(cur, listKey, rest);
-                    continue;
-                }
-                if (cur != null && !cur.isEmpty()) list.add(cur);
-                cur = new LinkedHashMap<>();
-                listKey = null;
-                putKv(cur, rest);
-                continue;
-            }
-            if (cur == null) continue;
-            putKv(cur, trimmed);
-            int c = trimmed.indexOf(':');
-            if (c > 0 && trimmed.substring(c + 1).trim().isEmpty()) {
-                listKey = trimmed.substring(0, c).trim().toLowerCase(Locale.ROOT);
-            } else {
-                listKey = null;
-            }
-        }
-        if (cur != null && !cur.isEmpty()) list.add(cur);
-        return list;
-    }
-
-    private static int leadingSpaces(String line) {
-        int i = 0;
-        while (i < line.length() && (line.charAt(i) == ' ' || line.charAt(i) == '\t')) i++;
-        return i;
-    }
-
-    private static void appendListValue(Map<String, String> map, String key, String value) {
-        String v = unquote(value);
-        if (TextUtils.isEmpty(v)) return;
-        String prev = map.get(key);
-        if (TextUtils.isEmpty(prev)) {
-            map.put(key, v);
-        } else {
-            map.put(key, prev + "," + v);
-        }
-    }
-
-    private static void putKv(Map<String, String> map, String line) {
-        int idx = line.indexOf(':');
-        if (idx <= 0) return;
-        String k = line.substring(0, idx).trim().toLowerCase(Locale.ROOT);
-        String v = line.substring(idx + 1).trim();
-        v = unquote(v);
-        map.put(k, v);
+        return org.nobody.multitts.cloud.core.VoiceDictYamlScalarPolicy.parseYamlBlocks(raw);
     }
 
     static Entry buildEntry(Map<String, String> m) {
-        if (m == null || m.isEmpty()) return null;
-        String id = firstNonEmpty(m, "id", "voice_id", "voiceid");
-        String engine = firstNonEmpty(m, "engine", "engine_code", "prefix");
-        String platform = firstNonEmpty(m, "platform", "provider");
-        String code = firstNonEmpty(m, "code", "speaker", "voice");
-        if (id.isEmpty() && !engine.isEmpty() && !code.isEmpty()) {
-            id = engine + "_" + code;
-        }
-        if (id.isEmpty() && (platform.isEmpty() || code.isEmpty())) {
-            return null;
-        }
-        String name = firstNonEmpty(m, "name", "display_name", "label");
-        String gender = normalizeGender(firstNonEmpty(m, "gender", "sex"));
-        String age = normalizeAge(firstNonEmpty(m, "age", "age_group", "agegroup"));
-        String rawTags = firstNonEmpty(m, "tags", "traits", "style");
-        if (rawTags.startsWith("[") && rawTags.endsWith("]")) {
-            rawTags = rawTags.substring(1, rawTags.length() - 1);
-        }
-        String tags = VoiceTimbreAnalyzer.normalizeTagList(rawTags);
-        String baseGroup = firstNonEmpty(m, "base_group", "basegroup", "base", "family", "same_source");
-        String rawGroups = firstNonEmpty(m, "groups", "group", "role_group", "role", "bucket", "buckets");
-        if (rawGroups.startsWith("[") && rawGroups.endsWith("]")) {
-            rawGroups = rawGroups.substring(1, rawGroups.length() - 1);
-        }
-        String groups = normalizeGroups(rawGroups);
-        float conf = parseConfidence(firstNonEmpty(m, "confidence", "conf", "score"));
-        boolean reviewed = parseBool(firstNonEmpty(m, "reviewed", "verified", "manual"));
-        String hint = firstNonEmpty(m, "hint", "note", "focus");
-        float quality = parseFloat(firstNonEmpty(m, "quality", "quality_score", "acoustic_quality",
-                "声学质量分"), -1f);
-        String scenes = normalizeScenes(firstNonEmpty(m, "scenes", "scene", "recommend_scenes",
-                "推荐场景"));
-        float rateCps = parseFloat(firstNonEmpty(m, "rate_cps", "rate", "syllable_rate", "实际字/秒"), -1f);
-        float f0Med = parseFloat(firstNonEmpty(m, "f0_med", "f0_median", "f0"), -1f);
-        float f0P10 = parseFloat(firstNonEmpty(m, "f0_p10", "f0_low"), -1f);
-        float f0P90 = parseFloat(firstNonEmpty(m, "f0_p90", "f0_high"), -1f);
-        float f0RangeSt = parseFloat(firstNonEmpty(m, "f0_range_st", "f0_range", "音域跨度"), -1f);
-        float hnr = parseFloat(firstNonEmpty(m, "hnr", "hnr_db"), -1f);
-        float jitter = parseFloat(firstNonEmpty(m, "jitter", "jitter_pct"), -1f);
-        float shimmer = parseFloat(firstNonEmpty(m, "shimmer", "shimmer_pct"), -1f);
-        float f0Sd = parseFloat(firstNonEmpty(m, "f0_sd", "f0_sd_hz"), -1f);
-        int sampleRate = parseInt(firstNonEmpty(m, "sample_rate", "samplerate", "sr", "采样率"), 0);
-        String locale = firstNonEmpty(m, "locale", "language", "lang");
-        String source = firstNonEmpty(m, "source", "data_source");
-        float expressiveness = parseFloat(firstNonEmpty(m, "expressiveness", "起伏度"), -1f);
-        return new Entry(id, engine, platform, code, name, gender, age, tags, baseGroup, groups,
-                conf, reviewed, hint, quality, scenes, rateCps, f0Med, f0P10, f0P90, f0RangeSt,
-                hnr, jitter, shimmer, f0Sd, sampleRate, locale, source, expressiveness);
+        org.nobody.multitts.cloud.core.VoiceDictEntryParsePolicy.ParsedFields f =
+                org.nobody.multitts.cloud.core.VoiceDictEntryParsePolicy.parse(m);
+        if (f == null) return null;
+        return fromParsedFields(f);
+    }
+
+    private static Entry fromParsedFields(
+            org.nobody.multitts.cloud.core.VoiceDictEntryParsePolicy.ParsedFields f) {
+        if (f instanceof Entry) return (Entry) f;
+        return new Entry(f.id, f.engine, f.platform, f.code, f.name, f.gender, f.ageGroup, f.tags,
+                f.baseGroup, f.groups, f.confidence, f.reviewed, f.hint, f.quality, f.scenes,
+                f.rateCps, f.f0Med, f.f0P10, f.f0P90, f.f0RangeSt, f.hnr, f.jitter, f.shimmer,
+                f.f0Sd, f.sampleRate, f.locale, f.dataSource, f.expressiveness);
     }
 
     /** fix56：推荐场景归一（去括号、拆分中英文分隔符、去重，内部统一逗号分隔）。 */
     static String normalizeScenes(String raw) {
-        String s = safe(raw);
-        if (s.startsWith("[") && s.endsWith("]")) s = s.substring(1, s.length() - 1);
-        if (s.isEmpty()) return "";
-        LinkedHashSet<String> out = new LinkedHashSet<>();
-        for (String part : s.split("[,，、;；/]+")) {
-            String t = safe(unquote(part));
-            if (!t.isEmpty()) out.add(t);
-        }
-        return TextUtils.join(",", out);
+        return org.nobody.multitts.cloud.core.VoiceDictYamlScalarPolicy.normalizeScenes(raw);
     }
-
-    private static final java.util.regex.Pattern NUMBER_PATTERN =
-            java.util.regex.Pattern.compile("-?\\d+(?:\\.\\d+)?");
 
     /** fix56：宽松数字解析，兼容 "10.2 st" / "256.7 Hz" / "16.8dB" 这类带单位文本。 */
-    private static float parseFloat(String s, float def) {
-        if (TextUtils.isEmpty(s)) return def;
-        String t = s.trim();
-        try {
-            float v = Float.parseFloat(t);
-            return Float.isNaN(v) || Float.isInfinite(v) ? def : v;
-        } catch (Throwable ignored) {
-        }
-        java.util.regex.Matcher m = NUMBER_PATTERN.matcher(t);
-        if (m.find()) {
-            try {
-                float v = Float.parseFloat(m.group());
-                return Float.isNaN(v) || Float.isInfinite(v) ? def : v;
-            } catch (Throwable ignored) {
-            }
-        }
-        return def;
-    }
 
-    private static int parseInt(String s, int def) {
-        float v = parseFloat(s, Float.NaN);
-        return Float.isNaN(v) ? def : Math.round(v);
-    }
 
     private static String normalizeGender(String g) {
-        String s = safe(g).toLowerCase(Locale.ROOT);
-        if (s.equals("male") || s.equals("m") || s.contains("男")) return "male";
-        if (s.equals("female") || s.equals("f") || s.contains("女")) return "female";
-        return "";
+        return org.nobody.multitts.cloud.core.VoiceDictYamlScalarPolicy.normalizeGender(g);
     }
 
     private static String normalizeAge(String a) {
-        String s = safe(a).toLowerCase(Locale.ROOT);
-        if (s.equals("child") || s.contains("童") || s.contains("幼")) return "child";
-        if (s.equals("teen") || s.contains("少年") || s.contains("少女")) return "teen";
-        // “成年”在本书库口径里是青年（v12-v15 已统一），不是中年
-        if (s.equals("young") || s.contains("青年") || s.contains("成年")) return "young";
-        if (s.equals("middle") || s.contains("中年") || s.contains("壮年")) return "middle";
-        if (s.equals("elder") || s.contains("老年") || s.contains("老人") || s.contains("老太太")
-                || s.contains("老爷子") || s.contains("老翁") || s.contains("老朽") || s.contains("年迈")) return "elder";
-        return "";
+        return org.nobody.multitts.cloud.core.VoiceDictYamlScalarPolicy.normalizeAge(a);
     }
 
     private static float parseConfidence(String s) {
-        if (TextUtils.isEmpty(s)) return -1f;
-        try {
-            float v = Float.parseFloat(s.trim());
-            if (v > 1f && v <= 100f) v /= 100f;
-            if (v >= 0f && v <= 1f) return v;
-        } catch (Throwable ignored) {}
-        return -1f;
+        return org.nobody.multitts.cloud.core.VoiceDictYamlScalarPolicy.parseConfidence(s);
     }
 
     private static boolean parseBool(String s) {
-        String v = safe(s).toLowerCase(Locale.ROOT);
-        return v.equals("true") || v.equals("1") || v.equals("yes") || v.equals("是") || v.equals("已复核");
+        return org.nobody.multitts.cloud.core.VoiceDictYamlScalarPolicy.parseBool(s);
     }
 
     private static String stripComment(String line) {
-        boolean inSingle = false, inDouble = false;
-        for (int i = 0; i < line.length(); i++) {
-            char c = line.charAt(i);
-            if (c == '\'' && !inDouble) inSingle = !inSingle;
-            else if (c == '"' && !inSingle) inDouble = !inDouble;
-            else if (c == '#' && !inSingle && !inDouble) return line.substring(0, i);
-        }
-        return line;
+        return org.nobody.multitts.cloud.core.VoiceDictYamlScalarPolicy.stripComment(line);
     }
 
     private static String unquote(String s) {
-        if (s.length() >= 2) {
-            if ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'"))) {
-                return s.substring(1, s.length() - 1).trim();
-            }
-        }
-        return s;
+        return org.nobody.multitts.cloud.core.VoiceDictYamlScalarPolicy.unquote(s);
     }
 
     private static String firstNonEmpty(Map<String, String> m, String... keys) {
-        for (String k : keys) {
-            String v = m.get(k);
-            if (!TextUtils.isEmpty(v)) return v.trim();
-        }
-        return "";
+        return org.nobody.multitts.cloud.core.VoiceDictEntryParsePolicy.firstNonEmpty(m, keys);
     }
 
     private static String safe(String s) {
@@ -1531,24 +1111,6 @@ public final class CustomVoiceDictStore {
         }
     }
 
-    /**
-     * 从系统文件选择器返回的 Uri 读取并按 id 合并导入自定义词典。
-     * 支持 .yaml / .yml 文本文件，以及 .zip 压缩包（优先读取 *voice_dict*.yaml / *custom_voice_dict*.yaml / *dict*.yaml，
-     * 其次读取第一个非 config.yaml 的 .yaml/.yml，兜底读取任意 .yaml/.yml）。
-     * <p>fix50：UI 已改走 {@link #readFromUri} + {@link #planImport} + {@link #applyImport}（会弹冲突确认），
-     * 本方法保留给老调用方，等价于"没人选就直接覆盖"。</p>
-     */
-    public static ImportResult importFromUri(Context ctx, android.net.Uri uri) {
-        Picked p = readFromUri(ctx, uri);
-        if (p.error != null) return new ImportResult(0, 0, p.error);
-        ImportPlan plan = planImport(ctx, p.yaml, p.name);
-        ImportResult res = applyImport(ctx, plan, true);
-        if (res.count == 0 && plan.incoming.isEmpty() && p.name != null) {
-            return new ImportResult(0, res.skipped, "[" + p.name + "] " + res.message
-                    + "（压缩包内未挑到有效词典，建议只把 *voice_dict*.yaml 打进去）");
-        }
-        return res;
-    }
 
     private static String[] extractBestYamlFromZip(byte[] zipBytes) throws Exception {
         String bestName = null;
@@ -1645,32 +1207,10 @@ public final class CustomVoiceDictStore {
     }
 
     public static String normalizeSingleGroup(String raw) {
-        String s = safe(raw);
-        if (s.isEmpty()) return "";
-        String lower = s.toLowerCase(Locale.ROOT);
-        if (s.equals("男主") || s.equals("男主角") || s.equals("男性主角") || lower.equals("male_lead")) return "男性主角";
-        if (s.equals("女主") || s.equals("女主角") || s.equals("女性主角") || lower.equals("female_lead")) return "女性主角";
-        if (s.equals("女少年") || s.equals("女性少年") || s.equals("少女") || lower.equals("female_teen")) return "女性少年";
-        if (s.equals("男少年") || s.equals("男性少年") || s.equals("少年") || lower.equals("male_teen")) return "男性少年";
-        if (s.equals("女青年") || s.equals("女性青年") || lower.equals("female_young")) return "女性青年";
-        if (s.equals("男青年") || s.equals("男性青年") || lower.equals("male_young")) return "男性青年";
-        if (s.equals("女中年") || s.equals("女性中年") || s.equals("女中") || lower.equals("female_middle")) return "女性中年";
-        if (s.equals("男中年") || s.equals("男性中年") || s.equals("男中") || lower.equals("male_middle")) return "男性中年";
-        if (s.equals("女老年") || s.equals("女性老年") || s.equals("女老") || lower.equals("female_elder")) return "女性老年";
-        if (s.equals("男老年") || s.equals("男性老年") || s.equals("男老") || lower.equals("male_elder")) return "男性老年";
-        if (s.contains("童") || s.contains("娃") || lower.equals("child")) return "儿童";
-        if (s.contains("旁白") || s.contains("解说") || lower.equals("narrator")) return "旁白";
-        return s;
+        return org.nobody.multitts.cloud.core.VoiceGroupPolicy.normalizeSingleGroup(raw);
     }
 
     public static String normalizeGroups(String raw) {
-        String s = safe(raw);
-        if (s.isEmpty()) return "";
-        LinkedHashSet<String> out = new LinkedHashSet<>();
-        for (String part : s.split("[,，/、;；\\s]+")) {
-            String norm = normalizeSingleGroup(unquote(part));
-            if (!norm.isEmpty()) out.add(norm);
-        }
-        return out.isEmpty() ? "" : TextUtils.join(",", out);
+        return org.nobody.multitts.cloud.core.VoiceGroupPolicy.normalizeGroups(raw);
     }
 }

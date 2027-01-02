@@ -1,5 +1,19 @@
 package org.nobody.multitts.cloud;
 
+
+
+
+
+
+
+import org.nobody.multitts.cloud.core.PinyinTable;
+import org.nobody.multitts.cloud.core.NamePhoneticIndex;
+import org.nobody.multitts.cloud.core.KinshipVocativeMemory;
+import org.nobody.multitts.cloud.core.DialogueSceneMemory;
+import org.nobody.multitts.cloud.core.DialogueFillPlanner;
+import org.nobody.multitts.cloud.core.DialogueTurnPolicy;
+import org.nobody.multitts.cloud.core.SelfIdentityPolicy;
+import org.nobody.multitts.cloud.core.ChineseSpeechCue;
 import android.content.Context;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -85,7 +99,8 @@ public final class DialogueContextTracker {
      * <p>保留 2 参签名＝"两个候选都不可信"的旧语义，老调用点/老用例不受影响。</p>
      */
     public static boolean shouldAbstainAlternation(int sceneSpeakerCount, boolean hasHighConfidencePrev) {
-        return shouldAbstainAlternation(sceneSpeakerCount, hasHighConfidencePrev, false);
+        return org.nobody.multitts.cloud.core.DialogueAlternationPolicy
+                .shouldAbstainAlternation(sceneSpeakerCount, hasHighConfidencePrev);
     }
 
     /**
@@ -95,8 +110,8 @@ public final class DialogueContextTracker {
      */
     public static boolean shouldAbstainAlternation(int sceneSpeakerCount, boolean hasHighConfidencePrev,
                                                    boolean bothCandidatesConfirmed) {
-        return shouldAbstainAlternation(sceneSpeakerCount, hasHighConfidencePrev,
-                bothCandidatesConfirmed, false);
+        return org.nobody.multitts.cloud.core.DialogueAlternationPolicy
+                .shouldAbstainAlternation(sceneSpeakerCount, hasHighConfidencePrev, bothCandidatesConfirmed);
     }
 
     /**
@@ -106,10 +121,9 @@ public final class DialogueContextTracker {
     public static boolean shouldAbstainAlternation(int sceneSpeakerCount, boolean hasHighConfidencePrev,
                                                    boolean bothCandidatesConfirmed,
                                                    boolean pairInterruptedByThird) {
-        if (!hasHighConfidencePrev) return true;
-        if (pairInterruptedByThird) return true;
-        if (sceneSpeakerCount >= 6) return true;
-        return sceneSpeakerCount >= 3 && !bothCandidatesConfirmed;
+        return org.nobody.multitts.cloud.core.DialogueAlternationPolicy
+                .shouldAbstainAlternation(sceneSpeakerCount, hasHighConfidencePrev,
+                        bothCandidatesConfirmed, pairInterruptedByThird);
     }
     private static String sLastDialogueSpeaker = null;
     /** fix160：上一句对白说话人的角色来源，和 sLastDialogueSpeaker 同步写入；无角色证据时为空，绝不按音色 ID 反查。 */
@@ -406,7 +420,6 @@ public final class DialogueContextTracker {
     private static final Map<String, Integer> TRANSIENT_GENDER_SCORE = new HashMap<>();
     private static final Set<String> HOST_MANUAL_ROLES = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
     private static volatile List<BackgroundRoleAnalyzer.HostRoleRule> sHostRoleRules = Collections.emptyList();
-    private static final Set<String> CLEANED_AUTO_KEYS = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
 
     public static boolean isKnownHostManualRole(String roleName) {
         if (roleName == null) return false;
@@ -431,7 +444,8 @@ public final class DialogueContextTracker {
         return null;
     }
     static boolean isDisallowedSingleCharSuffixRole(String name) {
-        return name == null || name.isEmpty() || (name.length() == 1 && SINGLE_CHAR_KIN_OR_TITLE.matcher(name).matches());
+        return org.nobody.multitts.cloud.core.DialogueAlternationPolicy
+                .isDisallowedSingleCharSuffixRole(name);
     }
     private static final Map<String, Integer> TRANSIENT_ROLE_COUNTS = new HashMap<>();
     private static final Pattern CLAUSE_SPLIT = Pattern.compile("[。！？…；，,、\\s“”‘’「」『』:：]");
@@ -544,7 +558,6 @@ public final class DialogueContextTracker {
     private static final Pattern VOCATIVE_SINGLE_CHAR_SUFFIX = Pattern.compile("^[总董局厅部处科队导工哥姐叔姨伯婶]$");
     /** fix153：古白话「秦郎/李娘/三兄」这类“姓/排行 + 单字亲称”也常作句首呼语，填入两字呼语缺口。 */
     private static final Pattern VOCATIVE_SINGLE_ADDRESS = Pattern.compile("^[郎娘兄姐弟妹哥嫂公婆]$");
-    private static final Pattern SINGLE_CHAR_KIN_OR_TITLE = Pattern.compile("^[姐哥弟妹叔姨伯婶总董局厅部处科]$");
     private static final Pattern VOCATIVE_SINGLE_FOLLOW = Pattern.compile(
             "^(?:$|[，。？！、：；,.?!:;“”\"「」『』\\s]|啊|呀|呐|呢|吧|您|你|咱|这|那|请|别|快|帮|看|听|说|来|走|坐|有|没|是|在|也|还|不|怎|何|谁)");
     private static final Pattern VOCATIVE_FOLLOW_BOUNDARY = Pattern.compile(
@@ -555,31 +568,8 @@ public final class DialogueContextTracker {
      * 旧逻辑只认姓+称谓，会把“恪哥儿，丽质……”误判成李恪本人说的。
      */
     static boolean isGivenNameVocative(String quoteText, String candidateRole) {
-        if (isEmptyStr(quoteText) || isEmptyStr(candidateRole)) return false;
-        String role = stripBookPrefix(candidateRole);
-        if (role.length() < 2) return false;
-        String t = quoteText.trim();
-        while (!t.isEmpty() && "“”\"「」『』".indexOf(t.charAt(0)) >= 0) t = t.substring(1).trim();
-        if (t.isEmpty()) return false;
-        char surname = role.charAt(0);
-        String given = role.substring(1);
-        if (given.length() == 1) {
-            if (t.length() >= 3 && t.charAt(0) == given.charAt(0)) {
-                String rest = t.substring(1);
-                String[] suffixes = {"哥儿", "姐儿", "兄弟", "妹子", "弟弟", "妹妹", "哥哥", "姐姐", "儿", "弟", "妹", "哥", "姐", "兄", "郎君", "公子", "姑娘", "少爷", "小姐", "大人", "将军", "殿下", "王爷"};
-                for (String suf : suffixes) {
-                    if (rest.startsWith(suf)) {
-                        String after = rest.substring(suf.length());
-                        if (after.isEmpty() || "，。？！、：；,.?!:; ".indexOf(after.charAt(0)) >= 0
-                                || "呀啊呢吧您你咱这那请别快帮看听说来走坐既若虽因可要就还又怎何谁哪".indexOf(after.charAt(0)) >= 0) return true;
-                    }
-                }
-            }
-        } else if (t.length() > given.length() && t.startsWith(given)) {
-            String after = t.substring(given.length());
-            if (after.isEmpty() || "，。？！、：；,.?!:; ".indexOf(after.charAt(0)) >= 0) return true;
-        }
-        return false;
+        return org.nobody.multitts.cloud.core.DialogueAlternationPolicy
+                .isGivenNameVocative(quoteText, candidateRole);
     }
 
     /**
@@ -776,11 +766,7 @@ public final class DialogueContextTracker {
 
     /** fix140：行政/地点类后缀的名字（“长乐乡”“长安城”）不是说话人，不能进临时池或交替对。 */
     private static boolean isLikelyPlaceName(String n) {
-        if (isEmptyStr(n)) return false;
-        String s = n.trim();
-        if (s.length() < 3) return false;
-        char last = s.charAt(s.length() - 1);
-        return "乡镇村县郡州府城关寨堡集庄".indexOf(last) >= 0;
+        return org.nobody.multitts.cloud.core.DialogueNamePolicy.isLikelyPlaceName(n);
     }
 
     /** 名字本身是否可信：在角色库里、能解析成别名主角色、已在临时池、或是称谓/过场角色。 */
@@ -1225,8 +1211,6 @@ public final class DialogueContextTracker {
      * 宿主 RuleRule / VoicePair 的角色标签常带书名前缀（「《初唐大地主 精校版》+李德奖」），
      * 直接显示会当成角色名，匹配声音池也会落空。这里统一剥成纯人名。
      */
-    private static final Pattern BOOK_PREFIX_PATTERN =
-            Pattern.compile("^[《【\\[][^》】\\]]{0,60}[》】\\]]\\s*[+＋]\\s*");
     /** perf177：高频路径预编译引号/空白剥离正则，避免每次朗读分句都重新编译 Pattern。 */
     private static final Pattern QUOTES_WHITESPACE = Pattern.compile("[“”\"「」『』\\s]");
     private static final Pattern SURNAME_MOU = Pattern.compile("([\\u4e00-\\u9fa5])某");
@@ -1236,16 +1220,7 @@ public final class DialogueContextTracker {
     }
 
     public static String stripBookPrefix(String s) {
-        if (s == null) return "";
-        String t = s.trim();
-        if (t.isEmpty()) return "";
-        t = BOOK_PREFIX_PATTERN.matcher(t).replaceFirst("");
-        int p = Math.max(t.lastIndexOf('+'), t.lastIndexOf('＋'));
-        if (p > 0 && p < t.length() - 1) {
-            String tail = t.substring(p + 1).trim();
-            if (!tail.isEmpty()) t = tail;
-        }
-        return t.trim();
+        return org.nobody.multitts.cloud.core.BookNameCodec.stripBookPrefix(s);
     }
 
     /** fix162：群体/复数名词（“蚕农们”“商贾们”“群臣”）不是具体说话人，不能拿来承载第一人称台词。 */
@@ -1302,17 +1277,11 @@ public final class DialogueContextTracker {
         while (sRecentParagraphs.size() > RECENT_PARAGRAPH_KEEP) sRecentParagraphs.pollFirst();
     }
 
-    static void clearRecentParagraphsForTest() {
-        sRecentParagraphs.clear();
-    }
 
     static void rememberRecentParagraphForTest(String text) {
         rememberRecentParagraph(text);
     }
 
-    static List<String> snapshotRecentParagraphsForTest() {
-        return new ArrayList<>(sRecentParagraphs);
-    }
 
     /**
      * fix142：把“最近若干段 + 本批 segments”拼成滑窗窗口，从尾部（当前段）向前装，
@@ -1711,36 +1680,7 @@ public final class DialogueContextTracker {
         return name != null && (name.contains("*") || name.contains("|") || name.contains("[") || name.contains("("));
     }
 
-    private static String findLikelyRoleNameInObject(Object obj, String excludeVoice) {
-        if (obj == null) return null;
-        for (Field f : obj.getClass().getDeclaredFields()) {
-            try {
-                if (f.getType() != String.class) continue;
-                f.setAccessible(true);
-                String val = (String) f.get(obj);
-                if (val == null) continue;
-                String t = val.trim();
-                if (t.length() < 2 || t.length() > 6 || t.equals(excludeVoice)) continue;
-                if (isAbstractHostRole(t) || isRegexLikeRole(t)) continue;
-                if (BackgroundRoleAnalyzer.isValidRoleName(t)) return t;
-            } catch (Throwable ignored) {}
-        }
-        return null;
-    }
 
-    private static String readRoleStringField(Object obj, String... names) {
-        if (obj == null || names == null) return null;
-        Class<?> cls = obj.getClass();
-        for (String fn : names) {
-            try {
-                Object val = cls.getField(fn).get(obj);
-                if (val instanceof String && !((String) val).trim().isEmpty()) {
-                    return (String) val;
-                }
-            } catch (Throwable ignored) {}
-        }
-        return null;
-    }
 
     private static volatile String sCachedActiveBook = "";
 
@@ -1823,7 +1763,7 @@ public final class DialogueContextTracker {
                 if ("HOST_MANUAL".equals(rule.speakerId)) continue;
                 // fix111：本书/手动分配表（VoicePair）优先于全局「角色管理」同名规则。
                 // 以前全局角色管理会覆盖本书绑定，乃至把同名角色串到另一本书/模板音色上，听感就是“角色全乱”。
-                String pureClean = stripBookRolePrefix(clean);
+                String pureClean = stripBookPrefix(clean);
                 if (pureNames.contains(clean) || (!isEmptyStr(pureClean) && pureNames.contains(pureClean))) continue;
                 mergeRoleEntryWithManualPrecedence(map, isManualMap, pureNames, clean, rule.speakerId, true);
             }
@@ -1956,48 +1896,12 @@ public final class DialogueContextTracker {
     }
 
     public static String formatAbstractRoleLabel(String gender, String age, boolean isProtagonist) {
-        String g = gender == null ? "" : gender.trim().toLowerCase(Locale.ROOT);
-        String a = age == null ? "" : age.trim().toLowerCase(Locale.ROOT);
-        boolean fem = "female".equals(g) || g.contains("女");
-        boolean male = "male".equals(g) || g.contains("男");
-        if (isProtagonist) {
-            if (fem) return "女性主角";
-            if (male) return "男性主角";
-        }
-        if ("elder".equals(a) || a.contains("老")) {
-            if (fem) return "女性老年";
-            if (male) return "男性老年";
-            return "老年角色";
-        }
-        if ("middle".equals(a) || a.contains("中")) {
-            if (fem) return "女性中年";
-            if (male) return "男性中年";
-            return "中年角色";
-        }
-        if ("teen".equals(a) || "child".equals(a) || a.contains("少") || a.contains("童")) {
-            if (fem) return "女性少年";
-            if (male) return "男性少年";
-            return "少年角色";
-        }
-        if (fem) return "女性青年";
-        if (male) return "男性青年";
-        return "通用角色";
+        return org.nobody.multitts.cloud.core.RoleAbstractLabelPolicy.formatAbstractRoleLabel(gender, age, isProtagonist);
     }
 
     /** fix130：持久层统一存纯文本分组名；旧版本写入的 emoji 前缀在读写时自动剥掉。 */
     static String stripAbstractLabelEmoji(String raw) {
-        if (raw == null) return "";
-        String s = raw.trim();
-        while (!s.isEmpty()) {
-            int cp = s.codePointAt(0);
-            if ((cp >= 0x1F000 && cp <= 0x1FAFF) || (cp >= 0x2600 && cp <= 0x27BF)
-                    || cp == 0xFE0F || cp == 0x200D || cp == 0x20E3) {
-                s = s.substring(Character.charCount(cp)).trim();
-                continue;
-            }
-            break;
-        }
-        return s;
+        return org.nobody.multitts.cloud.core.RoleAbstractLabelPolicy.stripEmojiPrefix(raw);
     }
 
     /** 自动识别/扫描写入抽象分组标签；fix129：用户手动改过的角色标签不再被自动分析覆盖。 */
@@ -2249,14 +2153,14 @@ public final class DialogueContextTracker {
      * 只信角色库精确名、已登记别名、唯一别名/角色后缀；歧义或库外一律返回空。
      */
     static String resolveSelfIdentityRole(Context ctx, String book, String text) {
-        List<String> ids = SelfIdentityResolver.extractIdentityCandidates(text);
+        List<String> ids = SelfIdentityPolicy.extractIdentityCandidates(text);
         // fix153：古白话“秦某/张某感谢诸位”也是强自称；优先在当前配对/场景内解析唯一同姓角色。
         String surnameSelfRole = resolveSurnameSelfReferenceRole(ctx, text);
         if (!isEmptyStr(surnameSelfRole)) return surnameSelfRole;
         if (ids.isEmpty()) return "";
         ensureAliasMapLoaded(ctx);
         for (String id : ids) {
-            for (String key : SelfIdentityResolver.candidateKeys(id)) {
+            for (String key : SelfIdentityPolicy.candidateKeys(id)) {
                 String exact = findKnownRoleEqual(key);
                 if (!isEmptyStr(exact)) return exact;
                 String mapped = lookupAliasMainRole(ctx, book, key);
@@ -2282,7 +2186,7 @@ public final class DialogueContextTracker {
      * 多候选（如同时有秦寿、秦叔宝）一律弃权，避免把自称硬指给错误同姓角色。
      */
     private static String resolveSurnameSelfReferenceRole(Context ctx, String text) {
-        List<String> surnames = SelfIdentityResolver.extractSurnameSelfReferences(text);
+        List<String> surnames = SelfIdentityPolicy.extractSurnameSelfReferences(text);
         if (surnames.isEmpty()) return "";
         for (String surname : surnames) {
             // 1) 当前双人配对里恰好一位同姓 → 最可信
@@ -2352,7 +2256,7 @@ public final class DialogueContextTracker {
         Map<String, String> aliases = currentBookAliasesForPhonetic(ctx, book);
         NamePhoneticIndex index = NamePhoneticIndex.build(roles, aliases, table);
         for (String id : ids) {
-            for (String key : SelfIdentityResolver.candidateKeys(id)) {
+            for (String key : SelfIdentityPolicy.candidateKeys(id)) {
                 String role = index.resolveUnique(key);
                 if (!isEmptyStr(role) && isRoleBindable(ctx, role)) return role;
             }
@@ -2442,11 +2346,11 @@ public final class DialogueContextTracker {
             int bar = k.lastIndexOf('|');
             if (bar >= 0) k = k.substring(bar + 1);
             addVocativeVariant(out, k);
-            for (String title : SelfIdentityResolver.titleSuffixVariants(k)) {
+            for (String title : SelfIdentityPolicy.titleSuffixVariants(k)) {
                 addVocativeVariant(out, title);
             }
         }
-        for (String title : SelfIdentityResolver.titleSuffixVariants(pure)) {
+        for (String title : SelfIdentityPolicy.titleSuffixVariants(pure)) {
             addVocativeVariant(out, title);
         }
         return out;
@@ -3842,12 +3746,12 @@ public final class DialogueContextTracker {
                 if (!swBatch.isEmpty()) {
                     java.util.Set<String> swRoles = new java.util.LinkedHashSet<>();
                     for (String rn : sSortedRoleNames) {
-                        String pure = stripBookRolePrefix(rn);
+                        String pure = stripBookPrefix(rn);
                         if (!isEmptyStr(pure)) swRoles.add(pure);
                     }
                     if (swRoles.isEmpty()) {
                         for (String k : sVoicePairByPureName.keySet()) {
-                            String pure = stripBookRolePrefix(k);
+                            String pure = stripBookPrefix(k);
                             if (!isEmptyStr(pure)) swRoles.add(pure);
                         }
                     }
@@ -4622,10 +4526,10 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                     String preAltVoice = "";
                     String preAltRole = "";
                     String preAltSource = "";
-                    boolean noAddressHere = !isAddressOrReportOpening(segText)
+                    boolean noAddressHere = !DialogueTurnPolicy.isAddressOrReportOpening(segText)
                             && isEmptyStr(findAddressedRoleInContext(segText));
                     if (noAddressHere) {
-                        boolean prevNarrHypo = isHypotheticalNarration(prevText)
+                        boolean prevNarrHypo = DialogueTurnPolicy.isHypotheticalNarration(prevText)
                                 && (prevFromLastNarration || prevIsNarration);
                         if (prevNarrHypo && sSpeakerA != null && sSpeakerB != null
                                 && !isEmptyStr(sLastPairSpeaker)
@@ -4645,7 +4549,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                             }
                             if (prevWasDialogue) prevDlg = prevText;
                             else if (isEmptyStr(prevText)) prevDlg = sLastDialogueText;
-                            if (!isEmptyStr(prevDlg) && looksLikeSameSpeakerExclamationRun(prevDlg, segText)
+                            if (!isEmptyStr(prevDlg) && DialogueTurnPolicy.looksLikeSameSpeakerExclamationRun(prevDlg, segText)
                                     && !isEmptyStr(sLastDialogueSpeaker)
                                     && !isNarrationVoiceIdOrName(sLastDialogueSpeaker)) {
                                 preAltVoice = sLastDialogueSpeaker;
@@ -5108,7 +5012,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         if (map == null || isEmptyStr(voice)) return names;
         for (Map.Entry<String, String> e : map.entrySet()) {
             if (voice.equals(e.getValue()) && !isEmptyStr(e.getKey())) {
-                String pure = stripBookRolePrefix(e.getKey());
+                String pure = stripBookPrefix(e.getKey());
                 if (!isEmptyStr(pure)) names.add(pure);
             }
         }
@@ -5469,7 +5373,7 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         if (VOCATIVE_TITLE_OPENING.matcher(segText.trim()).find()) return null;
         // fix142：单段调用让这条规则首次在生产生效，必须加门控：句首就是称呼/启禀回禀的，
         // 前句旁白主语多半是被称呼的那个人（如“李世民…。‘皇上，挥泪跳楼价…’”），不能算说话人。
-        if (isAddressOrReportOpening(segText)) return null;
+        if (DialogueTurnPolicy.isAddressOrReportOpening(segText)) return null;
         // fix142：条件假设句（“要是李世民…”“如果…”）里的名字不是本段施事主语
         String pnt = prevNarration.trim();
         String[] hypot = {"要是", "如果", "若是", "假如", "假设", "万一", "一旦"};
@@ -5484,24 +5388,6 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         if (isEmptyStr(lead)) return null;
         if (isSelfAddressedVocative(segText, lead) || isGivenNameVocative(segText, lead)) return null;
         return lead;
-    }
-
-    /** fix142/fix145：句形规则已拆到 DialogueTurnRules，这里保留入口兼容旧调用。 */
-    private static boolean isAddressOrReportOpening(String segText) {
-        return DialogueTurnRules.isAddressOrReportOpening(segText);
-    }
-
-    /** fix143：条件假设旁白（“要是李世民…”）不构成换人边界，下句通常还是上一位在说。 */
-    static boolean isHypotheticalNarration(String text) {
-        return DialogueTurnRules.isHypotheticalNarration(text);
-    }
-
-    /**
-     * fix143：连续短感叹/反问（“120丈高度！”“200多丈爆炸范围！”“比炼铁炉还高的温度？”）
-     * 大多是同一个人连说，不能按双人交替一人一句翻。
-     */
-    static boolean looksLikeSameSpeakerExclamationRun(String prevText, String curText) {
-        return DialogueTurnRules.looksLikeSameSpeakerExclamationRun(prevText, curText);
     }
 
     /** fix143：从台词里找被称呼的已知角色（“秦爱卿”→秦寿），用于把主配角钉成正确的一对。 */
@@ -5683,25 +5569,8 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
         }
     }
 
-    private static boolean hasAnyDialogueSegment(List<?> segments) {
-        for (int i = 0; i < segments.size(); i++) {
-            if (isSegDialogue(segments, i)) return true;
-        }
-        return false;
-    }
 
 
-    private static boolean isSegDialogue(List<?> segments, int idx) {
-        if (idx < 0 || idx >= segments.size()) return false;
-        Object seg = segments.get(idx);
-        if (seg == null) return false;
-        try {
-            SegmentFields fields = getSegmentFields(seg.getClass());
-            return fields != null && fields.dialogue.getBoolean(seg);
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
 
     private static String getSegText(List<?> segments, int idx) {
         if (idx < 0 || idx >= segments.size()) return "";
@@ -5942,16 +5811,11 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
                 || "她们".equals(r) || "自己".equals(r) || "本人".equals(r);
     }
 
-    /** 兼容入口：统一委托给 {@link #stripBookPrefix(String)}，避免正则与手工写法并存。 */
-    static String stripBookRolePrefix(String raw) {
-        return stripBookPrefix(raw);
-    }
-
     static String roleNameForVoiceFromMap(Map<String, String> map, String voice, String preferredRole) {
         java.util.Set<String> names = collectPureRoleNamesForVoice(map, voice);
         if (names.isEmpty()) return "";
         if (!isEmptyStr(preferredRole)) {
-            String pref = stripBookRolePrefix(preferredRole);
+            String pref = stripBookPrefix(preferredRole);
             if (names.contains(pref)) return pref;
         }
         // fix115：魏玉/秦寿共用同一个兜底音色时，不能把 TreeSet 字典序第一个名字硬贴上去
@@ -5983,10 +5847,10 @@ noteSegment(segText, prevText, matchedRole, mappedVoice, swBook);
     static String pairRoleForVoice(String spk, String speakerA, String roleA,
                                    String speakerB, String roleB, Map<String, String> voiceMap) {
         if (isEmptyStr(spk)) return "";
-        if (!isEmptyStr(speakerA) && spk.equals(speakerA) && !isEmptyStr(roleA)) return stripBookRolePrefix(roleA);
-        if (!isEmptyStr(speakerB) && spk.equals(speakerB) && !isEmptyStr(roleB)) return stripBookRolePrefix(roleB);
+        if (!isEmptyStr(speakerA) && spk.equals(speakerA) && !isEmptyStr(roleA)) return stripBookPrefix(roleA);
+        if (!isEmptyStr(speakerB) && spk.equals(speakerB) && !isEmptyStr(roleB)) return stripBookPrefix(roleB);
         String mapped = roleNameForVoiceFromMap(voiceMap, spk, null);
-        return isEmptyStr(mapped) ? "" : stripBookRolePrefix(mapped);
+        return isEmptyStr(mapped) ? "" : stripBookPrefix(mapped);
     }
 
     private static String pairRoleForSpeaker(String spk) {

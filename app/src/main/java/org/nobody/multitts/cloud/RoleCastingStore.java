@@ -1,5 +1,9 @@
 package org.nobody.multitts.cloud;
 
+
+import static org.nobody.multitts.cloud.core.VoiceCastingPolicy.isRowCore;
+import static org.nobody.multitts.cloud.core.VoiceCastingPolicy.isRowExtra;
+import org.nobody.multitts.cloud.core.VoicePlatformNaming;
 import android.content.Context;
 import android.text.TextUtils;
 
@@ -66,25 +70,8 @@ public final class RoleCastingStore {
         public String searchText = "";
 
         public String subtitle() {
-            StringBuilder sb = new StringBuilder();
-            if (!TextUtils.isEmpty(engineLabel)) sb.append(engineLabel);
-            if (!TextUtils.isEmpty(group)) {
-                if (sb.length() > 0) sb.append(" · ");
-                sb.append(group);
-            }
-            if (!TextUtils.isEmpty(gender)) {
-                if (sb.length() > 0) sb.append(" · ");
-                sb.append("female".equals(gender) ? "女声" : ("male".equals(gender) ? "男声" : gender));
-            }
-            if (!TextUtils.isEmpty(ageGroup)) {
-                if (sb.length() > 0) sb.append(" · ");
-                sb.append(ageGroup);
-            }
-            if (isOnline) {
-                if (sb.length() > 0) sb.append(" · ");
-                sb.append("在线");
-            }
-            return sb.toString();
+            return org.nobody.multitts.cloud.core.VoiceDisplayFormatPolicy
+                    .formatVoiceSubtitle(engineLabel, group, gender, ageGroup, isOnline);
         }
     }
 
@@ -125,20 +112,7 @@ public final class RoleCastingStore {
     }
 
     public static String resolveSpeakerId(List<RoleTemplateHelper.SpeakerInfo> speakers, String voice) {
-        if (speakers == null || voice == null) return "";
-        String v = voice.trim();
-        if (v.isEmpty()) return "";
-        for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
-            if (sp == null || sp.id == null) continue;
-            if (sp.id.equals(v)) return sp.id;
-        }
-        String lower = v.toLowerCase(Locale.US);
-        for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
-            if (sp == null || sp.id == null || sp.name == null) continue;
-            if (sp.name.trim().toLowerCase(Locale.US).equals(lower)
-                    || (sp.name + " · " + sp.group).trim().equalsIgnoreCase(v)) return sp.id;
-        }
-        return "";
+        return org.nobody.multitts.cloud.core.SpeakerLookupPolicy.resolveSpeakerId(speakers, voice);
     }
 
     public static RoleTemplateHelper.SpeakerInfo findSpeaker(List<RoleTemplateHelper.SpeakerInfo> speakers, String voice) {
@@ -166,12 +140,6 @@ public final class RoleCastingStore {
         return new ArrayList<>(books);
     }
 
-    public static String pickDefaultBook(Context ctx, String selected) {
-        String s = AudioPostProcessCallback.cleanBookName(selected);
-        if (!s.isEmpty()) return s;
-        List<String> books = listBooks(ctx);
-        return books.isEmpty() ? "" : books.get(0);
-    }
 
     public static List<VoiceOption> listVoiceOptions(Context ctx) {
         List<VoiceOption> out = new ArrayList<>();
@@ -282,7 +250,7 @@ public final class RoleCastingStore {
         for (RoleRow row : rows) {
             String key = voiceKey(row);
             boolean dup = !key.isEmpty() && voiceRoleCount.getOrDefault(key, 0) > 1;
-            boolean core = VoiceCastingPolicy.isCore(row);
+            boolean core = isRowCore(row.isProtagonist, row.roleTier, row.evidence);
             if (dup && core) {
                 row.clash = true;
                 row.shared = false;
@@ -388,7 +356,7 @@ public final class RoleCastingStore {
                 if (!sid.isEmpty()) {
                     used.add(sid);
                     usage.put(sid, usage.getOrDefault(sid, 0) + 1);
-                    if (VoiceCastingPolicy.isCore(row)) coreVoices.add(sid);
+                    if (isRowCore(row.isProtagonist, row.roleTier, row.evidence)) coreVoices.add(sid);
                     else nonCoreVoices.add(sid);
                     BackgroundRoleAnalyzer.PoolVoice pv = findPoolVoice(pool, sid);
                     if (pv != null && pv.isProtagonist) {
@@ -415,7 +383,8 @@ public final class RoleCastingStore {
                     && !leadSlotUsedByGender.contains(gender)
                     && !protagonistDoneByGender.contains(gender);
             String traits = VoiceTimbreAnalyzer.extractRoleTraits(row.name + " " + age);
-            boolean allowShared = VoiceCastingPolicy.isExtra(row);
+            boolean allowShared = !isRowCore(row.isProtagonist, row.roleTier, row.evidence)
+                    && isRowExtra(row.roleTier, row.evidence);
             String pickedId = pickVoiceIdFromPool(pool, strategy, gender, age, usage, used,
                     preferProtagonist, traits, allowShared, coreVoices, nonCoreVoices);
             if (pickedId.isEmpty()) {
@@ -565,18 +534,6 @@ public final class RoleCastingStore {
         return picked.id;
     }
 
-    private static RoleTemplateHelper.SpeakerInfo pickFallback(List<RoleTemplateHelper.SpeakerInfo> speakers,
-                                                               String gender, Set<String> used) {
-        RoleTemplateHelper.SpeakerInfo any = null;
-        for (RoleTemplateHelper.SpeakerInfo sp : speakers) {
-            if (sp == null || sp.id == null || sp.id.isEmpty() || sp.isNarration) continue;
-            if (used != null && used.contains(sp.id)) continue;
-            if (any == null) any = sp;
-            String g = sp.gender == null ? "" : sp.gender.toLowerCase(Locale.US);
-            if (!gender.isEmpty() && g.equals(gender)) return sp;
-        }
-        return any;
-    }
 
     public static String guessGender(String name, String sample) {
         try {

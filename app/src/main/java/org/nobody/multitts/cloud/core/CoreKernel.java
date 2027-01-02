@@ -3,7 +3,6 @@ package org.nobody.multitts.cloud.core;
 import android.content.Context;
 
 import java.io.File;
-import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -162,7 +161,4 @@ public final class CoreKernel {
                 + " runtime[" + TtsRuntime.status() + "]";
     }
 
-    public static List<Runnable> listenersSnapshot() {
-        return new CopyOnWriteArrayList<>(LISTENERS);
-    }
 }

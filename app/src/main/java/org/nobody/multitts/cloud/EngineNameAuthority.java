@@ -85,97 +85,7 @@ public final class EngineNameAuthority {
      * 手写扫描比反射 snakeyaml 更稳，也能在 JVM 单测里直接跑。</p>
      */
     public static LinkedHashMap<String, String> parseEngineSection(String text) {
-        LinkedHashMap<String, String> out = new LinkedHashMap<>();
-        if (text == null || text.isEmpty()) {
-            return out;
-        }
-        boolean inSection = false;
-        String curCode = null;
-        String curName = null;
-        String[] lines = text.split("\n", -1);
-        for (String raw : lines) {
-            String line = stripCr(raw);
-            String trimmed = line.trim();
-            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
-                continue;
-            }
-            if (!inSection) {
-                if (trimmed.equals("engines:") || trimmed.startsWith("engines: ")) {
-                    inSection = true;
-                }
-                continue;
-            }
-            // 段结束：出现了新的顶层键（无缩进、非列表项），或进入 Speaker 列表
-            boolean topLevel = line.length() > 0 && !Character.isWhitespace(line.charAt(0)) && !line.startsWith("-");
-            if (topLevel && !trimmed.startsWith("-")) {
-                flush(out, curCode, curName);
-                curCode = null;
-                curName = null;
-                break;
-            }
-            if (trimmed.startsWith("- !") || trimmed.contains("tts.speaker.Speaker")) {
-                flush(out, curCode, curName);
-                curCode = null;
-                curName = null;
-                break;
-            }
-            String body = trimmed;
-            if (body.startsWith("- ")) {
-                // 新的列表项：先把上一条收口
-                flush(out, curCode, curName);
-                curCode = null;
-                curName = null;
-                body = body.substring(2).trim();
-            }
-            int colon = body.indexOf(':');
-            if (colon <= 0) {
-                continue;
-            }
-            String key = body.substring(0, colon).trim();
-            String val = cleanScalar(body.substring(colon + 1));
-            if ("code".equals(key)) {
-                curCode = val;
-            } else if ("name".equals(key)) {
-                curName = val;
-            }
-        }
-        flush(out, curCode, curName);
-        return out;
-    }
-
-    private static void flush(Map<String, String> out, String code, String name) {
-        if (code == null || code.isEmpty()) {
-            return;
-        }
-        if (name == null || name.isEmpty()) {
-            return;
-        }
-        out.put(code, name);
-    }
-
-    private static String cleanScalar(String v) {
-        if (v == null) {
-            return "";
-        }
-        String s = v.trim();
-        if (s.isEmpty() || "null".equals(s) || "~".equals(s)) {
-            return "";
-        }
-        if (s.length() >= 2) {
-            char c0 = s.charAt(0);
-            char c1 = s.charAt(s.length() - 1);
-            if ((c0 == '\'' && c1 == '\'') || (c0 == '"' && c1 == '"')) {
-                s = s.substring(1, s.length() - 1).trim();
-            }
-        }
-        if ("null".equals(s) || "~".equals(s)) {
-            return "";
-        }
-        return s;
-    }
-
-    private static String stripCr(String s) {
-        return s.endsWith("\r") ? s.substring(0, s.length() - 1) : s;
+        return org.nobody.multitts.cloud.core.EngineNameAuthorityPolicy.parseEngineSection(text);
     }
 
     private static String read(File f) {
@@ -253,34 +163,12 @@ public final class EngineNameAuthority {
 
     /** 纯函数：把 scanAllYaml 的结果压成一行行「文件: N 个 [code=name, …]」。 */
     public static String scanSummary(Map<String, ? extends Map<String, String>> scan) {
-        if (scan == null || scan.isEmpty()) {
-            return "files/ 下没扫到任何带 engines 段的 yaml";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (Map.Entry<String, ? extends Map<String, String>> e : scan.entrySet()) {
-            if (sb.length() > 0) {
-                sb.append(" | ");
-            }
-            Map<String, String> m = e.getValue();
-            List<String> pairs = new ArrayList<>();
-            for (Map.Entry<String, String> en : m.entrySet()) {
-                pairs.add(en.getKey() + "=" + en.getValue());
-            }
-            sb.append(e.getKey()).append(": ").append(m.size()).append(" 个").append(limit(pairs, 14));
-        }
-        return sb.toString();
+        return org.nobody.multitts.cloud.core.EngineNameAuthorityPolicy.scanSummary(scan);
     }
 
     /** 纯函数：数据库 engine 表全量（诊断用，最多列 40 行）。 */
     public static String dbSummary(Map<String, String> db) {
-        if (db == null || db.isEmpty()) {
-            return "数据库里没读到 engine 表";
-        }
-        List<String> pairs = new ArrayList<>();
-        for (Map.Entry<String, String> e : db.entrySet()) {
-            pairs.add(e.getKey() + "=" + (e.getValue() == null ? "" : e.getValue()));
-        }
-        return db.size() + " 行" + limit(pairs, 40);
+        return org.nobody.multitts.cloud.core.EngineNameAuthorityPolicy.dbSummary(db);
     }
 
     /** 已加载的权威表（可能为 null：还没跑过核对）。给 UI 线程用，绝不触发读盘。 */
@@ -448,77 +336,12 @@ public final class EngineNameAuthority {
 
     /** 纯函数：返回"需要按 yaml 权威名改写的行"，每项 {code, 库里名字, yaml 名字}。 */
     public static List<String[]> planRepairs(Map<String, String> db, Map<String, String> yaml) {
-        List<String[]> out = new ArrayList<>();
-        if (db == null || yaml == null) {
-            return out;
-        }
-        for (Map.Entry<String, String> e : db.entrySet()) {
-            String code = e.getKey();
-            String dbName = e.getValue() == null ? "" : e.getValue();
-            String yamlName = yaml.get(code);
-            if (yamlName == null || yamlName.isEmpty()) {
-                continue;
-            }
-            if (!yamlName.equals(dbName)) {
-                out.add(new String[]{code, dbName, yamlName});
-            }
-        }
-        return out;
+        return org.nobody.multitts.cloud.core.EngineNameAuthorityPolicy.planRepairs(db, yaml);
     }
 
     /** 纯函数：差异报告（写诊断日志 / 给自检卡片看）。 */
     public static String diffReport(Map<String, String> db, Map<String, String> yaml) {
-        if (db == null || yaml == null) {
-            return "引擎表·yaml 对比：数据不全";
-        }
-        List<String> ghosts = new ArrayList<>();
-        for (Map.Entry<String, String> e : db.entrySet()) {
-            if (!yaml.containsKey(e.getKey())) {
-                ghosts.add(e.getKey() + "=" + (e.getValue() == null ? "" : e.getValue()));
-            }
-        }
-        List<String> missing = new ArrayList<>();
-        for (String code : yaml.keySet()) {
-            if (!db.containsKey(code)) {
-                missing.add(code);
-            }
-        }
-        List<String[]> repairs = planRepairs(db, yaml);
-        StringBuilder sb = new StringBuilder(160);
-        sb.append("引擎表 ").append(db.size()).append(" 行 · yaml ").append(yaml.size()).append(" 个");
-        sb.append(" · 幽灵行 ").append(ghosts.size());
-        if (!ghosts.isEmpty()) {
-            sb.append(limit(ghosts, 6));
-        }
-        sb.append(" · 未导入 ").append(missing.size());
-        if (!missing.isEmpty()) {
-            sb.append(limit(missing, 6));
-        }
-        sb.append(" · 改名冲突 ").append(repairs.size());
-        if (!repairs.isEmpty()) {
-            List<String> pairs = new ArrayList<>();
-            for (String[] r : repairs) {
-                pairs.add(r[0] + ":" + r[1] + "->" + r[2]);
-            }
-            sb.append(limit(pairs, 6));
-        }
-        return sb.toString();
-    }
-
-    private static String limit(List<String> list, int max) {
-        StringBuilder sb = new StringBuilder(" [");
-        int n = Math.min(max, list.size());
-        for (int i = 0; i < n; i++) {
-            if (i > 0) {
-                sb.append(", ");
-            }
-            sb.append(list.get(i));
-        }
-        if (list.size() > max) {
-            sb.append(", …");
-        }
-        sb.append("]");
-        return sb.toString();
+        return org.nobody.multitts.cloud.core.EngineNameAuthorityPolicy.diffReport(db, yaml);
     }
 
     /** 按 yaml 权威名回写数据库，返回改动行数。 */

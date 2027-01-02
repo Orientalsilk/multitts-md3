@@ -17,7 +17,6 @@ import org.nobody.multitts.cloud.core.TtsRuntime;
  */
 public final class PoolGuard {
 
-    private static final String TAG = "PoolGuard";
     private static volatile boolean sEnsured;
 
     private PoolGuard() {

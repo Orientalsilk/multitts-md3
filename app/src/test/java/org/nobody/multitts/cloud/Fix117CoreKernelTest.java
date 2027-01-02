@@ -7,17 +7,12 @@ import org.nobody.multitts.cloud.core.CoreStore;
 import org.nobody.multitts.cloud.core.EngineCatalog;
 import org.nobody.multitts.cloud.core.RoleBindingStore;
 import org.nobody.multitts.cloud.core.RoleRuleStore;
-import org.nobody.multitts.cloud.core.TextSegmenter;
 import org.nobody.multitts.cloud.core.TtsRuntime;
 import org.nobody.multitts.cloud.core.VoicePoolStore;
 
 import java.io.File;
 import java.nio.file.Files;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -149,35 +144,6 @@ public class Fix117CoreKernelTest {
             assertTrue(called.get());
         } finally {
             CoreKernel.unregisterReloadListener(listener);
-        }
-    }
-
-    @Test
-    public void testTextSegmenterParagraphDialogueAndSentence() {
-        String text = "第一段旁白。\n\n“你娘我觉得孙老山……”她低声说道。然后转身离开！第二句？\n结尾";
-        List<String> paragraphs = TextSegmenter.splitParagraphs(text);
-        assertEquals(3, paragraphs.size());
-
-        List<TextSegmenter.Segment> blocks = TextSegmenter.splitDialogueAndNarration(paragraphs.get(1));
-        assertEquals(2, blocks.size());
-        assertEquals("你娘我觉得孙老山……", blocks.get(0).text);
-        assertTrue(blocks.get(0).dialogue);
-        assertFalse(blocks.get(1).dialogue);
-        assertTrue(blocks.get(1).text.contains("她低声说道"));
-        assertTrue(blocks.get(1).text.contains("然后转身离开"));
-        assertEquals(3, TextSegmenter.splitSentences(blocks.get(1).text, 120).size());
-
-        List<String> sentences = TextSegmenter.splitSentences("第一句。第二句！第三句？“引号里。”后面还有。", 120);
-        assertEquals(5, sentences.size());
-        assertEquals("第一句。", sentences.get(0));
-        assertEquals("第三句？", sentences.get(2));
-        assertEquals("“引号里。”", sentences.get(3));
-
-        List<TextSegmenter.Segment> all = TextSegmenter.split(text, 12);
-        assertTrue(all.size() > 3);
-        for (TextSegmenter.Segment s : all) {
-            assertFalse(s.text.trim().isEmpty());
-            assertTrue(s.text.length() <= 12 || !s.text.contains("，"));
         }
     }
 

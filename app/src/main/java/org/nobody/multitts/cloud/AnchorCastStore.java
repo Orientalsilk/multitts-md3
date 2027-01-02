@@ -1,5 +1,7 @@
 package org.nobody.multitts.cloud;
 
+
+import org.nobody.multitts.cloud.core.AnchorCastEngine;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.text.TextUtils;
@@ -8,9 +10,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -23,7 +23,6 @@ public final class AnchorCastStore {
 
     private static final String PREF_JOB = "anchor_cast_jobs_v1";
     private static final String PREF_ALIAS = "anchor_cast_memory_v1";
-    private static final String PREF_SOURCE = "anchor_cast_source_v1";
 
     private AnchorCastStore() {}
 
@@ -60,13 +59,6 @@ public final class AnchorCastStore {
         } catch (Throwable ignored) {}
     }
 
-    public static void clearJob(Context ctx, String book) {
-        if (ctx == null) return;
-        String b = cleanBook(book);
-        if (b.isEmpty()) return;
-        ctx.getApplicationContext().getSharedPreferences(PREF_JOB, Context.MODE_PRIVATE)
-                .edit().remove("job_" + b).apply();
-    }
 
     public static Map<String, String> loadAliases(Context ctx, String book) {
         Map<String, String> out = new LinkedHashMap<>();
@@ -166,17 +158,4 @@ public final class AnchorCastStore {
         }
     }
 
-    public static List<String> allMemoryBooks(Context ctx) {
-        List<String> out = new ArrayList<>();
-        if (ctx == null) return out;
-        try {
-            SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREF_ALIAS, Context.MODE_PRIVATE);
-            for (String k : sp.getAll().keySet()) {
-                if (k != null && k.startsWith("aliases_") && k.length() > "aliases_".length()) {
-                    out.add(k.substring("aliases_".length()));
-                }
-            }
-        } catch (Throwable ignored) {}
-        return out;
-    }
 }

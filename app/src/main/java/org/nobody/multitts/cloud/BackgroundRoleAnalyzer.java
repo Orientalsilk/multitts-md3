@@ -1,5 +1,7 @@
 package org.nobody.multitts.cloud;
 
+
+import org.nobody.multitts.cloud.core.ChineseSpeechCue;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
@@ -7,8 +9,6 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -2314,7 +2314,7 @@ public final class BackgroundRoleAnalyzer {
         if (EngineHealthMonitor.isInSoftCooldown(hk)) {
             bonus -= 120;
         }
-        EngineHealthMonitor.Status st = EngineHealthMonitor.getStatus(hk);
+        org.nobody.multitts.cloud.core.EngineHealthPolicy.Status st = EngineHealthMonitor.getStatus(hk);
         if (st == null) return bonus;
         if (st.consecutiveFails > 0) {
             bonus -= 80 * Math.min(3, st.consecutiveFails);
@@ -2418,9 +2418,6 @@ public final class BackgroundRoleAnalyzer {
         return removed;
     }
 
-    public static int auditAndCleanDirtyAutoRoles(Context ctx) {
-        return deleteDirtyRoleEntries(findDirtyRoleEntries(ctx));
-    }
 
     public static List<PoolVoice> loadPoolVoices(Context ctx) {
         if (ctx == null) return new ArrayList<>();

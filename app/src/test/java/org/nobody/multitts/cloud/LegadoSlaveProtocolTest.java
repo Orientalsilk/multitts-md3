@@ -1,5 +1,7 @@
 package org.nobody.multitts.cloud;
 
+
+import org.nobody.multitts.cloud.core.ContextProsodyAnalyzer;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -119,6 +121,7 @@ public class LegadoSlaveProtocolTest {
                 true, 0, "", "");
         DirectTtsPipeline.SegmentPlan plan =
                 DirectTtsPipeline.buildSinglePlan(host, speaker, engine, caller);
+        assertEquals("从属单音色", plan.modeLabel);
         assertEquals("林黛玉", plan.roleName);
         assertFalse(plan.isNarration);
         assertNotNull(plan.caller);
@@ -198,6 +201,7 @@ public class LegadoSlaveProtocolTest {
         DirectTtsPipeline.SegmentPlan plan =
                 DirectTtsPipeline.buildSinglePlan(host, speaker, new Engine("x", "x"), null);
         assertEquals("默认音色", plan.roleName);
+        assertEquals("单音色", plan.modeLabel);
         assertTrue(plan.isNarration);
         assertNull(plan.caller);
     }

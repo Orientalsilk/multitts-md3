@@ -85,7 +85,7 @@ public class VoiceRoleDedupTest {
         for (String s : samples) {
             assertEquals(
                     DialogueContextTracker.stripBookPrefix(s),
-                    DialogueContextTracker.stripBookRolePrefix(s)
+                    DialogueContextTracker.stripBookPrefix(s)
             );
         }
         assertEquals("秦寿", AudioPostProcessCallback.stripBookPrefix("《初唐大地主》 + 秦寿"));

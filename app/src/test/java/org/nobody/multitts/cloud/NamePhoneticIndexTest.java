@@ -1,5 +1,9 @@
 package org.nobody.multitts.cloud;
 
+
+
+import org.nobody.multitts.cloud.core.PinyinTable;
+import org.nobody.multitts.cloud.core.NamePhoneticIndex;
 import org.junit.After;
 import org.junit.Test;
 

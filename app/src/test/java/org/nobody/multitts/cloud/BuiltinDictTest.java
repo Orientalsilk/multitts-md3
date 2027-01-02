@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
+import org.nobody.multitts.cloud.core.BuiltinVoiceDictSource;
 
 /**
  * fix50：内置音色词典已从 dex 内嵌 base64 改为 assets/custom_voice_dict_seed.yaml（seed v26，1255 条）。
@@ -15,9 +16,9 @@ public class BuiltinDictTest {
     /** assets 种子文件（Gradle 跑在模块目录，手跑在工程根目录，两种都支持）。 */
     private static java.io.File seedAsset() {
         String[] paths = {
-                "src/main/assets/" + BuiltinVoiceDict.ASSET,
-                "app/src/main/assets/" + BuiltinVoiceDict.ASSET,
-                "../app/src/main/assets/" + BuiltinVoiceDict.ASSET,
+                "src/main/assets/" + BuiltinVoiceDictSource.ASSET,
+                "app/src/main/assets/" + BuiltinVoiceDictSource.ASSET,
+                "../app/src/main/assets/" + BuiltinVoiceDictSource.ASSET,
         };
         for (String p : paths) {
             java.io.File f = new java.io.File(p);
@@ -28,7 +29,7 @@ public class BuiltinDictTest {
 
     private static String seedText() throws Exception {
         java.io.File f = seedAsset();
-        assertTrue("找不到 assets/" + BuiltinVoiceDict.ASSET, f != null);
+        assertTrue("找不到 assets/" + BuiltinVoiceDictSource.ASSET, f != null);
         java.io.InputStream in = new java.io.FileInputStream(f);
         java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
         byte[] buf = new byte[8192];
@@ -42,17 +43,17 @@ public class BuiltinDictTest {
     public void testReadsAssetSeed() throws Exception {
         // 真机路径：opener 注入后必须能读到同一份内容
         final String text = seedText();
-        BuiltinVoiceDict.setOpener(new BuiltinVoiceDict.Opener() {
+        BuiltinVoiceDictSource.setOpener(new BuiltinVoiceDictSource.Opener() {
             @Override
             public java.io.InputStream open(String name) throws Exception {
-                assertEquals(BuiltinVoiceDict.ASSET, name);
+                assertEquals(BuiltinVoiceDictSource.ASSET, name);
                 return new java.io.ByteArrayInputStream(text.getBytes("UTF-8"));
             }
         });
-        String yaml = BuiltinVoiceDict.yaml();
+        String yaml = BuiltinVoiceDictSource.yaml();
         assertTrue("assets 种子读取失败", yaml.length() > 10000);
         assertEquals(text, yaml);
-        BuiltinVoiceDict.setOpener(null);
+        BuiltinVoiceDictSource.setOpener(null);
         int count = 0;
         int idx = 0;
         while ((idx = yaml.indexOf("- id:", idx)) >= 0) {

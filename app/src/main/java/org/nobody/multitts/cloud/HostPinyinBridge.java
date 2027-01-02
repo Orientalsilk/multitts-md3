@@ -1,5 +1,7 @@
 package org.nobody.multitts.cloud;
 
+
+import org.nobody.multitts.cloud.core.PinyinTable;
 import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.util.zip.ZipEntry;

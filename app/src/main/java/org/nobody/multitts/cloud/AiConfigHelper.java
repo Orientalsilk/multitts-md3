@@ -1,7 +1,6 @@
 package org.nobody.multitts.cloud;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -124,21 +123,7 @@ public final class AiConfigHelper {
     private AiConfigHelper() {}
 
     private static String hostBucket(String url) {
-        if (TextUtils.isEmpty(url)) return "";
-        try {
-            URL u = new URL(url.trim());
-            String host = u.getHost();
-            return host == null ? "" : host.toLowerCase(java.util.Locale.ROOT);
-        } catch (Throwable ignored) {
-            String s = url.trim().toLowerCase(java.util.Locale.ROOT);
-            if (s.contains("bigmodel.cn")) return "open.bigmodel.cn";
-            if (s.contains("generativelanguage.googleapis.com")) return "generativelanguage.googleapis.com";
-            if (s.contains("deepseek.com")) return "api.deepseek.com";
-            if (s.contains("dashscope.aliyuncs.com")) return "dashscope.aliyuncs.com";
-            if (s.contains("siliconflow.cn")) return "api.siliconflow.cn";
-            if (s.contains("api.groq.com")) return "api.groq.com";
-            return "";
-        }
+        return org.nobody.multitts.cloud.core.CleartextHostPolicy.normalizeHostBucket(url);
     }
 
     public static List<DetectedCloudLlm> detectCloudLlmEngines() {
@@ -592,16 +577,6 @@ public final class AiConfigHelper {
                 || (!getApiKeyList(ctx).isEmpty() && !TextUtils.isEmpty(getBaseUrl(ctx)));
     }
 
-    public static void setReferencedEngine(Context ctx, DetectedCloudLlm item) {
-        if (ctx == null || item == null) return;
-        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                .putString(KEY_REF_ENGINE_CODE, item.engineCode)
-                .putString(KEY_BASE_URL, item.baseUrl)
-                .putString(KEY_MODEL, item.model)
-                .apply();
-        setCloudItemEnabled(ctx, item.engineCode, true);
-        AudioPostProcessCallback.syncHostAutoAssignPrefs(ctx);
-    }
 
     public static void save(Context ctx, String baseUrl, String apiKey, String model) {
         if (ctx == null) return;
@@ -881,9 +856,6 @@ public final class AiConfigHelper {
         return sb.toString();
     }
 
-    public static void showQuickSwitchDialog(final Activity activity, final Runnable onChanged) {
-        showAddPlatformPresetDialog(activity, onChanged);
-    }
 
     /**
      * 在「云端引擎」页面的「文本 AI」标签页中渲染多平台轮换卡片列表。
@@ -918,7 +890,7 @@ public final class AiConfigHelper {
         summaryCard.addView(tvChain);
 
         TextView tvSub = new TextView(activity);
-        tvSub.setTextSize(11.5f);
+        tvSub.setTextSize(12.5f);
         tvSub.setTextColor(CloudThemeHelper.textSecondary(activity));
         tvSub.setText("单平台内多 Key 轮换；当前平台全部失败/429 后自动切入下一个启用平台。人物分析、多音字、滑窗归因共用此池。");
         tvSub.setPadding(0, 0, 0, CloudThemeHelper.dp(activity, 10));
@@ -1064,15 +1036,17 @@ public final class AiConfigHelper {
     private static TextView makeSmallActionBtn(Activity activity, String label, boolean enabled, final Runnable onClick) {
         TextView tv = new TextView(activity);
         tv.setText(label);
-        tv.setTextSize(12f);
+        tv.setTextSize(13f);
         tv.setGravity(Gravity.CENTER);
+        tv.setMinHeight(CloudThemeHelper.dp(activity, 48));
+        tv.setMinWidth(CloudThemeHelper.dp(activity, 48));
         tv.setTextColor(enabled ? CloudThemeHelper.primary(activity) : CloudThemeHelper.textSecondary(activity));
         tv.setAlpha(enabled ? 1f : 0.45f);
-        tv.setPadding(CloudThemeHelper.dp(activity, 12), CloudThemeHelper.dp(activity, 6),
-                CloudThemeHelper.dp(activity, 12), CloudThemeHelper.dp(activity, 6));
+        tv.setPadding(CloudThemeHelper.dp(activity, 12), CloudThemeHelper.dp(activity, 10),
+                CloudThemeHelper.dp(activity, 12), CloudThemeHelper.dp(activity, 10));
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(CloudThemeHelper.cardHigh(activity));
-        bg.setCornerRadius(CloudThemeHelper.dp(activity, 10));
+        bg.setCornerRadius(CloudThemeHelper.dp(activity, 16));
         tv.setBackground(bg);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);

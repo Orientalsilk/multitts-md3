@@ -1,7 +1,10 @@
 package org.nobody.multitts.cloud;
 
+
+import org.nobody.multitts.cloud.core.RoleNameSanitizer;
 import android.content.Context;
 
+import static org.nobody.multitts.cloud.core.VoiceCastingPolicy.isCandidateCore;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -18,35 +21,7 @@ import java.util.Map;
  */
 public final class BookHealthChecker {
 
-    public static final class Report {
-        public int roles;
-        public int missingGender;
-        public int missingAge;
-        public int voiceClashes;          // 核心角色撞音（含与核心共用音色的情况）
-        public int sharedVoices;          // fix134：非核心角色之间有界共享音色（正常策略，不算故障）
-        public int aliasConflicts;        // 同一别名指向不同角色
-        public int badNames;              // 名字不可编译成正则
-        public int crossBook;             // 同名角色已绑在别的书上
-        public final List<String> details = new ArrayList<>();
-
-        public boolean healthy() {
-            return voiceClashes == 0 && aliasConflicts == 0 && badNames == 0;
-        }
-
-        public String summary() {
-            if (roles == 0) return "本书还没有角色表";
-            StringBuilder sb = new StringBuilder();
-            sb.append("角色 ").append(roles).append(" 位");
-            if (voiceClashes > 0) sb.append("；核心撞音 ").append(voiceClashes).append(" 处");
-            if (sharedVoices > 0) sb.append("；龙套共享 ").append(sharedVoices).append(" 组（正常）");
-            if (aliasConflicts > 0) sb.append("；别名打架 ").append(aliasConflicts).append(" 处");
-            if (badNames > 0) sb.append("；名字异常 ").append(badNames).append(" 个");
-            if (missingGender > 0) sb.append("；缺性别 ").append(missingGender).append(" 位");
-            if (missingAge > 0) sb.append("；缺年龄 ").append(missingAge).append(" 位");
-            if (crossBook > 0) sb.append("；跨书重名 ").append(crossBook).append(" 个");
-            if (healthy() && missingGender == 0 && missingAge == 0) sb.append("；未发现问题");
-            return sb.toString();
-        }
+    public static final class Report extends org.nobody.multitts.cloud.core.BookHealthPolicy.Report {
     }
 
     private BookHealthChecker() {
@@ -55,62 +30,23 @@ public final class BookHealthChecker {
     public static Report check(String book, List<BookRoleScanner.RoleCandidate> roles) {
         Report r = new Report();
         if (roles == null || roles.isEmpty()) return r;
-        r.roles = roles.size();
-
-        Map<String, String> aliasOwner = new HashMap<>();
-        Map<String, List<BookRoleScanner.RoleCandidate>> byVoice = new LinkedHashMap<>();
-
+        List<org.nobody.multitts.cloud.core.BookHealthPolicy.RoleFacts> facts = new ArrayList<>();
+        List<String> selfNames = new ArrayList<>();
         for (BookRoleScanner.RoleCandidate rc : roles) {
-            if (rc == null) continue;
-            if (rc.gender == null || rc.gender.trim().isEmpty()) r.missingGender++;
-            if (rc.ageGroup == null || rc.ageGroup.trim().isEmpty()) r.missingAge++;
-            if (!RoleNameSanitizer.isCompilableRegex(rc.buildRegex())) {
-                r.badNames++;
-                r.details.add("名字异常：" + rc.name + "（含正则特殊字符，已自动清洗）");
+            if (rc == null) {
+                facts.add(null);
+                continue;
             }
-            String v = rc.voiceId == null ? "" : rc.voiceId.trim();
-            if (!v.isEmpty()) {
-                List<BookRoleScanner.RoleCandidate> owners = byVoice.get(v);
-                if (owners == null) {
-                    owners = new ArrayList<>();
-                    byVoice.put(v, owners);
-                }
-                owners.add(rc);
-            }
-            if (rc.aliases != null) {
-                for (String a : rc.aliases) {
-                    if (a == null || a.trim().isEmpty()) continue;
-                    String prev = aliasOwner.put(a.trim(), rc.name);
-                    if (prev != null && !prev.equals(rc.name)) {
-                        r.aliasConflicts++;
-                        r.details.add("别名「" + a + "」同时指向 " + prev + " 和 " + rc.name);
-                    }
-                }
-            }
+            facts.add(new org.nobody.multitts.cloud.core.BookHealthPolicy.RoleFacts(
+                    rc.name, rc.gender, rc.ageGroup, rc.voiceId, rc.aliases,
+                    RoleNameSanitizer.isCompilableRegex(rc.buildRegex()),
+                    isCandidateCore(rc.roleTier, rc.attributed, rc.dialogueHits, rc.mentions)));
+            if (rc.name != null) selfNames.add(rc.name);
         }
-
-        // fix134：只有音色组里出现核心角色（男女主/高戏份主要角色）才算撞音；
-        // 纯配角/龙套共享同一音色是有界复用策略，单独计数提示，不再当成故障。
-        for (Map.Entry<String, List<BookRoleScanner.RoleCandidate>> e : byVoice.entrySet()) {
-            List<BookRoleScanner.RoleCandidate> owners = e.getValue();
-            if (owners == null || owners.size() <= 1) continue;
-            boolean hasCore = false;
-            List<String> names = new ArrayList<>();
-            for (BookRoleScanner.RoleCandidate rc : owners) {
-                if (rc == null) continue;
-                names.add(rc.name);
-                if (VoiceCastingPolicy.isCore(rc)) hasCore = true;
-            }
-            if (hasCore) {
-                r.voiceClashes++;
-                r.details.add("核心撞音：" + join(names) + " 共用音色 " + shortVoice(e.getKey()));
-            } else {
-                r.sharedVoices++;
-            }
-        }
+        org.nobody.multitts.cloud.core.BookHealthPolicy.evaluate(r, facts);
 
         if (book != null && !book.trim().isEmpty()) {
-            r.crossBook = countCrossBook(book, roles);
+            r.crossBook = countCrossBook(book, selfNames);
             if (r.crossBook > 0) {
                 r.details.add("有 " + r.crossBook + " 位角色在别的书里已绑定音色（本包按书隔离，不会互相覆盖）");
             }
@@ -118,8 +54,7 @@ public final class BookHealthChecker {
         return r;
     }
 
-    private static int countCrossBook(String book, List<BookRoleScanner.RoleCandidate> roles) {
-        int n = 0;
+    private static int countCrossBook(String book, List<String> selfNames) {
         try {
             Class<?> vpCls = Class.forName("org.nobody.multitts.tts.role.VoicePair");
             Method getAll = null;
@@ -133,38 +68,15 @@ public final class BookHealthChecker {
             Object all = getAll.invoke(null);
             if (!(all instanceof java.util.Collection)) return 0;
             String selfPrefix = AudioPostProcessCallback.formatBookGroupPrefix(book);
-            java.util.Set<String> selfNames = new java.util.HashSet<>();
-            for (BookRoleScanner.RoleCandidate rc : roles) {
-                if (rc != null && rc.name != null) selfNames.add(rc.name);
-            }
-            java.util.Set<String> hit = new java.util.HashSet<>();
+            List<String> keys = new ArrayList<>();
             for (Object o : (java.util.Collection<?>) all) {
-                if (o == null) continue;
-                String key = String.valueOf(o);
-                if (key.startsWith(selfPrefix)) continue;
-                if (key.indexOf('《') < 0) continue;
-                for (String nm : selfNames) {
-                    if (key.endsWith("+" + nm) || key.endsWith(nm)) hit.add(nm);
-                }
+                if (o != null) keys.add(String.valueOf(o));
             }
-            n = hit.size();
+            return org.nobody.multitts.cloud.core.BookHealthPolicy.countCrossBook(
+                    selfPrefix, selfNames, keys);
         } catch (Throwable ignored) {
         }
-        return n;
-    }
-
-    private static String join(List<String> list) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) sb.append("、");
-            sb.append(list.get(i));
-        }
-        return sb.toString();
-    }
-
-    private static String shortVoice(String id) {
-        if (id.length() <= 12) return id;
-        return id.substring(0, 12) + "…";
+        return 0;
     }
 
     public static void showDialog(android.app.Activity activity, String book, List<BookRoleScanner.RoleCandidate> roles) {
@@ -300,7 +212,7 @@ public final class BookHealthChecker {
             String voice = e.getValue();
             if (voice == null || voice.isEmpty()) continue;
             BookRoleScanner.RoleCandidate rc = roleMap.get(role);
-            if (!VoiceCastingPolicy.isCore(rc)) continue;
+            if (rc == null || !isCandidateCore(rc.roleTier, rc.attributed, rc.dialogueHits, rc.mentions)) continue;
             if (!coreOwner.containsKey(voice)) coreOwner.put(voice, role);
             else coreMoves.add(role);
         }
@@ -310,7 +222,7 @@ public final class BookHealthChecker {
             String voice = e.getValue();
             if (voice == null || voice.isEmpty()) continue;
             BookRoleScanner.RoleCandidate rc = roleMap.get(role);
-            if (VoiceCastingPolicy.isCore(rc)) continue;
+            if (rc != null && isCandidateCore(rc.roleTier, rc.attributed, rc.dialogueHits, rc.mentions)) continue;
             if (coreOwner.containsKey(voice)) {
                 extraMoves.add(role);
             } else if (!nonCoreOwner.containsKey(voice)) {

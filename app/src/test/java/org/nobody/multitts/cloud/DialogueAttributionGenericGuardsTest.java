@@ -27,8 +27,8 @@ public class DialogueAttributionGenericGuardsTest {
 
     @Test
     public void bookPrefixIsStrippedFromRoleName() {
-        assertEquals("李漱", DialogueContextTracker.stripBookRolePrefix("《初唐大地主 精校版》+李漱"));
-        assertEquals("张三", DialogueContextTracker.stripBookRolePrefix("张三"));
-        assertEquals("", DialogueContextTracker.stripBookRolePrefix(""));
+        assertEquals("李漱", DialogueContextTracker.stripBookPrefix("《初唐大地主 精校版》+李漱"));
+        assertEquals("张三", DialogueContextTracker.stripBookPrefix("张三"));
+        assertEquals("", DialogueContextTracker.stripBookPrefix(""));
     }
 }

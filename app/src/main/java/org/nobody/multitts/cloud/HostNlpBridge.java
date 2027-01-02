@@ -1,10 +1,10 @@
 package org.nobody.multitts.cloud;
 
+
+import org.nobody.multitts.cloud.core.HostReflection;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
  * fix147：宿主内置 NLP（Ner / Ngr）的只读桥接。
@@ -25,9 +25,6 @@ public final class HostNlpBridge {
     private static final String HOST_ROLE_ANALYZER_NER_FIELD = "c";
     private static final String HOST_NER_CLASS = "org.nobody.multitts.tts.jni.Ner";
     private static final String HOST_NGR_CLASS = "org.nobody.multitts.tts.jni.Ngr";
-    private static final int NER_MAX_CHARS = 30;
-    private static final int NER_WINDOW_STEP = 15;
-    private static final int MAX_NAMES = 32;
 
     private HostNlpBridge() {
     }
@@ -60,13 +57,13 @@ public final class HostNlpBridge {
         Engine engine = engine();
         if (engine == null) return Collections.emptyList();
         List<String> names = new ArrayList<>();
-        for (String chunk : splitForNer(clean)) {
+        for (String chunk : org.nobody.multitts.cloud.core.NlpMentionWindowPolicy.splitForNer(clean)) {
             try {
                 List<String> part;
                 synchronized (engine) {
                     part = engine.recognizeNames(chunk);
                 }
-                appendSanitized(names, part);
+                org.nobody.multitts.cloud.core.NlpMentionWindowPolicy.appendSanitized(names, part);
             } catch (Throwable ignored) {
                 // 单块失败不影响其他块；NLP 始终是可降级证据。
             }
@@ -91,7 +88,7 @@ public final class HostNlpBridge {
 
     /** 是否把 roleTag 识别成宿主语种标签（lang:zh / lang:en 等）。 */
     public static boolean isLanguageTag(String roleTag) {
-        return roleTag != null && roleTag.trim().toLowerCase(java.util.Locale.ROOT).startsWith("lang:");
+        return org.nobody.multitts.cloud.core.NlpMentionWindowPolicy.isLanguageTag(roleTag);
     }
 
     private static Engine engine() {
@@ -106,38 +103,6 @@ public final class HostNlpBridge {
                 sHostEngine = host;
             }
             return host;
-        }
-    }
-
-    private static List<String> splitForNer(String text) {
-        List<String> chunks = new ArrayList<>();
-        String[] parts = text.split("[，。！？；：、,.!?;:\\r\\n]+");
-        for (String raw : parts) {
-            String part = raw == null ? "" : raw.trim();
-            if (part.length() < 2) continue;
-            if (part.length() <= NER_MAX_CHARS) {
-                chunks.add(part);
-                continue;
-            }
-            for (int start = 0; start < part.length(); start += NER_WINDOW_STEP) {
-                int end = Math.min(part.length(), start + NER_MAX_CHARS);
-                if (end - start < 2) break;
-                chunks.add(part.substring(start, end));
-                if (end == part.length()) break;
-            }
-        }
-        return chunks;
-    }
-
-    private static void appendSanitized(List<String> out, List<?> raw) {
-        if (raw == null || raw.isEmpty()) return;
-        Set<String> seen = new LinkedHashSet<>(out);
-        for (Object item : raw) {
-            if (!(item instanceof String)) continue;
-            String n = ((String) item).trim();
-            if (n.length() < 2 || isLanguageTag(n)) continue;
-            if (seen.add(n)) out.add(n);
-            if (out.size() >= MAX_NAMES) return;
         }
     }
 

@@ -48,13 +48,7 @@ public final class VoiceProbeSampler {
 
     /** fix42：`cloud:<引擎 code>` 是**引擎级**声音池条目，采样/取 speaker 前必须剥掉前缀。 */
     public static String stripCloudPrefix(String voiceId) {
-        if (voiceId == null) {
-            return null;
-        }
-        if (voiceId.startsWith("cloud:")) {
-            return voiceId.substring("cloud:".length());
-        }
-        return voiceId;
+        return org.nobody.multitts.cloud.core.ProbeSamplingPolicy.stripCloudPrefix(voiceId);
     }
 
     public static boolean isProbeableCloudVoice(String voiceId) {
@@ -78,9 +72,8 @@ public final class VoiceProbeSampler {
      */
     public static Sample probe(Context ctx, String voiceId, String text, int maxProbeMs) {
         lastError = "";
-        String say = TextUtils.isEmpty(text) ? PROBE_TEXT : text.trim();
-        if (say.length() > 60) say = say.substring(0, 60);
-        int probeMs = maxProbeMs <= 0 ? MAX_PROBE_MS : Math.min(4000, maxProbeMs);
+        String say = org.nobody.multitts.cloud.core.ProbeSamplingPolicy.normalizeProbeText(text);
+        int probeMs = org.nobody.multitts.cloud.core.ProbeSamplingPolicy.clampProbeMs(maxProbeMs);
         if (ctx == null || TextUtils.isEmpty(voiceId)) {
             lastError = "empty_id";
             return null;
@@ -116,12 +109,7 @@ public final class VoiceProbeSampler {
                     return null;
                 }
                 int sr = DirectTtsPipeline.lastProbeSampleRate >= 8000 ? DirectTtsPipeline.lastProbeSampleRate : 24000;
-                int maxB = Math.min(directPcm.length, (sr * 2 * probeMs) / 1000);
-                if (maxB > 0 && maxB < directPcm.length) {
-                    byte[] cut = new byte[maxB];
-                    System.arraycopy(directPcm, 0, cut, 0, maxB);
-                    directPcm = cut;
-                }
+                directPcm = org.nobody.multitts.cloud.core.ProbeSamplingPolicy.trimProbePcm(directPcm, sr, probeMs);
                 return new Sample(directPcm, sr);
             }
 
@@ -166,12 +154,7 @@ public final class VoiceProbeSampler {
                 return null;
             }
             int sr = rate[0] > 0 ? rate[0] : 24000;
-            int maxBytes = Math.min(pcm.length, (sr * 2 * probeMs) / 1000);
-            if (maxBytes > 0 && maxBytes < pcm.length) {
-                byte[] cut = new byte[maxBytes];
-                System.arraycopy(pcm, 0, cut, 0, maxBytes);
-                pcm = cut;
-            }
+            pcm = org.nobody.multitts.cloud.core.ProbeSamplingPolicy.trimProbePcm(pcm, sr, probeMs);
             return new Sample(pcm, sr);
         } catch (Throwable t) {
             lastError = "ex:" + t.getClass().getSimpleName();
@@ -355,14 +338,7 @@ public final class VoiceProbeSampler {
 
     /** 原始响应头，去掉不可打印字符，最多 16 个。 */
     static String headOf(byte[] raw) {
-        if (raw == null || raw.length == 0) return "-";
-        StringBuilder sb = new StringBuilder(16);
-        int n = Math.min(16, raw.length);
-        for (int i = 0; i < n; i++) {
-            int c = raw[i] & 0xFF;
-            sb.append(c >= 32 && c < 127 ? (char) c : '.');
-        }
-        return sb.toString();
+        return org.nobody.multitts.cloud.core.ProbeSamplingPolicy.headOf(raw);
     }
 
     private static Speaker findSpeaker(Engine engine, String voiceId) {
@@ -573,21 +549,6 @@ public final class VoiceProbeSampler {
         return out;
     }
 
-    private static boolean containsSpeaker(List<?> table, String voiceId) {
-        if (table == null) {
-            return false;
-        }
-        for (Object item : table) {
-            if (!(item instanceof Speaker)) {
-                continue;
-            }
-            Speaker sp = (Speaker) item;
-            if (voiceId.equals(sp.id) || voiceId.equals(sp.code)) {
-                return true;
-            }
-        }
-        return false;
-    }
 
     private static List<Object> hostEngines() {
         long now = System.currentTimeMillis();

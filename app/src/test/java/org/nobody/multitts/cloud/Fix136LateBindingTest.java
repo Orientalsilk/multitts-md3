@@ -1,5 +1,7 @@
 package org.nobody.multitts.cloud;
 
+
+import org.nobody.multitts.cloud.core.DialogueSceneMemory;
 import org.junit.Test;
 
 import java.util.List;

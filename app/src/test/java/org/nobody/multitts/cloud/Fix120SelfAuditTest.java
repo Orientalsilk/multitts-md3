@@ -7,7 +7,6 @@ import org.nobody.multitts.cloud.core.EngineCatalog;
 
 import java.io.File;
 import java.nio.file.Files;
-import java.util.Arrays;
 
 import static org.junit.Assert.*;
 
@@ -59,6 +58,6 @@ public class Fix120SelfAuditTest {
         TtsDiagnostics.record("多角色分段", "测试", "旁白 → 云希", "MS", 123L, true, "ok");
         String report = TtsDiagnostics.buildReport();
         assertFalse(report.contains("HostBridge"));
-        assertTrue(report.contains("MS"));
+        assertTrue(report.contains("微软离线"));
     }
 }

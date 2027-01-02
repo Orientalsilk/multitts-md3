@@ -1,5 +1,7 @@
 package org.nobody.multitts.cloud;
 
+
+import org.nobody.multitts.cloud.core.EnginePerfReport;
 import android.app.Activity;
 import android.app.Dialog;
 import android.view.MotionEvent;
@@ -11,7 +13,6 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Typeface;
-import android.text.TextUtils;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -59,23 +60,14 @@ public final class TtsDiagnostics {
         for (java.util.concurrent.atomic.AtomicLong v : ROLE_HIT_SOURCES.values()) {
             if (v != null) sourced += v.get();
         }
-        return "对话归属 " + total + " 句 · 命中具体角色 " + Math.max(0L, sourced)
-                + " 次 · 通用对话兜底 " + fallback + " 句";
+        return org.nobody.multitts.cloud.core.DiagnosticFormatPolicy
+                .formatRoleHitSummary(total, fallback, sourced);
     }
 
     /** fix108：命中来源 Top N，给角色中心做透明摘要。 */
     public static List<String> topRoleHitSources(int limit) {
-        List<java.util.Map.Entry<String, java.util.concurrent.atomic.AtomicLong>> list = new ArrayList<>();
-        for (java.util.Map.Entry<String, java.util.concurrent.atomic.AtomicLong> e : ROLE_HIT_SOURCES.entrySet()) {
-            if (e.getKey() != null && e.getValue() != null && e.getValue().get() > 0) list.add(e);
-        }
-        java.util.Collections.sort(list, (a, b) -> Long.compare(b.getValue().get(), a.getValue().get()));
-        List<String> out = new ArrayList<>();
-        int n = Math.min(limit, list.size());
-        for (int i = 0; i < n; i++) {
-            out.add(list.get(i).getKey() + " " + list.get(i).getValue().get());
-        }
-        return out;
+        return org.nobody.multitts.cloud.core.DiagnosticFormatPolicy
+                .buildTopRoleHitSources(ROLE_HIT_SOURCES, limit);
     }
 
     public static void recordRoleHitSource(String source) {
@@ -102,9 +94,6 @@ public final class TtsDiagnostics {
         }
     }
 
-    public static long getHostExplicitRule() { return HOST_EXPLICIT_RULE.get(); }
-    public static long getHostExplicitNer() { return HOST_EXPLICIT_NER.get(); }
-    public static long getHostExplicitLang() { return HOST_EXPLICIT_LANG.get(); }
     public static void incCancelIgnoredFail() { CANCEL_IGNORED_FAILS.incrementAndGet(); }
     public static void incFallbackOffline() { FALLBACK_OFFLINE.incrementAndGet(); }
     public static void incCacheHit() { CACHE_HITS.incrementAndGet(); }
@@ -141,24 +130,7 @@ public final class TtsDiagnostics {
                 + " clipped=" + clippedSamples + " @" + sampleRate + "Hz";
     }
 
-    public static final class Entry {
-        public final long timeMs;
-        public final String mode;
-        public final String textPreview;
-        public final String roleAndSpeaker;
-        public final String enginePath;
-        public final long latencyMs;
-        public final boolean ok;
-        public final String note;
-        public final long firstPcmMs;
-        public final long pcmBytes;
-        public final boolean keySwitched;
-        public final long prefetchWaitMs;
-        public final String failPhase;
-        public final String endReason;
-        /** fix161：链路类型（离线直通 / 在线JS / 云端 / 内置直连），用于分开统计首块与总耗时。 */
-        public final String transport;
-
+    public static final class Entry extends org.nobody.multitts.cloud.core.DiagnosticFormatPolicy.Record {
         Entry(long timeMs, String mode, String textPreview, String roleAndSpeaker,
               String enginePath, long latencyMs, boolean ok, String note,
               long firstPcmMs, long pcmBytes, boolean keySwitched, long prefetchWaitMs,
@@ -171,21 +143,8 @@ public final class TtsDiagnostics {
               String enginePath, long latencyMs, boolean ok, String note,
               long firstPcmMs, long pcmBytes, boolean keySwitched, long prefetchWaitMs,
               String failPhase, String endReason, String transport) {
-            this.timeMs = timeMs;
-            this.mode = mode;
-            this.textPreview = textPreview;
-            this.roleAndSpeaker = roleAndSpeaker;
-            this.enginePath = enginePath;
-            this.latencyMs = latencyMs;
-            this.ok = ok;
-            this.note = note;
-            this.firstPcmMs = firstPcmMs;
-            this.pcmBytes = pcmBytes;
-            this.keySwitched = keySwitched;
-            this.prefetchWaitMs = prefetchWaitMs;
-            this.failPhase = failPhase;
-            this.endReason = endReason;
-            this.transport = transport == null ? "" : transport;
+            super(timeMs, mode, textPreview, roleAndSpeaker, enginePath, latencyMs, ok, note,
+                    firstPcmMs, pcmBytes, keySwitched, prefetchWaitMs, failPhase, endReason, transport);
         }
     }
 
@@ -221,7 +180,7 @@ public final class TtsDiagnostics {
                 (mode == null || mode.isEmpty()) ? "单音色" : mode,
                 preview,
                 (roleAndSpeaker == null || roleAndSpeaker.isEmpty()) ? "-" : roleAndSpeaker,
-                (enginePath == null || enginePath.isEmpty()) ? "-" : enginePath,
+                org.nobody.multitts.cloud.core.EngineDisplayNamePolicy.displayName(enginePath),
                 Math.max(0L, latencyMs),
                 ok,
                 note != null ? note : "",
@@ -403,31 +362,7 @@ public final class TtsDiagnostics {
     }
 
     private static String formatMetrics(Entry e) {
-        StringBuilder msb = new StringBuilder();
-        if (e.firstPcmMs >= 0L) {
-            msb.append("首块PCM ").append(e.firstPcmMs).append("ms");
-        }
-        if (e.pcmBytes >= 0L) {
-            if (msb.length() > 0) msb.append(" · ");
-            msb.append("输出 ").append(e.pcmBytes).append("B");
-        }
-        if (e.prefetchWaitMs >= 0L) {
-            if (msb.length() > 0) msb.append(" · ");
-            msb.append("预取等待 ").append(e.prefetchWaitMs).append("ms");
-        }
-        if (e.keySwitched) {
-            if (msb.length() > 0) msb.append(" · ");
-            msb.append("切换Key:是");
-        }
-        if (!e.ok && e.failPhase != null && !"NONE".equals(e.failPhase)) {
-            if (msb.length() > 0) msb.append(" · ");
-            msb.append("失败阶段:").append("AFTER_FIRST_PCM".equals(e.failPhase) ? "首块PCM后" : "首块PCM前");
-        }
-        if (e.endReason != null && !e.endReason.isEmpty() && (!e.ok || !"OK".equals(e.endReason))) {
-            if (msb.length() > 0) msb.append(" · ");
-            msb.append("结束:").append(e.endReason);
-        }
-        return msb.toString();
+        return org.nobody.multitts.cloud.core.DiagnosticFormatPolicy.formatMetrics(e);
     }
 
     private static String buildRecentEntriesText() {
@@ -435,30 +370,7 @@ public final class TtsDiagnostics {
         synchronized (ENTRIES) {
             copy = new ArrayList<>(ENTRIES);
         }
-        if (copy.isEmpty()) {
-            return "暂无记录，开始在阅读器中听书或点击试听后将自动采集。";
-        }
-        StringBuilder sb = new StringBuilder();
-        SimpleDateFormat sdf = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
-        for (int i = copy.size() - 1; i >= 0; i--) {
-            Entry e = copy.get(i);
-            sb.append("[").append(sdf.format(new Date(e.timeMs))).append("] ")
-                    .append(e.ok ? "OK" : "ERR").append(" · ")
-                    .append(e.latencyMs).append("ms · ")
-                    .append(e.mode).append("\n")
-                    .append("  角色/音色: ").append(e.roleAndSpeaker)
-                    .append(" | 引擎: ").append(e.enginePath).append("\n")
-                    .append("  原文: ").append(e.textPreview);
-            String metricsLine = formatMetrics(e);
-            if (!metricsLine.isEmpty()) {
-                sb.append("\n  指标: ").append(metricsLine);
-            }
-            if (e.note != null && !e.note.isEmpty()) {
-                sb.append("\n  备注: ").append(e.note);
-            }
-            sb.append("\n");
-        }
-        return sb.toString().trim();
+        return org.nobody.multitts.cloud.core.DiagnosticFormatPolicy.buildRecentEntriesText(copy);
     }
 
     public static void showDialog(final Activity activity) {
@@ -675,11 +587,6 @@ public final class TtsDiagnostics {
         CloudThemeHelper.safeShowDialog(activity, dialog);
     }
 
-    // ===== 听错纠正：最近 20 句 → 选正确角色 → 写入纠正表 =====
-    /** 侧边栏 / 声音池直入口：直接打开「最近 20 句听串纠错」列表。 */
-    public static void showCorrectionDialog(final Activity activity) {
-        openCorrectionFlow(activity, null);
-    }
 
     /** fix108：角色中心内嵌纠错入口，保存后回调刷新列表。 */
     public static void startRoleCorrection(final Activity activity,

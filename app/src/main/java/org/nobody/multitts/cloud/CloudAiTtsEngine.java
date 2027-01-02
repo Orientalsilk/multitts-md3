@@ -1,5 +1,9 @@
 package org.nobody.multitts.cloud;
 
+
+
+import org.nobody.multitts.cloud.core.SonicPcmProcessor;
+import org.nobody.multitts.cloud.core.Pcm16Framer;
 import R6.g;
 import R6.h;
 import android.content.Context;
@@ -9,7 +13,6 @@ import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -32,8 +35,6 @@ import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
@@ -3280,9 +3281,6 @@ public class CloudAiTtsEngine implements h {
         throw lastErr != null ? lastErr : new IOException("Request failed");
     }
 
-    private static byte[] readAllBytes(InputStream is) throws IOException {
-        return readAllBytesLimited(is, MAX_HTTP_RESPONSE_BYTES);
-    }
 
     static byte[] readAllBytesLimited(InputStream is, int maxBytes) throws IOException {
         return CloudHttpHelper.readAllBytesLimited(is, maxBytes);

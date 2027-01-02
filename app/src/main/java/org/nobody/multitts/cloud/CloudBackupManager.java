@@ -1,7 +1,8 @@
 package org.nobody.multitts.cloud;
 
+
+import org.nobody.multitts.cloud.core.VoicePlatformNaming;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -747,27 +748,7 @@ public final class CloudBackupManager {
      * 并统一别名（男主角 -> 男性主角，女主角 -> 女性主角），防止同一分组拆分成多份。
      */
     public static String normalizePoolGroupKey(String raw) {
-        if (raw == null) return "通用";
-        String s = raw.replace("\u200B", "")
-                .replace("\u200C", "")
-                .replace("\u200D", "")
-                .replace("\uFE0E", "")
-                .replace("\uFE0F", "")
-                .replace("\u00A0", " ")
-                .trim();
-        int idx = 0;
-        while (idx < s.length()) {
-            int cp = s.codePointAt(idx);
-            int type = Character.getType(cp);
-            if (Character.isLetterOrDigit(cp) || type == Character.OTHER_LETTER) {
-                break;
-            }
-            idx += Character.charCount(cp);
-        }
-        s = s.substring(idx).replaceAll("\\s+", " ").trim();
-        if ("男主角".equals(s)) return "男性主角";
-        if ("女主角".equals(s)) return "女性主角";
-        return s.isEmpty() ? "通用" : s;
+        return org.nobody.multitts.cloud.core.PoolGroupPolicy.normalizePoolGroupKey(raw);
     }
 
     static int restoreVoicePoolIntoHostDb(Context ctx, String yaml, String[] outError) {
@@ -1207,7 +1188,7 @@ public final class CloudBackupManager {
      * 合并重复音色记录时保留启用状态（任一条为 "1" 即保持启用）。
      */
     public static String mergeActivateFlag(String existingAct, String incomingAct) {
-        return ("1".equals(existingAct) || "1".equals(incomingAct)) ? "1" : "0";
+        return org.nobody.multitts.cloud.core.BackupYamlMergePolicy.mergeActivateFlag(existingAct, incomingAct);
     }
 
     public static void showUndecryptableKeysDialogIfNeeded(final Activity activity) {
@@ -1346,20 +1327,11 @@ public final class CloudBackupManager {
     }
 
     private static String quoteYamlKeyOrVal(String s) {
-        if (s == null) return "''";
-        if (s.isEmpty() || s.contains(":") || s.contains("#") || s.contains("'") || s.contains("\"")
-                || s.startsWith(" ") || s.endsWith(" ")) {
-            return "'" + s.replace("'", "''") + "'";
-        }
-        return s;
+        return org.nobody.multitts.cloud.core.BackupYamlMergePolicy.quoteYamlKeyOrVal(s);
     }
 
     private static String stripYamlQuotes(String s) {
-        if (s == null || s.length() < 2) return s == null ? "" : s;
-        if ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith("\"") && s.endsWith("\""))) {
-            return s.substring(1, s.length() - 1).trim();
-        }
-        return s;
+        return org.nobody.multitts.cloud.core.BackupYamlMergePolicy.stripYamlQuotes(s);
     }
 
     private static void exportToClipboard(Activity activity) {

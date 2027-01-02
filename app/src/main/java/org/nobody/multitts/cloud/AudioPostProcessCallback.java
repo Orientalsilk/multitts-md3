@@ -15,7 +15,6 @@ import android.speech.tts.SynthesisRequest;
 import android.speech.tts.TextToSpeech;
 import android.widget.CheckBox;
 import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -58,24 +57,8 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         return ctx.getSharedPreferences(ctx.getPackageName() + "_preferences", Context.MODE_PRIVATE);
     }
 
-    private static final java.util.regex.Pattern BOOK_STATUS_PREFIX = java.util.regex.Pattern.compile(
-            "^(?:正在朗读|正在播放|语音朗读|语音播放|朗读暂停|暂停朗读|暂停播放|朗读已暂停|已暂停|暂停中|继续朗读|准备朗读|正在听书|听书中|朗读中|播放中|AI朗读|自动朗读)[：:\\s\\-·|]+");
-    private static final java.util.regex.Pattern BOOK_WHITESPACE = java.util.regex.Pattern.compile(
-            "[\\s\\u00A0\\u3000]+");
-    private static final int MAX_BOOK_NAME_LENGTH = 120;
-
     public static String cleanBookName(String raw) {
-        if (raw == null) return "";
-        String s = raw.replace("《", "").replace("》", "").replace("+", "");
-        s = BOOK_WHITESPACE.matcher(s).replaceAll(" ").trim();
-        s = BOOK_STATUS_PREFIX.matcher(s).replaceFirst("").trim();
-        if (s.length() > MAX_BOOK_NAME_LENGTH) {
-            int end = MAX_BOOK_NAME_LENGTH;
-            if (Character.isHighSurrogate(s.charAt(end - 1))) end--;
-            s = s.substring(0, end).trim();
-        }
-        if ("通用".equals(s) || "不限".equals(s) || "未分组".equals(s)) return "";
-        return s;
+        return org.nobody.multitts.cloud.core.BookNameCodec.cleanBookName(raw);
     }
 
     public static String getActiveBookName(Context ctx) {
@@ -231,7 +214,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
                         : (byGroup.get(gk) != null ? byGroup.get(gk).size() : 0);
                 boolean sel = gk.equals(selectedGroup[0]);
                 Button chip = CloudThemeHelper.createPillButton(activity, gk + " (" + cnt + ")", sel);
-                chip.setTextSize(11.5f);
+                chip.setTextSize(12.5f);
                 chip.setSingleLine(true);
                 chip.setPadding(CloudThemeHelper.dp(activity, 10), CloudThemeHelper.dp(activity, 6),
                         CloudThemeHelper.dp(activity, 10), CloudThemeHelper.dp(activity, 6));
@@ -294,7 +277,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
                     TextView tvBot = new TextView(activity);
                     tvBot.setText("[" + grp + "] " + vid);
-                    tvBot.setTextSize(11f);
+                    tvBot.setTextSize(12f);
                     tvBot.setTextColor(CloudThemeHelper.textSecondary(activity));
                     item.addView(tvBot);
 
@@ -596,29 +579,18 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
     }
 
     public static String formatBookGroupPrefix(String bookName) {
-        String clean = cleanBookName(bookName);
-        return clean.isEmpty() ? "" : ("《" + clean + "》");
+        return org.nobody.multitts.cloud.core.BookNameCodec.formatBookGroupPrefix(bookName);
     }
 
     public static String extractBookNameFromPersonKey(String personKey) {
-        if (personKey == null) return "";
-        int plus = personKey.indexOf('+');
-        if (plus <= 0) return "";
-        String prefix = personKey.substring(0, plus).trim();
-        if (prefix.startsWith("《") && prefix.endsWith("》") && prefix.length() >= 3) {
-            return cleanBookName(prefix);
-        }
-        return "";
+        return org.nobody.multitts.cloud.core.BookNameCodec.extractBookNameFromPersonKey(personKey);
     }
 
     /** 从 {@code 《书名》+人名} 里取出人名（与 DialogueContextTracker.stripBookPrefix 保持同一契约：无前缀时原样返回去空白文本，null/空串返回空串）。 */
     public static String stripBookPrefix(String personKey) {
-        return DialogueContextTracker.stripBookPrefix(personKey);
+        return org.nobody.multitts.cloud.core.BookNameCodec.stripBookPrefix(personKey);
     }
 
-    public static boolean isBookGroupPersonKey(String personKey) {
-        return !extractBookNameFromPersonKey(personKey).isEmpty();
-    }
 
     public static java.util.Map<String, Integer> listKnownBookCounts(Context ctx) {
         java.util.LinkedHashMap<String, Integer> map = new java.util.LinkedHashMap<>();
@@ -637,9 +609,6 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         return map;
     }
 
-    public static java.util.List<String> listKnownBookNames(Context ctx) {
-        return new java.util.ArrayList<>(listKnownBookCounts(ctx).keySet());
-    }
 
     public static void showActiveBookSelectorDialog(final Activity activity, final Runnable onChanged) {
         if (activity == null || activity.isFinishing()) return;
@@ -675,7 +644,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         boolean listenerGranted = ReaderBookDetector.isNotificationListenerEnabled(activity);
         boolean listenerConnected = listenerGranted && ReaderBookDetector.isNotificationListenerConnected();
         tvPermBtn.setText(!listenerGranted ? "去授权" : (listenerConnected ? "已授权" : "重连中"));
-        tvPermBtn.setTextSize(11.5f);
+        tvPermBtn.setTextSize(12.5f);
         tvPermBtn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         tvPermBtn.setTextColor(!listenerGranted
                 ? CloudThemeHelper.onPrimaryContainer(activity)
@@ -723,7 +692,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         } else {
             tvAutoStatus.setText("未授权通知使用权：点右侧「去授权」开启后，可在切书时自动跟随阅读器");
         }
-        tvAutoStatus.setTextSize(11.5f);
+        tvAutoStatus.setTextSize(12.5f);
         tvAutoStatus.setTextColor(CloudThemeHelper.textSecondary(activity));
         card.addView(tvAutoStatus);
 
@@ -773,20 +742,20 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         shareRow.setLayoutParams(srLp);
 
         Button btnShareBook = CloudThemeHelper.createPillButton(activity, "分享本书配角（脱敏）", false);
-        btnShareBook.setTextSize(11.5f);
+        btnShareBook.setTextSize(12.5f);
         btnShareBook.setSingleLine(true);
         LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         sbLp.rightMargin = CloudThemeHelper.dp(activity, 6);
         shareRow.addView(btnShareBook, sbLp);
 
         Button btnImportBook = CloudThemeHelper.createPillButton(activity, "粘贴导入", false);
-        btnImportBook.setTextSize(11.5f);
+        btnImportBook.setTextSize(12.5f);
         btnImportBook.setSingleLine(true);
         shareRow.addView(btnImportBook, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f));
         outer.addView(shareRow);
 
         Button btnSelfVoice = CloudThemeHelper.createPillButton(activity, "「我」的声音（第一人称）", false);
-        btnSelfVoice.setTextSize(11.5f);
+        btnSelfVoice.setTextSize(12.5f);
         btnSelfVoice.setSingleLine(true);
         LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -888,7 +857,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
 
                 TextView tvDel = new TextView(activity);
                 tvDel.setText("删除");
-                tvDel.setTextSize(11.5f);
+                tvDel.setTextSize(12.5f);
                 tvDel.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
                 tvDel.setTextColor(android.graphics.Color.parseColor("#B3261E"));
                 android.graphics.drawable.GradientDrawable delBg = new android.graphics.drawable.GradientDrawable();
@@ -1142,9 +1111,6 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         }
     }
 
-    public static String getRoleAssignMode(Context ctx) {
-        return shouldUseAiAutoAssign(ctx) ? ROLE_ASSIGN_MODE_AI : ROLE_ASSIGN_MODE_LEGACY;
-    }
 
     public static void applyRoleAssignMode(Context ctx, String mode) {
         if (ctx == null) return;
@@ -1896,7 +1862,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         tvBookTitle.setTextColor(CloudThemeHelper.textPrimary(activity));
 
         final TextView tvBookSub = new TextView(activity);
-        tvBookSub.setTextSize(11.5f);
+        tvBookSub.setTextSize(12.5f);
         tvBookSub.setTextColor(CloudThemeHelper.textSecondary(activity));
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1917,7 +1883,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         cardBook.addView(bookRow);
 
         final TextView tvFallbackBanner = new TextView(activity);
-        tvFallbackBanner.setTextSize(11.5f);
+        tvFallbackBanner.setTextSize(12.5f);
         tvFallbackBanner.setTextColor(0xFFD97706);
         LinearLayout.LayoutParams fbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1985,13 +1951,13 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
             gRow.setLayoutParams(gLp);
 
             Button btnStepEngine = CloudThemeHelper.createPillButton(activity, "① 配引擎", false);
-            btnStepEngine.setTextSize(11f);
+            btnStepEngine.setTextSize(12f);
             btnStepEngine.setSingleLine(true);
             Button btnStepPool = CloudThemeHelper.createPillButton(activity, "② 补声音池", false);
-            btnStepPool.setTextSize(11f);
+            btnStepPool.setTextSize(12f);
             btnStepPool.setSingleLine(true);
             Button btnSkipGuide = CloudThemeHelper.createPillButton(activity, "完成", false);
-            btnSkipGuide.setTextSize(11f);
+            btnSkipGuide.setTextSize(12f);
             btnSkipGuide.setSingleLine(true);
 
             LinearLayout.LayoutParams gl1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -2071,15 +2037,15 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         int pPadH = CloudThemeHelper.dp(activity, 4);
         int pPadV = CloudThemeHelper.dp(activity, 7);
         Button btnPresetFast = CloudThemeHelper.createPillButton(activity, "省流快读", false);
-        btnPresetFast.setTextSize(11.5f);
+        btnPresetFast.setTextSize(12.5f);
         btnPresetFast.setSingleLine(true);
         btnPresetFast.setPadding(pPadH, pPadV, pPadH, pPadV);
         Button btnPresetBal = CloudThemeHelper.createPillButton(activity, "均衡推荐", true);
-        btnPresetBal.setTextSize(11.5f);
+        btnPresetBal.setTextSize(12.5f);
         btnPresetBal.setSingleLine(true);
         btnPresetBal.setPadding(pPadH, pPadV, pPadH, pPadV);
         Button btnPresetQual = CloudThemeHelper.createPillButton(activity, "稳定高质", false);
-        btnPresetQual.setTextSize(11.5f);
+        btnPresetQual.setTextSize(12.5f);
         btnPresetQual.setSingleLine(true);
         btnPresetQual.setPadding(pPadH, pPadV, pPadH, pPadV);
         LinearLayout.LayoutParams pl1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -2201,17 +2167,17 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         int padH = CloudThemeHelper.dp(activity, 4);
         int padV = CloudThemeHelper.dp(activity, 8);
         final Button btnTemplate = CloudThemeHelper.createPillButton(activity, "补全模板", false);
-        btnTemplate.setTextSize(11.5f);
+        btnTemplate.setTextSize(12.5f);
         btnTemplate.setSingleLine(true);
         btnTemplate.setPadding(padH, padV, padH, padV);
 
         Button btnStats = CloudThemeHelper.createPillButton(activity, "缓存清理", false);
-        btnStats.setTextSize(11.5f);
+        btnStats.setTextSize(12.5f);
         btnStats.setSingleLine(true);
         btnStats.setPadding(padH, padV, padH, padV);
 
         Button btnBackup = CloudThemeHelper.createPillButton(activity, "导入 / 导出", false);
-        btnBackup.setTextSize(11.5f);
+        btnBackup.setTextSize(12.5f);
         btnBackup.setSingleLine(true);
         btnBackup.setPadding(padH, padV, padH, padV);
 
@@ -2225,7 +2191,7 @@ public final class AudioPostProcessCallback implements SynthesisCallback {
         maintBody.addView(maintRow);
 
         Button btnBatchClear = CloudThemeHelper.createPillButton(activity, "清理与重置", false);
-        btnBatchClear.setTextSize(11.5f);
+        btnBatchClear.setTextSize(12.5f);
         btnBatchClear.setSingleLine(true);
         btnBatchClear.setTextColor(0xFFC62828);
         LinearLayout.LayoutParams bcLp = new LinearLayout.LayoutParams(

@@ -1,5 +1,9 @@
 package org.nobody.multitts.cloud;
 
+
+
+import org.nobody.multitts.cloud.core.SonicPcmProcessor;
+import org.nobody.multitts.cloud.core.Pcm16Framer;
 import android.content.Context;
 import android.util.Base64;
 import java.io.ByteArrayOutputStream;
@@ -13,7 +17,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -496,17 +499,5 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
         return bos.toByteArray();
     }
 
-    private static void scalePcm16Mono(byte[] pcm, float scale) {
-        if (pcm == null || pcm.length < 2) return;
-        int len = pcm.length & ~1;
-        for (int i = 0; i < len; i += 2) {
-            short s = (short) ((pcm[i] & 0xFF) | ((pcm[i + 1] & 0xFF) << 8));
-            int v = Math.round(s * scale);
-            if (v > Short.MAX_VALUE) v = Short.MAX_VALUE;
-            else if (v < Short.MIN_VALUE) v = Short.MIN_VALUE;
-            pcm[i] = (byte) (v & 0xFF);
-            pcm[i + 1] = (byte) ((v >>> 8) & 0xFF);
-        }
-    }
 
 }

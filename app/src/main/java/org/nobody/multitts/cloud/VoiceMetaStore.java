@@ -1,7 +1,6 @@
 package org.nobody.multitts.cloud;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ContentValues;
 import android.content.Context;
@@ -160,16 +159,7 @@ public final class VoiceMetaStore {
 
     /** 墓碑序列化（纯函数，便于单测）：一行一个 ID，过滤空行。 */
     static String packDeletedIds(Set<String> ids) {
-        if (ids == null || ids.isEmpty()) return "";
-        StringBuilder sb = new StringBuilder();
-        for (String id : ids) {
-            if (TextUtils.isEmpty(id)) continue;
-            String clean = id.trim();
-            if (clean.isEmpty()) continue;
-            if (sb.length() > 0) sb.append('\n');
-            sb.append(clean);
-        }
-        return sb.toString();
+        return org.nobody.multitts.cloud.core.VoiceMetaPolicy.packDeletedIds(ids);
     }
 
     /** 只读查询某音色是否已在校对页被删除（墓碑）。 */
@@ -296,7 +286,7 @@ public final class VoiceMetaStore {
         String tags = m.tags, ts = m.tagSource;
         if (!TextUtils.isEmpty(ce.tags)) {
             String want = ce.reviewed ? VoiceTimbreAnalyzer.SRC_MANUAL : VoiceTimbreAnalyzer.SRC_DICT;
-            if (canOverwriteTag(ts, want)) {
+            if (org.nobody.multitts.cloud.core.VoiceMetaPolicy.canOverwriteTag(ts, want)) {
                 String clean = VoiceTimbreAnalyzer.normalizeTagList(ce.tags);
                 if (!TextUtils.isEmpty(clean)) { tags = clean; ts = want; }
             }
@@ -443,14 +433,6 @@ public final class VoiceMetaStore {
         }
     }
 
-    public static synchronized int countBySource(Context ctx, String source) {
-        ensureLoaded(ctx);
-        int cnt = 0;
-        for (Meta m : MEM.values()) {
-            if (m != null && source.equals(m.source)) cnt++;
-        }
-        return cnt;
-    }
 
     public static synchronized String getCachedTags(Context ctx, String voiceId) {
         if (TextUtils.isEmpty(voiceId)) return "";
@@ -465,23 +447,6 @@ public final class VoiceMetaStore {
             return ce.tags;
         }
         return m != null ? m.tags : "";
-    }
-
-    /**
-     * 标签来源优先级：manual(4) > dict(3) > gemini(2) > acoustic(1) > keyword(0)。
-     * 低优先级结果不得覆盖高优先级结果：人工 > 用户词典 > Gemini > 声学 > 关键词。
-     */
-    private static int tagSourceRank(String src) {
-        if (VoiceTimbreAnalyzer.SRC_MANUAL.equals(src)) return 4;
-        if (VoiceTimbreAnalyzer.SRC_DICT.equals(src)) return 3;
-        if (VoiceTimbreAnalyzer.SRC_GEMINI.equals(src)) return 2;
-        if (VoiceTimbreAnalyzer.SRC_ACOUSTIC.equals(src)) return 1;
-        return 0;
-    }
-
-    private static boolean canOverwriteTag(String existingSrc, String incomingSrc) {
-        if (TextUtils.isEmpty(existingSrc)) return true;
-        return tagSourceRank(incomingSrc) >= tagSourceRank(existingSrc);
     }
 
     public static synchronized Set<String> getProbedEmptyIds(Context ctx) {
@@ -591,10 +556,8 @@ public final class VoiceMetaStore {
 
     /** fix175：清幽灵候选判定（纯函数，便于单测）：不在存活集合里，且没有人工校对痕迹。 */
     static boolean isOrphanVoiceCandidate(String vid, Meta m, Set<String> liveIds) {
-        if (TextUtils.isEmpty(vid) || liveIds == null || liveIds.contains(vid)) return false;
-        if (m != null && (SRC_MANUAL.equals(m.source)
-                || VoiceTimbreAnalyzer.SRC_MANUAL.equals(m.tagSource))) return false;
-        return true;
+        return org.nobody.multitts.cloud.core.VoiceMetaPolicy.isOrphanCandidate(
+                vid, m == null ? null : m.source, m == null ? null : m.tagSource, liveIds);
     }
 
     /**
@@ -820,16 +783,13 @@ public final class VoiceMetaStore {
                 });
     }
 
-    public static synchronized void setAutoTags(Context ctx, String voiceId, String tags, String tagSource) {
-        setAutoTagsIfChanged(ctx, voiceId, tags, tagSource);
-    }
 
     public static synchronized boolean setAutoTagsIfChanged(Context ctx, String voiceId, String tags, String tagSource) {
         if (TextUtils.isEmpty(voiceId) || TextUtils.isEmpty(tags)) return false;
         ensureLoaded(ctx);
         if (DELETED.contains(voiceId.trim())) return false;
         Meta prev = MEM.get(voiceId);
-        if (prev != null && !canOverwriteTag(prev.tagSource, tagSource)) return false;
+        if (prev != null && !org.nobody.multitts.cloud.core.VoiceMetaPolicy.canOverwriteTag(prev.tagSource, tagSource)) return false;
         String clean = VoiceTimbreAnalyzer.normalizeTagList(tags);
         if (TextUtils.isEmpty(clean)) return false;
         if (prev != null && clean.equals(prev.tags) && TextUtils.equals(tagSource, prev.tagSource)) {
@@ -903,21 +863,7 @@ public final class VoiceMetaStore {
 
     /** 构造「原名 · 标签1·标签2」特色别名；自动剥离旧后缀，避免重复叠加。 */
     public static String buildTaggedAlias(String origName, String tags) {
-        if (TextUtils.isEmpty(origName) || TextUtils.isEmpty(tags)) return origName == null ? "" : origName;
-        String base = origName.trim();
-        int sep = base.indexOf(" · ");
-        if (sep > 0) base = base.substring(0, sep).trim();
-        // 名称里已经写着的标签不再重复追加（「女老年-沉稳 · 沉稳」→「女老年-沉稳」）
-        String flat = base.replace(" ", "");
-        List<String> top = new ArrayList<>();
-        for (String p : tags.split(",")) {
-            String t = p.trim();
-            if (t.isEmpty()) continue;
-            if (flat.contains(t)) continue;
-            if (top.size() < 2) top.add(t);
-        }
-        if (top.isEmpty()) return base;
-        return base + " · " + TextUtils.join("·", top);
+        return org.nobody.multitts.cloud.core.VoiceMetaPolicy.buildTaggedAlias(origName, tags);
     }
 
     /** 批量按特色标签生成可逆显示别名（只改 alias + 同步宿主显示名，不改 voiceId/Speaker 表）。 */
@@ -1204,46 +1150,18 @@ public final class VoiceMetaStore {
     }
 
     public static String ageGroupKeyToLabel(String ageGroup, String gender) {
-        if (TextUtils.isEmpty(ageGroup)) return "";
-        boolean fem = "female".equals(gender);
-        boolean male = "male".equals(gender);
-        if ("child".equals(ageGroup)) return fem ? "女童" : (male ? "男童" : "儿童");
-        if ("teen".equals(ageGroup)) return fem ? "女性少年" : (male ? "男性少年" : "少年");
-        if ("young".equals(ageGroup)) return fem ? "女性青年" : (male ? "男性青年" : "青年");
-        if ("middle".equals(ageGroup)) return fem ? "女性中年" : (male ? "男性中年" : "中年");
-        if ("elder".equals(ageGroup)) return fem ? "女性老年" : (male ? "男性老年" : "老年");
-        return "";
+        return org.nobody.multitts.cloud.core.VoiceMetaPolicy.ageGroupKeyToLabel(ageGroup, gender);
     }
 
     public static String ageLabelToKey(String label) {
-        if (TextUtils.isEmpty(label)) return "";
-        if (label.contains("童")) return "child";
-        if (label.contains("少年")) return "teen";
-        if (label.contains("老年")) return "elder";
-        if (label.contains("中年")) return "middle";
-        if (label.contains("青年")) return "young";
-        return "";
+        return org.nobody.multitts.cloud.core.VoiceMetaPolicy.ageLabelToKey(label);
     }
 
     /** fix123：词典未填年龄时，只接受唯一且不自相矛盾的标准桶；冲突分组或多个桶一律不猜。 */
     static String uniqueStandardAgeBucket(CustomVoiceDictStore.Entry ce, String gender) {
-        if (ce == null || TextUtils.isEmpty(ce.groups)) return "";
-        String eff = !TextUtils.isEmpty(gender) ? gender : ce.gender;
-        java.util.LinkedHashSet<String> buckets = new java.util.LinkedHashSet<>();
-        for (String raw : ce.groups.split("[,，]+")) {
-            String r = raw == null ? "" : raw.trim();
-            if (r.isEmpty()) continue;
-            if (!CustomVoiceDictStore.groupAllowedByMeta(r, eff, ce.ageGroup)) continue;
-            String norm = CloudBackupManager.normalizePoolGroupKey(
-                    CustomVoiceDictStore.normalizeSingleGroup(r));
-            if ("儿童".equals(norm)) {
-                if ("male".equalsIgnoreCase(eff)) norm = "男童";
-                else if ("female".equalsIgnoreCase(eff)) norm = "女童";
-            }
-            if (!isStandardAgeBucket(norm)) continue;
-            buckets.add(norm);
-        }
-        return buckets.size() == 1 ? buckets.iterator().next() : "";
+        if (ce == null) return "";
+        return org.nobody.multitts.cloud.core.VoiceMetaPolicy.uniqueStandardAgeBucket(
+                ce.groups, gender, ce.gender, ce.ageGroup);
     }
 
     /**
@@ -1281,20 +1199,11 @@ public final class VoiceMetaStore {
     }
 
     public static String mapToStandardPoolGroup(String gender, String ageGroup) {
-        if (TextUtils.isEmpty(ageGroup)) return "";
-        if (!"male".equals(gender) && !"female".equals(gender)) return "";
-        String lbl = ageGroupKeyToLabel(ageGroup, gender);
-        return isStandardAgeBucket(lbl) ? lbl : "";
+        return org.nobody.multitts.cloud.core.PoolGroupPolicy.mapToStandardPoolGroup(gender, ageGroup);
     }
 
     public static boolean isStandardAgeBucket(String group) {
-        if (group == null) return false;
-        String g = CloudBackupManager.normalizePoolGroupKey(group);
-        return "女童".equals(g) || "男童".equals(g)
-                || "女性少年".equals(g) || "男性少年".equals(g)
-                || "女性青年".equals(g) || "男性青年".equals(g)
-                || "女性中年".equals(g) || "男性中年".equals(g)
-                || "女性老年".equals(g) || "男性老年".equals(g);
+        return org.nobody.multitts.cloud.core.PoolGroupPolicy.isStandardAgeBucket(group);
     }
 
     private static Map<String, Set<String>> snapshotVoiceGroups() {
@@ -2071,7 +1980,7 @@ public final class VoiceMetaStore {
                 }
                 TextView tvSub = new TextView(context);
                 tvSub.setText(metaText);
-                tvSub.setTextSize(11.5f);
+                tvSub.setTextSize(12.5f);
                 tvSub.setTextColor(CloudThemeHelper.textSecondary(context));
                 tvSub.setPadding(0, CloudThemeHelper.dp(context, 2), 0, 0);
                 left.addView(tvSub);
@@ -2093,7 +2002,7 @@ public final class VoiceMetaStore {
                     }
                     TextView tvDict = new TextView(context);
                     tvDict.setText(ds.toString());
-                    tvDict.setTextSize(11f);
+                    tvDict.setTextSize(12f);
                     tvDict.setTextColor(CloudThemeHelper.textSecondary(context));
                     tvDict.setPadding(0, CloudThemeHelper.dp(context, 2), 0, 0);
                     left.addView(tvDict);
@@ -2102,7 +2011,7 @@ public final class VoiceMetaStore {
                 if (!TextUtils.isEmpty(m.tags)) {
                     TextView tvTags = new TextView(context);
                     tvTags.setText("特点[" + tagSourceLabel(m.tagSource) + "]: " + m.tags.replace(",", " · "));
-                    tvTags.setTextSize(11.5f);
+                    tvTags.setTextSize(12.5f);
                     tvTags.setTextColor(CloudThemeHelper.primary(context));
                     tvTags.setPadding(0, CloudThemeHelper.dp(context, 2), 0, 0);
                     left.addView(tvTags);
@@ -2111,14 +2020,14 @@ public final class VoiceMetaStore {
                 if (hasMismatch) {
                     TextView tvMove = new TextView(context);
                     tvMove.setText("当前: " + curMismatch + " → 目标: " + targetG);
-                    tvMove.setTextSize(11.5f);
+                    tvMove.setTextSize(12.5f);
                     tvMove.setTextColor(CloudThemeHelper.primary(context));
                     tvMove.setPadding(0, CloudThemeHelper.dp(context, 2), 0, 0);
                     left.addView(tvMove);
                 } else if (curGroups != null && !curGroups.isEmpty()) {
                     TextView tvGrp = new TextView(context);
                     tvGrp.setText("当前分组: " + TextUtils.join(" / ", curGroups));
-                    tvGrp.setTextSize(11.5f);
+                    tvGrp.setTextSize(12.5f);
                     tvGrp.setTextColor(CloudThemeHelper.textSecondary(context));
                     tvGrp.setPadding(0, CloudThemeHelper.dp(context, 2), 0, 0);
                     left.addView(tvGrp);
@@ -2592,7 +2501,7 @@ public final class VoiceMetaStore {
                 }
                 TextView tvSub = new TextView(activity);
                 tvSub.setText(metaText);
-                tvSub.setTextSize(11.5f);
+                tvSub.setTextSize(12.5f);
                 tvSub.setTextColor(CloudThemeHelper.textSecondary(activity));
                 tvSub.setPadding(0, CloudThemeHelper.dp(activity, 2), 0, 0);
                 card.addView(tvSub);
@@ -2656,76 +2565,10 @@ public final class VoiceMetaStore {
      * 纯文本处理，不依赖 SnakeYAML，删一条只影响它自己；块之间用顶层 `- !!...` 或 `- ` 切分。
      */
     static String removeVoiceFromPoolYamlText(String yaml, String voiceId) {
-        if (TextUtils.isEmpty(yaml) || TextUtils.isEmpty(voiceId)) return yaml;
-        String vid = voiceId.trim();
-        String[] lines = yaml.split("\n", -1);
-        StringBuilder out = new StringBuilder(yaml.length());
-        StringBuilder block = new StringBuilder();
-        boolean inBlock = false;
-        for (int i = 0; i < lines.length; i++) {
-            String line = lines[i];
-            boolean itemStart = line.startsWith("- ");
-            // 顶层分组名（如「男性中年:」）不能被算进上一条 VoiceItem 的块里，否则删 fish 会连带删掉下一组标题
-            boolean topLevel = !line.isEmpty()
-                    && line.charAt(0) != ' ' && line.charAt(0) != '\t'
-                    && !itemStart;
-            if ((itemStart || topLevel) && inBlock) {
-                String b = block.toString();
-                if (!isMatchingVoiceBlock(b, vid)) out.append(b);
-                block.setLength(0);
-                inBlock = false;
-            }
-            if (itemStart) inBlock = true;
-            if (inBlock) {
-                block.append(line);
-                if (i < lines.length - 1) block.append('\n');
-            } else {
-                out.append(line);
-                if (i < lines.length - 1) out.append('\n');
-            }
-        }
-        if (inBlock) {
-            String b = block.toString();
-            if (!isMatchingVoiceBlock(b, vid)) out.append(b);
-        }
-        return out.toString();
-    }
-
-    private static boolean isMatchingVoiceBlock(String block, String vid) {
-        if (TextUtils.isEmpty(block)) return false;
-        for (String l : block.split("\n")) {
-            String t = l.trim();
-            if (!t.startsWith("value:")) continue;
-            String val = t.substring("value:".length()).trim();
-            if (val.startsWith("\"")) val = val.substring(1);
-            if (val.endsWith("\"")) val = val.substring(0, val.length() - 1);
-            if (val.startsWith("'")) val = val.substring(1);
-            if (val.endsWith("'")) val = val.substring(0, val.length() - 1);
-            return vid.equals(val.trim());
-        }
-        return false;
+        return org.nobody.multitts.cloud.core.VoicePoolYamlCodec.removeVoiceByValue(yaml, voiceId);
     }
 
     /** 删除音色时同步从 voice_pool.yaml 抹掉对应条目，保证内存池/DB 都空时回退 YAML 也不会复活。 */
-    private static boolean removeVoiceFromPoolYaml(Context ctx, String vid) {
-        try {
-            File f = VoiceYaml.path(ctx, "voice_pool.yaml");
-            if (f == null || !f.isFile() || f.length() <= 0 || f.length() > 20_000_000L) return false;
-            String text = readTextFile(f);
-            if (text == null || text.isEmpty()) return false;
-            String cleaned = removeVoiceFromPoolYamlText(text, vid);
-            if (cleaned == null || cleaned.equals(text)) return false;
-            File tmp = new File(f.getParentFile(), f.getName() + ".fix125.tmp");
-            writeTextFile(tmp, cleaned);
-            if (!tmp.renameTo(f)) {
-                writeTextFile(f, cleaned);
-                tmp.delete();
-            }
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
 
     private static String readTextFile(File f) throws java.io.IOException {
         java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();

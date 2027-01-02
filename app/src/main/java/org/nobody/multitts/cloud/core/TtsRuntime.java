@@ -1,6 +1,5 @@
 package org.nobody.multitts.cloud.core;
 
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -69,13 +68,7 @@ public final class TtsRuntime {
 
     private TtsRuntime() {}
 
-    public static ThreadPoolExecutor ttsPool() {
-        return TTS_POOL;
-    }
 
-    public static ThreadPoolExecutor ioPool() {
-        return IO_POOL;
-    }
 
     public static ThreadPoolExecutor reloadPool() {
         return RELOAD_POOL;
@@ -128,9 +121,6 @@ public final class TtsRuntime {
         }
     }
 
-    public static boolean isOwnPool(ExecutorService pool) {
-        return pool == TTS_POOL || pool == IO_POOL || pool == RELOAD_POOL;
-    }
 
     /** 诊断：当前自有池状态。 */
     public static String status() {
@@ -141,19 +131,6 @@ public final class TtsRuntime {
                 + " rejectedFallback=" + SafeFallbackHandler.class.getSimpleName();
     }
 
-    /** 测试/诊断：等待当前已提交任务排空，最多 timeoutMs。 */
-    public static boolean awaitIdle(long timeoutMs) {
-        long end = System.currentTimeMillis() + Math.max(0L, timeoutMs);
-        while (System.currentTimeMillis() < end) {
-            if (TTS_POOL.getActiveCount() == 0 && IO_POOL.getActiveCount() == 0
-                    && RELOAD_POOL.getActiveCount() == 0 && RELOAD_POOL.getQueue().isEmpty()
-                    && IO_POOL.getQueue().isEmpty()) {
-                return true;
-            }
-            try { Thread.sleep(10L); } catch (InterruptedException ignored) { return false; }
-        }
-        return false;
-    }
 
     private static ThreadFactory named(final String prefix, final boolean daemon) {
         return new ThreadFactory() {

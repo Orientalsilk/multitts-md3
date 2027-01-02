@@ -249,10 +249,6 @@ public final class EngineCatalog {
         }
     }
 
-    public synchronized void putEngines(List<EngineRec> list) {
-        if (list == null) return;
-        for (EngineRec e : list) putEngine(e);
-    }
 
     public synchronized void putSpeaker(SpeakerRec s) {
         if (s == null || s.id == null || s.id.trim().isEmpty()) return;
@@ -376,26 +372,7 @@ public final class EngineCatalog {
         if (speakers.remove(id.trim()) != null) flush();
     }
 
-    public synchronized void removeEngineAndSpeakers(String code) {
-        if (code == null) return;
-        dirty = true;
-        engines.remove(code.trim());
-        List<String> ids = new ArrayList<>();
-        for (SpeakerRec s : speakers.values()) {
-            if (code.trim().equals(s.engineCode)) ids.add(s.id);
-        }
-        for (String id : ids) speakers.remove(id);
-        flush();
-    }
 
-    public synchronized boolean renameSpeaker(String id, String newName) {
-        SpeakerRec s = speakers.get(id);
-        if (s == null) return false;
-        s.name = newName == null ? "" : newName;
-        dirty = true;
-        flush();
-        return true;
-    }
 
     /** 过渡迁移：一批 YAML engines 段解析结果（code -> name）灌入目录。 */
     public synchronized void seedEngineNames(Map<String, String> codeToName) {

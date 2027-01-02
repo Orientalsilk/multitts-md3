@@ -9,15 +9,11 @@ import org.nobody.multitts.cloud.SynthesisLimiter;
 import org.nobody.multitts.cloud.HostBridge;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.content.ContentValues;
-import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
-import android.database.sqlite.SQLiteDatabase;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -39,7 +35,6 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
-import java.io.File;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -58,10 +53,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
-import org.json.JSONArray;
-import org.json.JSONObject;
 import org.nobody.multitts.cloud.AiConfigHelper;
-import org.nobody.multitts.cloud.AnchorCastEngine;
+import org.nobody.multitts.cloud.core.AnchorCastEngine;
 import org.nobody.multitts.cloud.AnchorCastRunner;
 import org.nobody.multitts.cloud.AnchorCastStore;
 import org.nobody.multitts.cloud.RoleCastingStore;
@@ -1343,7 +1336,7 @@ public class AiRoleAnalyzerActivity extends Activity {
 
             final TextView tvSub = new TextView(this);
             tvSub.setText(buildRoleSubtitle(r));
-            tvSub.setTextSize(11.5f);
+            tvSub.setTextSize(12.5f);
             tvSub.setTextColor(CloudThemeHelper.primary(this));
             info.addView(tvSub);
 
@@ -1602,7 +1595,7 @@ public class AiRoleAnalyzerActivity extends Activity {
 
                     TextView tvSub = new TextView(AiRoleAnalyzerActivity.this);
                     tvSub.setText("[" + grp + "] " + pv.id);
-                    tvSub.setTextSize(11.5f);
+                    tvSub.setTextSize(12.5f);
                     tvSub.setTextColor(CloudThemeHelper.textSecondary(AiRoleAnalyzerActivity.this));
                     row.addView(tvSub);
 
@@ -1645,49 +1638,8 @@ public class AiRoleAnalyzerActivity extends Activity {
         CloudThemeHelper.safeShowDialog(this, dialog);
     }
 
-    private File findAppDbFile() {
-        String[] names = databaseList();
-        if (names == null) return null;
-        for (String n : names) {
-            if (n != null && !n.endsWith("-wal") && !n.endsWith("-shm") && !n.endsWith("-journal")) {
-                File f = getDatabasePath(n);
-                if (f != null && f.exists()) {
-                    try (SQLiteDatabase db = SQLiteDatabase.openDatabase(f.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
-                         Cursor c = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null)) {
-                        while (c.moveToNext()) {
-                            String tbl = c.getString(0);
-                            if (tableHasColumns(db, tbl, "person", "voice")) return f;
-                        }
-                    } catch (Throwable ignored) {}
-                }
-            }
-        }
-        return null;
-    }
 
-    private static boolean tableHasColumns(SQLiteDatabase db, String table, String... cols) {
-        Set<String> set = new LinkedHashSet<>();
-        try (Cursor c = db.rawQuery("PRAGMA table_info(`" + table + "`)", null)) {
-            int idx = c.getColumnIndex("name");
-            while (c.moveToNext()) {
-                if (idx >= 0) set.add(c.getString(idx));
-            }
-        } catch (Throwable ignored) {}
-        for (String col : cols) {
-            if (!set.contains(col)) return false;
-        }
-        return true;
-    }
 
-    private static String findTableWithColumns(SQLiteDatabase db, String... cols) {
-        try (Cursor c = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null)) {
-            while (c.moveToNext()) {
-                String tbl = c.getString(0);
-                if (tableHasColumns(db, tbl, cols)) return tbl;
-            }
-        } catch (Throwable ignored) {}
-        return null;
-    }
 
     private void loadVoicePoolFromDb() {
         poolVoices.clear();
@@ -2046,12 +1998,6 @@ public class AiRoleAnalyzerActivity extends Activity {
         });
     }
 
-    private static void insertOrReplacePair(SQLiteDatabase db, String tbl, String person, String voice) {
-        ContentValues cv = new ContentValues();
-        cv.put("person", person);
-        cv.put("voice", voice);
-        db.insertWithOnConflict(tbl, null, cv, SQLiteDatabase.CONFLICT_REPLACE);
-    }
 
     private LinearLayout makeCard() {
         LinearLayout card = new LinearLayout(this);

@@ -2,11 +2,9 @@ package org.nobody.multitts.cloud.core;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
-import org.nobody.multitts.cloud.VoicePlatformNaming;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -221,16 +219,6 @@ public final class VoicePoolStore {
         return removed;
     }
 
-    public synchronized int removeGroup(String group) {
-        String g = group == null ? "" : group;
-        List<String> ids = new ArrayList<>();
-        for (Entry e : entries.values()) {
-            if (g.equals(e.group == null ? "" : e.group)) ids.add(e.id);
-        }
-        for (String id : ids) entries.remove(id);
-        if (!ids.isEmpty()) flush();
-        return ids.size();
-    }
 
     public synchronized boolean setEnabled(String id, boolean enabled) {
         Entry e = entries.get(id);
@@ -240,13 +228,6 @@ public final class VoicePoolStore {
         return true;
     }
 
-    public synchronized boolean moveGroup(String id, String group) {
-        Entry e = entries.get(id);
-        if (e == null) return false;
-        e.group = group == null ? "" : group;
-        flush();
-        return true;
-    }
 
     public synchronized int moveGroups(Map<String, String> moves) {
         if (moves == null || moves.isEmpty()) return 0;
@@ -313,10 +294,4 @@ public final class VoicePoolStore {
         return !entries.isEmpty();
     }
 
-    /** 供诊断/导出：返回去重后的启用 id 集合。 */
-    public synchronized LinkedHashSet<String> enabledIds() {
-        LinkedHashSet<String> ids = new LinkedHashSet<>();
-        for (Entry e : entries.values()) if (e.enabled) ids.add(e.id);
-        return ids;
     }
-}

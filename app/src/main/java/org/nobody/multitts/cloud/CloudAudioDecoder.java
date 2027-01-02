@@ -10,9 +10,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -29,26 +26,7 @@ public final class CloudAudioDecoder {
     }
 
     public static byte[] pcm16MonoToWav(byte[] pcm, int sampleRate) {
-        int totalDataLen = pcm.length + 36;
-        ByteBuffer header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
-        header.put("RIFF".getBytes(StandardCharsets.US_ASCII));
-        header.putInt(totalDataLen);
-        header.put("WAVE".getBytes(StandardCharsets.US_ASCII));
-        header.put("fmt ".getBytes(StandardCharsets.US_ASCII));
-        header.putInt(16);
-        header.putShort((short) 1);
-        header.putShort((short) 1);
-        header.putInt(sampleRate);
-        header.putInt(sampleRate * 2);
-        header.putShort((short) 2);
-        header.putShort((short) 16);
-        header.put("data".getBytes(StandardCharsets.US_ASCII));
-        header.putInt(pcm.length);
-
-        byte[] wav = new byte[44 + pcm.length];
-        System.arraycopy(header.array(), 0, wav, 0, 44);
-        System.arraycopy(pcm, 0, wav, 44, pcm.length);
-        return wav;
+        return org.nobody.multitts.cloud.core.AudioPcmFormatPolicy.pcm16MonoToWav(pcm, sampleRate);
     }
 
     public static final int ENCODING_PCM_24BIT_PACKED = 21;
@@ -56,245 +34,41 @@ public final class CloudAudioDecoder {
     private static final String KEY_PCM_ENCODING_COMPAT = "pcm-encoding";
 
     public static boolean isSupportedPcmEncoding(int audioFormat) {
-        return audioFormat == AudioFormat.ENCODING_PCM_16BIT
-                || audioFormat == AudioFormat.ENCODING_DEFAULT
-                || audioFormat == AudioFormat.ENCODING_PCM_8BIT
-                || audioFormat == AudioFormat.ENCODING_PCM_FLOAT
-                || audioFormat == ENCODING_PCM_24BIT_PACKED
-                || audioFormat == ENCODING_PCM_32BIT;
+        return org.nobody.multitts.cloud.core.AudioPcmFormatPolicy.isSupportedPcmEncoding(audioFormat);
     }
 
     public static int bytesPerSampleForEncoding(int audioFormat) {
-        switch (audioFormat) {
-            case AudioFormat.ENCODING_PCM_8BIT:
-                return 1;
-            case AudioFormat.ENCODING_PCM_16BIT:
-            case AudioFormat.ENCODING_DEFAULT:
-                return 2;
-            case ENCODING_PCM_24BIT_PACKED:
-                return 3;
-            case AudioFormat.ENCODING_PCM_FLOAT:
-            case ENCODING_PCM_32BIT:
-                return 4;
-            default:
-                return 0;
-        }
+        return org.nobody.multitts.cloud.core.AudioPcmFormatPolicy.bytesPerSampleForEncoding(audioFormat);
     }
 
     public static String describePcmEncoding(int audioFormat) {
-        switch (audioFormat) {
-            case AudioFormat.ENCODING_DEFAULT:
-                return "PCM_DEFAULT";
-            case AudioFormat.ENCODING_PCM_16BIT:
-                return "PCM_16BIT";
-            case AudioFormat.ENCODING_PCM_8BIT:
-                return "PCM_8BIT";
-            case AudioFormat.ENCODING_PCM_FLOAT:
-                return "PCM_FLOAT";
-            case ENCODING_PCM_24BIT_PACKED:
-                return "PCM_24BIT";
-            case ENCODING_PCM_32BIT:
-                return "PCM_32BIT";
-            default:
-                return "UNKNOWN(" + audioFormat + ")";
-        }
-    }
-
-    private static int readSampleAsPcm16(byte[] src, int pos, int audioFormat) {
-        switch (audioFormat) {
-            case AudioFormat.ENCODING_PCM_8BIT:
-                return ((src[pos] & 0xFF) - 128) << 8;
-            case AudioFormat.ENCODING_PCM_16BIT:
-            case AudioFormat.ENCODING_DEFAULT:
-                return (short) ((src[pos] & 0xFF) | ((src[pos + 1] & 0xFF) << 8));
-            case ENCODING_PCM_24BIT_PACKED: {
-                int v24 = (src[pos] & 0xFF)
-                        | ((src[pos + 1] & 0xFF) << 8)
-                        | (src[pos + 2] << 16);
-                return v24 >> 8;
-            }
-            case ENCODING_PCM_32BIT: {
-                int v32 = (src[pos] & 0xFF)
-                        | ((src[pos + 1] & 0xFF) << 8)
-                        | ((src[pos + 2] & 0xFF) << 16)
-                        | (src[pos + 3] << 24);
-                return v32 >> 16;
-            }
-            case AudioFormat.ENCODING_PCM_FLOAT: {
-                int bits = (src[pos] & 0xFF)
-                        | ((src[pos + 1] & 0xFF) << 8)
-                        | ((src[pos + 2] & 0xFF) << 16)
-                        | ((src[pos + 3] & 0xFF) << 24);
-                float f = Float.intBitsToFloat(bits);
-                if (Float.isNaN(f)) return 0;
-                if (f > 1.0f) f = 1.0f;
-                if (f < -1.0f) f = -1.0f;
-                return Math.round(f * 32767.0f);
-            }
-            default:
-                return 0;
-        }
+        return org.nobody.multitts.cloud.core.AudioPcmFormatPolicy.describePcmEncoding(audioFormat);
     }
 
     public static byte[] convertPcmToPcm16Mono(byte[] src, int offset, int length, int audioFormat, int channelCount) {
-        if (src == null || length <= 0 || offset < 0 || offset + length > src.length) {
-            return new byte[0];
-        }
-        if (channelCount != 1 && channelCount != 2) {
-            return new byte[0];
-        }
-        int bytesPerSample = bytesPerSampleForEncoding(audioFormat);
-        if (bytesPerSample <= 0) {
-            return new byte[0];
-        }
-        int frameBytes = bytesPerSample * channelCount;
-        int frames = length / frameBytes;
-        if (frames <= 0) {
-            return new byte[0];
-        }
-        if ((audioFormat == AudioFormat.ENCODING_PCM_16BIT || audioFormat == AudioFormat.ENCODING_DEFAULT)
-                && channelCount == 1) {
-            int usable = frames * 2;
-            return Arrays.copyOfRange(src, offset, offset + usable);
-        }
-        byte[] out = new byte[frames * 2];
-        int inPos = offset;
-        int outPos = 0;
-        for (int i = 0; i < frames; i++) {
-            int s;
-            if (channelCount == 2) {
-                int l = readSampleAsPcm16(src, inPos, audioFormat);
-                int r = readSampleAsPcm16(src, inPos + bytesPerSample, audioFormat);
-                s = (l + r) >> 1;
-            } else {
-                s = readSampleAsPcm16(src, inPos, audioFormat);
-            }
-            if (s > Short.MAX_VALUE) s = Short.MAX_VALUE;
-            if (s < Short.MIN_VALUE) s = Short.MIN_VALUE;
-            out[outPos] = (byte) (s & 0xFF);
-            out[outPos + 1] = (byte) ((s >>> 8) & 0xFF);
-            inPos += frameBytes;
-            outPos += 2;
-        }
-        return out;
+        return org.nobody.multitts.cloud.core.AudioPcmFormatPolicy
+                .convertPcmToPcm16Mono(src, offset, length, audioFormat, channelCount);
     }
 
     public static CloudAiTtsEngine.WavData tryParseWavToPcm16Mono(byte[] wavOrPcm) {
-        if (wavOrPcm == null || wavOrPcm.length < 44) return null;
-        boolean isWav = wavOrPcm[0] == 'R' && wavOrPcm[1] == 'I'
-                && wavOrPcm[2] == 'F' && wavOrPcm[3] == 'F'
-                && wavOrPcm[8] == 'W' && wavOrPcm[9] == 'A'
-                && wavOrPcm[10] == 'V' && wavOrPcm[11] == 'E';
-        if (!isWav) return null;
-        ByteBuffer bb = ByteBuffer.wrap(wavOrPcm).order(ByteOrder.LITTLE_ENDIAN);
-        int audioFormat = bb.getShort(20) & 0xFFFF;
-        int wavChannels = bb.getShort(22) & 0xFFFF;
-        int sampleRate = bb.getInt(24);
-        if (sampleRate < 8000 || sampleRate > 96000) sampleRate = 24000;
-        int bitsPerSample = bb.getShort(34) & 0xFFFF;
-        byte[] pcm = null;
-        int pos = 12;
-        while (pos + 8 <= wavOrPcm.length) {
-            int chunkSize = bb.getInt(pos + 4);
-            if (wavOrPcm[pos] == 'd' && wavOrPcm[pos + 1] == 'a'
-                    && wavOrPcm[pos + 2] == 't' && wavOrPcm[pos + 3] == 'a') {
-                int dataStart = pos + 8;
-                long dataEndLong = (long) dataStart + (long) chunkSize;
-                int dataEnd = (chunkSize > 0 && dataEndLong <= wavOrPcm.length)
-                        ? (int) dataEndLong
-                        : wavOrPcm.length;
-                pcm = Arrays.copyOfRange(wavOrPcm, dataStart, dataEnd);
-                break;
-            }
-            if (chunkSize < 0) break;
-            if (wavOrPcm[pos] == 'f' && wavOrPcm[pos + 1] == 'm'
-                    && wavOrPcm[pos + 2] == 't' && wavOrPcm[pos + 3] == ' '
-                    && pos + 24 <= wavOrPcm.length) {
-                audioFormat = bb.getShort(pos + 8) & 0xFFFF;
-                wavChannels = bb.getShort(pos + 10) & 0xFFFF;
-                int r = bb.getInt(pos + 12);
-                if (r >= 8000 && r <= 96000) sampleRate = r;
-                bitsPerSample = bb.getShort(pos + 22) & 0xFFFF;
-                if (audioFormat == 0xFFFE && pos + 40 <= wavOrPcm.length) {
-                    // WAVE_FORMAT_EXTENSIBLE：真实编码在 SubFormat GUID 的前 2 字节
-                    audioFormat = bb.getShort(pos + 8 + 24) & 0xFFFF;
-                }
-            }
-            long nextPos = (long) pos + 8L + (long) chunkSize + (chunkSize & 1L);
-            if (nextPos < 0L || nextPos > wavOrPcm.length) break;
-            pos = (int) nextPos;
-        }
-        if (pcm == null || (wavChannels != 1 && wavChannels != 2)) {
-            return new CloudAiTtsEngine.WavData(new byte[0], sampleRate);
-        }
-        int pcmEncoding;
-        if (audioFormat == 1) {
-            if (bitsPerSample == 8) {
-                pcmEncoding = AudioFormat.ENCODING_PCM_8BIT;
-            } else if (bitsPerSample == 16) {
-                pcmEncoding = AudioFormat.ENCODING_PCM_16BIT;
-            } else if (bitsPerSample == 24) {
-                pcmEncoding = ENCODING_PCM_24BIT_PACKED;
-            } else if (bitsPerSample == 32) {
-                pcmEncoding = ENCODING_PCM_32BIT;
-            } else {
-                return new CloudAiTtsEngine.WavData(new byte[0], sampleRate);
-            }
-        } else if (audioFormat == 3 && bitsPerSample == 32) {
-            pcmEncoding = AudioFormat.ENCODING_PCM_FLOAT;
-        } else {
-            return new CloudAiTtsEngine.WavData(new byte[0], sampleRate);
-        }
-        byte[] converted = convertPcmToPcm16Mono(pcm, 0, pcm.length, pcmEncoding, wavChannels);
-        return new CloudAiTtsEngine.WavData(converted, sampleRate);
+        org.nobody.multitts.cloud.core.AudioPcmFormatPolicy.ParsedWav parsed =
+                org.nobody.multitts.cloud.core.AudioPcmFormatPolicy.parseWavToPcm16Mono(wavOrPcm);
+        return parsed == null ? null : new CloudAiTtsEngine.WavData(parsed.pcm, parsed.sampleRate);
     }
 
     public static byte[] stereoToMonoPcm16(byte[] stereo) {
-        int frames = stereo.length / 4;
-        byte[] mono = new byte[frames * 2];
-        ByteBuffer in = ByteBuffer.wrap(stereo).order(ByteOrder.LITTLE_ENDIAN);
-        ByteBuffer out = ByteBuffer.wrap(mono).order(ByteOrder.LITTLE_ENDIAN);
-        for (int i = 0; i < frames; i++) {
-            int l = in.getShort(i * 4);
-            int r = in.getShort(i * 4 + 2);
-            out.putShort((short) ((l + r) >> 1));
-        }
-        return mono;
+        return org.nobody.multitts.cloud.core.AudioPcmFormatPolicy.stereoToMonoPcm16(stereo);
     }
 
     public static byte[] resamplePcm16Mono(byte[] src, int srcRate, int dstRate) {
-        if (src == null || src.length < 4 || srcRate <= 0 || dstRate <= 0 || srcRate == dstRate) {
-            return src;
-        }
-        int srcSamples = src.length / 2;
-        int dstSamples = (int) Math.max(1L, ((long) srcSamples * dstRate) / srcRate);
-        byte[] dst = new byte[dstSamples * 2];
-        ByteBuffer in = ByteBuffer.wrap(src).order(ByteOrder.LITTLE_ENDIAN);
-        ByteBuffer out = ByteBuffer.wrap(dst).order(ByteOrder.LITTLE_ENDIAN);
-        double ratio = dstSamples > 1 ? (double) (srcSamples - 1) / (dstSamples - 1) : 0.0;
-        for (int i = 0; i < dstSamples; i++) {
-            double pos = i * ratio;
-            int idx = (int) pos;
-            double frac = pos - idx;
-            int s0 = in.getShort(idx * 2);
-            int s1 = (idx + 1 < srcSamples) ? in.getShort((idx + 1) * 2) : s0;
-            int interp = (int) Math.round(s0 + (s1 - s0) * frac);
-            if (interp > Short.MAX_VALUE) interp = Short.MAX_VALUE;
-            if (interp < Short.MIN_VALUE) interp = Short.MIN_VALUE;
-            out.putShort((short) interp);
-        }
-        return dst;
+        return org.nobody.multitts.cloud.core.AudioPcmFormatPolicy.resamplePcm16Mono(src, srcRate, dstRate);
     }
 
     public static byte[] ensureWavForPreview(Context ctx, byte[] wavOrCompressed) {
         if (wavOrCompressed == null || wavOrCompressed.length == 0) {
             return wavOrCompressed;
         }
-        boolean isWav = wavOrCompressed.length >= 44
-                && wavOrCompressed[0] == 'R' && wavOrCompressed[1] == 'I'
-                && wavOrCompressed[2] == 'F' && wavOrCompressed[3] == 'F'
-                && wavOrCompressed[8] == 'W' && wavOrCompressed[9] == 'A'
-                && wavOrCompressed[10] == 'V' && wavOrCompressed[11] == 'E';
+        boolean isWav = org.nobody.multitts.cloud.core.AudioPcmFormatPolicy.isWavHeader(wavOrCompressed);
         if (isWav || ctx == null) {
             return wavOrCompressed;
         }

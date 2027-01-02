@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
+import org.nobody.multitts.cloud.core.BuiltinVoiceDictSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -25,16 +26,16 @@ public class SeedPresetLabelFusionTest {
 
     private static String seedText() throws Exception {
         String[] paths = {
-                "src/main/assets/" + BuiltinVoiceDict.ASSET,
-                "app/src/main/assets/" + BuiltinVoiceDict.ASSET,
-                "../app/src/main/assets/" + BuiltinVoiceDict.ASSET,
+                "src/main/assets/" + BuiltinVoiceDictSource.ASSET,
+                "app/src/main/assets/" + BuiltinVoiceDictSource.ASSET,
+                "../app/src/main/assets/" + BuiltinVoiceDictSource.ASSET,
         };
         File f = null;
         for (String p : paths) {
             File c = new File(p);
             if (c.isFile()) { f = c; break; }
         }
-        assertTrue("找不到 assets/" + BuiltinVoiceDict.ASSET, f != null);
+        assertTrue("找不到 assets/" + BuiltinVoiceDictSource.ASSET, f != null);
         InputStream in = new FileInputStream(f);
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];

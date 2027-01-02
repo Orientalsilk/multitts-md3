@@ -1,5 +1,7 @@
 package org.nobody.multitts.cloud;
 
+
+import org.nobody.multitts.cloud.core.VoicePlatformNaming;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
@@ -67,7 +69,7 @@ public class VoicePlatformNamingTest {
 
     @Test
     public void labelsAndFamiliesKeepDomainsConsistent() {
-        assertEquals("字节在线", VoicePlatformNaming.platformDisplayName("bytedance"));
+        assertEquals("字节离线", VoicePlatformNaming.platformDisplayName("bytedance"));
         assertEquals("family:bytedance", VoicePlatformNaming.platformFamilyKey("bytedance"));
         assertEquals("family:baidu", VoicePlatformNaming.platformFamilyKey("bdetts"));
         assertEquals("family:baidu", VoicePlatformNaming.platformFamilyKey("bdotts"));
@@ -78,6 +80,35 @@ public class VoicePlatformNamingTest {
         assertEquals("Amazon Polly", VoicePlatformNaming.platformLabel("unknown", "Amazon Polly · Joanna"));
         assertEquals("智谱 GLM", VoicePlatformNaming.platformLabel("unknown", "智谱 GLM · 清言"));
         assertEquals("Google Gemini", VoicePlatformNaming.namePrefix("Google Gemini · Algieba"));
+    }
+
+    @Test
+    public void resolvesFriendlyEngineNamesAndPlaceholders() {
+        assertEquals("", VoicePlatformNaming.friendlyEngineName(null));
+        assertEquals("", VoicePlatformNaming.friendlyEngineName("   "));
+        assertEquals("字节离线", VoicePlatformNaming.friendlyEngineName("bytedance"));
+        assertEquals("微软翻译", VoicePlatformNaming.friendlyEngineName("mstrans"));
+        assertEquals("微软翻译", VoicePlatformNaming.friendlyEngineName("ms_translate"));
+        assertEquals("微软翻译", VoicePlatformNaming.friendlyEngineName("微软翻译"));
+        assertEquals("微软离线", VoicePlatformNaming.friendlyEngineName("microsoft"));
+        assertEquals("微软离线", VoicePlatformNaming.friendlyEngineName("msctts"));
+        assertEquals("微软离线", VoicePlatformNaming.friendlyEngineName("微软语音"));
+        assertEquals("Edge", VoicePlatformNaming.friendlyEngineName("edgetts"));
+        assertEquals("Edge", VoicePlatformNaming.friendlyEngineName("EdgeTTS"));
+        assertEquals("Edge", VoicePlatformNaming.friendlyEngineName("Edge接口"));
+        assertEquals("微软在线", VoicePlatformNaming.friendlyEngineName("微软在线"));
+        assertEquals("小米 MiMo", VoicePlatformNaming.friendlyEngineName("cloud_mimo"));
+        assertEquals("custom_engine", VoicePlatformNaming.friendlyEngineName(" custom_engine "));
+
+        assertTrue(VoicePlatformNaming.isPlaceholderEngineName(null, "ms"));
+        assertTrue(VoicePlatformNaming.isPlaceholderEngineName("  ", "ms"));
+        assertTrue(VoicePlatformNaming.isPlaceholderEngineName("未知引擎", "ms"));
+        assertTrue(VoicePlatformNaming.isPlaceholderEngineName("未知", "ms"));
+        assertTrue(VoicePlatformNaming.isPlaceholderEngineName("云端", "ms"));
+        assertTrue(VoicePlatformNaming.isPlaceholderEngineName("ms", "MS"));
+        assertTrue(!VoicePlatformNaming.isPlaceholderEngineName("微软翻译", "ms"));
+        assertTrue(VoicePlatformNaming.isPlaceholderEngineName("cloud_mimo", "cloud_mimo "));
+        assertTrue(!VoicePlatformNaming.isPlaceholderEngineName("小米 MiMo", "cloud_mimo"));
     }
 
     @Test

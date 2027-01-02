@@ -1,14 +1,21 @@
 package org.nobody.multitts.cloud;
 
+
+
+
+import org.nobody.multitts.cloud.core.VoicePlatformNaming;
+import org.nobody.multitts.cloud.core.HostRoleSyncPolicy;
+import org.nobody.multitts.cloud.core.HostReflection;
 import android.content.Context;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
 import org.nobody.multitts.cloud.core.CoreKernel;
-import org.nobody.multitts.cloud.core.CorePreferences;
 import org.nobody.multitts.cloud.core.EngineCatalog;
-import org.nobody.multitts.cloud.core.RoleBindingStore;
+import org.nobody.multitts.cloud.core.HostRulePolicy;
 import org.nobody.multitts.cloud.core.VoicePoolStore;
+import org.nobody.multitts.cloud.core.VoicePoolSignature;
+import org.nobody.multitts.cloud.core.VoiceRoutingPolicy;
 
 /**
  * 宿主混淆类反射防腐层（HostBridge）：
@@ -19,7 +26,6 @@ public final class HostBridge {
 
     private static volatile Method cachedZ6oReload;
     private static volatile Method cachedR6iReload;
-    private static volatile Method cachedQ6bDelete;
     private static volatile Method cachedQ6cReload;
     private static volatile Method cachedQ6cSaveSpeakers;
     private static volatile long lastCoreSyncMs = 0L;
@@ -208,15 +214,7 @@ public final class HostBridge {
 
     /** fix120：常见引擎 code → 兜底显示名，统一走平台命名表（bdotts=bdotts、bdetts=bdetts、mstrans=微软翻译）。 */
     private static String friendlyEngineName(String code) {
-        if (code == null) return "";
-        String c = code.trim();
-        if (c.isEmpty()) return "";
-        String platform = VoicePlatformNaming.resolveEngineCode(c);
-        if (!platform.isEmpty()) {
-            String label = VoicePlatformNaming.platformDisplayName(platform);
-            if (!label.isEmpty()) return label;
-        }
-        return c;
+        return VoicePlatformNaming.friendlyEngineName(code);
     }
 
     /** fix120：读取宿主 K6.d 引擎表；反射/主线程 Room 查询失败时再试后台线程与 K6.d.a 缓存。 */
@@ -274,11 +272,7 @@ public final class HostBridge {
                 if (name.isEmpty()) continue;
                 EngineCatalog.EngineRec exist = k.catalog().findEngine(en.getKey());
                 String existName = exist == null || exist.name == null ? "" : exist.name.trim();
-                boolean placeholder = existName.isEmpty()
-                        || existName.equalsIgnoreCase("未知引擎")
-                        || existName.equalsIgnoreCase("未知")
-                        || existName.equalsIgnoreCase("云端")
-                        || existName.equalsIgnoreCase(en.getKey().trim());
+                boolean placeholder = VoicePlatformNaming.isPlaceholderEngineName(existName, en.getKey());
                 if (exist == null || placeholder) {
                     k.catalog().putEngine(new EngineCatalog.EngineRec(en.getKey().trim(), name));
                 }
@@ -355,37 +349,22 @@ public final class HostBridge {
     }
 
     private static boolean matchesEngineCode(String voiceId, String code) {
-        if (voiceId == null || code == null) return false;
-        String id = voiceId.trim();
-        String c = code.trim();
-        if (c.isEmpty()) return false;
-        if (id.equals(c) || id.startsWith(c + "_") || id.startsWith(c + ":")) return true;
-        if (id.startsWith("cloud:")) {
-            String bare = id.substring("cloud:".length());
-            return bare.equals(c) || bare.startsWith(c + "_");
-        }
-        return false;
+        return VoiceRoutingPolicy.matchesEngineCode(voiceId, code);
     }
 
     private static String extractCloudEngineCode(String voiceId) {
-        if (voiceId == null) return "";
-        String id = voiceId.trim();
-        if (id.startsWith("cloud:")) id = id.substring("cloud:".length());
-        if (!id.startsWith("cloud_")) return "";
-        int second = id.indexOf('_', "cloud_".length());
-        if (second > "cloud_".length()) {
-            String code = id.substring(0, second);
-            if (code.length() > "cloud_".length()) return code;
-        }
-        return id;
+        return VoiceRoutingPolicy.extractCloudEngineCode(voiceId);
     }
 
     private static String resolveEngineCodeFromHost(String voiceId, java.util.List<String[]> engines, CoreKernel k) {
         if (voiceId == null) return "";
         if (engines != null) {
+            java.util.List<String> codes = new java.util.ArrayList<>(engines.size());
             for (String[] e : engines) {
-                if (e != null && matchesEngineCode(voiceId, e[0])) return e[0];
+                if (e != null && e.length > 0) codes.add(e[0]);
             }
+            String matched = VoiceRoutingPolicy.matchEngineCodeInList(voiceId, codes);
+            if (!matched.isEmpty()) return matched;
         }
         String cloudCode = extractCloudEngineCode(voiceId);
         if (!cloudCode.isEmpty()) {
@@ -393,17 +372,7 @@ public final class HostBridge {
             return cloudCode;
         }
         // 先按常见音色 id 前缀快速兜底，避免每个离线音色都去扫宿主全部 Speaker 表
-        String low = voiceId.trim().toLowerCase(java.util.Locale.ROOT);
-        String guess = "";
-        if (low.startsWith("xfpeiyin")) guess = "xfpeiyin";
-        else if (low.startsWith("volc") || low.contains("huoshan")) guess = "volc_translate";
-        else if (low.startsWith("bdotts")) guess = "bdotts";
-        else if (low.startsWith("bdetts")) guess = "bdetts";
-        else if (low.startsWith("microsoft") || low.startsWith("msctts")) guess = "microsoft";
-        else if (low.startsWith("xiaomi") || low.startsWith("xinghe")) guess = "xiaomi";
-        else if (low.startsWith("edgetts")) guess = "edgetts";
-        else if (low.startsWith("bytedance")) guess = "bytedance";
-        else if (low.startsWith("baidu")) guess = "baidu";
+        String guess = VoiceRoutingPolicy.guessEngineCode(voiceId);
         if (!guess.isEmpty()) {
             ensureEngineRecord(k, guess, friendlyEngineName(guess));
             return guess;
@@ -464,18 +433,7 @@ public final class HostBridge {
     }
 
     private static String voicePoolSignature(java.util.List<VoicePoolStore.Entry> list) {
-        java.util.ArrayList<String> rows = new java.util.ArrayList<>();
-        if (list != null) {
-            for (VoicePoolStore.Entry e : list) {
-                if (e == null) continue;
-                rows.add((e.group == null ? "" : e.group) + "\u0001" + e.id + "\u0001"
-                        + (e.name == null ? "" : e.name) + "\u0001" + (e.enabled ? "1" : "0"));
-            }
-        }
-        java.util.Collections.sort(rows);
-        StringBuilder sb = new StringBuilder();
-        for (String r : rows) sb.append(r).append('\u0002');
-        return sb.toString();
+        return VoicePoolSignature.of(list);
     }
 
     private static boolean syncVoicePoolFromHost(CoreKernel k, java.util.List<String[]> hostEngines) {
@@ -595,23 +553,14 @@ public final class HostBridge {
                 try {
                     f.setAccessible(true);
                     String val = (String) f.get(rc);
-                    if (val == null) continue;
-                    String t = val.trim();
-                    if (t.length() > 6 && !t.equals(voice) && !t.equals(name)
-                            && (t.contains("|") || t.contains("(") || t.contains("["))) {
-                        regex = t;
+                    if (HostRulePolicy.looksLikeRegex(val, voice, name)) {
+                        regex = val.trim();
                         break;
                     }
                 } catch (Throwable ignored) {}
             }
         }
-        org.nobody.multitts.cloud.core.RoleRuleStore.Rule r =
-                new org.nobody.multitts.cloud.core.RoleRuleStore.Rule(
-                        name == null ? "" : name,
-                        voice == null || voice.isEmpty() ? "HOST_MANUAL" : voice,
-                        regex == null ? "" : regex, isAbs);
-        r.enabled = active;
-        return r;
+        return HostRulePolicy.create(name, voice, regex, isAbs, active);
     }
 
     /**
@@ -910,13 +859,9 @@ public final class HostBridge {
                     String name = readStr(rc, "name", "role", "person", "title", "rule");
                     String regex = readStr(rc, "regex", "pattern");
                     if (!active) continue;
-                    if ((name == null || name.isEmpty()) && (regex == null || regex.isEmpty())) continue;
                     org.nobody.multitts.cloud.core.RoleRuleStore.Rule r =
-                            new org.nobody.multitts.cloud.core.RoleRuleStore.Rule(
-                                    name == null ? "" : name,
-                                    voice == null || voice.isEmpty() ? "HOST_MANUAL" : voice,
-                                    regex == null ? "" : regex, isAbs);
-                    r.enabled = active;
+                            HostRulePolicy.create(name, voice, regex, isAbs, active);
+                    if (r == null) continue;
                     out.add(r);
                 }
             }
@@ -1036,26 +981,6 @@ public final class HostBridge {
         return ownRemoved;
     }
 
-    /**
-     * 删除宿主角色绑定记录（Q6.b.a(String)）。
-     */
-    public static void deleteRoleBinding(String key) {
-        if (key == null || key.isEmpty()) return;
-        CoreKernel k = coreFromApp();
-        if (k != null) {
-            k.catalog().removeSpeaker(key);
-            k.voicePool().remove(key);
-        }
-        try {
-            Method m = cachedQ6bDelete;
-            if (m == null) {
-                m = Class.forName("Q6.b").getMethod("a", String.class);
-                cachedQ6bDelete = m;
-            }
-            m.invoke(null, key);
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
-        }
-    }
 
     /**
      * 保存引擎音色列表并刷新宿主音色索引（Q6.c.a0 + Q6.c.Z）。
@@ -1282,14 +1207,13 @@ public final class HostBridge {
                     String[] lv = labelValueOf(item);
                     String itemCode = lv != null ? lv[1] : null;
                     String itemLabel = lv != null ? lv[0] : null;
-                    if (itemCode != null && authNames != null) {
-                        String auth = authNames.get(itemCode);
-                        if (auth != null && !auth.isEmpty() && !auth.equals(itemLabel)) {
-                            try { item.getClass().getField("name").set(item, auth); itemLabel = auth; } catch (Throwable ignored) {}
-                        }
+                    String override = org.nobody.multitts.cloud.core.EngineAvailabilityPolicy
+                            .authoritativeOverride(itemCode, itemLabel, authNames);
+                    if (override != null) {
+                        try { item.getClass().getField("name").set(item, override); itemLabel = override; } catch (Throwable ignored) {}
                     }
-                    boolean ownHit = (itemCode != null && ownCodes.contains(itemCode))
-                            || (itemLabel != null && ownNames.contains(itemLabel));
+                    boolean ownHit = org.nobody.multitts.cloud.core.EngineAvailabilityPolicy
+                            .matchesOwnCatalog(itemCode, itemLabel, ownCodes, ownNames);
                     if (ownHit) {
                         filtered.add(item);
                         continue;
@@ -1298,7 +1222,11 @@ public final class HostBridge {
                     // 不能因此把整个引擎判成不可用。这里回退宿主 Q6.c；查不到(null)按旧口径保留。
                     if (itemCode != null) {
                         java.util.List<?> hostSpk = engineSpeakers(itemCode, null);
-                        if (hostSpk == null || !hostSpk.isEmpty()) filtered.add(item);
+                        boolean hostKnownEmpty = hostSpk != null && hostSpk.isEmpty();
+                        if (org.nobody.multitts.cloud.core.EngineAvailabilityPolicy
+                                .keepWhenOwnMiss(itemCode, hostKnownEmpty)) {
+                            filtered.add(item);
+                        }
                     }
                 }
                 if (!filtered.isEmpty()) return filtered;
@@ -1371,19 +1299,18 @@ public final class HostBridge {
                 } catch (Throwable ignored) {}
 
                 // fix39：库里名字和 yaml 权威名不一致 → 就地改成权威名（只改显示，不写库）
-                if (itemCode != null && authNames != null) {
-                    String auth = authNames.get(itemCode);
-                    if (auth != null && !auth.isEmpty() && !auth.equals(itemLabel)) {
-                        try {
-                            item.getClass().getField("name").set(item, auth);
-                            itemLabel = auth;
-                        } catch (Throwable ignored) {
-                        }
+                String override = org.nobody.multitts.cloud.core.EngineAvailabilityPolicy
+                        .authoritativeOverride(itemCode, itemLabel, authNames);
+                if (override != null) {
+                    try {
+                        item.getClass().getField("name").set(item, override);
+                        itemLabel = override;
+                    } catch (Throwable ignored) {
                     }
                 }
 
-                if ((itemCode != null && availableCodes.contains(itemCode))
-                        || (itemLabel != null && availableNames.contains(itemLabel))) {
+                if (org.nobody.multitts.cloud.core.EngineAvailabilityPolicy
+                        .matchesHostCatalog(itemCode, itemLabel, availableCodes, availableNames)) {
                     filtered.add(item);
                 }
             }
@@ -1409,15 +1336,8 @@ public final class HostBridge {
     }
 
     public static boolean isEligibleForHostBookGrouping(String roleGroup, String personName) {
-        if (roleGroup == null || personName == null) return false;
-        String rg = roleGroup.trim();
-        String pn = personName.trim();
-        if (rg.isEmpty() || pn.isEmpty()) return false;
-        if (rg.startsWith("《")) return false;
-        if ("旁白".equals(pn) || "旁白音".equals(pn) || "对话".equals(pn) || "默认".equals(pn)) {
-            return false;
-        }
-        return BackgroundRoleAnalyzer.isValidRoleName(pn);
+        if (!VoiceRoutingPolicy.isGroupableRolePersonPair(roleGroup, personName)) return false;
+        return BackgroundRoleAnalyzer.isValidRoleName(personName.trim());
     }
 
     private static Context resolveHostAppContext() {

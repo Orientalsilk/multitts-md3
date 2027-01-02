@@ -1,5 +1,7 @@
 package org.nobody.multitts.cloud;
 
+
+import org.nobody.multitts.cloud.core.EnginePerfReport;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -63,7 +65,7 @@ public class EnginePerfReportFix161Test {
         TtsDiagnostics.recordDetailed("多角色分段", "测试", "旁白 → 云希", "MS", 9000L, true,
                 "离线直通", 100L, 1000L, false, -1L, "NONE", "OK", "离线直通");
         String report = TtsDiagnostics.buildReport();
-        assertTrue(report.contains("MS[离线直通]：2/2 成功"));
+        assertTrue(report.contains("微软离线[离线直通]：2/2 成功"));
         assertTrue(report.contains("首块 P50 80ms / P95 100ms(n=2)"));
         assertEquals(2, EnginePerfReport.percentile(Arrays.asList(10L, 20L, 30L, 40L), 0.5) >= 20L ? 2 : 0);
     }

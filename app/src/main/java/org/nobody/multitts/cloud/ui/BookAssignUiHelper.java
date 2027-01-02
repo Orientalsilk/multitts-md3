@@ -3,7 +3,6 @@ package org.nobody.multitts.cloud.ui;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
@@ -586,15 +585,17 @@ public final class BookAssignUiHelper {
         TextView tvMove = new TextView(ctx);
         tvMove.setId(TAG_MOVE_VIEW);
         tvMove.setText("移动");
-        tvMove.setTextSize(11.5f);
+        tvMove.setTextSize(12.5f);
         tvMove.setTypeface(Typeface.DEFAULT_BOLD);
-        tvMove.setTextColor(CloudThemeHelper.primary(ctx));
+        tvMove.setGravity(Gravity.CENTER);
+        tvMove.setMinHeight(CloudThemeHelper.dp(ctx, 48));
+        tvMove.setTextColor(CloudThemeHelper.onPrimaryContainer(ctx));
         GradientDrawable mvBg = new GradientDrawable();
-        mvBg.setCornerRadius(CloudThemeHelper.dp(ctx, 10));
+        mvBg.setCornerRadius(CloudThemeHelper.dp(ctx, 12));
         mvBg.setColor(CloudThemeHelper.primaryContainer(ctx));
         tvMove.setBackground(mvBg);
-        tvMove.setPadding(CloudThemeHelper.dp(ctx, 9), CloudThemeHelper.dp(ctx, 3),
-                CloudThemeHelper.dp(ctx, 9), CloudThemeHelper.dp(ctx, 3));
+        tvMove.setPadding(CloudThemeHelper.dp(ctx, 10), CloudThemeHelper.dp(ctx, 8),
+                CloudThemeHelper.dp(ctx, 10), CloudThemeHelper.dp(ctx, 8));
         LinearLayout.LayoutParams mvLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         mvLp.rightMargin = CloudThemeHelper.dp(ctx, 6);
@@ -603,15 +604,17 @@ public final class BookAssignUiHelper {
         TextView tvClear = new TextView(ctx);
         tvClear.setId(TAG_CLEAR_VIEW);
         tvClear.setText("清理");
-        tvClear.setTextSize(11.5f);
+        tvClear.setTextSize(12.5f);
         tvClear.setTypeface(Typeface.DEFAULT_BOLD);
-        tvClear.setTextColor(Color.parseColor("#B3261E"));
+        tvClear.setGravity(Gravity.CENTER);
+        tvClear.setMinHeight(CloudThemeHelper.dp(ctx, 48));
+        tvClear.setTextColor(CloudThemeHelper.onErrorContainer(ctx));
         GradientDrawable clrBg = new GradientDrawable();
-        clrBg.setCornerRadius(CloudThemeHelper.dp(ctx, 10));
-        clrBg.setColor(Color.parseColor("#1FB3261E"));
+        clrBg.setCornerRadius(CloudThemeHelper.dp(ctx, 12));
+        clrBg.setColor(CloudThemeHelper.errorContainer(ctx));
         tvClear.setBackground(clrBg);
-        tvClear.setPadding(CloudThemeHelper.dp(ctx, 9), CloudThemeHelper.dp(ctx, 3),
-                CloudThemeHelper.dp(ctx, 9), CloudThemeHelper.dp(ctx, 3));
+        tvClear.setPadding(CloudThemeHelper.dp(ctx, 10), CloudThemeHelper.dp(ctx, 8),
+                CloudThemeHelper.dp(ctx, 10), CloudThemeHelper.dp(ctx, 8));
         row.addView(tvClear, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 

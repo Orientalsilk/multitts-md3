@@ -1,7 +1,6 @@
 package org.nobody.multitts.cloud;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -81,11 +80,7 @@ public final class PolyphonicDictHelper {
                 int n = fis.read(buf);
                 if (n <= 0) return 0;
                 String s = new String(buf, 0, n, StandardCharsets.UTF_8);
-                int cnt = 0;
-                for (String line : s.split("\\r?\\n")) {
-                    if (line.trim().startsWith("- name:")) cnt++;
-                }
-                return cnt;
+                return org.nobody.multitts.cloud.core.PolyphonicDictPolicy.countRules(s);
             }
         } catch (Throwable ignored) {
             return 0;
@@ -268,38 +263,28 @@ public final class PolyphonicDictHelper {
                     CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "AI 返回为空", Toast.LENGTH_SHORT));
                     return;
                 }
-                int sIdx = content.indexOf('{');
-                int eIdx = content.lastIndexOf('}');
-                if (sIdx >= 0 && eIdx > sIdx) {
-                    content = content.substring(sIdx, eIdx + 1);
-                }
+                content = org.nobody.multitts.cloud.core.PolyphonicDictPolicy.extractJsonObject(content);
                 final JSONObject dict = new JSONObject(content);
                 if (dict.length() == 0) {
                     CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "未发现高风险多音词", Toast.LENGTH_SHORT));
                     return;
                 }
 
-                final StringBuilder yamlAppend = new StringBuilder();
-                final StringBuilder preview = new StringBuilder();
-                int validCount = 0;
+                java.util.LinkedHashMap<String, String> pairs = new java.util.LinkedHashMap<>();
                 Iterator<String> it = dict.keys();
                 while (it.hasNext()) {
                     String k = it.next();
-                    String v = dict.optString(k, "");
-                    k = k != null ? k.trim() : "";
-                    v = v != null ? v.trim() : "";
-                    if (!isSafePolyphonicPair(k, v)) continue;
-                    validCount++;
-                    yamlAppend.append("\n- name: 'AI纠错-").append(k.replace("'", "''")).append("'")
-                            .append("\n  pattern: '").append(k.replace("'", "''")).append("'")
-                            .append("\n  replacement: '").append(v.replace("'", "''")).append("'")
-                            .append("\n  enable: true\n");
-                    preview.append(validCount).append(". ").append(k).append("  →  ").append(v).append("\n");
+                    pairs.put(k, dict.optString(k, ""));
                 }
-                if (validCount == 0) {
+                org.nobody.multitts.cloud.core.PolyphonicDictPolicy.Rendered rendered =
+                        org.nobody.multitts.cloud.core.PolyphonicDictPolicy.render(pairs.entrySet());
+                if (rendered.count == 0) {
                     CloudThemeHelper.safeRunOnUi(act, () -> CloudThemeHelper.safeToast(act, "未发现需要替换的高风险多音词", Toast.LENGTH_SHORT));
                     return;
                 }
+                final StringBuilder yamlAppend = new StringBuilder(rendered.yamlAppend);
+                final StringBuilder preview = new StringBuilder(rendered.previewText);
+                int validCount = rendered.count;
                 final int finalCount = validCount;
                 final String previewText = preview.toString().trim();
 
@@ -361,12 +346,7 @@ public final class PolyphonicDictHelper {
     }
 
     public static boolean isSafePolyphonicPair(String k, String v) {
-        if (k == null || v == null) return false;
-        if (k.indexOf('\n') >= 0 || k.indexOf('\r') >= 0 || v.indexOf('\n') >= 0 || v.indexOf('\r') >= 0) return false;
-        String kt = k.trim();
-        String vt = v.trim();
-        if (kt.isEmpty() || vt.isEmpty() || kt.equals(vt)) return false;
-        return kt.matches("\\A[\\u4e00-\\u9fa5]{2,8}\\z") && vt.matches("\\A[\\u4e00-\\u9fa5]{2,8}\\z");
+        return org.nobody.multitts.cloud.core.PolyphonicDictPolicy.isSafePolyphonicPair(k, v);
     }
 
     private static synchronized boolean appendToReplacesYaml(Context ctx, String entries) {

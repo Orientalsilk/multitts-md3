@@ -1,7 +1,6 @@
 package org.nobody.multitts.cloud;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.ProgressDialog;
 import android.content.Context;
 import android.content.Intent;
@@ -19,7 +18,6 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.HttpURLConnection;
@@ -27,8 +25,6 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Locale;
-import java.util.ArrayList;
-import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -68,22 +64,11 @@ public final class AppUpdateChecker {
 
     /** 侧栏和设置页共用同一版本文本，避免两边各自拼接导致显示不一致。 */
     static String formatVersionDisplay(String versionName, long versionCode) {
-        // 内核版本里带 -md3 之类的发行后缀，显示时去掉，避免和设置页其它地方的写法对不上
-        String core = versionName == null ? "" : versionName.replace("-md3", "");
-        return PATCH_LABEL + " (内核 " + core + "/" + versionCode + ")";
+        return org.nobody.multitts.cloud.core.UpdateVersionPolicy.formatVersionDisplay(
+                PATCH_LABEL, versionName, versionCode);
     }
 
-    public static boolean hasCachedNewer(Context ctx) {
-        if (ctx == null) return false;
-        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
-        return sp.getBoolean(KEY_HAS_NEWER, false);
-    }
 
-    public static String getCachedRemoteTag(Context ctx) {
-        if (ctx == null) return "";
-        return ctx.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_REMOTE_TAG, "");
-    }
 
     public static void silentCheckIfNeeded(final Context ctx) {
         if (ctx == null) return;
@@ -223,217 +208,22 @@ public final class AppUpdateChecker {
     }
 
     public static boolean isRemotePatchNewer(String remoteTag, int localPatch) {
-        return isRemotePatchNewer(remoteTag, localPatch, 0);
+        return org.nobody.multitts.cloud.core.UpdateVersionPolicy.isRemotePatchNewer(remoteTag, localPatch);
     }
 
     public static boolean isRemotePatchNewer(String remoteTag, int localMajor, int localMinor) {
-        if (TextUtils.isEmpty(remoteTag)) return false;
-        String clean = remoteTag.trim();
-        // 支持 "v75" / "multitts-V75.1" 等整数或小数补丁号；遇到 "MultiTTS-v1.8.4-V1.9" 仅匹配末尾 V1.9
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("(?:^|[-_])[vV](\\d+)(?:\\.(\\d+))?$")
-                .matcher(clean);
-        if (m.find()) {
-            try {
-                int remoteMajor = Integer.parseInt(m.group(1));
-                int remoteMinor = m.group(2) != null ? Integer.parseInt(m.group(2)) : 0;
-                if (remoteMajor != localMajor) {
-                    return remoteMajor > localMajor;
-                }
-                return remoteMinor > localMinor;
-            } catch (Throwable ignored) {}
-        }
-        return false;
+        return org.nobody.multitts.cloud.core.UpdateVersionPolicy.isRemotePatchNewer(
+                remoteTag, localMajor, localMinor);
     }
 
-    private static Object newPreferenceCompat(Class<?> prefCls, Context ctx) throws Exception {
-        try {
-            return prefCls.getDeclaredConstructor(Context.class, android.util.AttributeSet.class).newInstance(ctx, null);
-        } catch (Throwable ignored) {}
-        try {
-            return prefCls.getDeclaredConstructor(Context.class, android.util.AttributeSet.class, int.class).newInstance(ctx, null, 0);
-        } catch (Throwable ignored) {}
-        return prefCls.getDeclaredConstructor(Context.class).newInstance(ctx);
-    }
 
-    private static void addCustomSettingItem(
-            final Class<?> prefCls,
-            final Object aboutPref,
-            final Object parentGroup,
-            final Context ctx,
-            final String key,
-            final String title,
-            final String summary,
-            final Runnable onClick) {
-        try {
-            final Object newPref = newPreferenceCompat(prefCls, ctx);
-            Field titleField = null;
-            Field keyField = null;
-            for (Field f : prefCls.getDeclaredFields()) {
-                if (!CharSequence.class.isAssignableFrom(f.getType())) continue;
-                f.setAccessible(true);
-                Object val = f.get(aboutPref);
-                if (val instanceof CharSequence) {
-                    String s = val.toString();
-                    if ("about_disclaimer".equals(s)) {
-                        f.set(newPref, key);
-                        keyField = f;
-                    } else if (s.contains("免责") || s.contains("Disclaimer")) {
-                        f.set(newPref, title);
-                        titleField = f;
-                    }
-                }
-            }
-            for (Field f : prefCls.getDeclaredFields()) {
-                if (!CharSequence.class.isAssignableFrom(f.getType())) continue;
-                if (f == titleField || f == keyField) continue;
-                f.setAccessible(true);
-                if (f.get(newPref) == null) {
-                    f.set(newPref, summary);
-                    break;
-                }
-            }
-            Field fField = prefCls.getDeclaredField("f");
-            fField.setAccessible(true);
-            Class<?> listenerCls = fField.getType();
-            Object listenerProxy = Proxy.newProxyInstance(
-                    listenerCls.getClassLoader(),
-                    new Class<?>[] { listenerCls },
-                    new InvocationHandler() {
-                        @Override
-                        public Object invoke(Object proxy, Method method, Object[] args) {
-                            onClick.run();
-                            return Boolean.TRUE;
-                        }
-                    });
-            fField.set(newPref, listenerProxy);
 
-            Class<?> grpCls = parentGroup.getClass();
-            List<Method> boolPrefMethods = new ArrayList<>();
-            for (Class<?> c = grpCls; c != null; c = c.getSuperclass()) {
-                for (Method m : c.getDeclaredMethods()) {
-                    Class<?>[] pts = m.getParameterTypes();
-                    if (pts.length == 1 && pts[0] == prefCls && m.getReturnType() == boolean.class) {
-                        m.setAccessible(true);
-                        boolPrefMethods.add(m);
-                    }
-                }
-            }
-            int beforeCount = getGroupListSize(parentGroup);
-            for (Method m : boolPrefMethods) {
-                Object res = m.invoke(parentGroup, newPref);
-                int afterCount = getGroupListSize(parentGroup);
-                if (Boolean.TRUE.equals(res) && (beforeCount < 0 || afterCount > beforeCount)) {
-                    break;
-                }
-            }
-        } catch (Throwable ignored) {}
-    }
 
-    public static void attachAboutUpdatePreference(Object aboutPref) {
-        if (aboutPref == null) return;
-        try {
-            Class<?> prefCls = aboutPref.getClass();
-            while (prefCls != null && !"androidx.preference.Preference".equals(prefCls.getName())) {
-                prefCls = prefCls.getSuperclass();
-            }
-            if (prefCls == null) return;
 
-            Context ctx = null;
-            try {
-                Field aField = prefCls.getDeclaredField("a");
-                aField.setAccessible(true);
-                Object av = aField.get(aboutPref);
-                if (av instanceof Context) ctx = (Context) av;
-            } catch (Throwable ignored) {}
-            if (ctx == null) return;
 
-            silentCheckIfNeeded(ctx);
-
-            Object parentGroup = null;
-            for (Field f : prefCls.getDeclaredFields()) {
-                f.setAccessible(true);
-                Object val = f.get(aboutPref);
-                if (val != null && isInstanceOfClassName(val.getClass(), "androidx.preference.PreferenceGroup")) {
-                    parentGroup = val;
-                    break;
-                }
-            }
-            if (parentGroup == null) return;
-
-            final Context finalCtx = ctx;
-            addCustomSettingItem(prefCls, aboutPref, parentGroup, ctx,
-                    "about_webdav_backup",
-                    "WebDAV 与全量备份",
-                    "备份云端引擎、Key、排序与替换规则",
-                    () -> {
-                        Activity act = findActivity(finalCtx);
-                        if (act != null) CloudBackupManager.showDialog(act, null);
-                    });
-            addCustomSettingItem(prefCls, aboutPref, parentGroup, ctx,
-                    "about_ai_polyphonic",
-                    "AI 多音字纠错词库",
-                    "扫描生僻人名地名并写入 replaces.yaml",
-                    () -> {
-                        Activity act = findActivity(finalCtx);
-                        if (act != null) PolyphonicDictHelper.showDialog(act);
-                    });
-
-            String updTitle = hasCachedNewer(ctx)
-                    ? ("检查软件更新  •  发现新版 " + getCachedRemoteTag(ctx))
-                    : "检查软件更新";
-            String updSummary = "当前版本：" + getCurrentVersionDisplay(ctx) + " · 点击检查更新";
-            addCustomSettingItem(prefCls, aboutPref, parentGroup, ctx,
-                    "about_check_update",
-                    updTitle,
-                    updSummary,
-                    () -> {
-                        Activity act = findActivity(finalCtx);
-                        if (act != null) checkAndPrompt(act);
-                    });
-        } catch (Throwable ignored) {}
-    }
-
-    private static int getGroupListSize(Object group) {
-        for (Class<?> c = group.getClass(); c != null; c = c.getSuperclass()) {
-            for (Field f : c.getDeclaredFields()) {
-                if (List.class.isAssignableFrom(f.getType())) {
-                    try {
-                        f.setAccessible(true);
-                        Object v = f.get(group);
-                        if (v instanceof List) return ((List<?>) v).size();
-                    } catch (Throwable ignored) {}
-                }
-            }
-        }
-        return -1;
-    }
-
-    private static boolean isInstanceOfClassName(Class<?> cls, String targetName) {
-        for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
-            if (targetName.equals(c.getName())) return true;
-        }
-        return false;
-    }
-
-    private static Activity findActivity(Context ctx) {
-        while (ctx instanceof android.content.ContextWrapper) {
-            if (ctx instanceof Activity) return (Activity) ctx;
-            ctx = ((android.content.ContextWrapper) ctx).getBaseContext();
-        }
-        return null;
-    }
 
     private static String sanitizeApkFileName(String rawName) {
-        if (rawName == null) return "MultiTTS_update.apk";
-        String base = new java.io.File(rawName.trim()).getName();
-        if (base.isEmpty() || !base.toLowerCase(Locale.US).endsWith(".apk")) {
-            return "MultiTTS_update.apk";
-        }
-        String stem = base.substring(0, base.length() - 4).replaceAll("[^A-Za-z0-9._-]", "_");
-        if (stem.isEmpty() || stem.startsWith(".")) stem = "MultiTTS_update";
-        if (stem.length() > 64) stem = stem.substring(0, 64);
-        return stem + ".apk";
+        return org.nobody.multitts.cloud.core.UpdateVersionPolicy.sanitizeApkFileName(rawName);
     }
 
     private static void verifyApkMatchesCurrentApp(Context ctx, File apk) throws Exception {

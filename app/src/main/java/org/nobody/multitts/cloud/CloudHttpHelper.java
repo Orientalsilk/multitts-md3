@@ -37,30 +37,6 @@ public final class CloudHttpHelper {
         } catch (Throwable ignored) {}
     }
 
-    /**
-     * 安全排空并关闭响应流（上限 64KB），让底层 TLS socket 得以回到连接池复用，而非直接 disconnect 销毁。
-     */
-    public static void drainAndClose(HttpURLConnection conn) {
-        if (conn == null) return;
-        try {
-            InputStream is = null;
-            try {
-                is = conn.getInputStream();
-            } catch (Throwable ignored) {
-                is = conn.getErrorStream();
-            }
-            if (is != null) {
-                byte[] buf = new byte[4096];
-                int total = 0;
-                while (total < 65536) {
-                    int n = is.read(buf);
-                    if (n <= 0) break;
-                    total += n;
-                }
-                is.close();
-            }
-        } catch (Throwable ignored) {}
-    }
 
     public static boolean isTimeoutException(Throwable t) {
         Throwable cur = t;

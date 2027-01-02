@@ -7,6 +7,7 @@ import java.io.FileOutputStream;
 import java.nio.file.Files;
 
 import org.junit.Test;
+import org.nobody.multitts.cloud.core.PcmDiskBudgetTracker;
 
 /** fix159：磁盘缓存容量账本增量记账，发布/覆盖不再全目录扫描。 */
 public class PcmDiskBudgetFix159Test {
@@ -24,7 +25,7 @@ public class PcmDiskBudgetFix159Test {
             write(new File(dir, "a.pcm"), 100);
             write(new File(dir, "b.pcm"), 200);
             write(new File(dir, "c.tmp"), 50);
-            PcmDiskBudget budget = new PcmDiskBudget();
+            PcmDiskBudgetTracker budget = new PcmDiskBudgetTracker();
 
             assertEquals(300L, budget.ensure(dir));
             // 增量记录：覆盖已有文件只加差值

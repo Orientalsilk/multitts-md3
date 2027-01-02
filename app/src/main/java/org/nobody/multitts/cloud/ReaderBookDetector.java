@@ -14,11 +14,7 @@ import android.provider.Settings;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 
-import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -43,68 +39,6 @@ public final class ReaderBookDetector {
     private static volatile String sLastDetectedPackage = "";
     private static volatile String sLastSyncDetail = "";
 
-    private static final Set<String> KNOWN_READER_PACKAGES = new HashSet<>(Arrays.asList(
-            "io.legado.app",
-            "io.legado.app.release",
-            "io.legado.app.beta",
-            "com.gedoor.monkeybook",
-            "xyz.fycz.myreader",
-            "com.tencent.weread",
-            "com.dragon.read",
-            "com.xs.fm",
-            "com.qidian.QDReader",
-            "com.qq.reader",
-            "com.chaozh.iReaderFree",
-            "com.chaozh.iReader",
-            "com.flyersoft.moonreader",
-            "com.flyersoft.moonreaderp",
-            "com.duokan.reader",
-            "com.shuqi.controller",
-            "com.kmxs.reader",
-            "org.geometerplus.zlibrary.ui.android",
-            "com.foobnix.pro.pdf.reader"
-    ));
-
-    private static final Set<String> EXCLUDED_PACKAGES = new HashSet<>(Arrays.asList(
-            "org.nobody.multitts",
-            "com.tencent.qqmusic",
-            "com.netease.cloudmusic",
-            "com.kugou.android",
-            "cn.kuwo.player",
-            "com.ximalaya.ting.android",
-            "com.spotify.music",
-            "com.apple.android.music",
-            "com.google.android.apps.youtube.music",
-            "com.ss.android.ugc.aweme",
-            "com.smile.gifmaker",
-            "tv.danmaku.bili",
-            "com.tencent.qqlive",
-            "com.qiyi.video",
-            "com.youku.phone",
-            "com.google.android.youtube",
-            "com.tencent.mm",
-            "com.tencent.mobileqq",
-            "com.android.systemui",
-            "android"
-    ));
-
-    private static final Set<String> GENERIC_APP_OR_STATUS_WORDS = new HashSet<>(Arrays.asList(
-            "开源阅读", "阅读", "Legado", "legado", "微信读书", "番茄小说", "番茄畅听",
-            "起点读书", "QQ阅读", "掌阅", "iReader", "静读天下", "多看阅读", "书旗小说",
-            "七猫免费小说", "MultiTTS", "正在朗读", "正在播放", "语音朗读", "语音播放",
-            "朗读中", "播放中", "朗读暂停", "暂停朗读", "暂停播放", "朗读已暂停", "已暂停",
-            "暂停中", "暂停", "正在听书", "听书中", "继续朗读", "准备朗读", "AI朗读", "自动朗读",
-            "朗读服务", "TTS", "未知书籍"
-    ));
-
-    private static final Pattern BRACKET_BOOK = Pattern.compile("《([^》]{1,40})》");
-    private static final Pattern LEADING_STATUS = Pattern.compile(
-            "^(?:正在朗读|正在播放|语音朗读|语音播放|朗读暂停|暂停朗读|暂停播放|朗读已暂停|已暂停|暂停中|继续朗读|准备朗读|正在听书|听书中|听书|朗读中|播放中|AI朗读|自动朗读|暂停)[：:\\s\\-·|]*");
-    private static final Pattern TRAILING_STATUS = Pattern.compile(
-            "\\s*(?:[（(\\[【](?:已暂停|暂停中|朗读暂停|暂停|正在朗读|播放中)[）)\\]】]|[-|·—_/]\\s*(?:已暂停|暂停中|朗读暂停|暂停|正在朗读|播放中))\\s*$");
-    private static final Pattern CHAPTER_SEGMENT = Pattern.compile("^第\\s*[零一二三四五六七八九十百千万两0-9]+\\s*[章回节卷集部篇话].*$");
-    private static final Pattern TRAILING_CHAPTER = Pattern.compile("\\s*(?:[-|·—_/]|\\s+)第\\s*[零一二三四五六七八九十百千万两0-9]+\\s*[章回节卷集部篇话].*$");
-    private static final Pattern TRAILING_PAREN_META = Pattern.compile("\\s*[(\\[（【](?:\\d+/\\d+|连载中|完结|第.*?章)[)\\]）】]\\s*$");
     private static final Pattern HAS_CHAPTER_HINT = Pattern.compile("第\\s*[零一二三四五六七八九十百千万两0-9]+\\s*[章回节卷集]");
 
     private ReaderBookDetector() {}
@@ -113,9 +47,6 @@ public final class ReaderBookDetector {
         return sLastDetectedBook;
     }
 
-    public static String getLastDetectedPackage() {
-        return sLastDetectedPackage;
-    }
 
     public static String getLastSyncDetail() {
         return sLastSyncDetail;
@@ -149,40 +80,15 @@ public final class ReaderBookDetector {
     }
 
     public static boolean isExcludedPackage(String pkg) {
-        if (pkg == null || pkg.trim().isEmpty()) return true;
-        String p = pkg.trim();
-        if (EXCLUDED_PACKAGES.contains(p)) return true;
-        return p.startsWith("com.android.") || p.startsWith("com.miui.player")
-                || p.startsWith("com.oppo.music") || p.startsWith("com.huawei.music");
+        return org.nobody.multitts.cloud.core.ReaderPackageClassifier.isExcludedPackage(pkg);
     }
 
     public static boolean isKnownReaderPackage(String pkg) {
-        if (pkg == null) return false;
-        String p = pkg.trim();
-        if (KNOWN_READER_PACKAGES.contains(p)) return true;
-        String low = p.toLowerCase(java.util.Locale.US);
-        if (low.contains("legado") || low.contains("weread") || low.contains("moonreader")
-                || low.contains("qidian") || low.contains("ireader")
-                || low.contains("shuqi") || low.contains("duokan") || low.contains("fanqie")
-                || low.contains("readera") || low.contains("alreader")) {
-            return true;
-        }
-        for (String seg : low.split("\\.")) {
-            if ("reader".equals(seg) || "readers".equals(seg) || "novel".equals(seg)
-                    || "novels".equals(seg) || "book".equals(seg) || "books".equals(seg)
-                    || "ebook".equals(seg) || "ebooks".equals(seg)) {
-                return true;
-            }
-        }
-        return false;
+        return org.nobody.multitts.cloud.core.ReaderPackageClassifier.isKnownReaderPackage(pkg);
     }
 
     static boolean isMoonReaderPackage(String pkg) {
-        if (pkg == null) return false;
-        String low = pkg.trim().toLowerCase();
-        return "com.flyersoft.moonreader".equals(low)
-                || "com.flyersoft.moonreaderp".equals(low)
-                || low.contains("moonreader");
+        return org.nobody.multitts.cloud.core.ReaderPackageClassifier.isMoonReaderPackage(pkg);
     }
 
     public static boolean isNotificationListenerEnabled(Context ctx) {
@@ -274,7 +180,7 @@ public final class ReaderBookDetector {
                             boolean knownReader = isKnownReaderPackage(pkg);
                             if (!knownReader) {
                                 String combined = title + " " + album;
-                                if (!BRACKET_BOOK.matcher(combined).find() && !HAS_CHAPTER_HINT.matcher(combined).find()) {
+                                if (!org.nobody.multitts.cloud.core.BookTitleExtractionPolicy.hasBracketBook(combined) && !HAS_CHAPTER_HINT.matcher(combined).find()) {
                                     continue;
                                 }
                             }
@@ -337,7 +243,7 @@ public final class ReaderBookDetector {
                             if (!knownReader) {
                                 if (!transportLike) continue;
                                 String combined = title + " " + text + " " + sub;
-                                if (!BRACKET_BOOK.matcher(combined).find() && !HAS_CHAPTER_HINT.matcher(combined).find()) {
+                                if (!org.nobody.multitts.cloud.core.BookTitleExtractionPolicy.hasBracketBook(combined) && !HAS_CHAPTER_HINT.matcher(combined).find()) {
                                     continue;
                                 }
                             }
@@ -389,7 +295,7 @@ public final class ReaderBookDetector {
             boolean transportLike = Notification.CATEGORY_TRANSPORT.equals(n.category)
                     || (n.flags & Notification.FLAG_ONGOING_EVENT) != 0;
             String combined = title + " " + text + " " + sub;
-            if (!transportLike || (!BRACKET_BOOK.matcher(combined).find() && !HAS_CHAPTER_HINT.matcher(combined).find())) {
+            if (!transportLike || (!org.nobody.multitts.cloud.core.BookTitleExtractionPolicy.hasBracketBook(combined) && !HAS_CHAPTER_HINT.matcher(combined).find())) {
                 return;
             }
         }
@@ -428,73 +334,12 @@ public final class ReaderBookDetector {
      */
     public static String extractCleanBookTitle(String pkg, String title, String text, String subText, String album) {
         if (isExcludedPackage(pkg)) return "";
-        String[] fields = new String[]{safeStr(title), safeStr(text), safeStr(subText), safeStr(album)};
-        for (String f : fields) {
-            if (f.isEmpty()) continue;
-            Matcher m = BRACKET_BOOK.matcher(f);
-            if (m.find()) {
-                String c = sanitizeCandidate(m.group(1));
-                if (!c.isEmpty()) return c;
-            }
-        }
-        // 优先提取带「正在朗读: 书名」等显式朗读前缀的字段（如 Moon+ Reader 真机把书名写在 artist 里）
-        for (String f : fields) {
-            if (f.isEmpty()) continue;
-            if (LEADING_STATUS.matcher(f).find()) {
-                String c = sanitizeCandidate(f);
-                if (!c.isEmpty()) return c;
-            }
-        }
-
-        String cleanAlbum = sanitizeCandidate(safeStr(album));
-        String cleanSub = sanitizeCandidate(safeStr(subText));
-        String cleanTitle = sanitizeCandidate(safeStr(title));
-        String cleanText = sanitizeCandidate(safeStr(text));
-
-        if (isMoonReaderPackage(pkg)) {
-            // Moon+ Reader 真机：title=章节名、artist(text)=「正在朗读: 书名」、album=作者。
-            if (!cleanText.isEmpty()) return cleanText;
-            if (!cleanTitle.isEmpty()) return cleanTitle;
-            if (!cleanSub.isEmpty()) return cleanSub;
-            return cleanAlbum;
-        }
-
-        if (!cleanAlbum.isEmpty()) return cleanAlbum;
-        if (!cleanTitle.isEmpty()) return cleanTitle;
-        if (!cleanText.isEmpty()) return cleanText;
-        return cleanSub;
+        return org.nobody.multitts.cloud.core.BookTitleExtractionPolicy.extractCleanBookTitle(
+                isMoonReaderPackage(pkg), title, text, subText, album);
     }
 
     static String sanitizeCandidate(String raw) {
-        if (raw == null) return "";
-        String s = raw.trim();
-        if (s.isEmpty()) return "";
-        s = LEADING_STATUS.matcher(s).replaceFirst("").trim();
-        s = TRAILING_STATUS.matcher(s).replaceFirst("").trim();
-        s = TRAILING_PAREN_META.matcher(s).replaceFirst("").trim();
-
-        String[] parts = s.split("\\s*(?:\\s-\\s|\\s\\|\\s|\\s·\\s|—)\\s*");
-        if (parts.length >= 2) {
-            for (String part : parts) {
-                String p = LEADING_STATUS.matcher(part.trim()).replaceFirst("").trim();
-                p = TRAILING_STATUS.matcher(p).replaceFirst("").trim();
-                if (p.isEmpty() || GENERIC_APP_OR_STATUS_WORDS.contains(p)) continue;
-                if (CHAPTER_SEGMENT.matcher(p).matches()) continue;
-                s = p;
-                break;
-            }
-        }
-
-        s = LEADING_STATUS.matcher(s).replaceFirst("").trim();
-        s = TRAILING_STATUS.matcher(s).replaceFirst("").trim();
-        s = TRAILING_CHAPTER.matcher(s).replaceFirst("").trim();
-        s = TRAILING_PAREN_META.matcher(s).replaceFirst("").trim();
-        s = AudioPostProcessCallback.cleanBookName(s);
-        if (s.length() < 2 || s.length() > 36) return "";
-        if (GENERIC_APP_OR_STATUS_WORDS.contains(s)) return "";
-        if (CHAPTER_SEGMENT.matcher(s).matches()) return "";
-        if (s.matches("^[0-9\\s\\p{Punct}]+$")) return "";
-        return s;
+        return org.nobody.multitts.cloud.core.BookTitleExtractionPolicy.sanitizeCandidate(raw);
     }
 
     private static String safeStr(String s) {

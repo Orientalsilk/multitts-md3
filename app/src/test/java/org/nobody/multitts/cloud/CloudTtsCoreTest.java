@@ -1,5 +1,11 @@
 package org.nobody.multitts.cloud;
 
+
+
+
+import org.nobody.multitts.cloud.core.SonicPcmProcessor;
+import org.nobody.multitts.cloud.core.Pcm16Framer;
+import org.nobody.multitts.cloud.core.ContextProsodyAnalyzer;
 import org.junit.Test;
 import org.nobody.multitts.tts.engine.Engine;
 
@@ -85,7 +91,7 @@ public class CloudTtsCoreTest {
         EngineHealthMonitor.resetAll();
         EngineHealthMonitor.recordFailure("HalfOpen", "timeout");
         EngineHealthMonitor.recordFailure("HalfOpen", "timeout");
-        EngineHealthMonitor.Status status = EngineHealthMonitor.getStatus("HalfOpen");
+        org.nobody.multitts.cloud.core.EngineHealthPolicy.Status status = EngineHealthMonitor.getStatus("HalfOpen");
         assertNotNull(status);
         synchronized (status) {
             status.circuitOpenUntilMs = System.currentTimeMillis() - 1L;
@@ -125,7 +131,7 @@ public class CloudTtsCoreTest {
         EngineHealthMonitor.resetAll();
         EngineHealthMonitor.recordFailure("ProbeOwner", "timeout");
         EngineHealthMonitor.recordFailure("ProbeOwner", "timeout");
-        EngineHealthMonitor.Status status = EngineHealthMonitor.getStatus("ProbeOwner");
+        org.nobody.multitts.cloud.core.EngineHealthPolicy.Status status = EngineHealthMonitor.getStatus("ProbeOwner");
         synchronized (status) {
             status.circuitOpenUntilMs = System.currentTimeMillis() - 1L;
         }
@@ -148,7 +154,7 @@ public class CloudTtsCoreTest {
         EngineHealthMonitor.resetAll();
         EngineHealthMonitor.recordFailure("HalfOpenSuccess", "timeout");
         EngineHealthMonitor.recordFailure("HalfOpenSuccess", "timeout");
-        EngineHealthMonitor.Status status = EngineHealthMonitor.getStatus("HalfOpenSuccess");
+        org.nobody.multitts.cloud.core.EngineHealthPolicy.Status status = EngineHealthMonitor.getStatus("HalfOpenSuccess");
         synchronized (status) {
             status.circuitOpenUntilMs = System.currentTimeMillis() - 1L;
         }

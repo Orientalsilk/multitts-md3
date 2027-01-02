@@ -3,7 +3,6 @@ package org.nobody.multitts.cloud;
 import android.os.Process;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -88,13 +87,6 @@ public final class SynthesisLimiter {
         BACKGROUND_EXECUTOR.execute(task);
     }
 
-    /**
-     * 关键后台任务（WebDAV 备份/恢复、模板补全、多音字保存）：独立 2~4 线程 + 有界队列(32) + AbortPolicy。
-     */
-    public static Future<?> submitCriticalBackground(Runnable task) {
-        if (task == null) return null;
-        return CRITICAL_BACKGROUND_EXECUTOR.submit(task);
-    }
 
     public static boolean runCriticalBackground(Runnable task) {
         if (task == null) return false;

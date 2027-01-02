@@ -1,7 +1,12 @@
 package org.nobody.multitts.cloud;
 
+
+
+import static org.nobody.multitts.cloud.core.VoiceCastingPolicy.isCandidateCore;
+import static org.nobody.multitts.cloud.core.VoiceCastingPolicy.isCandidateExtra;
+import org.nobody.multitts.cloud.core.RoleNameSanitizer;
+import org.nobody.multitts.cloud.core.DialogueAttributor;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.ProgressDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -20,9 +25,6 @@ import org.json.JSONObject;
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.Charset;
@@ -30,7 +32,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -39,7 +40,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -69,49 +69,19 @@ public final class BookRoleScanner {
 
     private static final Pattern PAT_HTML_TAG = Pattern.compile("<[^>]+>");
     private static final Pattern PAT_SCRIPT_STYLE = Pattern.compile("(?is)<(script|style)[^>]*>.*?</\\1>");
-    private static final Pattern PAT_QUOTE_BLOCK = Pattern.compile("[“\"「『][^”\"」』]{1,120}[”\"」』]");
 
-    private static final Set<String> STOP_WORDS = new HashSet<>();
-    static final Set<String> FEMALE_CUES = new HashSet<>();
-    static final Set<String> MALE_CUES = new HashSet<>();
-    static final Set<String> CHILD_CUES = new HashSet<>();
-    static final Set<String> TEEN_CUES = new HashSet<>();
-    static final Set<String> MIDDLE_CUES = new HashSet<>();
-    static final Set<String> ELDER_CUES = new HashSet<>();
+    static final Set<String> FEMALE_CUES = org.nobody.multitts.cloud.core.RoleCueVocabulary.FEMALE_CUES;
+    static final Set<String> MALE_CUES = org.nobody.multitts.cloud.core.RoleCueVocabulary.MALE_CUES;
+    static final Set<String> CHILD_CUES = org.nobody.multitts.cloud.core.RoleCueVocabulary.CHILD_CUES;
+    static final Set<String> TEEN_CUES = org.nobody.multitts.cloud.core.RoleCueVocabulary.TEEN_CUES;
+    static final Set<String> MIDDLE_CUES = org.nobody.multitts.cloud.core.RoleCueVocabulary.MIDDLE_CUES;
+    static final Set<String> ELDER_CUES = org.nobody.multitts.cloud.core.RoleCueVocabulary.ELDER_CUES;
     // fix68：死亡/高龄强线索，用于 description 里没有显式 age 字段时补年龄
     static final Set<String> DEATH_AGE_CUES = new HashSet<>();
     // fix68：标准音色分组白名单——YAML 里的 group 若是「阵营/关系」而不是这 12 类之一，就忽略它、按性别年龄重推
     static final Set<String> STANDARD_VOICE_GROUPS = new HashSet<>();
 
     static {
-        String[] stops = {
-                "众人", "大家", "他们", "她们", "我们", "你们", "自己", "对方", "两人", "三人", "几人",
-                "有人", "无人", "旁人", "众人", "此时", "此刻", "忽然", "突然", "连忙", "赶紧", "立刻",
-                "马上", "随即", "随后", "然后", "接着", "但是", "可是", "不过", "只是", "虽然", "如果",
-                "因为", "所以", "听到", "听见", "看到", "看见", "觉得", "感觉", "想到", "想起", "知道",
-                "明白", "发现", "好像", "似乎", "应该", "可能", "一定", "绝对", "真的", "果然", "原来",
-                "其实", "甚至", "而且", "于是", "因此", "这个", "那个", "这样", "那样", "这里", "那里",
-                "什么", "怎么", "为什么", "如何", "哪里", "多少", "时候", "现在", "以前", "以后", "今天",
-                "明天", "昨天", "一边", "一面", "心里", "心中", "暗暗", "默默", "微微", "轻轻", "淡淡",
-                "冷冷", "缓缓", "渐渐", "慢慢", "突然间", "一会儿", "两个人", "一个人", "说话", "开口",
-                "脸色", "神色", "眼神", "目光", "眉头", "嘴角", "声音", "语气", "态度", "表情", "身影",
-                "房间", "屋里", "屋外", "门口", "外面", "里面", "前面", "后面", "上面", "下面", "手里",
-                "身上", "脸上", "眼中", "耳边", "心头", "不禁", "不由", "无奈", "疑惑", "惊讶", "震惊",
-                "开心", "高兴", "愤怒", "生气", "害怕", "担心", "紧张", "失望", "满意", "点头", "摇头",
-                "叹气", "微笑", "冷笑", "苦笑", "大笑", "轻笑", "笑道", "说道", "问道", "答道", "喊道"
-        };
-        Collections.addAll(STOP_WORDS, stops);
-
-        Collections.addAll(FEMALE_CUES, "她", "女", "娘", "母", "妇", "姑娘", "少女", "小姐", "丫鬟",
-                "婢女", "夫人", "姨", "姐", "妹", "婆", "妃", "公主", "皇后", "未婚妻", "妻", "妻子",
-                "女子", "女人", "女生", "美妇", "老妇", "大娘", "大婶", "嫂", "奶");
-        Collections.addAll(MALE_CUES, "他", "男", "爹", "父", "汉子", "少年", "青年", "男子", "男人",
-                "公子", "少爷", "大叔", "大伯", "叔", "舅", "兄", "弟", "爷", "老头", "老者", "老爷",
-                "大人", "将军", "掌柜", "小二", "和尚", "道士", "皇帝", "王爷", "太子", "男儿", "孩儿");
-        Collections.addAll(CHILD_CUES, "孩童", "小孩", "儿童", "娃娃", "奶娃", "幼童", "小丫头", "小男孩", "小女孩", "萌娃");
-        Collections.addAll(TEEN_CUES, "少女", "少年", "小姑娘", "小伙", "书生", "小丫鬟");
-        Collections.addAll(MIDDLE_CUES, "中年", "妇人", "妇女", "大娘", "大婶", "大叔", "大伯", "掌柜");
-        Collections.addAll(ELDER_CUES, "老者", "老人", "老头", "老妇", "老太太", "老汉", "爷爷", "奶奶", "婆婆", "老爷子", "太上", "年迈", "苍老", "白发");
         Collections.addAll(DEATH_AGE_CUES, "病逝", "临终", "逝世", "去世", "年事已高", "暮年", "高龄", "年老", "白发苍苍");
         Collections.addAll(STANDARD_VOICE_GROUPS, "男性主角", "女性主角", "男性少年", "女性少年",
                 "男性青年", "女性青年", "男性中年", "女性中年", "男性老年", "女性老年", "儿童", "旁白");
@@ -131,15 +101,11 @@ public final class BookRoleScanner {
     }
 
     public static String rolePriorityToImportance(String roleTier) {
-        if ("male_lead".equals(roleTier) || "female_lead".equals(roleTier)) return "protagonist";
-        if ("major".equals(roleTier)) return "supporting";
-        return "minor";
+        return org.nobody.multitts.cloud.core.BookRoleCandidatePolicy.rolePriorityToImportance(roleTier);
     }
 
     private static String importanceToRolePriority(String importance) {
-        if ("protagonist".equalsIgnoreCase(importance)) return "major";
-        if ("minor".equalsIgnoreCase(importance)) return "minor";
-        return "major";
+        return org.nobody.multitts.cloud.core.BookRoleCandidatePolicy.importanceToRolePriority(importance);
     }
 
     public static RoleMeta metaFromCandidate(RoleCandidate rc) {
@@ -576,27 +542,7 @@ public final class BookRoleScanner {
     }
 
     private static String cleanCandidateName(String raw) {
-        if (raw == null) return null;
-        String s = raw.trim();
-        // 去掉常见动词/助词前缀，如 "听到秦寿" -> "秦寿"
-        String[] stripPrefixes = {"听到", "听见", "看到", "看见", "却是", "只是", "正是", "对着", "朝向", "看着", "望着", "听着", "跟着", "向着"};
-        for (String p : stripPrefixes) {
-            if (s.startsWith(p) && s.length() - p.length() >= 2) {
-                s = s.substring(p.length());
-            }
-        }
-        while (s.length() > 2 && (s.startsWith("对") || s.startsWith("向") || s.startsWith("让") || s.startsWith("被") || s.startsWith("把") || s.startsWith("和") || s.startsWith("与") || s.startsWith("见") || s.startsWith("听") || s.startsWith("看"))) {
-            s = s.substring(1);
-        }
-        while (s.length() > 2 && (s.endsWith("却") || s.endsWith("也") || s.endsWith("便") || s.endsWith("就") || s.endsWith("还") || s.endsWith("又") || s.endsWith("已") || s.endsWith("正") || s.endsWith("微") || s.endsWith("轻") || s.endsWith("低") || s.endsWith("冷") || s.endsWith("忽"))) {
-            s = s.substring(0, s.length() - 1);
-        }
-        if (s.length() < 2 || s.length() > 4) return null;
-        if (STOP_WORDS.contains(s)) return null;
-        if (s.contains("的") || s.contains("了") || s.contains("着") || s.contains("过") || s.contains("不") || s.contains("是") || s.contains("在")) {
-            return null;
-        }
-        return s;
+        return org.nobody.multitts.cloud.core.RoleCandidateNamePolicy.cleanCandidateName(raw);
     }
 
     /**
@@ -607,7 +553,8 @@ public final class BookRoleScanner {
         List<DialogueAttributor.Attr> list = new ArrayList<>(rep.byName.values());
         List<DialogueAttributor.Attr> keep = new ArrayList<>();
         for (DialogueAttributor.Attr a : list) {
-            if (a.dialogue >= 2 || (a.dialogue >= 1 && a.mentions >= 5) || a.mentions >= 12) {
+            if (org.nobody.multitts.cloud.core.BookRoleCandidatePolicy
+                    .shouldKeep(a.dialogue, a.mentions)) {
                 keep.add(a);
             }
         }
@@ -636,28 +583,18 @@ public final class BookRoleScanner {
             }
 
             // 性别判定：明确线索差 2 以上才下结论，宁缺毋滥
-            if (st.femaleHits > st.maleHits + 1) rc.gender = "female";
-            else if (st.maleHits > st.femaleHits + 1) rc.gender = "male";
+            rc.gender = org.nobody.multitts.cloud.core.BookRoleCandidatePolicy
+                    .inferGender(st.femaleHits, st.maleHits);
 
             // 年龄段
-            if (st.elderHits >= 3 && st.elderHits >= st.middleHits) rc.ageGroup = "elder";
-            else if (st.middleHits >= 3 && st.middleHits >= st.teenHits) rc.ageGroup = "middle";
-            else if (st.childHits >= 3) rc.ageGroup = "child";
-            else if (st.teenHits >= 3) rc.ageGroup = "teen";
-            else rc.ageGroup = "young";
+            rc.ageGroup = org.nobody.multitts.cloud.core.BookRoleCandidatePolicy
+                    .inferAgeGroup(st.elderHits, st.middleHits, st.teenHits, st.childHits);
 
             // 主配角层级
-            if (i < 3 && "male".equals(rc.gender) && !assignedMaleLead) {
-                rc.roleTier = "male_lead";
-                assignedMaleLead = true;
-            } else if (i < 4 && "female".equals(rc.gender) && !assignedFemaleLead) {
-                rc.roleTier = "female_lead";
-                assignedFemaleLead = true;
-            } else if (i < 12) {
-                rc.roleTier = "major";
-            } else {
-                rc.roleTier = "minor";
-            }
+            rc.roleTier = org.nobody.multitts.cloud.core.BookRoleCandidatePolicy
+                    .roleTier(i, rc.gender, assignedMaleLead, assignedFemaleLead);
+            if ("male_lead".equals(rc.roleTier)) assignedMaleLead = true;
+            else if ("female_lead".equals(rc.roleTier)) assignedFemaleLead = true;
 
             rc.group = rc.effectiveGroup();
             out.add(rc);
@@ -666,7 +603,8 @@ public final class BookRoleScanner {
     }
 
     private static int score(DialogueAttributor.Attr a) {
-        return a.dialogue * 10 + a.mentions * 3;
+        return org.nobody.multitts.cloud.core.BookRoleCandidatePolicy
+                .score(a.dialogue, a.mentions);
     }
 
     public static String serializeBookRolesYaml(String bookName, List<RoleCandidate> roles) {
@@ -1092,7 +1030,7 @@ public final class BookRoleScanner {
                 if (kept != null) {
                     pickedByRole.put(rc.name, kept);
                     usageCount.put(kept.id, usageCount.getOrDefault(kept.id, 0) + 1);
-                    if (VoiceCastingPolicy.isCore(rc)) coreVoiceIds.add(kept.id);
+                    if (isCandidateCore(rc.roleTier, rc.attributed, rc.dialogueHits, rc.mentions)) coreVoiceIds.add(kept.id);
                     keptBindings++;
                     continue;
                 }
@@ -1103,7 +1041,9 @@ public final class BookRoleScanner {
             RoleTemplateHelper.SpeakerInfo picked = null;
             // fix134：龙套/低戏份配角优先复用“非核心已占用”的共享音色池（尽量同性别/年龄、混合策略下偏离线），
             // 不再每个虾米角色都独占新音色；核心角色音色受保护。
-            if (VoiceCastingPolicy.isExtra(rc) && poolVoices != null && !poolVoices.isEmpty()) {
+            if (isCandidateExtra(rc.roleTier, rc.attributed, rc.dialogueHits)
+                    && !isCandidateCore(rc.roleTier, rc.attributed, rc.dialogueHits, rc.mentions)
+                    && poolVoices != null && !poolVoices.isEmpty()) {
                 List<BackgroundRoleAnalyzer.PoolVoice> shared = new ArrayList<>();
                 List<BackgroundRoleAnalyzer.PoolVoice> sharedOffline = new ArrayList<>();
                 for (BackgroundRoleAnalyzer.PoolVoice pv : poolVoices) {
@@ -1136,7 +1076,7 @@ public final class BookRoleScanner {
             if (picked == null) continue;
             if (usageCount.getOrDefault(picked.id, 0) > 0) reused++;
             usageCount.put(picked.id, usageCount.getOrDefault(picked.id, 0) + 1);
-            if (VoiceCastingPolicy.isCore(rc)) coreVoiceIds.add(picked.id);
+            if (isCandidateCore(rc.roleTier, rc.attributed, rc.dialogueHits, rc.mentions)) coreVoiceIds.add(picked.id);
             pickedByRole.put(rc.name, picked);
         }
         if (pickedByRole.isEmpty()) {
@@ -1779,26 +1719,8 @@ public final class BookRoleScanner {
         return dot > 0 ? name.substring(0, dot) : name;
     }
 
-    private static String readTextFile(File f) throws Exception {
-        try (FileInputStream fis = new FileInputStream(f)) {
-            return new String(readStreamCapped(fis, MAX_BOOK_ROLES_BYTES), StandardCharsets.UTF_8);
-        }
-    }
 
-    private static void writeTextFile(File f, String text) throws Exception {
-        try (FileOutputStream fos = new FileOutputStream(f)) {
-            fos.write(text.getBytes(StandardCharsets.UTF_8));
-        }
-    }
 
-    private static String strField(Object obj, String name) {
-        try {
-            Object v = obj.getClass().getField(name).get(obj);
-            return v instanceof String ? ((String) v).trim() : "";
-        } catch (Throwable ignored) {
-            return "";
-        }
-    }
 
     private static String firstJsonStr(JSONObject o, String... keys) {
         for (String k : keys) {

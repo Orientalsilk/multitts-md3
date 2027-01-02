@@ -17,16 +17,14 @@ import android.widget.TextView;
 
 import androidx.recyclerview.widget.RecyclerView;
 
-import org.nobody.multitts.cloud.VoicePlatformNaming;
+import org.nobody.multitts.cloud.core.VoicePlatformNaming;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -117,17 +115,6 @@ public final class VoicePoolUiHelper {
         }
     }
 
-    private static boolean writeField(Object obj, String fieldName, Object value) {
-        if (obj == null) return false;
-        Field f = field(obj.getClass(), fieldName);
-        if (f == null) return false;
-        try {
-            f.set(obj, value);
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
 
     private static String normalize(String raw) {
         return VoicePoolFilter.normalize(raw);
@@ -407,20 +394,22 @@ public final class VoicePoolUiHelper {
             int accent = namedColor(ctx, "md3_primary",
                     themeColor(ctx, android.R.attr.colorAccent, isDark ? 0xFF76D1D4 : 0xFF006B6F));
             int selectedTextColor = isDark ? namedColor(ctx, "md3_surface", 0xFF101415) : 0xFFFFFFFF;
-            int outline = namedColor(ctx, "md3_outline_variant",
-                    isDark ? 0xFF2C3538 : 0xFFBAC7CA);
+            int outline = namedColor(ctx, "md3_outline",
+                    CloudThemeHelper.outlineStrong(ctx));
 
             // 搜索框
             EditText search = new EditText(ctx);
             search.setSingleLine(true);
             search.setHint("搜索音色 / 引擎 / 角色");
-            search.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            search.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
             search.setTextColor(textColor);
             search.setHintTextColor(hintColor);
             search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
             search.setInputType(InputType.TYPE_CLASS_TEXT);
-            search.setPadding(dp(ctx, 14), dp(ctx, 9), dp(ctx, 14), dp(ctx, 9));
-            search.setBackground(roundedBg(0x12888888, outline, dp(ctx, 18)));
+            search.setMinHeight(dp(ctx, 48));
+            search.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+            search.setPadding(dp(ctx, 14), dp(ctx, 10), dp(ctx, 14), dp(ctx, 10));
+            search.setBackground(roundedBg(0x12888888, outline, dp(ctx, 24)));
             search.setText(sQuery);
             search.addTextChangedListener(new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -505,7 +494,7 @@ public final class VoicePoolUiHelper {
 
         TextView labelView = new TextView(ctx);
         labelView.setText(label);
-        labelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        labelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         labelView.setTextColor(labelColor);
         labelView.setPadding(0, 0, dp(ctx, 6), 0);
         row.addView(labelView);
@@ -534,15 +523,16 @@ public final class VoicePoolUiHelper {
     ) {
         TextView chip = new TextView(ctx);
         chip.setText(text);
-        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         chip.setGravity(Gravity.CENTER);
         chip.setSingleLine(true);
-        chip.setPadding(dp(ctx, 10), dp(ctx, 5), dp(ctx, 10), dp(ctx, 5));
+        chip.setMinHeight(dp(ctx, 48));
+        chip.setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 12), dp(ctx, 8));
         chip.setClickable(true);
         chip.setFocusable(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, 0, dp(ctx, 6), 0);
+        lp.setMargins(0, 0, dp(ctx, 8), 0);
         row.addView(chip, lp);
         sChips.add(new ChipBinding(chip, (roleMode ? "r:" : "e:") + (value == null ? "" : value)));
         chip.setOnClickListener(v -> {
@@ -569,7 +559,7 @@ public final class VoicePoolUiHelper {
             } else {
                 selected = raw.equals(current);
             }
-            int radius = dp(chipView.getContext(), 14);
+            int radius = dp(chipView.getContext(), 16);
             if (selected) {
                 chipView.setBackground(roundedBg(accent, 0, radius));
                 chipView.setTextColor(selectedTextColor);

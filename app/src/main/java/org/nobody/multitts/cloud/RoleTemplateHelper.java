@@ -1,5 +1,7 @@
 package org.nobody.multitts.cloud;
 
+
+import org.nobody.multitts.cloud.core.VoicePlatformNaming;
 import android.content.Context;
 import android.text.TextUtils;
 import android.database.Cursor;
@@ -37,10 +39,14 @@ public final class RoleTemplateHelper {
     public static final int POOL_MODE_KEEP_DB = 1;
     public static final int POOL_MODE_REPLACE_EMPTY = 2;
 
-    static final class SpeakerInfo {
+    static final class SpeakerInfo implements org.nobody.multitts.cloud.core.SpeakerLookupPolicy.SpeakerIdentity {
         String id;
         String name;
         String group;
+
+        @Override public String speakerId() { return id; }
+        @Override public String speakerName() { return name; }
+        @Override public String speakerGroup() { return group; }
         String gender;
         String ageGroup;
         boolean isOnline;
@@ -119,8 +125,7 @@ public final class RoleTemplateHelper {
     }
 
     static boolean isLeadCategoryName(String name) {
-        String key = normalizeCategoryKey(name);
-        return "男性主角".equals(key) || "女性主角".equals(key);
+        return org.nobody.multitts.cloud.core.RoleYamlLegacyPolicy.isLeadCategoryName(name);
     }
 
     /** fix132：内置模板里只有男女主角不勾选「抽象角色」，其余分类照旧是抽象角色。 */
@@ -130,20 +135,7 @@ public final class RoleTemplateHelper {
 
     /** 判断 roles.yaml 里的一个规则块是不是旧版自动补全的男女主角抽象规则。 */
     static boolean isLegacyLeadAbstractRoleBlock(List<String> block) {
-        if (block == null || block.isEmpty()) return false;
-        boolean isAbstract = false;
-        String name = "";
-        for (String line : block) {
-            if (line == null) continue;
-            String t = line.trim();
-            if (t.startsWith("isAbstract:")) {
-                String v = unquoteYaml(t.substring("isAbstract:".length()).trim());
-                isAbstract = "true".equalsIgnoreCase(v) || "1".equals(v);
-            } else if (t.startsWith("name:")) {
-                name = unquoteYaml(t.substring("name:".length()).trim());
-            }
-        }
-        return isAbstract && isLeadCategoryName(name);
+        return org.nobody.multitts.cloud.core.RoleYamlLegacyPolicy.isLegacyLeadAbstractRoleBlock(block);
     }
 
     /**
@@ -153,59 +145,13 @@ public final class RoleTemplateHelper {
      * @return 被修正的规则块数量
      */
     static int normalizeLegacyLeadAbstractRoleBlocks(List<String> lines) {
-        if (lines == null || lines.isEmpty()) return 0;
-        int normalized = 0;
-        int i = 0;
-        while (i < lines.size()) {
-            String line = lines.get(i);
-            String t = line == null ? "" : line.trim();
-            boolean blockStart = t.startsWith("- ") || "-".equals(t);
-            if (!blockStart) {
-                i++;
-                continue;
-            }
-            int end = i + 1;
-            while (end < lines.size()) {
-                String nt = lines.get(end) == null ? "" : lines.get(end).trim();
-                if (nt.startsWith("- ") || "-".equals(nt)) break;
-                end++;
-            }
-            List<String> block = lines.subList(i, end);
-            if (isLegacyLeadAbstractRoleBlock(block)) {
-                for (int j = i; j < end; j++) {
-                    String raw = lines.get(j);
-                    String trimmed = raw == null ? "" : raw.trim();
-                    int indent = 0;
-                    while (raw != null && indent < raw.length()
-                            && (raw.charAt(indent) == ' ' || raw.charAt(indent) == '\t')) indent++;
-                    String pad = raw != null ? raw.substring(0, indent) : "";
-                    if (trimmed.startsWith("isAbstract:")) {
-                        lines.set(j, pad + "isAbstract: false");
-                    } else if (trimmed.startsWith("regex:")) {
-                        lines.set(j, pad + "regex: \"\"");
-                    }
-                }
-                normalized++;
-            }
-            i = end;
-        }
-        return normalized;
-    }
-
-    /** 兼容旧调用名：行为已改为“原地修正为非抽象”，不再删除主角规则。 */
-    @Deprecated
-    static int removeLegacyLeadAbstractRoleBlocks(List<String> lines) {
-        return normalizeLegacyLeadAbstractRoleBlocks(lines);
+        return org.nobody.multitts.cloud.core.RoleYamlLegacyPolicy.normalizeLegacyLeadAbstractRoleBlocks(lines);
     }
 
     private RoleTemplateHelper() {}
 
     static String normalizeCategoryKey(String name) {
-        if (name == null) return "";
-        String s = name.replaceAll("[^\\u4e00-\\u9fa5A-Za-z0-9]", "").trim();
-        if ("男主角".equals(s)) return "男性主角";
-        if ("女主角".equals(s)) return "女性主角";
-        return s;
+        return org.nobody.multitts.cloud.core.RoleYamlLegacyPolicy.normalizeCategoryKey(name);
     }
 
     /** fix112：按名称找内置抽象分类模板（如 女性少年 / 男性主角）。 */
@@ -1471,29 +1417,22 @@ public final class RoleTemplateHelper {
      * 仅当内存池与数据库都为空时才启用全量替换模式，防止冷启动未加载内存时误清空已有声音池。
      */
     public static boolean shouldReplaceAllVoicePool(boolean hasMemPool, int memCount, int dbCount) {
-        return shouldReplaceAllVoicePool(hasMemPool, memCount, dbCount, false);
+        return org.nobody.multitts.cloud.core.RoleTemplatePolicy
+                .shouldReplaceAllVoicePool(hasMemPool, memCount, dbCount);
     }
 
     public static boolean shouldReplaceAllVoicePool(boolean hasMemPool, int memCount, int dbCount,
                                                     boolean userConfirmedReplace) {
-        if (!hasMemPool || memCount != 0) return false;
-        return dbCount == 0 || userConfirmedReplace;
+        return org.nobody.multitts.cloud.core.RoleTemplatePolicy
+                .shouldReplaceAllVoicePool(hasMemPool, memCount, dbCount, userConfirmedReplace);
     }
 
     private static String unquoteYaml(String v) {
-        if (v == null) return "";
-        if ((v.startsWith("'") && v.endsWith("'")) || (v.startsWith("\"") && v.endsWith("\""))) {
-            if (v.length() >= 2) return v.substring(1, v.length() - 1);
-        }
-        return v;
+        return org.nobody.multitts.cloud.core.RoleYamlLegacyPolicy.unquoteYaml(v);
     }
 
     private static String quoteYamlIfNeeded(String v) {
-        if (v == null) return "''";
-        if (v.contains(":") || v.contains("#") || v.contains(" ")) {
-            return "'" + v.replace("'", "''") + "'";
-        }
-        return v;
+        return org.nobody.multitts.cloud.core.RoleYamlLegacyPolicy.quoteYamlIfNeeded(v);
     }
 
     private static String readTextFile(File f) {
