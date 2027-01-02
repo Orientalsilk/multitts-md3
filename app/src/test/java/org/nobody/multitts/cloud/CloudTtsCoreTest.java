@@ -2371,6 +2371,10 @@ public class CloudTtsCoreTest {
         assertEquals(200, XfPeiyinTtsClient.mapSpeed(100.0f));
         assertEquals(-4, XfPeiyinTtsClient.mapVolume(50.0f));
 
+        String signBody = XfPeiyinTtsClient.buildSignRequestBody(XfPeiyinTtsClient.md5Hex("测试"));
+        assertTrue(signBody.contains("\"channel\":40000001"));
+        assertTrue(signBody.contains("\"synth_text_hash_code\":\"" + XfPeiyinTtsClient.md5Hex("测试") + "\""));
+
         String sample = "{\"synth_text_hash_code\":\"" + XfPeiyinTtsClient.md5Hex("测试") + "\"}";
         byte[] enc = XfPeiyinTtsClient.aesEncrypt(sample.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         byte[] dec = XfPeiyinTtsClient.aesDecrypt(enc);

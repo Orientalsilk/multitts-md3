@@ -35,6 +35,7 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
     public static final String HEALTH_KEY = "xfpeiyin";
 
     private static final String SIGN_URL = "https://peiyin.xunfei.cn/web-server/1.0/works_synth_sign";
+    private static final int SIGN_CHANNEL = 40000001;
     private static final String SYNTH_URL = "https://peiyin.xunfei.cn/synth";
     private static final String AES_KEY = "G%.g7\"Y&Nf^40Ee<";
     private static final String AES_TRANSFORMATION = "AES/ECB/PKCS5Padding";
@@ -203,6 +204,11 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
         Cipher cipher = Cipher.getInstance(AES_TRANSFORMATION);
         cipher.init(Cipher.DECRYPT_MODE, keySpec);
         return cipher.doFinal(cipherBytes);
+    }
+
+    static String buildSignRequestBody(String synthTextHashCode) {
+        return "{\"channel\":" + SIGN_CHANNEL
+                + ",\"synth_text_hash_code\":\"" + (synthTextHashCode == null ? "" : synthTextHashCode) + "\"}";
     }
 
     static String buildSynthUrl(String ts, String signText, String vid, int volume, int speed, String content) throws Exception {
@@ -392,9 +398,9 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
 
     private byte[] synthesizeChunkOnce(String chunk, String vid, int volInt, int spdInt, String fakeIp) throws Exception {
         String hash = md5Hex(chunk);
-        String innerJson = "{\"synth_text_hash_code\":\"" + hash + "\"}";
-        String encryptedB64 = Base64.encodeToString(aesEncrypt(innerJson.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
-        String reqBody = "{\"req\":\"" + encryptedB64 + "\"}";
+        // peiyin.xunfei.cn 当前网页端已改为明文 hash + channel 请求，响应直接返回 sign_text / time_stamp；
+        // 保留旧版 AES(body) 解析作为兼容兜底。
+        String reqBody = buildSignRequestBody(hash);
 
         byte[] signRespBytes = httpPostJson(SIGN_URL, reqBody, fakeIp);
         if (cancelled.get()) throw new IOException("Cancelled");
@@ -403,16 +409,20 @@ public final class XfPeiyinTtsClient implements DirectBuiltInTtsClient {
             throw new IOException("works_synth_sign 返回空响应");
         }
         JSONObject outer = new JSONObject(signRespStr);
-        String bodyEnc = outer.optString("body", "");
-        if (bodyEnc.isEmpty()) {
-            throw new IOException("works_synth_sign 缺少 body: " + signRespStr);
-        }
-        String decryptedStr = new String(aesDecrypt(Base64.decode(bodyEnc, Base64.NO_WRAP)), StandardCharsets.UTF_8);
-        JSONObject signJson = new JSONObject(decryptedStr);
-        String ts = signJson.optString("time_stamp", "");
-        String signText = signJson.optString("sign_text", "");
+        String ts = outer.optString("time_stamp", "");
+        String signText = outer.optString("sign_text", "");
         if (ts.isEmpty() || signText.isEmpty()) {
-            throw new IOException("works_synth_sign 解密缺少 ts/sign_text");
+            String bodyEnc = outer.optString("body", "");
+            if (bodyEnc.isEmpty()) {
+                throw new IOException("works_synth_sign 缺少 sign_text/time_stamp: " + signRespStr);
+            }
+            String decryptedStr = new String(aesDecrypt(Base64.decode(bodyEnc, Base64.NO_WRAP)), StandardCharsets.UTF_8);
+            JSONObject signJson = new JSONObject(decryptedStr);
+            ts = signJson.optString("time_stamp", "");
+            signText = signJson.optString("sign_text", "");
+            if (ts.isEmpty() || signText.isEmpty()) {
+                throw new IOException("works_synth_sign 解密缺少 ts/sign_text");
+            }
         }
 
         String synthUrl = buildSynthUrl(ts, signText, vid, volInt, spdInt, chunk);
